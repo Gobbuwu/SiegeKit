@@ -16,8 +16,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -1266,7 +1269,9 @@ func newID(a Answer, field []string, rpc bool) (string, bool) {
 // 200 and the form's state, so it needs more (issue #95, ADR 0074): one
 // of the success headers A's recorded answer had (x-action-redirect,
 // x-action-revalidated), or, when A's answer had none, a change in A's
-// read of the page.
+// read of the page. A read that proves nothing either way, before or
+// after the write, falls back to the 2xx rule (medium): it is no proof of
+// a refusal (the owner's third review of PR #99).
 func (r WriteReplay) Accepted() bool {
 	if !r.acceptedAny() {
 		return false
@@ -1277,7 +1282,16 @@ func (r WriteReplay) Accepted() bool {
 	if r.hadSignal() {
 		return r.anySignal()
 	}
-	return !r.Read || r.Noisy || !ok2xx(r.Before) || r.readChanged()
+	return r.readInconclusive() || r.readChanged()
+}
+
+// readInconclusive reports whether A's read of the page cannot tell a
+// change from none: there is no read, the reads before differ on their own
+// or are not 2xx, the read after failed, or the settle read did not line
+// up with it (another status, such as a 429 or a 500, or a layout that
+// stayed).
+func (r WriteReplay) readInconclusive() bool {
+	return !r.Read || r.Noisy || !ok2xx(r.Before) || r.After.Err != "" || r.After.Status == 0 || r.unsettled
 }
 
 // hadSignal: A's recorded answer had a success header.
@@ -1573,7 +1587,7 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 		label := r.op(pathOnly)
 		// Each operation is its own finding: every Server Action of a page
 		// posts to the page's URL (issue #95).
-		f := findings.Finding{Severity: sev, Location: findings.Location{URI: origin + pathOnly}, Family: Family, Variant: r.Action,
+		f := findings.Finding{Severity: sev, Location: findings.Location{URI: origin + pathOnly}, Family: Family, Variant: actionVariant(r.Write),
 			Answers: answered(r.Answer, r.Before, r.Again, r.After, r.Settle)}
 		readOf := "the same URL"
 		switch {
@@ -2120,4 +2134,43 @@ func payloadRefused(v any, depth int) bool {
 		}
 	}
 	return false
+}
+
+// actionVariant tells apart the Server Actions of one page in a finding's
+// key (ADR 0074 item 7) by the names of the form fields they send, not by
+// their ID: Next.js makes new IDs on every clean build and at least every
+// 14 days (data-security.md in Next.js 16.4.6, measured), so a key with the
+// ID would show every Server Action finding as fixed and new after a
+// rebuild. Fields that carry an action's ID ($ACTION_...) are left out.
+// Actions that send the same fields, or no form, share a finding.
+func actionVariant(w Write) string {
+	if w.Action == "" {
+		return ""
+	}
+	var names []string
+	mt, params, _ := mime.ParseMediaType(w.Header.Get("Content-Type"))
+	switch mt {
+	case "multipart/form-data":
+		mr := multipart.NewReader(bytes.NewReader(w.Body), params["boundary"])
+		for {
+			p, err := mr.NextPart()
+			if err != nil {
+				break
+			}
+			names = append(names, p.FormName())
+			_, _ = io.Copy(io.Discard, p)
+		}
+	case "application/x-www-form-urlencoded":
+		vals, _ := url.ParseQuery(string(w.Body))
+		for k := range vals {
+			names = append(names, k)
+		}
+	}
+	names = slices.DeleteFunc(names, func(n string) bool { return n == "" || strings.Contains(n, "$ACTION_") })
+	slices.Sort(names)
+	names = slices.Compact(names)
+	if len(names) == 0 {
+		return "Server Action"
+	}
+	return "Server Action form " + strings.Join(names, ",")
 }

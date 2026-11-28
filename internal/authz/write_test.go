@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -1505,24 +1506,126 @@ func TestRevalidated(t *testing.T) {
 
 // TestWriteFindingsOneURL: a PUT and a DELETE on one URL are one finding,
 // as before ADR 0074 (Juice Shop's basket item, known answers); only
-// Server Actions posted to one URL are told apart, by their ID (ADR 0074
-// item 7, the owner's review of PR #99).
+// Server Actions posted to one URL are told apart, by the form fields they
+// send (ADR 0074 item 7, the owner's reviews of PR #99). Next.js gives an
+// action a new ID on every clean build, so the ID is not part of the key:
+// the same action with another ID keeps its fingerprint.
 func TestWriteFindingsOneURL(t *testing.T) {
 	ok := Answer{Status: 200, Body: []byte(`{"ok":true}`)}
-	rp := func(method, path, action string) WriteReplay {
-		return WriteReplay{Write: Write{Method: method, Path: path, Action: action, RecordedStatus: 200}, Who: AsB, Answer: ok}
+	form := func(id string, fields ...string) (http.Header, []byte) {
+		var b bytes.Buffer
+		mw := multipart.NewWriter(&b)
+		_ = mw.WriteField("1_$ACTION_ID_"+id, "")
+		_ = mw.WriteField("1_$ACTION_KEY", "k"+id)
+		for _, f := range fields {
+			_ = mw.WriteField(f, "v")
+		}
+		_ = mw.Close()
+		return http.Header{"Content-Type": {mw.FormDataContentType()}}, b.Bytes()
 	}
-	res := WriteResult{BTested: true, Replays: []WriteReplay{
-		rp("PUT", "/api/BasketItems/9", ""), rp("DELETE", "/api/BasketItems/9", ""),
-		rp("POST", "/w/1", "6011"), rp("POST", "/w/1", "6022"),
-	}}
-	fs := findings.Dedupe(WriteFindings("http://x", res))
-	var got []string
-	for _, f := range fs {
-		got = append(got, f.Location.URI)
+	rp := func(method, path, action string, fields ...string) WriteReplay {
+		w := Write{Method: method, Path: path, Action: action, RecordedStatus: 200}
+		if action != "" {
+			w.Header, w.Body = form(action, fields...)
+		}
+		return WriteReplay{Write: w, Who: AsB, Answer: ok}
 	}
-	slices.Sort(got)
-	if want := []string{"http://x/api/BasketItems/9", "http://x/w/1", "http://x/w/1"}; !slices.Equal(got, want) {
-		t.Errorf("findings at %q, want %q", got, want)
+	keys := func(rps ...WriteReplay) []string {
+		var out []string
+		for _, f := range findings.Dedupe(WriteFindings("http://x", WriteResult{BTested: true, Replays: rps})) {
+			out = append(out, f.Location.URI+" "+f.Fingerprint)
+		}
+		slices.Sort(out)
+		return out
+	}
+	build1 := keys(rp("PUT", "/api/BasketItems/9", ""), rp("DELETE", "/api/BasketItems/9", ""),
+		rp("POST", "/w/1", "6011", "1_workspace_id", "1_note"), rp("POST", "/w/1", "6022", "1_workspace_id", "1_url"))
+	if len(build1) != 3 || !strings.HasPrefix(build1[0], "http://x/api/BasketItems/9 ") || !strings.HasPrefix(build1[2], "http://x/w/1 ") {
+		t.Fatalf("findings %q, want 1 at the basket item and 2 at /w/1", build1)
+	}
+	// The next clean build: new IDs, the same forms.
+	build2 := keys(rp("PUT", "/api/BasketItems/9", ""), rp("DELETE", "/api/BasketItems/9", ""),
+		rp("POST", "/w/1", "60aa", "1_workspace_id", "1_note"), rp("POST", "/w/1", "60bb", "1_url", "1_workspace_id"))
+	if !slices.Equal(build1, build2) {
+		t.Errorf("fingerprints changed with the action IDs:\n%q\n%q", build1, build2)
+	}
+}
+
+// TestWriteCheckInconclusiveRead: C's Server Action changes A's page, but
+// A's read after it proves nothing: the settle read gets a 429, or the read
+// after fails. That is no proof of a refusal: the replay falls back to the
+// 2xx rule (medium), as when A's reads before prove nothing, and B's
+// accepted replay is not lowered to b-only-write by a C "refused" that
+// was never shown (the owner's third review of PR #99).
+func TestWriteCheckInconclusiveRead(t *testing.T) {
+	for _, mode := range []string{"settle 429", "after fails"} {
+		var mu sync.Mutex
+		notes, trip := 0, 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			who := map[string]string{"Bearer A": "alice", "Bearer B": "bob", "Bearer C": "carol"}[r.Header.Get("Authorization")]
+			if who == "" {
+				http.Redirect(w, r, "/login", http.StatusSeeOther)
+				return
+			}
+			switch {
+			case r.Method == "GET" && r.URL.Path == "/w/1":
+				if trip > 0 {
+					trip++
+					if mode == "after fails" && trip == 2 || mode == "settle 429" && trip == 3 {
+						trip = 0
+						if mode == "settle 429" {
+							http.Error(w, "slow down", http.StatusTooManyRequests)
+							return
+						}
+						c, _, _ := w.(http.Hijacker).Hijack()
+						c.Close()
+						return
+					}
+				}
+				fmt.Fprintf(w, "<!DOCTYPE html><h1>w</h1><p>%d notes</p>", notes)
+			case r.Method == "POST" && r.URL.Path == "/w/1" && r.Header.Get("Next-Action") == "note": // anyone may add a note
+				notes++
+				if who == "carol" {
+					trip = 1
+				}
+				fmt.Fprint(w, `0:{}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		noSleep(t)
+		u := srv.URL
+		har := writeHAR(t, []writeEntry{
+			{method: "GET", url: u + "/w/1", headers: map[string]string{"Authorization": "Bearer A"}, status: 200, answer: "<!DOCTYPE html><h1>w</h1><p>0 notes</p>"},
+			{method: "POST", url: u + "/w/1", headers: map[string]string{"Authorization": "Bearer A", "Next-Action": "note"}, mime: "text/plain", body: `["n"]`, status: 200, answer: "0:{}"},
+		})
+		tu := mustTarget(t, u+"/")
+		ws, err := ParseWrites(har, tu)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+		res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{B: sessB, C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c *WriteReplay
+		for i := range res.Replays {
+			if res.Replays[i].Who == AsC && res.Replays[i].Action == "note" {
+				c = &res.Replays[i]
+			}
+		}
+		if c == nil {
+			t.Fatalf("%s: no replay of C's note", mode)
+		}
+		if !c.Accepted() || c.cRefused() {
+			t.Errorf("%s: C's replay not accepted (after %d %q, unsettled %v)", mode, c.After.Status, c.After.Err, c.unsettled)
+		}
+		if got := ruleList(WriteFindings(u, res), u); !slices.Equal(got, []string{"cross-account-write /w/1 medium"}) {
+			t.Errorf("%s: findings %q", mode, got)
+		}
 	}
 }
