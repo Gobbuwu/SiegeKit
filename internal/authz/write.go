@@ -1153,8 +1153,16 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 					if rp.Settle, err = do(http.MethodGet, rp.ReadPath, readHeader, nil); err != nil {
 						return res, err
 					}
-					var ok bool
 					rp.Reads++
+					// The settle read can come in the other layout too: A
+					// reads again as for After (the owner's review of PR #99).
+					for n := 0; n < maxLayoutReads && isPage(rp.After.Body) && rp.Settle.Status == rp.After.Status && !linedUp(rp.After, rp.Settle); n++ {
+						if rp.Settle, err = do(http.MethodGet, rp.ReadPath, readHeader, nil); err != nil {
+							return res, err
+						}
+						rp.Reads++
+					}
+					var ok bool
 					rp.settleNoise, ok = pageNoise(rp.After, rp.Settle)
 					rp.unsettled = !ok
 				}
@@ -1565,7 +1573,7 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 		label := r.op(pathOnly)
 		// Each operation is its own finding: every Server Action of a page
 		// posts to the page's URL (issue #95).
-		f := findings.Finding{Severity: sev, Location: findings.Location{URI: origin + pathOnly}, Family: Family, Variant: r.Method + " " + label,
+		f := findings.Finding{Severity: sev, Location: findings.Location{URI: origin + pathOnly}, Family: Family, Variant: r.Action,
 			Answers: answered(r.Answer, r.Before, r.Again, r.After, r.Settle)}
 		readOf := "the same URL"
 		switch {

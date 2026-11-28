@@ -641,12 +641,15 @@ func (r Replay) needsAgain() bool {
 
 // sameAsA reports whether y is A's answer: the same bytes, or the same
 // outside the words that differed between A's own two answers. A word
-// that A got the same both times, such as the viewer's name, must match.
+// that A got the same both times, such as the viewer's name, must match,
+// and the words that differ must look random (sameButNoise: a nonce or an
+// ID, at most maxNoiseValues): rows that come in another order on every
+// answer are data, not noise (the owner's review of PR #99).
 func (r Replay) sameAsA(y Answer) bool {
 	if same(r.A, y) {
 		return true
 	}
-	return r.noiseOK && r.noise != nil && ok2xx(r.A) && ok2xx(y) && r.A.Status == y.Status && !changedFrom(r.A, r.noise, y)
+	return r.noiseOK && r.noise != nil && ok2xx(r.A) && ok2xx(y) && r.A.Status == y.Status && !changedFrom(r.A, r.noise, y) && sameButNoise(r.A, y)
 }
 
 // CrossAccount reports whether B got A's data (answer 4a): the same status
@@ -922,8 +925,10 @@ func shownPath(r Request) string {
 }
 
 // Findings turns the replays into findings at the request's URL, without
-// the query; the message shows the query's names and the request's kind. Answers are described by status and size; their content is
-// not copied into the report.
+// the query, so the findings of one path merge as before (ADR 0074 item 7);
+// the message shows the query's names and the request's kind. Answers are
+// described by status and size; their content is not copied into the
+// report.
 func Findings(origin string, res Result, loginName string) []findings.Finding {
 	var out []findings.Finding
 	cWorks := res.CWorks()
@@ -956,7 +961,6 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 				Severity: sev,
 				CWEs:     []string{cwe},
 				Location: loc,
-				Variant:  r.Method + " " + shown,
 				Family:   Family,
 				Answers:  answered(r.A, r.B, r.C, r.None, r.Again),
 			})
@@ -968,7 +972,6 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 				Severity: findings.Low,
 				CWEs:     []string{cwe},
 				Location: loc,
-				Variant:  r.Method + " " + shown,
 				Family:   Family,
 				Answers:  answered(r.A, r.B, r.C, r.None, r.Again),
 			})
@@ -988,7 +991,6 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 				Severity: sev,
 				CWEs:     []string{cwe},
 				Location: loc,
-				Variant:  r.Method + " " + shown,
 				Family:   Family,
 				Answers:  answered(r.A, r.B, r.None, r.Again),
 			})
@@ -1000,7 +1002,6 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 				Severity: findings.Medium,
 				CWEs:     []string{"CWE-306"},
 				Location: loc,
-				Variant:  r.Method + " " + shown,
 				Family:   Family,
 				Answers:  answered(r.A, r.None, r.Again),
 			})
@@ -1013,7 +1014,6 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 				Severity: findings.High,
 				CWEs:     []string{"CWE-200"},
 				Location: loc,
-				Variant:  r.Method + " " + shown,
 				Family:   Family,
 				Answers:  answered(r.None),
 			})

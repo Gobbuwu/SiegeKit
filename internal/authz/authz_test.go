@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -590,5 +591,53 @@ func TestCheckPrefetch(t *testing.T) {
 	}
 	if s := res.Summary(h, "", Count(res, "")); !strings.Contains(s, "; 1 Next.js router prefetch(es) (Next-Router-Prefetch: 1) not compared") {
 		t.Errorf("summary %q", s)
+	}
+}
+
+// TestCheckShuffledRows: an answer whose rows come in another order on
+// every request differs from A's own second answer in its data words. B's
+// own rows, in the same shape, are not A's data: only random-looking words
+// (a nonce, an ID) may differ from A's answer (the owner's review of PR
+// #99). A nonce that differs is still noise.
+func TestCheckShuffledRows(t *testing.T) {
+	var mu sync.Mutex
+	n := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		n++
+		rows := map[string][]string{"Bearer A": {"apple", "pear", "plum"}, "Bearer B": {"grape", "lime", "kiwi"}}[r.Header.Get("Authorization")]
+		if rows == nil {
+			http.Error(w, "log in", http.StatusUnauthorized)
+			return
+		}
+		if n%2 == 0 {
+			rows = []string{rows[2], rows[0], rows[1]}
+		}
+		if r.URL.Path == "/nonce" {
+			rows = []string{"apple", "pear", "plum"} // A's rows for everyone: a leak
+		}
+		fmt.Fprintf(w, `<!DOCTYPE html><script nonce="Kq%020dZw=="></script><ul><li>%s</li><li>%s</li><li>%s</li></ul>`, n, rows[0], rows[1], rows[2])
+	}))
+	defer srv.Close()
+	noSleep(t)
+	tu := mustTarget(t, srv.URL+"/")
+	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	h, err := ParseHAR(har(t, []entry{{"GET", srv.URL + "/rows"}, {"GET", srv.URL + "/nonce"}}, map[string]string{"Authorization": "Bearer A"}), tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range res.Replays {
+		if r.CrossAccount() {
+			got = append(got, r.Path)
+		}
+	}
+	if want := []string{"/nonce"}; !slices.Equal(got, want) {
+		t.Errorf("read by B: %q, want %q", got, want)
 	}
 }

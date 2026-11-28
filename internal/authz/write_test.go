@@ -1280,7 +1280,18 @@ func TestWriteCheckMethodIgnored(t *testing.T) {
 // (medium); when it deleted the item, that read shows the change (high).
 // Measured on Porchlet's workspace page, issue #95.
 func TestWriteCheckLayouts(t *testing.T) {
-	for _, real := range []bool{false, true} {
+	// The reads after B's DELETE that come in the other layout: the first
+	// two (After), or only the second (the settle read, the owner's review
+	// of PR #99), or the second and third (the settle read twice).
+	for _, tc := range []struct {
+		real  bool
+		other map[int]bool
+	}{
+		{false, map[int]bool{1: true, 2: true}}, {true, map[int]bool{1: true, 2: true}},
+		{false, map[int]bool{2: true}}, {true, map[int]bool{2: true}},
+		{true, map[int]bool{2: true, 3: true}},
+	} {
+		real := tc.real
 		var mu sync.Mutex
 		deleted, afterB := false, -1
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1296,7 +1307,7 @@ func TestWriteCheckLayouts(t *testing.T) {
 				if afterB >= 0 {
 					afterB++
 				}
-				if afterB == 1 || afterB == 2 {
+				if tc.other[afterB] {
 					fmt.Fprintf(w, `<!DOCTYPE html><s>push("a");</s><s>push("deleted=%v")</s>`, deleted)
 					return
 				}
@@ -1338,7 +1349,7 @@ func TestWriteCheckLayouts(t *testing.T) {
 			want = []string{"cross-account-write /items/7 high"}
 		}
 		if !slices.Equal(got, want) {
-			t.Errorf("deleted %v: findings %q, want %q", real, got, want)
+			t.Errorf("deleted %v, other layout on reads %v: findings %q, want %q", real, tc.other, got, want)
 		}
 	}
 }
@@ -1489,5 +1500,29 @@ func TestRevalidated(t *testing.T) {
 		if got := a.hadSignal(); got != want {
 			t.Errorf("recorded %q: %v, want %v", v, got, want)
 		}
+	}
+}
+
+// TestWriteFindingsOneURL: a PUT and a DELETE on one URL are one finding,
+// as before ADR 0074 (Juice Shop's basket item, known answers); only
+// Server Actions posted to one URL are told apart, by their ID (ADR 0074
+// item 7, the owner's review of PR #99).
+func TestWriteFindingsOneURL(t *testing.T) {
+	ok := Answer{Status: 200, Body: []byte(`{"ok":true}`)}
+	rp := func(method, path, action string) WriteReplay {
+		return WriteReplay{Write: Write{Method: method, Path: path, Action: action, RecordedStatus: 200}, Who: AsB, Answer: ok}
+	}
+	res := WriteResult{BTested: true, Replays: []WriteReplay{
+		rp("PUT", "/api/BasketItems/9", ""), rp("DELETE", "/api/BasketItems/9", ""),
+		rp("POST", "/w/1", "6011"), rp("POST", "/w/1", "6022"),
+	}}
+	fs := findings.Dedupe(WriteFindings("http://x", res))
+	var got []string
+	for _, f := range fs {
+		got = append(got, f.Location.URI)
+	}
+	slices.Sort(got)
+	if want := []string{"http://x/api/BasketItems/9", "http://x/w/1", "http://x/w/1"}; !slices.Equal(got, want) {
+		t.Errorf("findings at %q, want %q", got, want)
 	}
 }

@@ -17,7 +17,10 @@ import (
 // blockingApp answers the app for the first after requests of a check and
 // then a 403 block page of about 25 KB to every request, the start-page
 // fetches included (Vercel's checkpoint on Porchlet's R1p run, issue #86).
-func blockingApp(t *testing.T, after int) (*httptest.Server, func() int) {
+// With own, each account's answer has its own layout, so no answer lines
+// up with A's word by word and A is never read twice (Replay.Again);
+// otherwise B's answer lines up with A's and A is read again.
+func blockingApp(t *testing.T, after int, own bool) (*httptest.Server, func() int) {
 	t.Helper()
 	page := "<html>" + strings.Repeat("checkpoint ", 2270) + "</html>"
 	var mu sync.Mutex
@@ -37,8 +40,10 @@ func blockingApp(t *testing.T, after int) (*httptest.Server, func() int) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		// Each account's answer has its own layout, so no answer lines up
-		// with A's word by word and A is never read twice (Replay.Again).
+		if !own {
+			fmt.Fprintf(w, `{"path":%q,"who":%q}`, r.URL.Path, r.Header.Get("Authorization"))
+			return
+		}
 		if r.Header.Get("Authorization") == "Bearer A" {
 			fmt.Fprintf(w, `{"path":%q}`, r.URL.Path)
 			return
@@ -54,7 +59,7 @@ func blockingApp(t *testing.T, after int) (*httptest.Server, func() int) {
 // block are kept for F2. Before the fix the replay went on through every
 // remaining request, each refused by the watch after a paced wait.
 func TestCheckStopsWhenBlocked(t *testing.T) {
-	srv, sent := blockingApp(t, 6)
+	srv, sent := blockingApp(t, 6, true)
 	waits := noSleep(t)
 	tu := mustTarget(t, srv.URL+"/")
 	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
@@ -116,5 +121,31 @@ func TestWriteCheckStopsWhenBlocked(t *testing.T) {
 	}
 	if calls != 4 || res.Requests != 3 || len(*waits) != 3 {
 		t.Errorf("%d calls, %d requests, %d waits; want 4, 3, 3", calls, res.Requests, len(*waits))
+	}
+}
+
+// A's second read (Replay.Again, ADR 0074) can get the block page: its
+// status differs from A's, so no word is noise, B's answer is compared
+// byte for byte and nothing is reported (the owner's review of PR #99).
+func TestCheckBlockedOnAgain(t *testing.T) {
+	srv, sent := blockingApp(t, 3, false)
+	noSleep(t)
+	tu := mustTarget(t, srv.URL+"/")
+	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	h, err := ParseHAR(har(t, []entry{{"GET", srv.URL + "/api/items/1"}, {"GET", srv.URL + "/api/items/2"}}, map[string]string{"Authorization": "Bearer A"}), tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Request 1 as A, B and with no login, then A again: the 4th request,
+	// the first block page. Request 2 gets it as A and goes no further.
+	res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent() != 5 || len(res.Replays) != 2 || res.Replays[0].Again.Status != http.StatusForbidden || res.Replays[0].noiseOK {
+		t.Fatalf("sent %d, %d replays, again %d, noise %v", sent(), len(res.Replays), res.Replays[0].Again.Status, res.Replays[0].noiseOK)
+	}
+	if fs := Findings(srv.URL, res, ""); len(fs) != 0 {
+		t.Errorf("findings %+v", fs)
 	}
 }
