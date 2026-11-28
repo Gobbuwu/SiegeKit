@@ -9,17 +9,17 @@ import { redirect } from 'next/navigation'
 import { revalidatePath } from 'next/cache'
 import { byId, create, currentUser, isOwner } from '../../utils/workspaces'
 
-const page = (id) => '/w/' + id
+const page = (id) => '/ws/' + id
 async function owned(formData) {
   const u = await currentUser()
-  if (!u) redirect('/login?next=/w')
+  if (!u) redirect('/login?next=/ws')
   const w = byId(String(formData.get('workspace_id') || ''))
   return isOwner(w, u) ? w : null
 }
 
 export async function createWorkspace(_s, formData) {
   const u = await currentUser()
-  if (!u) redirect('/login?next=/w')
+  if (!u) redirect('/login?next=/ws')
   const name = String(formData.get('name') || '').trim()
   if (!name) return { error: 'name-required' }
   redirect(page(create(u, name).id) + '?notice=created')
@@ -58,7 +58,7 @@ export async function setTopic(_s, formData) {
 // Flawed: any signed-in account adds a note to any workspace.
 export async function addNote(_s, formData) {
   const u = await currentUser()
-  if (!u) redirect('/login?next=/w')
+  if (!u) redirect('/login?next=/ws')
   const w = byId(String(formData.get('workspace_id') || ''))
   if (!w) return { error: 'not-found' }
   w.notes.push(String(formData.get('note') || ''))
@@ -68,7 +68,7 @@ export async function addNote(_s, formData) {
 // page shows.
 export async function setWebhook(_s, formData) {
   const u = await currentUser()
-  if (!u) redirect('/login?next=/w')
+  if (!u) redirect('/login?next=/ws')
   const w = byId(String(formData.get('workspace_id') || ''))
   if (!w) return { error: 'not-found' }
   w.webhook = String(formData.get('url') || '')

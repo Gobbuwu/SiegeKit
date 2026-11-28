@@ -49,21 +49,21 @@ const [base, emailA, emailB, emailC, password, out, sessionB, sessionC] = proces
   const steps = [
     ['log in', async () => { p = await login(ctx, emailA); }],
     ['create a workspace', async () => {
-      await p.goto(base + '/w');
+      await p.goto(base + '/ws');
       await submit('create', { name: 'Gate workspace alpha' }, notice('created'));
       id = new URL(p.url()).pathname.split('/')[2];
       if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error('workspace page at ' + p.url());
     }],
-    ['rename it', async () => { await p.goto(base + '/w/' + id); await p.waitForTimeout(700); await submit('rename', { name: 'Gate workspace bravo' }, notice('renamed')); }],
+    ['rename it', async () => { await p.goto(base + '/ws/' + id); await p.waitForTimeout(700); await submit('rename', { name: 'Gate workspace bravo' }, notice('renamed')); }],
     ['archive it', async () => { await submit('archive', {}, status('archive', 'archived')); }],
     ['set its topic', async () => { await submit('topic', { topic: 'quarterly plans' }, status('topic', 'saved')); }],
     ['add B', async () => { await submit('member', { email: emailB }, notice('member-added')); }],
     ['add a note', async () => { await submit('note', { note: 'private note' }, notice('note-added')); }],
     ['set the webhook', async () => { await submit('webhook', { url: 'http://127.0.0.1:9/hook' }, notice('webhook-saved')); }],
-    ['read the notes', async () => { await p.goto(base + '/w/' + id + '/notes'); await p.waitForTimeout(700); }],
+    ['read the notes', async () => { await p.goto(base + '/ws/' + id + '/notes'); await p.waitForTimeout(700); }],
     ['send feedback', async () => { await p.goto(base + '/p/' + id); await p.waitForTimeout(700); await submit('feedback', {}, notice('thanks')); }],
     ['open the list', async () => {
-      await p.goto(base + '/w');
+      await p.goto(base + '/ws');
       await p.waitForTimeout(2000); // the browser prefetches /latest and the workspace's page
       await Promise.all([p.waitForURL(base + '/latest'), p.click('a[href="/latest"]')]);
       await p.waitForTimeout(700);

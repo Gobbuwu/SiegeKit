@@ -12,7 +12,8 @@
 # The same app's sign-up and reset pages (ADR 0069, issue #81) are Server
 # Action forms too: each scan of them is checked the same way, and the
 # action runs under each page's limit are counted at Mailpit, where every
-# such run sends one email.
+# such run sends one email. Its workspace invite page /w/... is behind a
+# login wall (proxy.js, ADR 0073, issue #94), for the rate-limit check.
 #
 #   gate.sh start   start Supabase Auth and the app (APP_ENGINE)
 #   gate.sh scan    run the scans; exit 1 if any differs
@@ -186,7 +187,10 @@ mails() { curl -sf "${MAILPIT}api/v1/messages?limit=1" | jq .total; }
 # #81's case: the action never runs, so nothing may be reported. --page
 # scans send the page's form; /signup2 answers 200 with no limit, so only
 # the emails show the sign-ups reached it. {SID} and {FID} are the
-# action IDs of this build's /signup and /forgot forms.
+# action IDs of this build's /signup and /forgot forms. The wall scans are
+# issue #94's case: /w/gate is behind a login wall (proxy.js answers 307 to
+# /login?next=...), so rate-limit must fail with "needs a login" after one
+# request, not report "no limit", and the invite action never runs.
 MC="--mail-catcher $MAILPIT"
 SIGNUP='email={new}%40example.com&password=Gate-page-1'
 PAGE_SCANS=(
@@ -196,6 +200,8 @@ PAGE_SCANS=(
   "reset-page|--only reset-limit $MC --reset-page $APP/forgot --reset-body email=gate-user%40siegekit.test|5"
   "signup2-page|--only signup-limit --signup-page $APP/signup2 --signup-body $SIGNUP|20"
   "signup2-mail|--only signup-limit $MC --signup-page $APP/signup2 --signup-body $SIGNUP|20"
+  "wall|--only rate-limit --rate-limit-url $APP/w/gate --rate-limit-body workspace_id=gate&email=gate-wall%40example.com|0"
+  "wall-get|--only rate-limit --rate-limit-url $APP/w/gate|0"
 )
 
 pages() {
@@ -253,13 +259,13 @@ SH
   # The known answers (gate runs 45738560116 and 45746228551, all 4
   # platforms; ADR 0074): C adds a note, sets the webhook and sends
   # feedback, which anyone may send with no login too; C reads the notes
-  # page and /latest's RSC answer. The prefetches of /w, /w/id, /w/id/notes
+  # page and /latest's RSC answer. The prefetches of /ws, /ws/id, /ws/id/notes
   # and /latest are layout skeletons every account gets, and C's refused
   # Server Actions (rename, archive, topic, add member) answer 200 with the
   # form's state: none of them is a finding (issues #95 and #96).
   jq -e '[.findings[] | "\(.severity) \(.ruleId) \(.location.uri | sub("^https?://[^/]+"; "") | gsub("[0-9a-f]{8}-[0-9a-f-]{27}"; "ID"))"] | sort ==
-    ["high cross-account-read /w/ID/notes", "medium cross-account-read /latest",
-     "medium cross-account-write /p/ID", "medium cross-account-write /w/ID", "medium cross-account-write /w/ID", "medium no-login-write /p/ID"]' "$W/report-ws/report.json"
+    ["high cross-account-read /ws/ID/notes", "medium cross-account-read /latest",
+     "medium cross-account-write /p/ID", "medium cross-account-write /ws/ID", "medium cross-account-write /ws/ID", "medium no-login-write /p/ID"]' "$W/report-ws/report.json"
   jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("; [0-9]+ Next.js router prefetch\\(es\\) \\(Next-Router-Prefetch: 1\\) not compared")))] | length == 1' "$W/report-ws/report.json"
 }
 

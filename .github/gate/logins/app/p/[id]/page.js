@@ -1,5 +1,5 @@
-import ActionForm from '../../w/form'
-import { sendFeedback } from '../../w/actions'
+import ActionForm from '../../ws/form'
+import { sendFeedback } from '../../ws/actions'
 import { byId } from '../../../utils/workspaces'
 // A workspace's public page: feedback needs no login.
 export const dynamic = 'force-dynamic'
