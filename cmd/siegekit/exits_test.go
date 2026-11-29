@@ -23,7 +23,7 @@ func TestScanURLHostBlockedMasksCredentials(t *testing.T) {
 	old := resolver
 	resolver = fakeResolver{"localhost": "127.0.0.1"}
 	t.Cleanup(func() { resolver = old })
-	const secret = "sk_live_FAKE0123456789abcdef"
+	const secret = "sk_live_FAKE0123456789abcdef" // gitleaks:allow (a made-up test value)
 	sarif := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"ZAP","rules":[{"id":"10027","name":"Information Disclosure - Suspicious Comments",
 "relationships":[{"target":{"id":"798","toolComponent":{"name":"CWE"}}}]}]}},
 "results":[{"ruleId":"10027","level":"warning","message":{"text":"The page holds the key '` + secret + `'"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"http://localhost:3000/main.js"},"region":{"startLine":1,"snippet":{"text":"const key = \"` + secret + `\""}}}}]}]}]}`

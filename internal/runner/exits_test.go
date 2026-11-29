@@ -19,7 +19,7 @@ import (
 
 // zapSecret is a made-up credential that a ZAP finding about hard-coded
 // credentials (CWE-798) quotes, in its message and its snippet.
-const zapSecret = "sk_live_FAKE0123456789abcdef"
+const zapSecret = "sk_live_FAKE0123456789abcdef" // gitleaks:allow (a made-up test value)
 
 const zapSecretReport = `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"ZAP","rules":[{"id":"10027","name":"Information Disclosure - Suspicious Comments",
 "relationships":[{"target":{"id":"798","toolComponent":{"name":"CWE"}}}]}]}},
