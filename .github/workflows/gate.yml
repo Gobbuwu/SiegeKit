@@ -46,7 +46,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: gate-${{ github.ref }}
+  group: gate-${{ github.ref }}${{ inputs.proto_page }} # TEMPORARY: proto_page (PR #99 measurement)
   cancel-in-progress: true
 
 env:
