@@ -1365,10 +1365,6 @@ const (
 	readResults // the number of results, for the tests
 )
 
-func (r readResult) String() string {
-	return [...]string{"inconclusive", "unchanged", "changed"}[r]
-}
-
 // afterRead compares only A's read after with the reads before: changed
 // here means A reads the page once more (Settle) before it counts.
 func (r WriteReplay) afterRead() readResult {
