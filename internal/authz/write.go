@@ -1150,7 +1150,6 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				}
 				rp.Reads++
 				if rp.changedOnce() {
-					diagDump("changed", rp.noise, rp.Before, rp.After, rp.Again)
 					if rp.Settle, err = do(http.MethodGet, rp.ReadPath, readHeader, nil); err != nil {
 						return res, err
 					}
@@ -1180,9 +1179,6 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				noise, ok := contentNoise(rp.Page, p2)
 				rp.MethodIgnored = ok && rp.Answer.Err == "" && rp.Answer.Status == rp.Page.Status && isPage(rp.Page.Body) &&
 					!contentChanged(rp.Answer, rp.Page, noise) && contentHasUnits(rp.Answer, noise)
-				if !rp.MethodIgnored {
-					diagDump("method", noise, rp.Answer, rp.Page, p2)
-				}
 			}
 			// A deletes the copy it made, so A's create works again for the
 			// next replay on apps that refuse a second identical object
