@@ -1227,9 +1227,11 @@ func (e *Engine) StartRelay(ctx context.Context, dir, bin string) (string, error
 		// stopped answering: remove it, or say it may still run.
 		return "", errors.Join(err, e.forceRemove(name))
 	}
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		logs := e.command(ctx, min(MetaLimit, time.Until(deadline)), "logs", name)
+	// The wait for the relay ends after 15 s, its "logs" calls included.
+	waitCtx, cancelWait := context.WithTimeout(ctx, 15*time.Second)
+	defer cancelWait()
+	for waitCtx.Err() == nil {
+		logs := e.command(waitCtx, MetaLimit, "logs", name)
 		out, err := logs.CombinedOutput()
 		logs.cancel()
 		if err == nil && strings.Contains(string(out), "listening on") {

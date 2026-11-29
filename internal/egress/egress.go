@@ -93,9 +93,6 @@ type Unreached struct {
 	Timeout, Refused, Reset, Other int
 }
 
-// Total is the number of requests the target did not answer.
-func (u Unreached) Total() int { return u.Timeout + u.Refused + u.Reset + u.Other }
-
 // MaxRefusedTo caps Stats.RefusedTo.
 const MaxRefusedTo = 20
 

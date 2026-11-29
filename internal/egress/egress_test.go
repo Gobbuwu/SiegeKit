@@ -336,7 +336,7 @@ func TestToolGaveUpIsNotCounted(t *testing.T) {
 		t.Fatalf("stopped after requests the tool gave up on: %s", p.StopReason())
 	default:
 	}
-	if s := p.Stats(); s.ServerErrors != 0 || s.Unreached.Total() != 0 {
+	if s := p.Stats(); s.ServerErrors != 0 || s.Unreached != (Unreached{}) {
 		t.Errorf("stats %+v, want no failures", s)
 	}
 }
