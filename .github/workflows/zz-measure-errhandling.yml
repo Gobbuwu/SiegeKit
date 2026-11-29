@@ -22,13 +22,12 @@ env:
 jobs:
   timeouts:
     name: ${{ matrix.part }} (${{ matrix.engine }}, ${{ matrix.os == 'ubuntu-24.04-arm' && 'arm64' || 'amd64' }})
-    if: false # round 2 done (run 46305843597); keeps failures round 3 from re-running it
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        part: [registry, engine, pulls-base, pulls-p2, worstcase]
+        part: [pulls-slow] # round 3; round 2 (run 46305843597) measured registry, engine, pulls-base, pulls-p2, worstcase
         engine: [podman, docker]
         os: [ubuntu-latest, ubuntu-24.04-arm]
     env:
@@ -149,6 +148,22 @@ jobs:
           "$RUNNER_TEMP/case.sh" pulls-dir 2400 env $v "$S" scan --yes --no-save "$RUNNER_TEMP/target"
           "$RUNNER_TEMP/case.sh" pulls-url 3000 env $v "$S" scan --yes --no-save --authorized-host 127.0.0.1 http://127.0.0.1:18090/
           $E images --format '{{.Repository}} {{.Size}}' | sort
+      - name: P1/P2 on a slow link (downloads limited to 20 Mbit/s)
+        if: matrix.part == 'pulls-slow'
+        run: |
+          S="$RUNNER_TEMP/siegekit"
+          mkdir -p "$RUNNER_TEMP/site" && echo '<p>site</p>' > "$RUNNER_TEMP/site/index.html"
+          (cd "$RUNNER_TEMP/site" && python3 -m http.server 18090 --bind 127.0.0.1 > /dev/null 2>&1 &)
+          sleep 1
+          dev=$(ip route show default | awk '{print $5; exit}')
+          sudo modprobe ifb numifbs=1 && sudo ip link set ifb0 up
+          sudo tc qdisc add dev "$dev" handle ffff: ingress
+          sudo tc filter add dev "$dev" parent ffff: protocol all u32 match u32 0 0 action mirred egress redirect dev ifb0
+          sudo tc qdisc add dev ifb0 root tbf rate 20mbit burst 64kb latency 100ms
+          # No limit can trigger (3000 s): the longest gap between output
+          # lines and the whole pull time decide P2 (60 s) and P1 (120 s).
+          "$RUNNER_TEMP/case.sh" slow-zap-nuclei 3000 env ZZ_PULL_IDLE=3000 "$S" scan --yes --no-save --only zap,nuclei --authorized-host 127.0.0.1 http://127.0.0.1:18090/
+          $E images --format '{{.Repository}} {{.Size}}' | sort | tee -a "$RUNNER_TEMP/summary.txt"
       - name: Pull ffuf and start a small site for the relay stall
         if: matrix.part == 'engine'
         run: |
