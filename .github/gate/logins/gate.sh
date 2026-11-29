@@ -98,7 +98,7 @@ start() {
     -e GOTRUE_DB_DRIVER=postgres -e GOTRUE_DB_DATABASE_URL="postgres://supabase_auth_admin:$dbpw@lgdb:5432/postgres" \
     -e GOTRUE_JWT_SECRET="$sec" -e GOTRUE_JWT_EXP=3600 -e GOTRUE_JWT_AUD=authenticated -e GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated \
     -e GOTRUE_JWT_ADMIN_ROLES=service_role -e GOTRUE_MAILER_AUTOCONFIRM=true -e GOTRUE_EXTERNAL_EMAIL_ENABLED=true \
-    -e GOTRUE_RATE_LIMIT_TOKEN_REFRESH=1 -e GOTRUE_RATE_LIMIT_HEADER=X-Forwarded-For "$gt" >/dev/null
+    -e GOTRUE_RATE_LIMIT_TOKEN_REFRESH=${GATE_REFRESH_LIMIT:-1} -e GOTRUE_RATE_LIMIT_HEADER=X-Forwarded-For "$gt" >/dev/null
   authup
   $E run -d --name lgmail -p 127.0.0.1:8025:8025 "$mp" >/dev/null
   for _ in $(seq 60); do

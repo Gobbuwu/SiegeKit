@@ -1,0 +1,100 @@
+# TEMPORARY (PR #99 redesign measurement, removed before merge): the
+# prototype Server Action rules S0, S2 and S2L through SiegeKit on all four
+# platforms, on the gate's workspace app with its patterns page and on
+# Porchlet (public, read only; only counts are printed).
+name: Measure PR 99 rules
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/measure-pr99.yml
+      - .github/gate/measure/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: measure-pr99-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.27.4"
+
+jobs:
+  gateapp:
+    name: Measure rules on the gate app (${{ matrix.engine }}${{ matrix.os == 'ubuntu-24.04-arm' && ', arm64' || '' }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [podman, docker]
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    env:
+      APP_ENGINE: ${{ matrix.engine }}
+      GATE_REFRESH_LIMIT: "100000"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
+      - working-directory: .github/gate/logins
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - working-directory: .github/gate
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx --no-install playwright install chromium
+      - run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/logins" REPO="$GITHUB_WORKSPACE" .github/gate/logins/gate.sh start
+      - run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/logins" REPO="$GITHUB_WORKSPACE" .github/gate/measure/gate.sh
+
+  porchlet:
+    name: Measure rules on Porchlet (${{ matrix.engine }}${{ matrix.os == 'ubuntu-24.04-arm' && ', arm64' || '' }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [podman, docker]
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Gobbuwu/porchlet
+          ref: df7df7ccf72a3d113bc334e00ed8f74275c9237c
+          path: porchlet
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
+      - name: Engine
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.engine }}" = podman ]; then
+            test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
+            systemctl --user start podman.socket
+            echo "DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock" >> "$GITHUB_ENV"
+          fi
+          echo "$(uname -m); $(${{ matrix.engine }} --version)"
+      - name: Porchlet stack, build and app
+        working-directory: porchlet
+        run: |
+          set -euo pipefail
+          command -v psql >/dev/null || sudo apt-get install -y -q postgresql-client >/dev/null
+          npm ci --no-audit --no-fund >/dev/null
+          npx supabase start -x realtime,storage-api,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor > /dev/null
+          scripts/e2e/write-env.sh > /dev/null
+          npm run build > "$RUNNER_TEMP/porchlet-build.log" 2>&1
+          npx playwright install chromium > /dev/null
+          nohup npx next start -p 3000 > "$RUNNER_TEMP/porchlet-app.log" 2>&1 &
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:3000/login && break; sleep 2; done
+          curl -sf -o /dev/null http://127.0.0.1:3000/login
+      - run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/m" PORCHLET="$GITHUB_WORKSPACE/porchlet" REPO="$GITHUB_WORKSPACE" .github/gate/measure/porchlet.sh

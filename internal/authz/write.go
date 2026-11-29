@@ -23,6 +23,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -64,6 +65,8 @@ type Write struct {
 	// RecordedSignals are the headers of A's recorded answer that say a
 	// write succeeded (successSignals), for Accepted (issue #95).
 	RecordedSignals http.Header
+	// RecordedBody: A's recorded answer (PROTOTYPE: outcome rule S2).
+	RecordedBody []byte
 	// Action is the Next.js Server Action ID of the request (its
 	// Next-Action header), empty for other requests. Every Server Action
 	// of a page posts to the page's URL, so the ID tells them apart.
@@ -313,6 +316,14 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 		}
 		wr := Write{Method: method, Path: p, Header: hd, Body: body, CSRF: carriesCSRF(hd, body), RecordedStatus: e.Response.Status,
 			RecordedSignals: successSignals(e.Response.Headers), Action: hd.Get("Next-Action")}
+		if wr.Action != "" {
+			wr.RecordedBody = []byte(e.Response.Content.Text)
+			if e.Response.Content.Encoding == "base64" {
+				if d, err := base64.StdEncoding.DecodeString(e.Response.Content.Text); err == nil {
+					wr.RecordedBody = d
+				}
+			}
+		}
 		if kind, name, fields, ok := graphQLOp(body); ok {
 			if kind != "mutation" {
 				w.GraphQLReads++
@@ -877,6 +888,8 @@ type WriteReplay struct {
 	// cookieRevalidated: the write's answer set a cookie and said
 	// x-action-revalidated: 1, which is then no proof (cookieRevalidation).
 	cookieRevalidated bool
+	rawRedirect       string // PROTOTYPE
+	setCookie         bool   // PROTOTYPE
 	// Reads counts A's reads of ReadPath for this replay.
 	Reads int
 	// Signals are the write answer's success headers (successSignals).
@@ -1144,6 +1157,8 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 			}
 			rp.Location = lastHeader.Get("Location")
 			rp.Signals = signalsOf(lastHeader)
+			rp.rawRedirect = lastHeader.Get("X-Action-Redirect")
+			rp.setCookie = len(lastHeader.Values("Set-Cookie")) > 0
 			rp.cookieRevalidated = cookieRevalidation(rp.Signals, len(lastHeader.Values("Set-Cookie")) > 0)
 			if rp.Read && ok2xx(rp.Before) {
 				if rp.After, err = do(http.MethodGet, rp.ReadPath, readHeader, nil); err != nil {
@@ -1287,6 +1302,20 @@ func (r WriteReplay) Accepted() bool {
 	if r.Action == "" {
 		return true
 	}
+	switch protoAccept {
+	case "S1": // A's view alone
+		return !r.readInconclusive() && r.readChanged()
+	case "S2", "S2L", "S3": // Next.js outcome as a whole, A's view when the outcome says nothing
+		ro, ok1 := actionOutcome(r.RecordedStatus, r.recordedRedirect(), r.RecordedBody)
+		po, ok2 := actionOutcome(r.Answer.Status, r.rawRedirect, r.Answer.Body)
+		if ok1 && ok2 && !ro.empty() {
+			if protoAccept == "S3" && ro != po { // or A's view changed
+				return !r.readInconclusive() && r.readChanged()
+			}
+			return ro == po
+		}
+		return !r.readInconclusive() && r.readChanged()
+	}
 	if r.hadSignal() {
 		if r.anySignal() {
 			return true
@@ -1306,6 +1335,13 @@ func (r WriteReplay) Accepted() bool {
 // a cookie changed (cookieRevalidation). A redirect header cannot come
 // from a cookie, so an action that had one needs no read.
 func (r WriteReplay) needsRead() bool {
+	if protoAccept == "S1" || protoAccept == "S2" || protoAccept == "S3" {
+		return true
+	}
+	if protoAccept == "S2L" { // read only when the outcome says nothing
+		o, ok := actionOutcome(r.RecordedStatus, r.recordedRedirect(), r.RecordedBody)
+		return !ok || o.empty()
+	}
 	return !r.hadSignal() || revalidated(r.RecordedSignals.Get("X-Action-Revalidated"))
 }
 
@@ -1550,6 +1586,11 @@ func (r WriteReplay) Severity() (findings.Severity, bool) {
 // logged it out), so it is not clear either (independent review of the
 // owner's sixth review fix).
 func (r WriteReplay) cRefused() bool {
+	if protoAccept == "S1" || protoAccept == "S2" || protoAccept == "S2L" || protoAccept == "S3" {
+		if r.Action != "" && (r.setCookie || r.undetermined()) {
+			return false
+		}
+	}
 	return r.NotSent == "" && clearAnswer(r.Answer) && !r.Accepted() && (!r.CSRF || r.CSRFSwapped) && !r.cookieRevalidated
 }
 
@@ -2261,4 +2302,117 @@ func actionVariant(w Write) string {
 		return "Server Action"
 	}
 	return "Server Action form " + strings.Join(names, ",")
+}
+
+// PROTOTYPE (measurement only): the Server Action acceptance rules on the
+// owner's redesign card, chosen by SIEGEKIT_PROTO_ACCEPT (S0 = current).
+var protoAccept = os.Getenv("SIEGEKIT_PROTO_ACCEPT")
+
+func (r WriteReplay) recordedRedirect() string {
+	return r.RecordedSignals.Get("X-Action-Redirect")
+}
+
+// undetermined: neither the outcome nor A's view tells (S1, S2).
+func (r WriteReplay) undetermined() bool {
+	if !r.acceptedAny() {
+		return false
+	}
+	if protoAccept == "S2" || protoAccept == "S2L" || protoAccept == "S3" {
+		ro, ok1 := actionOutcome(r.RecordedStatus, r.recordedRedirect(), r.RecordedBody)
+		_, ok2 := actionOutcome(r.Answer.Status, r.rawRedirect, r.Answer.Body)
+		if ok1 && ok2 && !ro.empty() {
+			return false
+		}
+	}
+	return r.readInconclusive()
+}
+
+// outcome is what a Next.js action handler says it did: its status, where
+// it redirected (path and query with ID-shaped parts as :id), the action's
+// return value (IDs as :id), and whether it answered an error.
+type outcome struct {
+	status          int
+	redirect, value string
+	err             bool
+}
+
+func (o outcome) empty() bool {
+	return o.redirect == "" && !o.err && (o.value == "" || o.value == `"$undefined"` || o.value == "null")
+}
+
+func actionOutcome(status int, redirect string, body []byte) (outcome, bool) {
+	o := outcome{status: status}
+	if redirect != "" {
+		u, typ, _ := strings.Cut(redirect, ";")
+		pu, err := url.Parse(u)
+		if err != nil {
+			return o, false
+		}
+		segs := strings.Split(pu.Path, "/")
+		for i, sg := range segs {
+			if isID(sg) {
+				segs[i] = ":id"
+			}
+		}
+		q := pu.Query()
+		keys := make([]string, 0, len(q))
+		for k := range q {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		var qs []string
+		for _, k := range keys {
+			for _, v := range q[k] {
+				if isID(v) {
+					v = ":id"
+				}
+				qs = append(qs, k+"="+v)
+			}
+		}
+		o.redirect = strings.Join(segs, "/") + "?" + strings.Join(qs, "&") + ";" + typ
+	}
+	rows := map[string]string{}
+	for _, ln := range strings.Split(string(body), "\n") {
+		id, rest, ok := strings.Cut(ln, ":")
+		if !ok {
+			continue
+		}
+		rows[id] = rest
+		if strings.HasPrefix(rest, "E{") {
+			o.err = true
+		}
+	}
+	if r0, ok := rows["0"]; ok && o.redirect == "" {
+		var head map[string]any
+		if json.Unmarshal([]byte(r0), &head) != nil {
+			return o, false
+		}
+		if a, ok := head["a"].(string); ok && strings.HasPrefix(a, "$@") {
+			var v any
+			if json.Unmarshal([]byte(rows[strings.TrimPrefix(a, "$@")]), &v) != nil {
+				return o, false
+			}
+			b, _ := json.Marshal(normIDs(v))
+			o.value = string(b)
+		}
+	}
+	return o, true
+}
+
+func normIDs(v any) any {
+	switch x := v.(type) {
+	case string:
+		if isID(x) {
+			return ":id"
+		}
+	case []any:
+		for i := range x {
+			x[i] = normIDs(x[i])
+		}
+	case map[string]any:
+		for k := range x {
+			x[k] = normIDs(x[k])
+		}
+	}
+	return v
 }
