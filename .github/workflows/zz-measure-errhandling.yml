@@ -157,9 +157,14 @@ jobs:
           sleep 1
           dev=$(ip route show default | awk '{print $5; exit}')
           sudo modprobe ifb numifbs=1 && sudo ip link set ifb0 up
-          sudo tc qdisc add dev "$dev" handle ffff: ingress
-          sudo tc filter add dev "$dev" parent ffff: protocol all u32 match u32 0 0 action mirred egress redirect dev ifb0
-          sudo tc qdisc add dev ifb0 root tbf rate 20mbit burst 64kb latency 100ms
+          tc qdisc show dev "$dev"
+          # The runner already has an ingress hook ("Exclusivity flag on"
+          # when adding one, round 3a): add the filter to it.
+          if tc qdisc show dev "$dev" | grep -q clsact; then parent=ffff:fff2
+          elif tc qdisc show dev "$dev" | grep -q 'ingress ffff:'; then parent=ffff:
+          else sudo tc qdisc add dev "$dev" handle ffff: ingress; parent=ffff:; fi
+          sudo tc filter add dev "$dev" parent "$parent" prio 1 protocol all u32 match u32 0 0 action mirred egress redirect dev ifb0
+          sudo tc qdisc replace dev ifb0 root tbf rate 20mbit burst 64kb latency 100ms
           # No limit can trigger (3000 s): the longest gap between output
           # lines and the whole pull time decide P2 (60 s) and P1 (120 s).
           "$RUNNER_TEMP/case.sh" slow-zap-nuclei 3000 env ZZ_PULL_IDLE=3000 "$S" scan --yes --no-save --only zap,nuclei --authorized-host 127.0.0.1 http://127.0.0.1:18090/
