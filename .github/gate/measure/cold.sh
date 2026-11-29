@@ -22,13 +22,16 @@ for X in 1 2 3 4 5; do
   scripts/e2e/write-env.sh > /dev/null
   nohup npx next start -p 3000 > "$W/app-$X.log" 2>&1 &
   for _ in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:3000/login && break; sleep 2; done
+  echo "cold $X: app up $(( $(date +%s) - T0 ))s after start; auth health $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:54321/auth/v1/health), mail $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:54324/)"
   scripts/e2e/make-admin.sh > /dev/null 2>&1 || { echo "cold $X: make-admin failed"; continue; }
   O=$W/cr-$X; mkdir -p "$O"; chmod 700 "$O"; T1=$(date +%s)
   if R2_OUT="$O" npx playwright test -c scripts/siegekit/playwright.config.ts > "$W/rec-$X.log" 2>&1; then
     echo "cold $X: recorded in $(( $(date +%s) - T1 ))s"
   else
     echo "cold $X: recording failed at $(grep -o 'r2-record.spec.ts:[0-9]*' "$W/rec-$X.log" | head -1) after $(( $(date +%s) - T1 ))s"
-    mkdir -p "$W/private-out/cold-$X"; cp "$W/rec-$X.log" "$W/private-out/cold-$X/"
+    F=$W/private-out/cold-$X; mkdir -p "$F"; cp "$W/rec-$X.log" "$W/app-$X.log" "$F/"
+    find scripts/siegekit e2e -path '*test-results*' -name error-context.md -exec cp {} "$F/" \; 2>/dev/null
+    for C in auth inbucket kong; do podman logs --since "$T0" "supabase_${C}_porchlet" 2>&1 | grep -v -i -E 'key|secret|jwt|token|password|eyJ' | tail -80 > "$F/$C.log"; done
   fi
 done
 (cd "$W" && tar czf private-out.tgz private-out && openssl rand -hex 32 > k && openssl enc -aes-256-cbc -pbkdf2 -pass file:k -in private-out.tgz -out private-out.enc && openssl pkeyutl -encrypt -pubin -inkey "$M/private-pub.pem" -pkeyopt rsa_padding_mode:oaep -in k -out k.enc && rm -f k private-out.tgz)
