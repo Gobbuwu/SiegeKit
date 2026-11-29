@@ -19,7 +19,9 @@ if "--replays" in sys.argv:
     # One line per replay (SIEGEKIT_PROTO_HIDDEN's replay lines), by action name.
     for l in sorted(open(d + "/hidden.log").read().splitlines()):
         if l.startswith("replay "):
-            m = re.search(r"action=(\S*) who=(\S*) read=(\S*) reads=(\d+) pageReads=(\d+) accepted=(\S+)", l)
+            m = re.search(r"action=(\S*) who=(.*?) read=(\S*) reads=(\d+) pageReads=(\d+) accepted=(\S+)", l)
+            if not m:
+                print("unparsed: " + l[:200]); continue
             path = re.sub(r"[0-9a-f]{8}-[0-9a-f-]{27}", "ID", l.split(" ")[2])
             lab = act.get(m.group(1), 'action:' + m.group(1)[:8]) if m.group(1) else l.split(" ")[1] + " " + path
             print(f"{lab:28} {m.group(2) or 'none':5} read={m.group(3)} reads={m.group(4)} pageReads={m.group(5)} accepted={m.group(6)}")
