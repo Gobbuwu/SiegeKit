@@ -17,8 +17,10 @@ import (
 // answer shows).
 var protoPage = os.Getenv("SIEGEKIT_PROTO_PAGE")
 
-func pageM1() bool { return protoPage == "M1" || protoPage == "M1R" }
+func pageM1() bool { return protoPage == "M1" || protoPage == "M1R" || protoPage == "M1D" }
 
+// M1D: M1R with only a flight answer's data rows (model and text rows),
+// in RSC answers and in the rows a page streams.
 // M1R: M1 plus the React flight rows Next.js streams inside an HTML page's
 // self.__next_f.push scripts (slot: rsc: and the row's tag and key path),
 // where a client component's props are when it does not render them.
@@ -50,7 +52,7 @@ func contentUnits(b []byte) map[unit]int {
 		return u
 	}
 	htmlUnits(b, u) // a page, a fragment or plain text (one text)
-	if protoPage == "M1R" {
+	if protoPage == "M1R" || protoPage == "M1D" {
 		if f := streamedRows(b); f != "" {
 			r := map[unit]int{}
 			flightUnits([]byte(f), r)
@@ -198,6 +200,12 @@ func flightUnits(b []byte, u map[unit]int) {
 			continue
 		}
 		tag, rest := r[m[4]:m[5]], r[m[1]:]
+		// M1D: only model rows (no tag) and text rows (T) carry the app's
+		// data; the other tags are the protocol's own rows (I imports, H
+		// hints, C a stream's end, D debug, W console, E an error digest...).
+		if protoPage == "M1D" && tag != "" && tag != "T" {
+			continue
+		}
 		var v any
 		d := json.NewDecoder(strings.NewReader(rest))
 		d.UseNumber()
@@ -533,4 +541,18 @@ func cut80(xs []string) string {
 		}
 	}
 	return strings.Join(xs, " | ")
+}
+
+// visibleChange: the slots M1 compares that differ between A's reads before
+// and after a write, outside the noise of the two reads before.
+func visibleChange(before, again, after Answer) []string {
+	noise, _ := contentNoise(before, again)
+	var out []string
+	for k := range differingSlots(slots(before.Body), slots(after.Body)) {
+		if !noise[k] {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
