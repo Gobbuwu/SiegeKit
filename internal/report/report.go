@@ -133,8 +133,8 @@ type PluginResult struct {
 	Completeness Completeness `json:"completeness,omitempty"`
 	// Usage is what the check's container used, as the waiter measured it.
 	Usage *Usage `json:"usage,omitempty"`
-	// Failures counts the check's failed requests by kind, and failed
-	// steps, such as a container SiegeKit could not remove (ADR 0076).
+	// Failures counts the check's failed requests by kind (ADR 0076); a
+	// failed step such as a cleanup is a note in Reason (Outcome.Notes).
 	Failures *Failures `json:"failures,omitempty"`
 }
 

@@ -1128,6 +1128,15 @@ func TestEngineCommandTimeout(t *testing.T) {
 		t.Errorf("err %v, want the engine's timeout", err)
 	}
 
+	// Commands bounded together by MetaLimit are typed too (fresh review,
+	// PR #102: Describe and forceRemove said "context deadline exceeded").
+	if _, err := e.Describe(context.Background()); !errors.Is(err, errkind.ErrTimeout) {
+		t.Errorf("Describe: err %v, want the engine's timeout", err)
+	}
+	if err := e.forceRemove("siegekit-" + strings.Repeat("a", 16)); !errors.Is(err, errkind.ErrTimeout) {
+		t.Errorf("forceRemove: err %v, want the engine's timeout", err)
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	MetaLimit = time.Minute

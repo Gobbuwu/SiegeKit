@@ -22,8 +22,9 @@ type ActiveResult struct {
 	// Block is set when the proxy stopped because the host stopped serving
 	// the app (ADR 0071); Stopped then holds its reason.
 	Block *egress.Block
-	// CleanupErr is set when the relay container could not be removed: it
-	// may still be running (ADR 0076).
+	// CleanupErr is set when the relay container, or the tool's container
+	// after the proxy stopped the run, could not be removed: it may still be
+	// running (ADR 0076).
 	CleanupErr error
 }
 
@@ -33,7 +34,8 @@ type ActiveResult struct {
 var relayStarted = func(string) {}
 
 // RunTargetOnly runs s with no network except the egress proxy for cfg's
-// target (ADR 0018, ADR 0019). parent is a private directory for the
+// target (ADR 0018, ADR 0019). On an error after the proxy started, the
+// result still holds what the proxy counted. parent is a private directory for the
 // proxy's socket; it must be short enough for a Unix socket path. relayBin
 // is a static SiegeKit binary that runs the relay (ADR 0021), normally the
 // running one (os.Executable).
@@ -94,7 +96,7 @@ func RunTargetOnly(ctx context.Context, e *sandbox.Engine, s sandbox.Spec, cfg e
 		// A relay that may still run is a failure to report, not to drop.
 		if rerr := e.StopRelay(relay); rerr != nil {
 			if out != nil {
-				out.CleanupErr = rerr
+				out.CleanupErr = errors.Join(out.CleanupErr, rerr)
 			} else {
 				err = errors.Join(err, rerr)
 			}
@@ -114,19 +116,35 @@ func RunTargetOnly(ctx context.Context, e *sandbox.Engine, s sandbox.Spec, cfg e
 		}
 	}()
 	res, err := e.Run(runCtx, s)
+	out = &ActiveResult{Result: res, Stats: p.Stats(), Stopped: p.StopReason(), Block: p.Block()}
 	select {
 	case serr := <-serveErr:
-		return nil, fmt.Errorf("SiegeKit's egress proxy stopped serving, so the tool could not reach the target: %v", serr)
+		return out, fmt.Errorf("SiegeKit's egress proxy stopped serving, so the tool could not reach the target: %v", serr)
 	default:
 	}
-	out = &ActiveResult{Result: res, Stats: p.Stats(), Stopped: p.StopReason(), Block: p.Block()}
 	if out.Stopped != "" && errors.Is(err, context.Canceled) && ctx.Err() == nil {
 		// The proxy stopped the run: report it as a result, not an error.
+		// Removing the tool's container may have failed too (sandbox.Run
+		// joins it to the cancel).
 		out.Result = &sandbox.Result{Status: sandbox.Failed, ExitCode: -1}
+		out.CleanupErr = withoutCanceled(err)
 		return out, nil
 	}
-	if err != nil {
-		return nil, err
+	return out, err
+}
+
+// withoutCanceled returns the errors joined in err other than
+// context.Canceled, or nil.
+func withoutCanceled(err error) error {
+	j, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return nil
 	}
-	return out, nil
+	var rest []error
+	for _, e := range j.Unwrap() {
+		if !errors.Is(e, context.Canceled) {
+			rest = append(rest, e)
+		}
+	}
+	return errors.Join(rest...)
 }

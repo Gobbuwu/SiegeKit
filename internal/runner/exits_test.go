@@ -368,11 +368,43 @@ func TestRunURLRecordsFailures(t *testing.T) {
 		if f := p.Failures; f == nil || *f != (report.Failures{ServerErrors: 2, Timeout: 3, Reset: 1}) {
 			t.Errorf("%s: failures %+v", name, p.Failures)
 		}
-		if !strings.Contains(p.Reason, "cleanup failed, a relay container may still be running: rm: engine did not answer") {
+		if !strings.Contains(p.Reason, "cleanup failed, a container may still be running: rm: engine did not answer") {
 			t.Errorf("%s: reason %q", name, p.Reason)
 		}
 		if h := r.Headline(); !strings.Contains(h, "6 request(s) failed in 1 check(s)") {
 			t.Errorf("%s: headline %q", name, h)
 		}
+	}
+}
+
+// The proxy's counts are kept when the run ends in an error, and a tool
+// container that could not be removed after the proxy stopped the run is
+// not dropped with the cancel (fresh review, PR #102).
+func TestRunURLKeepsCountsOnError(t *testing.T) {
+	zap := builtin(t, "zap")
+	_, w := newStartPage(t)
+	opt := urlOpts(t)
+	opt.Watch = w
+	res := &ActiveResult{Stats: egress.Stats{Requests: 40, ServerErrors: 1, Unreached: egress.Unreached{Refused: 2}}}
+	r, err := RunURL(context.Background(), func(context.Context, sandbox.Spec, egress.Config) (*ActiveResult, error) {
+		return res, errors.New("SiegeKit's egress proxy stopped serving")
+	}, []*manifest.Manifest{zap}, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := r.Plugins[0]
+	if p.Status != report.Failed || p.Requests != 40 || p.Failures == nil || p.Failures.Requests() != 3 {
+		t.Errorf("plugin %+v failures %+v", p, p.Failures)
+	}
+
+	rm := errors.New("SiegeKit could not remove container siegekit-x")
+	if got := withoutCanceled(errors.Join(context.Canceled, rm)); got == nil || got.Error() != rm.Error() {
+		t.Errorf("withoutCanceled kept %v", got)
+	}
+	if got := withoutCanceled(errors.Join(context.Canceled, nil)); got != nil {
+		t.Errorf("withoutCanceled of a bare cancel: %v", got)
+	}
+	if got := withoutCanceled(context.Canceled); got != nil {
+		t.Errorf("withoutCanceled(Canceled): %v", got)
 	}
 }

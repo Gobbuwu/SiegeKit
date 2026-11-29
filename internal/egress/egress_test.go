@@ -624,3 +624,37 @@ func TestSend(t *testing.T) {
 		t.Errorf("GET on a read-only target: %v, server saw %q", err, got.method)
 	}
 }
+
+// A tool that stops sending a request body partway (it gave up while
+// sending) is not the target failing: not counted, no stop (fresh review,
+// PR #102: the proxy counted it and stopped the run).
+func TestToolBodyAbortIsNotCounted(t *testing.T) {
+	u := newUpstream(t, false, nil)
+	p, c, origin := start(t, u, "http", "app.test", func(c *Config) { c.MaxServerErrors = 2 })
+	pu, err := c.Transport.(*http.Transport).Proxy(&http.Request{URL: &url.URL{Scheme: "http", Host: "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		conn, err := net.Dial("tcp", pu.Host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(conn, "POST %s/x HTTP/1.1\r\nHost: %s\r\nContent-Length: 1000\r\n\r\nabc", origin, strings.TrimPrefix(origin, "http://"))
+		time.Sleep(200 * time.Millisecond)
+		conn.Close()
+		time.Sleep(200 * time.Millisecond)
+	}
+	select {
+	case <-p.Stopped():
+		t.Fatalf("stopped: %s", p.StopReason())
+	default:
+	}
+	if s := p.Stats(); s.Unreached != (Unreached{}) || s.ServerErrors != 0 {
+		t.Errorf("counted %+v", s)
+	}
+	// The proxy still serves the next request.
+	if code, _, _ := get(t, c, origin+"/", nil); code != http.StatusOK {
+		t.Errorf("after the aborted bodies: %d", code)
+	}
+}

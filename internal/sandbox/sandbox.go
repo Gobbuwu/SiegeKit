@@ -865,7 +865,7 @@ type Info struct {
 // Describe asks the engine what it is. Podman's format is tried first, so a
 // "docker" command that is really Podman (podman-docker) is named as Podman.
 func (e *Engine) Describe(ctx context.Context) (Info, error) {
-	ctx, cancel := context.WithTimeout(ctx, MetaLimit)
+	ctx, cancel := context.WithTimeoutCause(ctx, MetaLimit, errEngineLimit)
 	defer cancel()
 	info := func(format string) (string, error) {
 		cmd := e.command(ctx, MetaLimit, "info", "--format", format)
@@ -965,7 +965,7 @@ func lastLine(s string, err error) string {
 // container that may still run is an error: it can keep writing to the
 // folders mounted into it.
 func (e *Engine) forceRemove(name string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), MetaLimit)
+	ctx, cancel := context.WithTimeoutCause(context.Background(), MetaLimit, errEngineLimit)
 	defer cancel()
 	for {
 		rm := e.command(ctx, MetaLimit, "rm", "--force", name)
@@ -980,7 +980,7 @@ func (e *Engine) forceRemove(name string) error {
 			if err == nil {
 				err = errors.New("still listed after 30 seconds")
 			}
-			return fmt.Errorf("SiegeKit could not remove container %s: %v", name, err)
+			return fmt.Errorf("SiegeKit could not remove container %s: %w", name, err)
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
@@ -1014,11 +1014,15 @@ const waitDelay = 5 * time.Second
 // would cut real downloads on a slow link, ADR 0076).
 const bounded = 0
 
+// errEngineLimit is the cause of a context ended by MetaLimit: the
+// command's own, or one that bounds a few commands together (Describe,
+// forceRemove).
+var errEngineLimit = errors.New("engine time limit")
+
 // engineCmd is an engine command with its own time limit.
 type engineCmd struct {
 	*exec.Cmd
 	ctx    context.Context // the command's, ended by limit
-	parent context.Context
 	limit  time.Duration
 	cancel context.CancelFunc
 }
@@ -1029,9 +1033,9 @@ type engineCmd struct {
 // rootless Podman looked for the container in another store, did not find
 // it, and a timed-out container kept running (ADR 0066 build).
 func (e *Engine) command(ctx context.Context, limit time.Duration, args ...string) *engineCmd {
-	c := &engineCmd{parent: ctx, limit: limit, ctx: ctx, cancel: func() {}}
+	c := &engineCmd{limit: limit, ctx: ctx, cancel: func() {}}
 	if limit > 0 {
-		c.ctx, c.cancel = context.WithTimeout(ctx, limit)
+		c.ctx, c.cancel = context.WithTimeoutCause(ctx, limit, errEngineLimit)
 	}
 	c.Cmd = exec.CommandContext(c.ctx, e.Bin, args...) // #nosec G204 -- e.Bin is the engine found on PATH; callers validate args
 	c.Cmd.Env = minimalEnv()
@@ -1047,7 +1051,7 @@ func (e *Engine) command(ctx context.Context, limit time.Duration, args ...strin
 // limit ended it (the engine's output says nothing then, and the process
 // error is only "signal: killed"), otherwise the last line of out.
 func (c *engineCmd) failure(out string, err error) error {
-	if c.limit > 0 && c.parent.Err() == nil && errors.Is(c.ctx.Err(), context.DeadlineExceeded) {
+	if c.limit > 0 && errors.Is(context.Cause(c.ctx), errEngineLimit) {
 		return fmt.Errorf("the engine did not answer within %s: %w", c.limit, errkind.ErrTimeout)
 	}
 	return errors.New(lastLine(out, err))

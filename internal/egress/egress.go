@@ -541,6 +541,12 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 	if err := p.bucket.wait(r.Context()); err != nil {
 		return
 	}
+	// A request body the tool stops sending is the tool giving up, not the
+	// target failing (fresh review, PR #102).
+	body := &toolBody{}
+	if r.Body != nil && r.Body != http.NoBody {
+		body.ReadCloser, r.Body = r.Body, body
+	}
 	t := p.cfg.Target
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -584,7 +590,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			p.unreached(r, err)
+			p.unreached(r, err, body.failed())
 			http.Error(w, "SiegeKit egress proxy: the target could not be reached", http.StatusBadGateway)
 		},
 		ErrorLog: log.New(io.Discard, "", 0),
@@ -593,10 +599,11 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 }
 
 // unreached records a request the target did not answer. One the tool
-// gave up on first is not the target's failure: it is not counted and
+// gave up on first, by closing its connection or by not sending the whole
+// body (toolGaveUp), is not the target's failure: it is not counted and
 // does not move the stop below, either way.
-func (p *Proxy) unreached(r *http.Request, err error) {
-	if r.Context().Err() != nil && errors.Is(err, context.Canceled) {
+func (p *Proxy) unreached(r *http.Request, err error, toolGaveUp bool) {
+	if toolGaveUp || r.Context().Err() != nil && errors.Is(err, context.Canceled) {
 		return
 	}
 	p.mu.Lock()
@@ -802,4 +809,32 @@ func (b *bucket) wait(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
+}
+
+// toolBody is a request body that remembers whether reading it from the
+// tool failed.
+type toolBody struct {
+	io.ReadCloser
+	mu  sync.Mutex
+	err error
+}
+
+func (b *toolBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		b.mu.Lock()
+		b.err = err
+		b.mu.Unlock()
+	}
+	return n, err
+}
+
+// failed reports whether reading the body from the tool failed.
+func (b *toolBody) failed() bool {
+	if b.ReadCloser == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.err != nil
 }
