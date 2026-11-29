@@ -91,7 +91,7 @@ const [base, emailA, emailB, emailC, password, out, sessionB, sessionC] = proces
     ['use the pattern page', async () => {
       await p.goto(base + '/z/' + id); await p.waitForTimeout(700);
       for (const k of ['1', '2', '5']) await submit('z' + k, { ['a' + k]: 'x' }, notice('z' + k));
-      for (const [k, f] of [['3', 'a3'], ['4', 'a4'], ['6', 'pref'], ['7', 'hidden'], ['8', 'a8']]) await submit('z' + k, { [f]: 'x' }, status('z' + k, 'z' + k));
+      for (const [k, f] of [['3', 'a3'], ['4', 'a4'], ['6', 'pref'], ['7', 'hidden'], ['8', 'a8'], ['9', 'a9'], ['10', 't10']]) await submit('z' + k, { [f]: 'x' }, status('z' + k, 'z' + k));
     }], ['use the page-comparison page', async () => {
       await p.goto(base + '/y/' + id); await p.waitForTimeout(700);
       await submit('y1', { b1: 'x' }, status('y1', 'y1'));

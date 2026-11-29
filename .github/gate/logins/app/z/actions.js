@@ -31,3 +31,11 @@ export async function z6(_s, f) { const { w } = await get(f); if (!w) return { e
 export async function z7(_s, f) { const { w } = await get(f); if (!w) return { error: 'not-found' }; w.hidden = String(f.get('hidden') || ''); return { notice: 'z7' } }
 // z8 (flawed): any account bumps a counter the page shows; no header.
 export async function z8(_s, f) { const { w } = await get(f); if (!w) return { error: 'not-found' }; bump(w, 'z8'); return { notice: 'z8' } }
+// z9 (flawed): any account adds an item no page shows; it returns the new
+// item's number and time, new on every call (the independent review of
+// PR #99: a per-call return value).
+let z9n = 40
+export async function z9(_s, f) { const { w } = await get(f); if (!w) return { error: 'not-found' }; w.items = (w.items || 0) + 1; z9n++; return { notice: 'z9', id: z9n, at: new Date().toISOString() } }
+// z10: owner-only; a refusal answers as a success does, with 0 rows
+// updated (Supabase's count on a row-level-security refusal).
+export async function z10(_s, f) { const { w, owner } = await get(f); if (!w) return { error: 'not-found' }; if (owner) w.title2 = String(f.get('t10') || ''); return { notice: 'z10', updated: owner ? 1 : 0 } }

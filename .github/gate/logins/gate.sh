@@ -275,6 +275,17 @@ SH
   got=$(jq -c --slurpfile f "$W/a.har.forms.json" '[.findings[] | "\(.severity) \(.ruleId) \(.message | (capture("^(?<m>[A-Z]+) (?<p>[^ ]+)(?<a> \\(Server Action[^)]*\\))?") // {m: "UNPARSED", p: .[0:60]}) | "\(.m) \(.p)\(.a // "")" | gsub("[0-9a-f]{8}-[0-9a-f-]{27}"; "ID") | gsub("Server Action (?<x>[0-9a-f]{40,})"; "Server Action \($f[0][.x] // "UNKNOWN")"))"] | sort' "$W/report-ws/report.json")
   want='["high cross-account-read GET /ws/ID/notes","high cross-account-write POST /p/ID (Server Action feedback)","high cross-account-write POST /ws/ID (Server Action note)","high cross-account-write POST /y/ID (Server Action y1)","high cross-account-write POST /y/ID (Server Action y3)","high cross-account-write POST /y/ID (Server Action y4)","high cross-account-write POST /z/ID (Server Action z8)","high no-login-write POST /p/ID (Server Action feedback)","low b-only-read GET /y/ID","low b-only-read GET /z/ID","medium cross-account-read GET /latest?_rsc=…","medium cross-account-write POST /ws/ID (Server Action webhook)","medium cross-account-write POST /z/ID (Server Action z5)","medium cross-account-write POST /z/ID (Server Action z6)","medium cross-account-write POST /z/ID (Server Action z7)"]'
   echo "  findings: $got"
+  # TEMPORARY (PR #99, removed before merge): the return-value rules B1, B2
+  # and B5 on the same recording, each a full scan, for the measured card.
+  echo "  PROTO-VALUE B0 requests $(jq '.plugins[] | select(.id == "access-control-write") | .requests' "$W/report-ws/report.json") findings: $got"
+  local rule
+  for rule in B1 B2 B5; do
+    set +e
+    printf 'test accounts\nchange test data\n' | SIEGEKIT_PROTO_VALUE=$rule SIEGEKIT_SESSION_B="$(cat "$W/session-b")" SIEGEKIT_SESSION_C="$(cat "$W/session-c")" \
+      script -qec "$W/ws-scan.sh" "$W/ws-scan-$rule.log" >/dev/null
+    set -e
+    echo "  PROTO-VALUE $rule requests $(jq '.plugins[] | select(.id == "access-control-write") | .requests' "$W/report-ws/report.json") findings: $(jq -c --slurpfile f "$W/a.har.forms.json" '[.findings[] | "\(.severity) \(.ruleId) \(.message | (capture("^(?<m>[A-Z]+) (?<p>[^ ]+)(?<a> \\(Server Action[^)]*\\))?") // {m: "UNPARSED", p: .[0:60]}) | "\(.m) \(.p)\(.a // "")" | gsub("[0-9a-f]{8}-[0-9a-f-]{27}"; "ID") | gsub("Server Action (?<x>[0-9a-f]{40,})"; "Server Action \($f[0][.x] // "UNKNOWN")"))"] | sort' "$W/report-ws/report.json")"
+  done
   if [ "$got" != "$want" ]; then echo "  FAIL: not the known answers"; return 1; fi
   jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("; [0-9]+ Next.js router prefetch\\(es\\) \\(Next-Router-Prefetch: 1\\) not compared")))] | length == 1' "$W/report-ws/report.json"
 }

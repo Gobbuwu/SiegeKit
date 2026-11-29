@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation'
 import { byId, canSee, currentUser } from '../../../utils/workspaces'
 import ActionForm from '../../ws/form'
-import { z1, z2, z3, z4, z5, z6, z7, z8 } from '../actions'
+import { z1, z2, z3, z4, z5, z6, z7, z8, z9, z10 } from '../actions'
 // The refusal-pattern page (PR #99 redesign card): every form is shown to
 // every account that can see the workspace, and A's counts are on the page.
 export default async function Z({ params }) {
@@ -21,5 +21,7 @@ export default async function Z({ params }) {
     <ActionForm action={z6} id={id} name="z6" label="z6" fields={['pref']} />
     <ActionForm action={z7} id={id} name="z7" label="z7" fields={['hidden']} />
     <ActionForm action={z8} id={id} name="z8" label="z8" fields={['a8']} />
+    <ActionForm action={z9} id={id} name="z9" label="z9" fields={['a9']} />
+    <ActionForm action={z10} id={id} name="z10" label="z10" fields={['t10']} />
   </main>)
 }

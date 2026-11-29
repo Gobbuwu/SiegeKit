@@ -23,6 +23,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -1293,6 +1294,14 @@ func (r WriteReplay) verdict() (accepted, undetermined bool) {
 		return false, false // the action threw
 	}
 	if ro, rok := actionOutcome(r.RecordedStatus, r.RecordedRedirect, r.RecordedBody); rok && !ro.empty() && ok {
+		// TEMPORARY prototype B2 (PR #99, removed before merge): only the
+		// value differs, so A's read decides.
+		if protoValue() == "B2" && ro.status == po.status && ro.redirect == po.redirect && ro.value != po.value {
+			if r.readInconclusive() {
+				return false, true
+			}
+			return r.readChanged(), false
+		}
 		return ro == po, false
 	}
 	if r.readInconclusive() {
@@ -2278,9 +2287,21 @@ func actionOutcome(status int, redirect string, body []byte) (outcome, bool) {
 // outcome naming the replay's own new object matches A's.
 func normIDs(v any) any {
 	switch x := v.(type) {
+	case float64: // TEMPORARY prototype B1/B5 (PR #99, removed before merge)
+		switch protoValue() {
+		case "B1":
+			return ":n"
+		case "B5":
+			if x != 0 {
+				return ":n"
+			}
+		}
 	case string:
 		if isID(x) {
 			return ":id"
+		}
+		if p := protoValue(); (p == "B1" || p == "B5") && reProtoTime.MatchString(x) {
+			return ":time"
 		}
 	case []any:
 		for i := range x {
@@ -2293,3 +2314,11 @@ func normIDs(v any) any {
 	}
 	return v
 }
+
+// TEMPORARY prototype switch (PR #99, removed before merge): how a Server
+// Action's return value is compared. B0 literal (S2), B1 numbers and
+// timestamps as placeholders, B2 a differing value lets A's read decide,
+// B5 non-zero numbers and timestamps as placeholders.
+func protoValue() string { return os.Getenv("SIEGEKIT_PROTO_VALUE") }
+
+var reProtoTime = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$`)
