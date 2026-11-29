@@ -1355,8 +1355,11 @@ func (r WriteReplay) acceptedAny() bool {
 }
 
 // maxPageReads is how many times the sender reads a PUT, PATCH or DELETE's
-// URL to see whether the app ignored the method.
-const maxPageReads = 4
+// URL to see whether the app ignored the method: as many as A's reads
+// after a write (1 + maxLayoutReads), so a page that comes in two layouts
+// half the time each (Porchlet's workspace page, 7 and 9 in 16 reads) is
+// missed once in 256 replays, not once in 16 as with 4 (PR #99).
+const maxPageReads = 8
 
 // maxBaseReads is how many times A reads a page before a replay for two
 // reads that line up; maxLayoutReads how many more times after it for a
@@ -1431,13 +1434,19 @@ func orNoise(a, b []bool) []bool {
 	return out
 }
 
-// pageRead is the first recorded GET of the POST's own path (without its
-// query), for the state rule.
+// pageRead is the page a Server Action posts to, for the state rule: the
+// POST's own URL, query included, as Next.js posts to the browser's URL
+// (a ?tab= can show another part of the page; the independent review of
+// PR #99), when A's recording read that path (with A's headers of the
+// first such GET).
 func pageRead(w Write, reads []recordedRead) (string, http.Header) {
 	for _, rd := range reads {
 		// A page, not an RSC request of it (a Next.js prefetch is the
 		// route's skeleton and never changes).
 		if rd.path == pathOf(w.Path) && ActionReason(rd.path) == "" && rd.header.Get("Rsc") == "" {
+			if ActionReason(w.Path) == "" {
+				return w.Path, rd.header
+			}
 			return rd.path, rd.header
 		}
 	}
@@ -1564,6 +1573,11 @@ func (r WriteResult) cCompared() bool { return len(r.pairs()) > 0 }
 // as C and with no login, or every pair got the same status (issue #95).
 func (r WriteResult) cNote() string {
 	if !r.cCompared() {
+		for _, rp := range r.Replays {
+			if rp.Who == AsC && rp.NotSent == "" && r.noLoginChanged(rp.Index) {
+				return "account C was not compared with a request with no login: on every write sent both ways, the request with no login, sent first, was accepted on account A's recorded object and C met another state of it"
+			}
+		}
 		return "account C was not compared with a request with no login: no write was sent both ways"
 	}
 	return "account C got the same status as a request with no login on every write sent both ways, so its session may have expired (check " + SessionEnvC + ")"

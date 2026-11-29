@@ -1210,68 +1210,75 @@ func TestWriteCheckSettle(t *testing.T) {
 // first GET after it may come in the other layout (issue #95, measured on
 // Porchlet's workspace page).
 func TestWriteCheckMethodIgnored(t *testing.T) {
-	var mu sync.Mutex
-	n, bGets := 0, 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		if r.Header.Get("Authorization") == "" {
-			http.Error(w, "log in", http.StatusUnauthorized)
-			return
+	// B's first k GETs after its DELETE come in the other layout. k = 7:
+	// Porchlet's workspace page comes in two layouts about half the time
+	// each (16 reads as B: 7 and 9), so 4 reads missed the DELETE's layout
+	// one time in 16 and a DELETE the page ignored was reported (measured
+	// on Porchlet, PR #99).
+	for _, k := range []int{1, 7} {
+		var mu sync.Mutex
+		n, bGets := 0, 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			if r.Header.Get("Authorization") == "" {
+				http.Error(w, "log in", http.StatusUnauthorized)
+				return
+			}
+			if r.URL.Path != "/items/7" {
+				http.NotFound(w, r)
+				return
+			}
+			n++
+			nonce := fmt.Sprintf("Kq%020dZw==", n) // base64-like, as a real nonce
+			// B's DELETE gets the one-script layout; B's first k GETs after it
+			// the two-script one, the next the one-script one again.
+			if r.Header.Get("Authorization") == "Bearer B" && r.Method == "GET" {
+				bGets++
+			}
+			if r.Header.Get("Authorization") != "Bearer B" || r.Method != "GET" || bGets > k {
+				fmt.Fprintf(w, `<!DOCTYPE html><script nonce="%s">push("a")</script><p>item 7</p>`, nonce)
+				return
+			}
+			fmt.Fprintf(w, `<!DOCTYPE html><script nonce="%s">push("a");</script><script nonce="%s">push("b")</script><p>item 7</p>`, nonce, nonce)
+		}))
+		defer srv.Close()
+		noSleep(t)
+		a := map[string]string{"Authorization": "Bearer A"}
+		u := srv.URL
+		har := writeHAR(t, []writeEntry{
+			{method: "GET", url: u + "/items/7", headers: a, status: 200, answer: `<!DOCTYPE html><p>item 7</p>`},
+		})
+		tu := mustTarget(t, u+"/")
+		ws, err := ParseWrites(har, tu)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if r.URL.Path != "/items/7" {
-			http.NotFound(w, r)
-			return
+		cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+		res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, "alice", 10, target.Local)
+		if err != nil {
+			t.Fatal(err)
 		}
-		n++
-		nonce := fmt.Sprintf("Kq%020dZw==", n) // base64-like, as a real nonce
-		// B's DELETE gets the one-script layout; B's first GET after it
-		// the two-script one, the next the one-script one again.
-		if r.Header.Get("Authorization") == "Bearer B" && r.Method == "GET" {
-			bGets++
+		tried := 0
+		for _, r := range res.Replays {
+			if r.Who != AsB {
+				continue
+			}
+			tried++
+			if !r.MethodIgnored || r.Accepted() || r.PageReads != k+1 {
+				t.Errorf("k %d, %s: ignored %v accepted %v page reads %d", k, r.Label(), r.MethodIgnored, r.Accepted(), r.PageReads)
+			}
 		}
-		if r.Header.Get("Authorization") != "Bearer B" || r.Method != "GET" || bGets%2 == 0 {
-			fmt.Fprintf(w, `<!DOCTYPE html><script nonce="%s">push("a")</script><p>item 7</p>`, nonce)
-			return
+		if tried != 1 { // a DELETE: a PUT or PATCH is tried only on a JSON read
+			var l []string
+			for _, w := range ws.Writes {
+				l = append(l, w.Label())
+			}
+			t.Errorf("%d tried writes sent as B, want the DELETE: %v", tried, l)
 		}
-		fmt.Fprintf(w, `<!DOCTYPE html><script nonce="%s">push("a");</script><script nonce="%s">push("b")</script><p>item 7</p>`, nonce, nonce)
-	}))
-	defer srv.Close()
-	noSleep(t)
-	a := map[string]string{"Authorization": "Bearer A"}
-	u := srv.URL
-	har := writeHAR(t, []writeEntry{
-		{method: "GET", url: u + "/items/7", headers: a, status: 200, answer: `<!DOCTYPE html><p>item 7</p>`},
-	})
-	tu := mustTarget(t, u+"/")
-	ws, err := ParseWrites(har, tu)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
-	res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, "alice", 10, target.Local)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tried := 0
-	for _, r := range res.Replays {
-		if r.Who != AsB {
-			continue
+		if fs := WriteFindings(u, res); len(fs) != 0 {
+			t.Errorf("findings %v", fs)
 		}
-		tried++
-		if !r.MethodIgnored || r.Accepted() || r.PageReads != 2 {
-			t.Errorf("%s: ignored %v accepted %v page reads %d", r.Label(), r.MethodIgnored, r.Accepted(), r.PageReads)
-		}
-	}
-	if tried != 1 { // a DELETE: a PUT or PATCH is tried only on a JSON read
-		var l []string
-		for _, w := range ws.Writes {
-			l = append(l, w.Label())
-		}
-		t.Errorf("%d tried writes sent as B, want the DELETE: %v", tried, l)
-	}
-	if fs := WriteFindings(u, res); len(fs) != 0 {
-		t.Errorf("findings %v", fs)
 	}
 }
 
@@ -1654,5 +1661,120 @@ func TestParseWritesActions(t *testing.T) {
 	}
 	if !slices.Equal(got, []string{"60aa", "60bb"}) || ws.Duplicate != 1 {
 		t.Errorf("kept %q, %d duplicate(s); want both actions kept and the repeat a duplicate", got, ws.Duplicate)
+	}
+}
+
+// TestWriteCheckShuffledPage: the independent review of PR #99. The page
+// streams its two rows in either order at random, so A's two reads before
+// can differ by a swap. Those rows are data: marking them noise hid the
+// vote C's Server Action added, and C's "refusal" then lowered B's real
+// write. Reads that moved prove nothing either way: C's and B's replays
+// fall back to the 2xx rule (medium), and B is not lowered.
+func TestWriteCheckShuffledPage(t *testing.T) {
+	var mu sync.Mutex
+	alpha, reads := 3, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Header.Get("Authorization") == "" {
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/w/1":
+			reads++
+			rows := []string{fmt.Sprintf("<li>alpha %d</li>", alpha), "<li>beta 5</li>"}
+			if reads%2 == 0 {
+				rows[0], rows[1] = rows[1], rows[0]
+			}
+			fmt.Fprint(w, "<!DOCTYPE html><ul>"+rows[0]+rows[1]+"</ul>")
+		case r.Method == "POST" && r.URL.Path == "/w/1" && r.Header.Get("Next-Action") == "vote": // anyone signed in may vote
+			alpha++
+			fmt.Fprint(w, `0:{}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	noSleep(t)
+	u := srv.URL
+	har := writeHAR(t, []writeEntry{
+		{method: "GET", url: u + "/w/1", headers: map[string]string{"Authorization": "Bearer A"}, status: 200, answer: "<!DOCTYPE html><ul><li>alpha 3</li><li>beta 5</li></ul>"},
+		{method: "POST", url: u + "/w/1", headers: map[string]string{"Authorization": "Bearer A", "Next-Action": "vote"}, mime: "text/plain", body: `["a"]`, status: 200, answer: "0:{}"},
+	})
+	tu := mustTarget(t, u+"/")
+	ws, err := ParseWrites(har, tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{B: sessB, C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ruleList(WriteFindings(u, res), u); !slices.Equal(got, []string{"cross-account-write /w/1 medium"}) {
+		t.Errorf("findings %q, want C's vote medium", got)
+	}
+}
+
+// TestWriteCheckPageQuery: Next.js posts a Server Action to the page's own
+// URL, query included; A reads that URL, not the path alone, which here
+// shows another tab (the independent review of PR #99).
+func TestWriteCheckPageQuery(t *testing.T) {
+	var mu sync.Mutex
+	notes := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Header.Get("Authorization") == "" {
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/w/1":
+			if r.URL.Query().Get("tab") == "notes" {
+				fmt.Fprintf(w, "<!DOCTYPE html><p>%d notes</p>", notes)
+				return
+			}
+			fmt.Fprint(w, "<!DOCTYPE html><p>overview</p>")
+		case r.Method == "POST" && r.URL.Path == "/w/1" && r.Header.Get("Next-Action") == "note": // anyone may add a note
+			notes++
+			fmt.Fprint(w, `0:{}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	noSleep(t)
+	u := srv.URL
+	har := writeHAR(t, []writeEntry{
+		{method: "GET", url: u + "/w/1?tab=notes", headers: map[string]string{"Authorization": "Bearer A"}, status: 200, answer: "<!DOCTYPE html><p>0 notes</p>"},
+		{method: "POST", url: u + "/w/1?tab=notes", headers: map[string]string{"Authorization": "Bearer A", "Next-Action": "note"}, mime: "text/plain", body: `["n"]`, status: 200, answer: "0:{}"},
+	})
+	tu := mustTarget(t, u+"/")
+	ws, err := ParseWrites(har, tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ruleList(WriteFindings(u, res), u); !slices.Equal(got, []string{"cross-account-write /w/1 high"}) {
+		t.Errorf("findings %q, want C's note high", got)
+	}
+}
+
+// TestCNoteNoLoginChanged: when every write sent both as C and with no
+// login was changed by no login first, the note says so, not that no
+// write was sent both ways (the independent review of PR #99).
+func TestCNoteNoLoginChanged(t *testing.T) {
+	w := Write{Method: "PUT", Path: "/api/items/9", RecordedStatus: 200}
+	res := WriteResult{CTested: true, Replays: []WriteReplay{
+		{Write: w, Who: AsNoLogin, Answer: Answer{Status: 200, Body: []byte(`{"ok":true}`)}}, {Write: w, Who: AsC, Answer: Answer{Status: 404}},
+	}}
+	if n := res.cNote(); !strings.Contains(n, "no login, sent first, was accepted on account A's recorded object") {
+		t.Errorf("%q", n)
 	}
 }
