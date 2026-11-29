@@ -22,6 +22,7 @@ env:
 jobs:
   timeouts:
     name: ${{ matrix.part }} (${{ matrix.engine }}, ${{ matrix.os == 'ubuntu-24.04-arm' && 'arm64' || 'amd64' }})
+    if: false # round 2 done (run 46305843597); keeps failures round 3 from re-running it
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
@@ -202,6 +203,7 @@ jobs:
     # A's token is in the Authorization header and the token cookie, as a
     # browser recording holds it, plus a marker cookie.
     name: F2 zap-active and HAR cookies (${{ matrix.engine }}, ${{ matrix.os == 'ubuntu-24.04-arm' && 'arm64' || 'amd64' }})
+    if: false # round 2 done (run 46305843597)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:

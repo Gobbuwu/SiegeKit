@@ -21,6 +21,7 @@ jobs:
     # D-a and D-b classify real failures (refused, timeout, reset, EOF) the
     # same on each OS and chip; B5 and B6 unit probes.
     name: D kinds, B5/B6 probes (${{ matrix.os }})
+    if: false # round 3 re-runs only the B1/B5 stub step
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -47,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [stubs, juice-shop]
+        part: [stubs] # round 3: juice-shop done in round 2
         engine: [podman, docker]
         os: [ubuntu-latest, ubuntu-24.04-arm]
     env:
@@ -99,16 +100,16 @@ jobs:
           openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
             -keyout "$RUNNER_TEMP/k.pem" -out "$RUNNER_TEMP/c.pem" -days 2 2> /dev/null
           for b in main proto; do
-            python3 .github/zz-measure/stub.py mixed 18082 "$RUNNER_TEMP/mixed-$b.log" "$RUNNER_TEMP/c.pem" "$RUNNER_TEMP/k.pem" &
+            python3 .github/zz-measure/stub.py mixed 18082 "$RUNNER_TEMP/stub-mixed-$b.log" "$RUNNER_TEMP/c.pem" "$RUNNER_TEMP/k.pem" &
             pid=$!; sleep 1
             "$RUNNER_TEMP/run.sh" mixed-$b $b --only ffuf,nuclei https://127.0.0.1:18082/
             kill $pid
-            l="$RUNNER_TEMP/mixed-$b.log"
+            l="$RUNNER_TEMP/stub-mixed-$b.log"
             echo "Stub ($b): $(grep -c ' accept ' "$l") accepted, $(grep -c ' request ' "$l") requests read, $(grep -c 'answered 500' "$l") answered 500, $(grep -c 'answered 404' "$l") answered 404, $(grep -c 'send-fail' "$l") answers not delivered, $(grep -c 'tls-fail' "$l") failed TLS handshakes" | tee -a "$RUNNER_TEMP/summary.txt"
           done
       # B8: public-maps' 11 spec probes against a target that stalls them.
       - name: B8 public-maps against a stub that stalls every path but /
-        if: matrix.part == 'stubs'
+        if: false # done in round 2
         run: |
           python3 .github/zz-measure/stub.py target 18081 "$RUNNER_TEMP/target.log" &
           sleep 1
@@ -116,7 +117,7 @@ jobs:
           echo "Stub: $(grep -c stalled "$RUNNER_TEMP/target.log") stalled requests" | tee -a "$RUNNER_TEMP/summary.txt"
       # B3: access-control's code sweep with a source folder it cannot read.
       - name: B3 --source with an unreadable folder
-        if: matrix.part == 'stubs'
+        if: false # done in round 2
         run: |
           src="$RUNNER_TEMP/src"; mkdir -p "$src/ok" "$src/locked"
           printf 'package main\nimport "net/http"\nfunc main() {\n\thttp.HandleFunc("/api/ok/{id}", nil)\n}\n' > "$src/ok/main.go"
@@ -127,7 +128,7 @@ jobs:
           chmod 755 "$src/locked"
       # B4: the relay container cannot be removed.
       - name: B4 relay removal fails
-        if: matrix.part == 'stubs'
+        if: false # done in round 2
         run: |
           mkdir -p "$RUNNER_TEMP/zzbin" "$RUNNER_TEMP/site" && echo '<p>site</p>' > "$RUNNER_TEMP/site/index.html"
           (cd "$RUNNER_TEMP/site" && python3 -m http.server 18090 --bind 127.0.0.1 > /dev/null 2>&1 &)
