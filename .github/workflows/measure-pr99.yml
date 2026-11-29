@@ -121,5 +121,4 @@ jobs:
           for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:3000/login && break; sleep 2; done
           curl -sf -o /dev/null http://127.0.0.1:3000/login
       - run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/m" PORCHLET="$GITHUB_WORKSPACE/porchlet" REPO="$GITHUB_WORKSPACE" .github/gate/measure/porchlet.sh
-      - if: matrix.engine == 'podman'
-        run: W="$RUNNER_TEMP/cold" PORCHLET="$GITHUB_WORKSPACE/porchlet" REPO="$GITHUB_WORKSPACE" .github/gate/measure/cold.sh
+      - run: W="$RUNNER_TEMP/cold" PORCHLET="$GITHUB_WORKSPACE/porchlet" REPO="$GITHUB_WORKSPACE" .github/gate/measure/cold.sh
