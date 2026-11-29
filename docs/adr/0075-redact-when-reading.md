@@ -25,9 +25,11 @@ Root cause: the steps were post-processing that each exit path had to repeat, so
 ## Decision
 
 1. `readReport`, the only function that turns any tool's output into findings (every parser), masks the credentials of every finding it returns. The per-path redaction copies are removed.
-2. A local run's other steps are in one function (`keep` in `runPlugin`) that both the normal end and `stopped` call. A run cut short now keeps its findings with the git-ignored note, the suppressed count and the repository's ignore settings and markers, and its reason names unreadable files, a missing input's note and old data, as a run that ends does.
-3. `served-secrets` takes Gitleaks' status, stop and kept findings whatever the outcome; before, a run cut short lost its findings and its stop while its reason said "the N finding(s) reported before the stop are kept".
-4. The tool's own "not done" list (ADR 0040) is still read on a normal end only: a run cut short is already incomplete.
+2. A local run's other steps run on one fact: the tool's report was read and its findings kept. Status plays no part. `runPlugin` has one tail that both the normal end and `stopped` reach, and it applies the git-ignored note, the suppressed count, the repository's ignore settings and markers, the unreadable-files reason (moved from `Run`), a missing input's note and old data. A run cut short now gets them as a run that ends does.
+3. No step drops findings. A step that fails (counting the ignore comments) marks the run incomplete (Ran becomes Failed, other statuses stay) and adds its reason. Only a report that cannot be read means no findings are kept.
+4. Stops compose. When the host blocks a check that the tool's own stop already cut short, the stop becomes `host-blocked` and the reason keeps the first one ("the tool was also cut short: ..."). The first reason travels in `PluginResult.StopReason`, which is not saved.
+5. A check that wraps another run takes the inner result whole. `served-secrets` copies Gitleaks' `PluginResult` and sets only its own ID, family, input, result, requests and finding count; before, it copied some fields (it dropped a run cut short's findings and stop while saying they were kept, and the ignore markers, settings and usage of every run).
+6. The tool's own "not done" list (ADR 0040) is still read on a normal end only: a run cut short is already incomplete.
 
 SiegeKit's own checks are not changed: they build their findings themselves and mask at creation (`weak-passwords` uses `MaskSecret`); `served-secrets` reads Gitleaks through `readReport`.
 
@@ -48,17 +50,27 @@ The other steps (`TestStoppedRunDoesEveryStep`, Gitleaks and Trivy, normal end, 
 
 `TestIgnoreCountFailureKeepsFindings` (Gitleaks, normal end and time limit, the count failing): findings kept, run incomplete, error in the reason; on the first version of this change the time-limit run kept 0 findings.
 
+Items 2-5 replace a first version of this change that added the missing steps path by path. Two fresh reviews of that version each found new cases of the same class: a step guarded by status rather than by "findings kept", a side step whose error dropped findings, and a wrapper or later stop that copied or replaced only part of the outcome. Measured (same environment) against that version (P: patch the 3 new cases in place, +6/-1 lines; R: items 2-5, +75/-68 lines, taken):
+
+| Case | First version | P | R |
+|---|---|---|---|
+| `TestFailedEndNamesUnreadableFiles` (a Failed normal end names unreadable files; 3 cases) | 0 of 3 | 2 of 3 (not when no finding is kept) | 3 of 3 |
+| `TestScanURLServedSecretsTakesTheWholeOutcome` (served-secrets keeps ignore markers; keeps its time-limit stop under a host block) | fail | pass (the reason says "kept" twice) | pass |
+| every earlier test above | pass | pass | pass |
+
+Under R a new exit path has one place to call; under P, one per step. R's other effects, each tested: a run incomplete because of unreadable files also names the missing-input note; "the tool was also cut short" comes right after the block reason; a stop whose report cannot be read gets no unreadable, note or old-data text (as on main).
+
 `TestScanURLServedSecretsCutShort` (a whole scan, Gitleaks on the served files, normal end and time limit): on main the time-limit run reports 0 findings and no stop, with "the 1 finding(s) reported before the stop are kept" in its reason; with this change it keeps the finding, placed at its URL and masked, with the `time-limit` stop.
 
 Not measured: a real scanner's credential finding on a host-blocked run, because no pinned URL tool reports one (above).
 
 ## Consequences
 
-- No exit path, present or future, keeps a tool's finding unmasked or without its other steps, as long as it reads findings through `readReport` and, for local runs, `keep`. A check that wraps another run (served-secrets) takes its outcome whole.
+- No exit path, present or future, keeps a tool's finding unmasked or without its other steps, as long as it reads findings through `readReport` and, for local runs, reaches `runPlugin`'s one tail. A check that wraps another run takes its outcome whole.
 - Redaction now runs before the git-ignored note is added to a message (before, after it). The note holds no quoted text, so the output is unchanged. served-secrets adds its "Found in ... served at <URL>" after redaction, as before.
 - A run cut short reports `suppressed`, `repoSettings` and `ignoreMarkers` like a run that ends. When counting the ignore comments fails (a folder SiegeKit cannot list), the findings are kept on every path and the run is incomplete with the error in its reason; before, a normal end failed with no findings (found by the fresh review of this change).
 - Gap: runs saved on `main` between 2026-11-26 and this change could hold an unmasked value from a host-blocked check, if a tool had reported one (none can, above). A later scan lists the previous run's findings in its comparison as they were saved. SiegeKit does not mask saved runs again, because that would garble its own findings, as option C does.
 
 ## Alternatives considered
 
-Options B and C above. B fixes one instance, not the class. C redacts SiegeKit's own findings, which quote non-secret text in the `secrets` family.
+Options B and C above, and P. B and P fix instances, not the class. C redacts SiegeKit's own findings, which quote non-secret text in the `secrets` family.

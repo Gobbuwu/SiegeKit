@@ -119,6 +119,9 @@ type PluginResult struct {
 	// its findings up to the stop are kept, except for StopHostBlocked,
 	// which drops those read from the host's block page (ADR 0071).
 	Stop Stop `json:"stop,omitempty"`
+	// StopReason is the stop's own reason, without what was kept, so a
+	// later stop can name it (ADR 0075). It is not saved.
+	StopReason string `json:"-"`
 	// Gaps names what the check could not read, each with a typed cause
 	// (ADR 0067, decision 1); at most MaxGaps are listed and GapCount
 	// counts them all. Gaps do not change the exit code unless

@@ -322,19 +322,7 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 			run.Plugins = append(run.Plugins, u.Result(m))
 			continue
 		}
-		pr, fs := runPlugin(ctx, ex, m, opt, work)
-		if (pr.Status == report.Ran || pr.Stop != "") && unread.affects(m) {
-			// Its findings are kept, but the run is incomplete (exit code 4),
-			// whether it ended or was cut short (ADR 0075).
-			reason := unread.reason()
-			if pr.Reason != "" {
-				reason += " " + pr.Reason
-			}
-			pr.Reason = reason
-			if pr.Status == report.Ran {
-				pr.Status = report.Failed
-			}
-		}
+		pr, fs := runPlugin(ctx, ex, m, opt, work, unread)
 		run.Plugins = append(run.Plugins, pr)
 		all = append(all, fs...)
 	}
@@ -349,7 +337,7 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 	return run, nil
 }
 
-func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Options, work string) (result report.PluginResult, found []findings.Finding) {
+func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Options, work string, unread *unreadable) (result report.PluginResult, found []findings.Finding) {
 	pr := report.PluginResult{ID: m.ID, Family: m.Family, Tool: m.Tool.Name, Version: m.Tool.Version}
 	fail := func(status report.Status, format string, a ...any) (report.PluginResult, []findings.Finding) {
 		pr.Status = status
@@ -447,9 +435,9 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	// keep reads the tool's findings and does every step they need. Every
 	// path that keeps them, a run cut short included, goes through it
 	// (ADR 0075).
-	// A failure to count the repository's ignore comments keeps the
-	// findings: the run is incomplete (exit code 4) and says why, as for
-	// unreadable files.
+	// kept is set once the tool's report is read: every step about kept
+	// findings depends on that alone, never on the status (ADR 0075).
+	var kept bool
 	var ignoreErr error
 	keep := func(pr *report.PluginResult) ([]findings.Finding, error) {
 		var suppressed int
@@ -457,6 +445,7 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 		if err != nil {
 			return nil, err
 		}
+		kept = true
 		if m.Output.GitIgnoredNote {
 			// Severity stays: an ignored file can still leave the machine,
 			// such as in a container image built with COPY . (ADR 0068).
@@ -471,69 +460,78 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 		ignoreErr = repoIgnores(ctx, pr, m, opt.TargetDir)
 		return fs, nil
 	}
-	// incomplete adds to the reason of a run that did not do all its work
-	// why an input was missing and that its data is old (ADR 0066).
-	incomplete := func(pr report.PluginResult) report.PluginResult {
-		if note := opt.Notes[m.ID]; note != "" {
-			pr.Reason += " " + note
-		}
-		if warning != "" {
-			pr.Reason += " " + warning
-		}
-		return pr
-	}
+	var fs []findings.Finding
 	switch {
 	case err != nil:
 		return fail(report.Failed, "%v", err)
 	case res.Stop != "":
-		pr, fs := stopped(pr, res.Status, report.Stop(res.Stop), res.StopReason, keep)
-		if ignoreErr != nil {
-			pr.Reason += "; " + ignoreErr.Error()
-		}
-		return incomplete(pr), fs
+		pr, fs = stopped(pr, res.Status, report.Stop(res.Stop), res.StopReason, keep)
 	case res.Status == sandbox.Failed:
 		return fail(report.Failed, "%s", lastLine(res.Stderr))
 	case res.ExitCode != 0 && !slices.Contains(m.Run.FindingsExitCodes, res.ExitCode):
 		// Built-in plugins exit 0, or with a code their manifest lists, when
 		// they find issues, so any other exit code means the tool failed.
 		return fail(report.Failed, "tool exited with code %d: %s", res.ExitCode, lastLine(res.Stderr))
-	}
-	fs, err := keep(&pr)
-	if err != nil {
-		return fail(report.Failed, "%v", err)
-	}
-	pr.Status = report.Ran
-	pr.Reason = warning
-	pr.Findings = len(fs)
-	if o := m.Output.Stdout; o != nil {
-		// What the tool did not do (ADR 0040): its findings are kept, but
-		// the run is incomplete (exit code 4), as for unreadable files.
-		missed, err := notDone(filepath.Join(out, o.File), filepath.Join(out, o.StderrFile), o.Parser, opt.TargetDir)
-		switch {
-		case err != nil:
-			pr.Status, pr.Reason = report.Failed, err.Error()
-		case missed != "":
-			pr.Status, pr.Reason = report.Failed, missed
-		default:
-			// The tool's own list of what it could not do was read and is
-			// empty (ADR 0040).
-			pr.Completeness = report.Complete
+	default:
+		var err error
+		if fs, err = keep(&pr); err != nil {
+			return fail(report.Failed, "%v", err)
 		}
-		if pr.Status == report.Failed {
-			pr = incomplete(pr)
+		pr.Status, pr.Findings = report.Ran, len(fs)
+		if o := m.Output.Stdout; o != nil {
+			// What the tool did not do (ADR 0040): its findings are kept, but
+			// the run is incomplete (exit code 4), as for unreadable files.
+			missed, err := notDone(filepath.Join(out, o.File), filepath.Join(out, o.StderrFile), o.Parser, opt.TargetDir)
+			switch {
+			case err != nil:
+				pr.Status, pr.Reason = report.Failed, err.Error()
+			case missed != "":
+				pr.Status, pr.Reason = report.Failed, missed
+			default:
+				// The tool's own list of what it could not do was read and
+				// is empty (ADR 0040).
+				pr.Completeness = report.Complete
+			}
 		}
 	}
+	if !kept {
+		return pr, fs
+	}
+	// Every path that kept the tool's findings, whatever its status, ends
+	// here and gets every step, once (ADR 0075). A step that finds a
+	// problem marks the run incomplete (exit code 4) and never drops the
+	// findings.
 	if ignoreErr != nil {
-		pr.Status, pr.Reason = report.Failed, strings.TrimSpace(ignoreErr.Error()+" "+pr.Reason)
+		pr = incomplete(pr, ignoreErr.Error())
+	}
+	if unread.affects(m) {
+		pr = incomplete(pr, unread.reason())
+	}
+	if note := opt.Notes[m.ID]; note != "" && pr.Status != report.Ran {
+		pr.Reason += " " + note
+	}
+	if warning != "" {
+		pr.Reason = strings.TrimSpace(pr.Reason + " " + warning)
 	}
 	return pr, fs
+}
+
+// incomplete marks a run that kept its findings as incomplete for why: a
+// run that ran becomes failed, a stopped one keeps its status, and why
+// comes first in the reason.
+func incomplete(pr report.PluginResult, why string) report.PluginResult {
+	if pr.Status == report.Ran {
+		pr.Status = report.Failed
+	}
+	pr.Reason = strings.TrimSpace(why + " " + pr.Reason)
+	return pr
 }
 
 // stopped reports a run cut short (ADR 0067): failed, or timed out, with
 // its typed stop, keeping the findings the tool wrote before the stop. read
 // gets them and does every step they need, as on a normal end (ADR 0075).
 func stopped(pr report.PluginResult, status sandbox.Status, stop report.Stop, reason string, read func(*report.PluginResult) ([]findings.Finding, error)) (report.PluginResult, []findings.Finding) {
-	pr.Status, pr.Stop, pr.Reason = report.Failed, stop, reason
+	pr.Status, pr.Stop, pr.Reason, pr.StopReason = report.Failed, stop, reason, reason
 	if status == sandbox.TimedOut {
 		pr.Status = report.TimedOut
 	}
@@ -555,7 +553,13 @@ func stopped(pr report.PluginResult, status sandbox.Status, stop report.Stop, re
 // others were found before the block and are kept. Findings that carry no
 // answers, such as Nuclei's and ZAP's, cannot be told apart and are kept.
 func HostBlocked(pr report.PluginResult, b *egress.Block, fs []findings.Finding) (report.PluginResult, []findings.Finding) {
-	pr.Status, pr.Stop, pr.Reason = report.Failed, report.StopHostBlocked, "stopped by SiegeKit: "+b.Reason
+	// Stops compose (ADR 0075): an earlier stop, such as the tool's own
+	// time limit, is named after the block's.
+	reason := "stopped by SiegeKit: " + b.Reason
+	if pr.Stop != "" && pr.Stop != report.StopHostBlocked {
+		reason += "; the tool was also cut short: " + pr.StopReason
+	}
+	pr.Status, pr.Stop, pr.Reason, pr.StopReason = report.Failed, report.StopHostBlocked, reason, reason
 	kept := fs[:0:0]
 	for _, f := range fs {
 		if !slices.ContainsFunc(f.Answers, func(a findings.Answer) bool { return b.Matches(a.Status, a.Length) }) {

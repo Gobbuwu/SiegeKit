@@ -266,13 +266,13 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	}
 	switch {
 	case blocked != nil:
+		if res.Stop != "" {
+			pr.Stop, pr.StopReason = report.Stop(res.Stop), res.StopReason
+		}
 		fs, err := readFindings(&pr)
 		pr, fs = HostBlocked(pr, blocked, fs)
 		if err != nil {
 			pr.Reason += "; no findings kept: " + err.Error()
-		}
-		if res.Stop != "" {
-			pr.Reason += "; the tool was also cut short: " + res.StopReason
 		}
 		return pr, fs
 	case res.Stopped != "":

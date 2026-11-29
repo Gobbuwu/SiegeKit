@@ -121,8 +121,9 @@ func checkNoSecret(t *testing.T, name string, r *report.Run, secret string) {
 // TestStoppedRunDoesEveryStep checks that a local run cut short keeps its
 // findings with every step a normal end does (ADR 0075): the git-ignored
 // note (ADR 0068), the suppressed count and the repository's ignore
-// settings, the unreadable files (ADR 0040), and, in the reason, a missing
-// input's note (ADR 0066) and old data.
+// settings, the unreadable files (PR #21), and, in the reason, a missing
+// input's note (ADR 0066) and old data. Every case here is incomplete (the
+// unreadable file), so each names the input note.
 func TestStoppedRunDoesEveryStep(t *testing.T) {
 	oldUID, oldGID := getuid, getgid
 	t.Cleanup(func() { getuid, getgid = oldUID, oldGID })
@@ -184,7 +185,7 @@ func TestStoppedRunDoesEveryStep(t *testing.T) {
 		if !noted {
 			t.Errorf("%s: no git-ignored note: %+v", name, r.Findings)
 		}
-		if tv.Findings == 0 || !strings.Contains(tv.Reason, "data is 10 days old") || (res.Stop != "") != strings.Contains(tv.Reason, "The input note.") {
+		if tv.Findings == 0 || !strings.Contains(tv.Reason, "data is 10 days old") || !strings.Contains(tv.Reason, "The input note.") {
 			t.Errorf("%s: trivy %+v", name, tv)
 		}
 	}
@@ -218,6 +219,57 @@ func TestIgnoreCountFailureKeepsFindings(t *testing.T) {
 		p := r.Plugins[0]
 		if p.Status != tc.status || p.Findings != 1 || len(r.Findings) != 1 || !strings.Contains(p.Reason, "open pgdata: permission denied") || r.Complete() {
 			t.Errorf("%s: %+v, %d finding(s)", name, p, len(r.Findings))
+		}
+	}
+}
+
+// TestFailedEndNamesUnreadableFiles checks that a run that ends with its
+// findings kept but incomplete names the files the tool's user could not
+// read, as a run that ran or was cut short does (ADR 0075): an ignore-count
+// failure, and gosec's own list of what it left out (ADR 0040).
+func TestFailedEndNamesUnreadableFiles(t *testing.T) {
+	oldUID, oldGID, oldCount := getuid, getgid, countMarker
+	t.Cleanup(func() { getuid, getgid, countMarker = oldUID, oldGID, oldCount })
+	getuid, getgid = func() int { return 0 }, func() int { return 0 }
+	const noIssues = `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gosec"}},"results":[]}]}`
+	for name, tc := range map[string]struct {
+		plugin, out, stdout string
+		countErr            bool
+		findings            int
+	}{
+		"ignore count failed":              {"gitleaks", gitleaksSARIF, "", true, 1},
+		"gosec left files out":             {"gosec", gosecSARIF, `{"Golang errors": {}, "Issues": [], "Stats": {"files": 1}}`, false, 1},
+		"gosec left files out, no finding": {"gosec", noIssues, `{"Golang errors": {}, "Issues": [], "Stats": {"files": 1}}`, false, 0},
+	} {
+		countMarker = oldCount
+		if tc.countErr {
+			countMarker = func(context.Context, string, string) (int, error) { return 0, errors.New("walk: input/output error") }
+		}
+		m := builtin(t, tc.plugin)
+		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+			write(t, s.OutDir, m.Output.File, tc.out)
+			if s.StdoutFile != "" {
+				write(t, s.OutDir, s.StdoutFile, tc.stdout)
+				write(t, s.OutDir, s.StderrFile, "")
+			}
+			return &sandbox.Result{Status: sandbox.Completed}, nil
+		}}
+		o := opts(t)
+		write(t, o.TargetDir, "main.go", "package main\n")
+		if err := os.MkdirAll(filepath.Join(o.TargetDir, "lib"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(o.TargetDir, "lib"), "lib.go", "package lib\n")
+		write(t, o.TargetDir, "private.go", "package main\n")
+		if err := os.Chmod(filepath.Join(o.TargetDir, "private.go"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r, err := Run(context.Background(), f, []*manifest.Manifest{m}, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := r.Plugins[0]; p.Status != report.Failed || p.Findings != tc.findings || !strings.Contains(p.Reason, "could not read 1 path(s): private.go") {
+			t.Errorf("%s: %+v", name, p)
 		}
 	}
 }

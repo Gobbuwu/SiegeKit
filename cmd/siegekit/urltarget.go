@@ -1711,13 +1711,13 @@ func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, s
 		pr.Status, pr.Reason = report.Failed, err.Error()
 		return pr, nil
 	}
-	// Gitleaks' outcome, and the findings it kept, a run cut short included
-	// (ADR 0067, ADR 0075).
-	tool := run.Plugins[0]
-	pr.Status, pr.Stop, pr.Reason, pr.Suppressed = tool.Status, tool.Stop, tool.Reason, tool.Suppressed
+	// Gitleaks' outcome whole, a run cut short included: only what names
+	// this check is its own (ADR 0075).
+	out := run.Plugins[0]
+	out.ID, out.Family, out.Input, out.Result, out.Requests = pr.ID, pr.Family, pr.Input, pr.Result, pr.Requests
 	fs := served.Findings(run.Findings, c.res)
-	pr.Findings = len(fs)
-	return pr, fs
+	out.Findings = len(fs)
+	return out, fs
 }
 
 // testAccounts is what a person types to confirm that the access-control
