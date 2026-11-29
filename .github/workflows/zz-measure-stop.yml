@@ -80,14 +80,15 @@ jobs:
         run: |
           openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
             -keyout "$RUNNER_TEMP/k.pem" -out "$RUNNER_TEMP/c.pem" -days 2 2> /dev/null
-          for b in main s1 s2; do
-            python3 .github/zz-measure/stub.py mixed 18082 "$RUNNER_TEMP/stub-$b.log" "$RUNNER_TEMP/c.pem" "$RUNNER_TEMP/k.pem" &
+          # Two rounds: whether the stop fires on this stub varies from run to run.
+          for r in 1 2; do for b in main s1 s2; do
+            python3 .github/zz-measure/stub.py mixed 18082 "$RUNNER_TEMP/stub-$b-$r.log" "$RUNNER_TEMP/c.pem" "$RUNNER_TEMP/k.pem" &
             pid=$!; sleep 1
-            "$RUNNER_TEMP/run.sh" stub-$b $b --only ffuf,nuclei https://127.0.0.1:18082/
+            "$RUNNER_TEMP/run.sh" stub-$b-$r $b --only ffuf,nuclei https://127.0.0.1:18082/
             kill $pid
-            l="$RUNNER_TEMP/stub-$b.log"
-            echo "Stub ($b): $(grep -c ' accept ' "$l") accepted, $(grep -c 'answered 500' "$l") answered 500, $(grep -c 'answered 404' "$l") answered 404, $(grep -c 'send-fail' "$l") answers not delivered" | tee -a "$RUNNER_TEMP/summary.txt"
-          done
+            l="$RUNNER_TEMP/stub-$b-$r.log"
+            echo "Stub ($b, round $r): $(grep -c ' accept ' "$l") accepted, $(grep -c 'answered 500' "$l") answered 500, $(grep -c 'answered 404' "$l") answered 404, $(grep -c 'send-fail' "$l") answers not delivered" | tee -a "$RUNNER_TEMP/summary.txt"
+          done; done
 
       - name: Start Juice Shop
         run: |
@@ -99,18 +100,21 @@ jobs:
         run: |
           for b in main s1 s2; do "$RUNNER_TEMP/run.sh" js-$b $b --only ffuf,nuclei http://127.0.0.1:3000/; done
           for b in main s1 s2; do echo "$b findings per check: $(jq -c '[.plugins[] | select(.status != "skipped") | {(.id): .findings}] | add' "$RUNNER_TEMP/js-$b/report.json")"; done | tee -a "$RUNNER_TEMP/summary.txt"
-      - name: Juice Shop stopped 60 s into nuclei
+      - name: Juice Shop stopped 60 s into a nuclei scan
+        if: always()
         run: |
           for b in main s1 s2; do
             docker start juice-shop > /dev/null
             for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:3000/ && break; sleep 2; done
-            ( while ! grep -q 'nuclei' "$RUNNER_TEMP/down-$b.log" 2>/dev/null; do sleep 1; done
-              sleep 60; docker stop -t 0 juice-shop > /dev/null; echo "DOWN down-$b $(date +%s)" | tee -a "$RUNNER_TEMP/summary.txt" ) &
+            # The scan's terminal log is written only at the end, so the stop
+            # is timed from the start: nuclei alone takes 132 to 135 s here.
+            ( sleep 60; docker stop -t 0 juice-shop > /dev/null; echo "DOWN down-$b $(date +%s)" | tee -a "$RUNNER_TEMP/summary.txt" ) &
             "$RUNNER_TEMP/run.sh" down-$b $b --only nuclei http://127.0.0.1:3000/
             wait
           done
 
       - name: Engine time limit through SiegeKit (S1)
+        if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/zzbin" "$RUNNER_TEMP/target"
           printf 'import subprocess\nsubprocess.call("ls", shell=True)\n' > "$RUNNER_TEMP/target/app.py"
@@ -120,13 +124,13 @@ jobs:
           for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:3000/ && break; sleep 2; done
           for mode in inspect relay; do
             echo $mode > /tmp/zz-stall
-            start=$(date +%s)
+            start=$(date +%s) code=0
             if [ $mode = inspect ]; then
-              PATH="$RUNNER_TEMP/zzbin:$PATH" timeout -k 15 300 "$RUNNER_TEMP/s1" scan --no-save "$RUNNER_TEMP/target" > "$RUNNER_TEMP/stall-$mode.out" 2>&1 < /dev/null
+              PATH="$RUNNER_TEMP/zzbin:$PATH" timeout -k 15 300 "$RUNNER_TEMP/s1" scan --no-save "$RUNNER_TEMP/target" > "$RUNNER_TEMP/stall-$mode.out" 2>&1 < /dev/null || code=$?
             else
-              PATH="$RUNNER_TEMP/zzbin:$PATH" timeout -k 15 300 "$RUNNER_TEMP/s1" scan --yes --no-save --authorized-host 127.0.0.1 --only ffuf --report-dir "$RUNNER_TEMP/stall-relay" http://127.0.0.1:3000/ > "$RUNNER_TEMP/stall-$mode.out" 2>&1 < /dev/null
+              PATH="$RUNNER_TEMP/zzbin:$PATH" timeout -k 15 300 "$RUNNER_TEMP/s1" scan --yes --no-save --authorized-host 127.0.0.1 --only ffuf --report-dir "$RUNNER_TEMP/stall-relay" http://127.0.0.1:3000/ > "$RUNNER_TEMP/stall-$mode.out" 2>&1 < /dev/null || code=$?
             fi
-            echo "RESULT stall-$mode exit=$? secs=$(( $(date +%s) - start ))" | tee -a "$RUNNER_TEMP/summary.txt"
+            echo "RESULT stall-$mode exit=$code secs=$(( $(date +%s) - start ))" | tee -a "$RUNNER_TEMP/summary.txt"
             grep -iE 'did not answer|not working|relay|timed out' "$RUNNER_TEMP/stall-$mode.out" | sed -E 's/@sha256:[0-9a-f]{64}//g' | cut -c1-240 | head -5 | tee -a "$RUNNER_TEMP/summary.txt"
             jq -c '.plugins[] | select(.status != "skipped") | {id, status, reason}' "$RUNNER_TEMP/stall-relay/report.json" 2>/dev/null | cut -c1-400 | tee -a "$RUNNER_TEMP/summary.txt"
           done
