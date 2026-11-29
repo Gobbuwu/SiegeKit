@@ -18,8 +18,16 @@ for R in 1 2 3; do
     chmod +x $D/scan.sh
     printf 'test accounts\nchange test data\n' | SIEGEKIT_PROTO_HIDDEN=$D/hidden.log SIEGEKIT_PROTO_LOG=$D/decisions.log SIEGEKIT_PROTO_ACCEPT=S2 SIEGEKIT_PROTO_PAGE=$Q SIEGEKIT_SESSION_B="$(cat $O/session-b)" SIEGEKIT_SESSION_C="$(cat $O/session-c)" script -qec $D/scan.sh $D/scan.log >/dev/null
     echo "== recording $R page rule $Q exit $?"
-    python3 -I $M/label.py $D
+    python3 -I $M/label.py $D | tee $D/labels.txt
     python3 -I $M/reads.py $D
     python3 -I $M/hidden.py $D/hidden.log
   done
 done
+# One line per scan: what differs from recording 1 under M1, so a short log
+# tail is enough to compare the rules.
+echo "== SUMMARY (differences from recording 1 M1)"
+for R in 1 2 3; do for Q in M1 M1R M1D; do
+  F=$W/pg-$R/$Q/labels.txt; [ -f "$F" ] || { echo "$R $Q: no scan"; continue; }
+  echo "$R $Q: $(diff <(sort $W/pg-1/M1/labels.txt) <(sort $F) | grep '^[<>]' | tr -s ' ' | paste -sd ';' -)"
+  python3 -I $M/hidden.py --counts $W/pg-$R/$Q/hidden.log
+done; done
