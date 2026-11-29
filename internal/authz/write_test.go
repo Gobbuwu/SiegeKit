@@ -1452,7 +1452,7 @@ func TestWriteCheckServerAction(t *testing.T) {
 // the page decides.
 func TestWriteCheckSessionRefresh(t *testing.T) {
 	var mu sync.Mutex
-	archived, pins, stars := false, 0, 0
+	archived, pins, stars, title := false, 0, 0, "t"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -1467,7 +1467,7 @@ func TestWriteCheckSessionRefresh(t *testing.T) {
 		}
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/w/1":
-			fmt.Fprintf(w, "<!DOCTYPE html><p>archived %v</p><p>%d pins</p><p>%d stars</p>", archived, pins, stars)
+			fmt.Fprintf(w, "<!DOCTYPE html><h1>%s</h1><p>archived %v</p><p>%d pins</p><p>%d stars</p>", title, archived, pins, stars)
 		case r.Method == "POST" && r.URL.Path == "/w/1":
 			owner := who == "alice"
 			act := r.Header.Get("Next-Action")
@@ -1478,11 +1478,14 @@ func TestWriteCheckSessionRefresh(t *testing.T) {
 				pins++
 			case act == "star" && owner:
 				stars++
+			case act == "rename" && who != "carol": // bob is a member
+				title += "!"
 			default:
-				fmt.Fprint(w, `0:{"error":"not allowed"}`)
+				// The refresh's cookie makes Next.js say 1 on a refusal too.
 				if who == "carol" {
 					w.Header().Set("X-Action-Revalidated", "1")
 				}
+				fmt.Fprint(w, `0:{"error":"not allowed"}`)
 				return
 			}
 			w.Header().Set("X-Action-Revalidated", "1")
@@ -1500,12 +1503,13 @@ func TestWriteCheckSessionRefresh(t *testing.T) {
 	u := srv.URL
 	rv := map[string]string{"X-Action-Revalidated": "1"}
 	har := writeHAR(t, []writeEntry{
-		{method: "GET", url: u + "/w/1", headers: a, status: 200, answer: "<!DOCTYPE html><p>archived false</p><p>0 pins</p><p>0 stars</p>"},
+		{method: "GET", url: u + "/w/1", headers: a, status: 200, answer: "<!DOCTYPE html><h1>t</h1><p>archived false</p><p>0 pins</p><p>0 stars</p>"},
 		{method: "POST", url: u + "/w/1", headers: act("archive"), mime: "text/plain", body: `["a"]`, status: 200, answer: "0:{}", answerHeaders: rv},
 		{method: "POST", url: u + "/w/1", headers: act("pin"), mime: "text/plain", body: `["p"]`, status: 200, answer: "0:{}", answerHeaders: rv},
 		// A's own login was refreshed when A starred the page.
 		{method: "POST", url: u + "/w/1", headers: act("star"), mime: "text/plain", body: `["s"]`, status: 200, answer: "0:{}",
 			answerHeaders: map[string]string{"X-Action-Revalidated": "1", "Set-Cookie": "sb-auth-token=base64-a; Path=/"}},
+		{method: "POST", url: u + "/w/1", headers: act("rename"), mime: "text/plain", body: `["r"]`, status: 200, answer: "0:{}", answerHeaders: rv},
 	})
 	tu := mustTarget(t, u+"/")
 	ws, err := ParseWrites(har, tu)
@@ -1523,17 +1527,48 @@ func TestWriteCheckSessionRefresh(t *testing.T) {
 			got = append(got, rp.Action+" "+whoName(rp.Who))
 		}
 	}
-	// carol's archive and star were refused, with the refresh's header; her
-	// pin changed A's page. bob was not sent the pin (carol's was accepted).
-	want := []string{"pin account C"}
+	// carol's archive, star and rename were refused, with the refresh's
+	// header; her pin changed A's page. bob was not sent the pin (carol's
+	// was accepted); his rename was accepted.
+	want := []string{"pin account C", "rename account B"}
 	if !slices.Equal(got, want) {
 		t.Errorf("accepted %q, want %q", got, want)
 	}
-	if fs := WriteFindings("", res); len(fs) != 1 || fs[0].RuleID != "cross-account-write" || fs[0].Severity != findings.High {
-		for _, f := range fs {
+	// carol's refusal of the rename came with her session changing, so it
+	// does not lower bob's rename to b-only-write.
+	fs := WriteFindings("", res)
+	var rules []string
+	for _, f := range fs {
+		rules = append(rules, f.Severity.String()+" "+f.RuleID)
+		if f.RuleID == "cross-account-write" && strings.Contains(f.Message, "as account B") && !strings.Contains(f.Message, "its session changed during the request") {
+			t.Errorf("bob's finding does not say why carol was not compared: %s", f.Message)
+		}
+	}
+	if !slices.Equal(rules, []string{"high cross-account-write", "high cross-account-write"}) {
+		t.Errorf("findings %q, want carol's pin and bob's rename, both high cross-account-write", rules)
+	}
+
+	// With no recorded GET of the page, A cannot read it: carol's refused
+	// archive falls back to the 2xx rule (medium), and its finding says
+	// the header may come from a session refresh.
+	archived = false
+	har2 := writeHAR(t, []writeEntry{
+		{method: "POST", url: u + "/w/1", headers: act("archive"), mime: "text/plain", body: `["a"]`, status: 200, answer: "0:{}", answerHeaders: rv},
+	})
+	ws2, err := ParseWrites(har2, tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res2, err := WriteCheck(context.Background(), cfg, ws2.Writes, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs2 := WriteFindings("", res2)
+	if len(fs2) != 1 || fs2[0].Severity != findings.Medium || !strings.Contains(fs2[0].Message, "such as a session refresh") {
+		for _, f := range fs2 {
 			t.Logf("%s %s %s", f.Severity, f.RuleID, f.Message)
 		}
-		t.Errorf("%d findings, want carol's pin as one high cross-account-write", len(fs))
+		t.Errorf("%d findings, want carol's archive as medium with the refresh note", len(fs2))
 	}
 }
 

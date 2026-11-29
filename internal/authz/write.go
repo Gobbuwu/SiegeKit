@@ -1545,8 +1545,12 @@ func (r WriteReplay) Severity() (findings.Severity, bool) {
 // something about access: it was sent, got a clear answer (clearAnswer)
 // that was not accepted, and carried C's own CSRF token if the write needs
 // one (ADR 0051 item 3).
+// A refusal whose answer set a cookie with x-action-revalidated: 1 may come
+// from C's session changing during the request (a refresh that failed and
+// logged it out), so it is not clear either (independent review of the
+// owner's sixth review fix).
 func (r WriteReplay) cRefused() bool {
-	return r.NotSent == "" && clearAnswer(r.Answer) && !r.Accepted() && (!r.CSRF || r.CSRFSwapped)
+	return r.NotSent == "" && clearAnswer(r.Answer) && !r.Accepted() && (!r.CSRF || r.CSRFSwapped) && !r.cookieRevalidated
 }
 
 // changedRecorded reports whether the replay was accepted on account A's
@@ -1676,6 +1680,9 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 		proof := fmt.Sprintf("Account A read %s twice before the replay and twice after: it changed (status %d, %d bytes before; status %d, %d bytes after), outside any part that differed between the two reads before or the two after.", readOf, r.Before.Status, len(r.Before.Body), r.After.Status, len(r.After.Body))
 		if sev != findings.High {
 			proof = "SiegeKit could not see account A's data change (only a write whose URL or object A can read is checked, and a page that differs on every read in more than a few values shows nothing), and some apps allow this by design, such as a comment on a public item: check it by hand."
+			if r.cookieRevalidated {
+				proof += " Its answer set a cookie with x-action-revalidated: 1, which Next.js sends for any cookie change, such as a session refresh, also when the action refused."
+			}
 		}
 		how := "recorded as account A and sent"
 		if r.Tried {
@@ -1710,6 +1717,8 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 					note = " Account C was not compared: the request with no login, sent first, was accepted on account A's recorded object, so account C met another state of it."
 				case rc.CSRF && !rc.CSRFSwapped:
 					note = " Account C was not compared: no page gave account C its own CSRF token, so its refusal says nothing about access control."
+				case rc.cookieRevalidated:
+					note = " Account C was not compared: its answer set a cookie with x-action-revalidated: 1, so its session changed during the request (such as a refresh) and its refusal says nothing about access control."
 				default:
 					note = fmt.Sprintf(" Account C was not compared: its replay got no clear answer (%s).", answerText(rc.Answer))
 				}
