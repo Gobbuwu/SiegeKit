@@ -1,0 +1,11 @@
+--- a/internal/egress/egress.go
++++ b/internal/egress/egress.go
+@@ -614,7 +614,7 @@
+ 		p.stats.Unreached.Other++
+ 	}
+ 	p.mu.Unlock()
+-	p.result(true, "the target could not be reached: "+err.Error())
++	// S2 (measurement only): the stop counts 5xx answers only.
+ }
+ 
+ // result records one upstream outcome and stops the proxy after

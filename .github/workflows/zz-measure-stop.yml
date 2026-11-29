@@ -1,0 +1,167 @@
+name: Measure the proxy stop, S1 vs S2 (temporary)
+
+# Temporary, removed before merge. Error-handling PR 1 (ADR 0076): what the
+# egress proxy's MaxServerErrors stop counts. main counts 5xx answers,
+# unreached requests and requests the tool gave up on; S1 (this PR) counts
+# 5xx answers and unreached requests; S2 (.github/zz-measure/s2.patch)
+# counts 5xx answers only. Each through siegekit scan, against a stub that
+# answers 1 in 5 with 500 and resets, Juice Shop with no faults, and Juice
+# Shop stopped partway through nuclei. Also: the engine time limit's message
+# through SiegeKit, and the changed packages' tests on GitHub's Intel Mac
+# with Colima.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/zz-measure-stop.yml
+      - .github/zz-measure/**
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.27.4"
+
+jobs:
+  stop:
+    name: Stop ${{ matrix.engine }}, ${{ matrix.os == 'ubuntu-24.04-arm' && 'arm64' || 'amd64' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [podman, docker]
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    env:
+      E: ${{ matrix.engine }}
+      SIEGEKIT_ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build main, S1 and S2
+        run: |
+          git fetch -q --depth 1 origin main
+          git worktree add -q "$RUNNER_TEMP/mainsrc" FETCH_HEAD
+          (cd "$RUNNER_TEMP/mainsrc" && git log -1 --format='main %h %s' && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/main" ./cmd/siegekit)
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/s1" ./cmd/siegekit
+          git apply .github/zz-measure/s2.patch
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/s2" ./cmd/siegekit
+          git checkout -- internal
+      - name: Environment
+        run: |
+          uname -srm; $E --version; $E info --format '{{json .}}' 2>/dev/null | jq -c '{cgroup: (.host.cgroupVersion // .CgroupVersion), rootless: (.host.security.rootless // (.SecurityOptions | tostring | contains("rootless")))}' || true
+          docker --version
+      - name: Helpers
+        run: |
+          cat > "$RUNNER_TEMP/run.sh" <<'SH'
+          #!/bin/bash
+          exec > >(tee -a "$RUNNER_TEMP/summary.txt")
+          # run.sh NAME BIN ARGS...: a URL scan through a pseudo-terminal, report in $RUNNER_TEMP/NAME.
+          name=$1 bin=$2; shift 2
+          printf '#!/bin/bash\nexec %q scan --yes --no-save --authorized-host 127.0.0.1 --report-dir %q' "$RUNNER_TEMP/$bin" "$RUNNER_TEMP/$name" > "$RUNNER_TEMP/$name.sh"
+          printf ' %q' "$@" >> "$RUNNER_TEMP/$name.sh"
+          chmod +x "$RUNNER_TEMP/$name.sh"
+          start=$(date +%s)
+          echo "START $name $start"
+          printf 'test accounts\n' | timeout -k 15 2400 script -qec "$RUNNER_TEMP/$name.sh" "$RUNNER_TEMP/$name.log" > /dev/null
+          echo "RESULT $name exit=$? secs=$(( $(date +%s) - start )) end=$(date +%s)"
+          jq -c '.plugins[] | select(.status != "skipped") | {id, status, stop, requests, findings, failures, reason}' "$RUNNER_TEMP/$name/report.json" 2>/dev/null | cut -c1-700
+          jq -r '.headline // empty' "$RUNNER_TEMP/$name/report.json" 2>/dev/null
+          [ -f "$RUNNER_TEMP/$name/report.json" ] || sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$RUNNER_TEMP/$name.log" | tr -d '\r' | grep -v '^\s*$' | tail -15
+          echo "----"
+          SH
+          chmod +x "$RUNNER_TEMP/run.sh"
+
+      - name: Reset stub (HTTPS, 1 in 5 answered 500, answers without reading bodies)
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
+            -keyout "$RUNNER_TEMP/k.pem" -out "$RUNNER_TEMP/c.pem" -days 2 2> /dev/null
+          for b in main s1 s2; do
+            python3 .github/zz-measure/stub.py mixed 18082 "$RUNNER_TEMP/stub-$b.log" "$RUNNER_TEMP/c.pem" "$RUNNER_TEMP/k.pem" &
+            pid=$!; sleep 1
+            "$RUNNER_TEMP/run.sh" stub-$b $b --only ffuf,nuclei https://127.0.0.1:18082/
+            kill $pid
+            l="$RUNNER_TEMP/stub-$b.log"
+            echo "Stub ($b): $(grep -c ' accept ' "$l") accepted, $(grep -c 'answered 500' "$l") answered 500, $(grep -c 'answered 404' "$l") answered 404, $(grep -c 'send-fail' "$l") answers not delivered" | tee -a "$RUNNER_TEMP/summary.txt"
+          done
+
+      - name: Start Juice Shop
+        run: |
+          docker run -d --name juice-shop -p 127.0.0.1:3000:3000 \
+            docker.io/bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:3000/ && exit 0; sleep 2; done
+          exit 1
+      - name: Juice Shop with no faults
+        run: |
+          for b in main s1 s2; do "$RUNNER_TEMP/run.sh" js-$b $b --only ffuf,nuclei http://127.0.0.1:3000/; done
+          for b in main s1 s2; do echo "$b findings per check: $(jq -c '[.plugins[] | select(.status != "skipped") | {(.id): .findings}] | add' "$RUNNER_TEMP/js-$b/report.json")"; done | tee -a "$RUNNER_TEMP/summary.txt"
+      - name: Juice Shop stopped 60 s into nuclei
+        run: |
+          for b in main s1 s2; do
+            docker start juice-shop > /dev/null
+            for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:3000/ && break; sleep 2; done
+            ( while ! grep -q 'nuclei' "$RUNNER_TEMP/down-$b.log" 2>/dev/null; do sleep 1; done
+              sleep 60; docker stop -t 0 juice-shop > /dev/null; echo "DOWN down-$b $(date +%s)" | tee -a "$RUNNER_TEMP/summary.txt" ) &
+            "$RUNNER_TEMP/run.sh" down-$b $b --only nuclei http://127.0.0.1:3000/
+            wait
+          done
+
+      - name: Engine time limit through SiegeKit (S1)
+        run: |
+          mkdir -p "$RUNNER_TEMP/zzbin" "$RUNNER_TEMP/target"
+          printf 'import subprocess\nsubprocess.call("ls", shell=True)\n' > "$RUNNER_TEMP/target/app.py"
+          sed "s|^real=.*|real=$(command -v $E)|" .github/zz-measure/engine-wrap.sh > "$RUNNER_TEMP/zzbin/$E"
+          chmod +x "$RUNNER_TEMP/zzbin/$E"
+          docker start juice-shop > /dev/null
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:3000/ && break; sleep 2; done
+          for mode in inspect relay; do
+            echo $mode > /tmp/zz-stall
+            start=$(date +%s)
+            if [ $mode = inspect ]; then
+              PATH="$RUNNER_TEMP/zzbin:$PATH" timeout -k 15 300 "$RUNNER_TEMP/s1" scan --no-save "$RUNNER_TEMP/target" > "$RUNNER_TEMP/stall-$mode.out" 2>&1 < /dev/null
+            else
+              PATH="$RUNNER_TEMP/zzbin:$PATH" timeout -k 15 300 "$RUNNER_TEMP/s1" scan --yes --no-save --authorized-host 127.0.0.1 --only ffuf --report-dir "$RUNNER_TEMP/stall-relay" http://127.0.0.1:3000/ > "$RUNNER_TEMP/stall-$mode.out" 2>&1 < /dev/null
+            fi
+            echo "RESULT stall-$mode exit=$? secs=$(( $(date +%s) - start ))" | tee -a "$RUNNER_TEMP/summary.txt"
+            grep -iE 'did not answer|not working|relay|timed out' "$RUNNER_TEMP/stall-$mode.out" | sed -E 's/@sha256:[0-9a-f]{64}//g' | cut -c1-240 | head -5 | tee -a "$RUNNER_TEMP/summary.txt"
+            jq -c '.plugins[] | select(.status != "skipped") | {id, status, reason}' "$RUNNER_TEMP/stall-relay/report.json" 2>/dev/null | cut -c1-400 | tee -a "$RUNNER_TEMP/summary.txt"
+          done
+          : > /tmp/zz-stall
+      - name: Summary
+        if: always()
+        run: cat "$RUNNER_TEMP/summary.txt" 2>/dev/null || true
+
+  mac:
+    # GitHub's Intel Mac with Colima (Docker in a VM): the changed packages'
+    # tests, container tests included where they run on macOS.
+    name: Intel macOS, Colima
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Install and start Colima
+        run: |
+          sw_vers; uname -m
+          brew install colima docker > /dev/null 2>&1
+          colima version
+          colima start --cpu 3 --memory 8 --disk 60 2>&1 | tail -3 || true
+          if ! docker info > /dev/null 2>&1; then colima delete -f; colima start --vm-type qemu --cpu 3 --memory 8 --disk 60 2>&1 | tail -3; fi
+          docker info --format 'server={{.ServerVersion}} cgroup={{.CgroupVersion}} os={{.OperatingSystem}} arch={{.Architecture}}'
+      - name: Changed packages' tests (container tests on Colima)
+        env:
+          SIEGEKIT_CONTAINER_TESTS: "1"
+          SIEGEKIT_ENGINE: docker
+        run: |
+          # Colima shares the home folder, not /var/folders (the macOS TMPDIR bug, own fix PR).
+          mkdir -p "$HOME/zztmp"
+          TMPDIR="$HOME/zztmp" go test -count=1 -timeout 60m ./internal/errkind ./internal/egress ./internal/sandbox ./internal/registry ./internal/deps ./internal/report ./internal/publicmaps ./internal/coderoutes ./internal/checks ./internal/runner ./cmd/siegekit
