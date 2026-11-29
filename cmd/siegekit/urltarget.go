@@ -1702,23 +1702,30 @@ func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, s
 	pr.Input = "the start page " + start + " and the files it links"
 	pr.Requests = c.res.Requests
 	if c.err != nil {
-		pr.Status, pr.Reason = report.Failed, c.err.Error()
+		pr.Status = report.Failed
+		if !egress.IsBlocked(c.err) || c.block == nil {
+			// A block is the caller's fact, added once by HostBlocked
+			// (ADR 0075).
+			pr.Outcome.Ended = c.err.Error()
+		}
+		pr.Explain()
 		return pr, nil
 	}
 	pr.Result = c.res.Summary()
 	run, err := runner.Run(ctx, ex, []*manifest.Manifest{gl}, runner.Options{Version: version, TargetDir: c.files, WorkDir: c.work, FilesRoot: filesRoot})
 	if err != nil {
-		pr.Status, pr.Reason = report.Failed, err.Error()
+		pr.Status, pr.Outcome.Ended = report.Failed, err.Error()
+		pr.Explain()
 		return pr, nil
 	}
-	tool := run.Plugins[0]
-	pr.Status, pr.Reason, pr.Suppressed = tool.Status, tool.Reason, tool.Suppressed
-	if tool.Status != report.Ran {
-		return pr, nil
-	}
+	// Gitleaks' outcome whole, a run cut short included: only what names
+	// this check is its own (ADR 0075).
+	out := run.Plugins[0]
+	out.ID, out.Family, out.Input, out.Result, out.Requests = pr.ID, pr.Family, pr.Input, pr.Result, pr.Requests
 	fs := served.Findings(run.Findings, c.res)
-	pr.Findings = len(fs)
-	return pr, fs
+	out.Findings = len(fs)
+	out.Explain()
+	return out, fs
 }
 
 // testAccounts is what a person types to confirm that the access-control

@@ -78,6 +78,7 @@ Each significant design decision is recorded as a short ADR before code is writt
 | [0072](0072-weak-passwords-value-grammar.md) | `weak-passwords` reads each config format's values by its own grammar: `:=` is one separator; SQL takes single-quoted literals only, Terraform and TOML quoted values only, so expressions such as PL/pgSQL `:= ''` or `var.pw` are not read as passwords (amends 0034) | Accepted |
 | [0073](0073-rate-limit-login-wall.md) | `rate-limit` and the code page stop at a first redirect to a login page from a URL that is not one (issue #94); the login-page test is shared with access-control-write (amends 0036, 0055, 0049) | Accepted |
 | [0074](0074-server-actions-and-rsc-prefetch.md) | A Server Action is accepted only with A's success header or a change in A's page (A5); Next.js router prefetches are not compared (R3); answers compared outside page noise and layouts; writes sent with no login first (amends 0007, 0035, 0049, 0051) | Accepted |
+| [0075](0075-redact-when-reading.md) | A tool's findings get every step on every exit path: credentials are masked when its report is read (`readReport`), and a local run cut short gets the same steps as one that ends (git-ignored note, suppressed count, ignore settings, unreadable files, input note, old data); served-secrets keeps a stopped Gitleaks run's findings and stop (amends 0007, 0067, 0071) | Accepted |
 
 ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 

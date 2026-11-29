@@ -151,7 +151,8 @@ type Options struct {
 	Unavailable map[string]Unavailable
 	// Notes say, by plugin ID, why an input a plugin can use is missing,
 	// such as a declined Go module download (ADR 0066). A note is added to
-	// the plugin's reason when the plugin reports work it could not do.
+	// the plugin's reason when a run that kept its findings did not run to
+	// the end (ADR 0075).
 	Notes map[string]string
 }
 
@@ -183,6 +184,9 @@ func (u Unavailable) Result(m *manifest.Manifest) report.PluginResult {
 
 // getuid and getgid are replaced in tests.
 var getuid, getgid = os.Getuid, os.Getgid
+
+// countMarker counts a repository's ignore comments; tests replace it.
+var countMarker = checks.CountMarker
 
 // unreadable records which target files a tool cannot read (see
 // checks.Unreadable). It is only filled in when SiegeKit runs as root.
@@ -319,15 +323,7 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 			run.Plugins = append(run.Plugins, u.Result(m))
 			continue
 		}
-		pr, fs := runPlugin(ctx, ex, m, opt, work)
-		if pr.Status == report.Ran && unread.affects(m) {
-			// Its findings are kept, but the run is incomplete (exit code 4).
-			reason := unread.reason()
-			if pr.Reason != "" {
-				reason += " " + pr.Reason
-			}
-			pr.Status, pr.Reason = report.Failed, reason
-		}
+		pr, fs := runPlugin(ctx, ex, m, opt, work, unread)
 		run.Plugins = append(run.Plugins, pr)
 		all = append(all, fs...)
 	}
@@ -342,11 +338,14 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 	return run, nil
 }
 
-func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Options, work string) (result report.PluginResult, found []findings.Finding) {
+func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Options, work string, unread *unreadable) (result report.PluginResult, found []findings.Finding) {
 	pr := report.PluginResult{ID: m.ID, Family: m.Family, Tool: m.Tool.Name, Version: m.Tool.Version}
+	// Each step adds facts to the outcome; its reason is written from
+	// them once, as the run returns (ADR 0075).
+	defer func() { result.Explain() }()
 	fail := func(status report.Status, format string, a ...any) (report.PluginResult, []findings.Finding) {
 		pr.Status = status
-		pr.Reason = fmt.Sprintf(format, a...)
+		pr.Outcome.Ended = fmt.Sprintf(format, a...)
 		return pr, nil
 	}
 	skip := func(cause report.Cause, format string, a ...any) (report.PluginResult, []findings.Finding) {
@@ -421,7 +420,7 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 		// outcome, and a failure to delete it is reported.
 		defer func() {
 			if err := removeScratch(ex, image, scratch); err != nil {
-				result.Reason = strings.TrimSpace(result.Reason + " " + err.Error())
+				result.Outcome.Notes = report.Add(result.Outcome.Notes, err.Error())
 			}
 		}()
 	}
@@ -437,88 +436,113 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	if err == nil {
 		pr.Usage = usage(res, spec)
 	}
+	// kept is set once the tool's report is read: every step about kept
+	// findings depends on that alone, never on the status (ADR 0075).
+	var kept bool
+	var ignoreErr error
+	// keep reads the tool's findings and does every step they need. Every
+	// path that keeps them, a run cut short included, goes through it.
+	keep := func(pr *report.PluginResult) ([]findings.Finding, error) {
+		var suppressed int
+		fs, err := readReport(filepath.Join(out, m.Output.File), m, &suppressed, reportContext{})
+		if err != nil {
+			return nil, err
+		}
+		kept = true
+		if m.Output.GitIgnoredNote {
+			// Severity stays: an ignored file can still leave the machine,
+			// such as in a container image built with COPY . (ADR 0068).
+			g := checks.NewGitState(opt.TargetDir)
+			for i := range fs {
+				if g.IgnoredUntracked(fs[i].Location.URI) {
+					fs[i].Message = strings.TrimSpace(fs[i].Message + " " + checks.GitIgnoredNote)
+				}
+			}
+		}
+		pr.Suppressed = suppressed
+		ignoreErr = repoIgnores(ctx, pr, m, opt.TargetDir)
+		return fs, nil
+	}
+	var fs []findings.Finding
 	switch {
 	case err != nil:
 		return fail(report.Failed, "%v", err)
 	case res.Stop != "":
-		return stopped(pr, res.Status, report.Stop(res.Stop), res.StopReason, func() ([]findings.Finding, error) {
-			return readReport(filepath.Join(out, m.Output.File), m, nil, reportContext{})
-		})
+		pr, fs = stopped(pr, res.Status, report.Stop(res.Stop), res.StopReason, keep)
 	case res.Status == sandbox.Failed:
 		return fail(report.Failed, "%s", lastLine(res.Stderr))
 	case res.ExitCode != 0 && !slices.Contains(m.Run.FindingsExitCodes, res.ExitCode):
 		// Built-in plugins exit 0, or with a code their manifest lists, when
 		// they find issues, so any other exit code means the tool failed.
 		return fail(report.Failed, "tool exited with code %d: %s", res.ExitCode, lastLine(res.Stderr))
-	}
-	var suppressed int
-	fs, err := readReport(filepath.Join(out, m.Output.File), m, &suppressed, reportContext{})
-	if err != nil {
-		return fail(report.Failed, "%v", err)
-	}
-	if m.Output.GitIgnoredNote {
-		// Severity stays: an ignored file can still leave the machine, such
-		// as in a container image built with COPY . (ADR 0068).
-		g := checks.NewGitState(opt.TargetDir)
-		for i := range fs {
-			if g.IgnoredUntracked(fs[i].Location.URI) {
-				fs[i].Message = strings.TrimSpace(fs[i].Message + " " + checks.GitIgnoredNote)
+	default:
+		var err error
+		if fs, err = keep(&pr); err != nil {
+			return fail(report.Failed, "%v", err)
+		}
+		pr.Status, pr.Findings = report.Ran, len(fs)
+		if o := m.Output.Stdout; o != nil {
+			// What the tool did not do (ADR 0040): its findings are kept, but
+			// the run is incomplete (exit code 4), as for unreadable files.
+			missed, err := notDone(filepath.Join(out, o.File), filepath.Join(out, o.StderrFile), o.Parser, opt.TargetDir)
+			switch {
+			case err != nil:
+				pr = incomplete(pr, err.Error())
+			case missed != "":
+				pr = incomplete(pr, missed)
+			default:
+				// The tool's own list of what it could not do was read and
+				// is empty (ADR 0040).
+				pr.Completeness = report.Complete
 			}
 		}
 	}
-	pr.Suppressed = suppressed
-	if err := repoIgnores(ctx, &pr, m, opt.TargetDir); err != nil {
-		return fail(report.Failed, "%v", err)
+	if !kept {
+		return pr, fs
 	}
-	for i := range fs {
-		fs[i].RedactCredentials()
+	// Every path that kept the tool's findings, whatever its status, ends
+	// here and gets every step, once (ADR 0075). A step that finds a
+	// problem marks the run incomplete (exit code 4) and never drops the
+	// findings.
+	if ignoreErr != nil {
+		pr = incomplete(pr, ignoreErr.Error())
 	}
-	pr.Status = report.Ran
-	pr.Reason = warning
-	pr.Findings = len(fs)
-	if o := m.Output.Stdout; o != nil {
-		// What the tool did not do (ADR 0040): its findings are kept, but
-		// the run is incomplete (exit code 4), as for unreadable files.
-		missed, err := notDone(filepath.Join(out, o.File), filepath.Join(out, o.StderrFile), o.Parser, opt.TargetDir)
-		switch {
-		case err != nil:
-			pr.Status, pr.Reason = report.Failed, err.Error()
-		case missed != "":
-			pr.Status, pr.Reason = report.Failed, missed
-		default:
-			// The tool's own list of what it could not do was read and is
-			// empty (ADR 0040).
-			pr.Completeness = report.Complete
-		}
-		if note := opt.Notes[m.ID]; note != "" && pr.Status == report.Failed {
-			pr.Reason += " " + note
-		}
-		if warning != "" && pr.Status == report.Failed {
-			pr.Reason += " " + warning
-		}
+	if unread.affects(m) {
+		pr = incomplete(pr, unread.reason())
+	}
+	pr.Outcome.Input = opt.Notes[m.ID]
+	if warning != "" {
+		pr.Outcome.Notes = report.Add(pr.Outcome.Notes, warning)
 	}
 	return pr, fs
 }
 
+// incomplete marks a run that kept its findings as incomplete for why: a
+// run that ran becomes failed, a stopped one keeps its status, and why is
+// added to its problems (ADR 0075).
+func incomplete(pr report.PluginResult, why string) report.PluginResult {
+	if pr.Status == report.Ran {
+		pr.Status = report.Failed
+	}
+	pr.Outcome.Problems = report.Add(pr.Outcome.Problems, why)
+	return pr
+}
+
 // stopped reports a run cut short (ADR 0067): failed, or timed out, with
-// its typed stop, keeping the findings the tool wrote before the stop.
-func stopped(pr report.PluginResult, status sandbox.Status, stop report.Stop, reason string, read func() ([]findings.Finding, error)) (report.PluginResult, []findings.Finding) {
-	pr.Status, pr.Stop, pr.Reason = report.Failed, stop, reason
+// its typed stop, keeping the findings the tool wrote before the stop. read
+// gets them and does every step they need, as on a normal end (ADR 0075).
+func stopped(pr report.PluginResult, status sandbox.Status, stop report.Stop, reason string, read func(*report.PluginResult) ([]findings.Finding, error)) (report.PluginResult, []findings.Finding) {
+	pr.Status, pr.Stop = report.Failed, stop
+	pr.Outcome.Stops = report.Add(pr.Outcome.Stops, reason)
 	if status == sandbox.TimedOut {
 		pr.Status = report.TimedOut
 	}
-	fs, err := read()
+	fs, err := read(&pr)
 	if err != nil {
-		pr.Reason += "; no findings kept: " + err.Error()
+		pr.Outcome.Lost = err.Error()
 		return pr, nil
 	}
-	for i := range fs {
-		fs[i].RedactCredentials()
-	}
 	pr.Findings = len(fs)
-	if len(fs) > 0 {
-		pr.Reason += fmt.Sprintf("; the %d finding(s) reported before the stop are kept", len(fs))
-	}
 	return pr, fs
 }
 
@@ -528,20 +552,20 @@ func stopped(pr report.PluginResult, status sandbox.Status, stop report.Stop, re
 // others were found before the block and are kept. Findings that carry no
 // answers, such as Nuclei's and ZAP's, cannot be told apart and are kept.
 func HostBlocked(pr report.PluginResult, b *egress.Block, fs []findings.Finding) (report.PluginResult, []findings.Finding) {
-	pr.Status, pr.Stop, pr.Reason = report.Failed, report.StopHostBlocked, "stopped by SiegeKit: "+b.Reason
+	// Stops compose (ADR 0075): the block is added to the run's stops, so
+	// its reason leads and an earlier stop, such as the tool's own time
+	// limit, follows it with every other fact the run had.
+	pr.Status, pr.Stop = report.Failed, report.StopHostBlocked
+	pr.Outcome.Stops = report.Add(pr.Outcome.Stops, "stopped by SiegeKit: "+b.Reason)
 	kept := fs[:0:0]
 	for _, f := range fs {
 		if !slices.ContainsFunc(f.Answers, func(a findings.Answer) bool { return b.Matches(a.Status, a.Length) }) {
 			kept = append(kept, f)
 		}
 	}
-	if n := len(fs) - len(kept); n > 0 {
-		pr.Reason += fmt.Sprintf("; %d finding(s) read from answers like the block page dropped", n)
-	}
+	pr.Outcome.Dropped += len(fs) - len(kept)
 	pr.Findings = len(kept)
-	if len(kept) > 0 {
-		pr.Reason += fmt.Sprintf("; the %d finding(s) reported before the stop are kept", len(kept))
-	}
+	pr.Explain()
 	return pr, kept
 }
 
@@ -612,7 +636,7 @@ func repoIgnores(ctx context.Context, pr *report.PluginResult, m *manifest.Manif
 			pr.RepoSettings = append(pr.RepoSettings, f)
 		}
 	}
-	n, err := checks.CountMarker(ctx, root, r.Marker)
+	n, err := countMarker(ctx, root, r.Marker)
 	if errors.Is(err, checks.ErrTooManyFiles) {
 		pr.AddGap(report.Gap{Cause: report.GapOverLimit, Path: ".", Detail: fmt.Sprintf("%q comments were counted in the first %d files and folders only, so ignoreMarkers may be low", r.Marker, checks.MaxFiles)})
 	} else if err != nil {
@@ -694,9 +718,21 @@ type reportContext struct {
 	BaseKnown bool
 }
 
-// readReport opens the tool's report without following symlinks, because the
-// output directory was writable by the tool (threat model T7).
+// readReport reads the tool's report and masks the credentials its
+// findings quote (ADR 0007, threat model T9). It is the only way a tool's
+// output becomes findings, so no exit path, a stop included, can keep a
+// finding that was not masked (ADR 0075).
 func readReport(path string, m *manifest.Manifest, suppressed *int, rc reportContext) ([]findings.Finding, error) {
+	fs, err := parseReport(path, m, suppressed, rc)
+	for i := range fs {
+		fs[i].RedactCredentials()
+	}
+	return fs, err
+}
+
+// parseReport opens the tool's report without following symlinks, because
+// the output directory was writable by the tool (threat model T7).
+func parseReport(path string, m *manifest.Manifest, suppressed *int, rc reportContext) ([]findings.Finding, error) {
 	f, err := openOutput(path)
 	if err != nil {
 		return nil, err
