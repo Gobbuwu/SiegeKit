@@ -31,3 +31,8 @@ for R in 1 2 3; do for Q in M1 M1R M1D; do
   echo "$R $Q: $(diff <(sort $W/pg-1/M1/labels.txt) <(sort $F) | grep '^[<>]' | tr -s ' ' | paste -sd ';' -)"
   python3 -I $M/hidden.py --counts $W/pg-$R/$Q/hidden.log
 done; done
+# Where the write requests of M1 and M1D differ: the replays, by action.
+for R in 1 2 3; do
+  echo "== replays M1 vs M1D, recording $R (< M1 only, > M1D only)"
+  diff <(python3 -I $M/label.py $W/pg-$R/M1 --replays | sort) <(python3 -I $M/label.py $W/pg-$R/M1D --replays | sort) | grep '^[<>]'
+done
