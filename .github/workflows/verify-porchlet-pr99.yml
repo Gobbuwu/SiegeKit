@@ -1,0 +1,95 @@
+# TEMPORARY (PR #99, removed before merge): SiegeKit's access checks on
+# Porchlet (public, read only; only counts are printed) on all four
+# platforms, with the rebuilt rules (ADR 0074).
+name: Verify PR 99 on Porchlet
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/verify-porchlet-pr99.yml
+      - .github/gate/verify-porchlet/**
+      - cmd/**
+      - internal/**
+      - go.mod
+      - go.sum
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-porchlet-pr99-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.27.4"
+
+jobs:
+  porchlet:
+    name: Porchlet (${{ matrix.engine }}${{ matrix.os == 'ubuntu-24.04-arm' && ', arm64' || '' }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [podman, docker]
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      # Supabase's local ports (54320-54329) lie in Linux's ephemeral range
+      # (32768-60999): any outgoing connection, such as a checkout or a pull,
+      # may hold one when the stack starts ("address already in use", run
+      # 46239196251). Reserve them before anything connects.
+      - run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54320-54329
+      # Anonymous pulls from public.ecr.aws (the Supabase CLI's default) hit
+      # "toomanyrequests: Data limit exceeded" from a shared runner and
+      # retried for 20 minutes (run 46240359273, Podman amd64); the same
+      # images come from ghcr.io.
+      - run: echo SUPABASE_INTERNAL_IMAGE_REGISTRY=ghcr.io >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Gobbuwu/porchlet
+          ref: df7df7ccf72a3d113bc334e00ed8f74275c9237c
+          path: porchlet
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
+      - name: Engine
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.engine }}" = podman ]; then
+            test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
+            systemctl --user start podman.socket
+            echo "DOCKER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock" >> "$GITHUB_ENV"
+          fi
+          echo "$(uname -m); $(${{ matrix.engine }} --version)"
+      - name: Porchlet stack, build and app
+        working-directory: porchlet
+        run: |
+          set -euo pipefail
+          command -v psql >/dev/null || sudo apt-get install -y -q postgresql-client >/dev/null
+          npm ci --no-audit --no-fund >/dev/null
+          # Run 46253839390 (Podman amd64) once failed with "rootlessport
+          # listen tcp 0.0.0.0:54322: bind: address already in use" with the
+          # ports reserved; 10 cold restarts since were clean (cause
+          # unverified). On a failed start, show what holds the ports.
+          if ! npx supabase start --debug -x realtime,storage-api,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor > "$RUNNER_TEMP/sb-start.log" 2>&1; then
+            # The CLI's own steps around the failed start (no key or token lines).
+            grep -v -i -E 'key|secret|jwt|token|password|eyJ' "$RUNNER_TEMP/sb-start.log" | grep -i -E '5432|start|retry|in use|error|stop|creat' | tail -40 || true
+            sysctl net.ipv4.ip_local_reserved_ports
+            sudo ss -tanpH "sport >= :54320 and sport <= :54329" || true
+            ${{ matrix.engine }} ps -a || true
+            pgrep -a rootlessport || true
+            exit 1
+          fi
+          scripts/e2e/write-env.sh > /dev/null
+          npm run build > "$RUNNER_TEMP/porchlet-build.log" 2>&1
+          npx playwright install chromium > /dev/null
+          nohup npx next start -p 3000 > "$RUNNER_TEMP/porchlet-app.log" 2>&1 &
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:3000/login && break; sleep 2; done
+          curl -sf -o /dev/null http://127.0.0.1:3000/login
+      - run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/m" PORCHLET="$GITHUB_WORKSPACE/porchlet" REPO="$GITHUB_WORKSPACE" .github/gate/verify-porchlet/run.sh

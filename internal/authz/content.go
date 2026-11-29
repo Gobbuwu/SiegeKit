@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"html"
+	"io"
+	"os"
 	"regexp"
 	"strings"
 )
@@ -28,7 +30,28 @@ func contentUnits(b []byte) map[unit]int {
 		var v any
 		d := json.NewDecoder(bytes.NewReader(b))
 		d.UseNumber()
-		if d.Decode(&v) == nil {
+		if protoRContent() { // TEMPORARY prototype R: every JSON value to the end, or none
+			vs, ok := []any{}, true
+			for {
+				var x any
+				err := d.Decode(&x)
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					ok = false
+					break
+				}
+				vs = append(vs, x)
+			}
+			if ok && len(vs) > 0 {
+				for _, x := range vs {
+					jsonUnits("", x, u)
+				}
+				return u
+			}
+			d = nil
+		} else if d.Decode(&v) == nil {
 			jsonUnits("", v, u)
 			return u
 		}
@@ -488,3 +511,6 @@ func isPage(b []byte) bool {
 	h := bytes.ToLower(b[:n])
 	return bytes.HasPrefix(h, []byte("<!doctype html")) || bytes.HasPrefix(h, []byte("<html"))
 }
+
+// protoRContent is the prototype R switch (TEMPORARY, PR #99).
+func protoRContent() bool { return os.Getenv("SIEGEKIT_PROTO_RULE") == "R" }

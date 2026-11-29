@@ -23,6 +23,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -896,6 +897,9 @@ type WriteReplay struct {
 	// gets as the same sender (Page, read twice to see its noise), so the
 	// app ignored the method (issue #95).
 	MethodIgnored bool
+	// Blocked: the write was sent and its answer was the block page that
+	// ended the check (TEMPORARY prototype R).
+	Blocked bool
 	Page          Answer
 	PageReads     int
 	// StepsSent counts A's earlier writes sent again before this replay.
@@ -1137,6 +1141,10 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				}
 			}
 			if rp.Answer, err = do(sw.Method, sw.Path, h, body); err != nil {
+				if protoR() && egress.IsBlocked(err) { // TEMPORARY prototype R: the write was sent
+					rp.Blocked = true
+					res.Replays = append(res.Replays, rp)
+				}
 				return res, err
 			}
 			// The write was sent: a stop on a later read keeps the replay, so
@@ -1264,6 +1272,9 @@ func newID(a Answer, field []string, rpc bool) (string, bool) {
 // a change that stays is accepted, none is refused, and a read that
 // proves nothing leaves the replay undetermined.
 func (r WriteReplay) judge() verdict {
+	if r.Blocked {
+		return vUndetermined // the write was sent and its answer was a block page
+	}
 	if !r.took() {
 		return vRefused
 	}
@@ -1278,7 +1289,11 @@ func (r WriteReplay) judge() verdict {
 		if ro == po {
 			return vAccepted
 		}
-		return vRefused
+		// TEMPORARY prototype R (PR #99): only an outcome that says another
+		// thing (status, redirect) refuses; a value that differs goes to A's read.
+		if !protoR() || ro.status != po.status || ro.redirect != po.redirect || ro.err != po.err {
+			return vRefused
+		}
 	}
 	switch r.read() {
 	case readChanged:
@@ -1522,6 +1537,8 @@ func (r WriteReplay) tookText() string { return r.judge().tookText() }
 // readNote says why A's read of the page proved nothing (readInconclusive).
 func (r WriteReplay) readNote() string {
 	switch {
+	case r.Blocked:
+		return "the write's own answer was a block page, which ended the check"
 	case !r.Read:
 		return "the recording has no read of the page the action posts to"
 	case r.Noisy || !ok2xx(r.Before):
@@ -1628,12 +1645,12 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 		_, cOK := rc.Severity()
 		alsoB := ""
 		switch {
-		case r.Who == AsB && hasC && cOK:
+		case r.Who == AsB && hasC && cOK && !(protoR() && rc.judge() == vUndetermined && sev > mustSev(rc)):
 			continue // folded into C's finding below
 		case r.Who == AsC:
 			for _, rb := range res.Replays {
 				if rb.Who == AsB && rb.Index == r.Index {
-					if bSev, bOK := rb.Severity(); bOK {
+					if bSev, bOK := rb.Severity(); bOK && !(protoR() && r.judge() == vUndetermined && bSev > sev) {
 						alsoB = " Account B's replay " + rb.tookText() + " as well."
 						if bSev > sev && r.judge() == vAccepted { // B's proof lifts only a C replay that was accepted
 							// B's replay showed the change; C's did not.
@@ -1698,6 +1715,8 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 					note = " Account C was not compared: the request with no login, sent first, was accepted on account A's recorded object, so account C met another state of it."
 				case rc.CSRF && !rc.CSRFSwapped:
 					note = " Account C was not compared: no page gave account C its own CSRF token, so its refusal says nothing about access control."
+				case protoR() && rc.judge() == vUndetermined:
+					note = " Account C's replay is reported on its own: it got a success answer that SiegeKit could not tell from a refusal."
 				case rc.Action != "" && rc.SetCookie:
 					note = " Account C was not compared: its answer set a cookie, so its session may have changed during the request (such as a refresh that logged it out) and its refusal says nothing about access control."
 				default:
@@ -2333,6 +2352,17 @@ func actionOutcome(status int, redirect string, body []byte) (outcome, bool) {
 			o.err = true
 		}
 	}
+	if protoR() { // TEMPORARY prototype R: an error only in the value slot
+		o.err = false
+		if r0, ok := rows["0"]; ok {
+			var head map[string]any
+			if json.Unmarshal([]byte(r0), &head) == nil {
+				if a, ok := head["a"].(string); ok && strings.HasPrefix(a, "$@") && strings.HasPrefix(rows[strings.TrimPrefix(a, "$@")], "E{") {
+					o.err = true
+				}
+			}
+		}
+	}
 	if r0, ok := rows["0"]; ok && o.redirect == "" {
 		var head map[string]any
 		if json.Unmarshal([]byte(r0), &head) != nil {
@@ -2368,6 +2398,9 @@ func normIDs(v any) any {
 			return ":n"
 		}
 	case string:
+		if protoR() && strings.Trim(x, "0") == "" && x != "" { // TEMPORARY prototype R: 0 is never an identifier
+			return v
+		}
 		if isID(x) {
 			return ":id"
 		}
@@ -2389,3 +2422,10 @@ func normIDs(v any) any {
 // reTime matches an ISO 8601 date and time, as JavaScript's
 // Date.toISOString and most JSON encoders write one.
 var reTime = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$`)
+
+// TEMPORARY prototype switch (PR #99, removed before merge): the redesign
+// after fresh review round 2 (R) against B5.
+func protoR() bool { return os.Getenv("SIEGEKIT_PROTO_RULE") == "R" }
+
+// mustSev is a reported replay's severity (TEMPORARY prototype R).
+func mustSev(r WriteReplay) findings.Severity { sev, _ := r.Severity(); return sev }
