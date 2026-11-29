@@ -323,8 +323,22 @@ func TestWriteFindingsWithC(t *testing.T) {
 	}
 	// Both accepted at the same tier: one finding, C's.
 	res.Replays[1] = WriteReplay{Write: w, Who: AsB, Answer: ok}
-	if fs = WriteFindings("", res); len(fs) != 1 || fs[0].Severity != findings.Medium || !strings.Contains(fs[0].Message, "Account B's replay was accepted too.") {
+	if fs = WriteFindings("", res); len(fs) != 1 || fs[0].Severity != findings.Medium || !strings.Contains(fs[0].Message, "Account B's replay was accepted as well.") {
 		t.Errorf("%+v", fs)
+	}
+	// C's Server Action replay undetermined (no page to read), B's changed
+	// A's read: B's proof does not lift C's finding to high (the
+	// independent review of PR #99).
+	act := Write{Method: "POST", Path: "/w/5", Action: "60aa", RecordedStatus: 200, RecordedBody: []byte("0:{}")}
+	ans := Answer{Status: 200, Body: []byte("0:{}")}
+	und := WriteResult{CTested: true, BTested: true, Replays: []WriteReplay{
+		{Write: act, Who: AsC, Answer: ans}, changed(WriteReplay{Write: act, Who: AsB, Answer: ans}), {Write: act, Who: AsNoLogin, Answer: Answer{Status: 401}},
+	}}
+	if !und.Replays[0].Undetermined() || !und.Replays[1].Accepted() {
+		t.Fatalf("setup: C undetermined %v, B accepted %v", und.Replays[0].Undetermined(), und.Replays[1].Accepted())
+	}
+	if fs = WriteFindings("", und); len(fs) != 1 || fs[0].Severity != findings.Medium || strings.Contains(fs[0].Message, "the proof below is from B's replay") || !strings.Contains(fs[0].Message, "Account B's replay was accepted as well.") {
+		t.Errorf("C undetermined: %+v", fs)
 	}
 	// C got a 500: B keeps its tier.
 	res.Replays[0] = WriteReplay{Write: w, Who: AsC, Answer: Answer{Status: 500}}

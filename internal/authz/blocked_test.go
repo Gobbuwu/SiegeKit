@@ -17,9 +17,9 @@ import (
 // blockingApp answers the app for the first after requests of a check and
 // then a 403 block page of about 25 KB to every request, the start-page
 // fetches included (Vercel's checkpoint on Porchlet's R1p run, issue #86).
-// With own, each account's answer has its own layout, so no answer lines
-// up with A's word by word and A is never read twice (Replay.Again);
-// otherwise B's answer lines up with A's and A is read again.
+// With own, each account's answer has its own shape, so no answer has A's
+// (the same slots, as many values each) and A is never read twice
+// (Replay.Again); otherwise B's answer has A's shape and A is read again.
 func blockingApp(t *testing.T, after int, own bool) (*httptest.Server, func() int) {
 	t.Helper()
 	page := "<html>" + strings.Repeat("checkpoint ", 2270) + "</html>"
@@ -147,5 +147,51 @@ func TestCheckBlockedOnAgain(t *testing.T) {
 	}
 	if fs := Findings(srv.URL, res, ""); len(fs) != 0 {
 		t.Errorf("findings %+v", fs)
+	}
+}
+
+// A block on A's read after a write ends the replay, but the write was
+// sent: the replay is kept, so the summary lists what it may have changed
+// (the independent review of PR #99).
+func TestWriteCheckBlockedAfterWrite(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			fmt.Fprint(w, `0:{}`)
+			return
+		}
+		fmt.Fprint(w, "<!DOCTYPE html><h1>w</h1><p>0 notes</p>")
+	}))
+	t.Cleanup(srv.Close)
+	noSleep(t)
+	u := srv.URL
+	har := writeHAR(t, []writeEntry{
+		{method: "GET", url: u + "/w/1", headers: map[string]string{"Authorization": "Bearer A"}, status: 200, answer: "<!DOCTYPE html><h1>w</h1><p>0 notes</p>"},
+		{method: "POST", url: u + "/w/1", headers: map[string]string{"Authorization": "Bearer A", "Next-Action": "note"}, mime: "text/plain", body: `["n"]`, status: 200, answer: "0:{}"},
+	})
+	tu := mustTarget(t, u+"/")
+	ws, err := ParseWrites(har, tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	posted := false
+	old := send
+	send = func(ctx context.Context, cfg egress.Config, method, path string, h http.Header, body []byte, max int64) (*egress.Answer, error) {
+		if posted && method == "GET" {
+			return nil, &egress.BlockedError{Block: &egress.Block{Reason: "test block"}}
+		}
+		posted = posted || method == "POST"
+		return old(ctx, cfg, method, path, h, body, max)
+	}
+	t.Cleanup(func() { send = old })
+	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{B: sessB, C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+	if !egress.IsBlocked(err) {
+		t.Fatalf("err %v, want a BlockedError", err)
+	}
+	if len(res.Replays) != 1 || res.Replays[0].Who != AsNoLogin || !res.Replays[0].Undetermined() {
+		t.Fatalf("replays %+v, want no login's, undetermined", res.Replays)
+	}
+	if sum := res.WriteSummary(ws); !strings.Contains(sum, "may have changed data: POST /w/1") {
+		t.Errorf("summary %q", sum)
 	}
 }

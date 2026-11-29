@@ -91,7 +91,7 @@ Measure runs 46246143476, 46261167190 and 46264299866 (rootless Podman 5.7.0 amd
 
 ### Gaps
 
-- A Server Action whose outcome says nothing and whose page A cannot read, or whose read proves nothing, is a medium to check by hand (undetermined), as is one that changes nothing A's page shows (setWebhook; z6 and z7 when the HAR lost the answer body).
+- A Server Action whose outcome says nothing and whose page A cannot read, or whose read proves nothing, is a medium to check by hand (undetermined). One whose outcome is the one A's recording had but that changes nothing A's page shows is a medium too (setWebhook; z6 and z7 when the HAR lost the answer body). One whose outcome says nothing and that changes nothing A's readable page shows reads as refused: a flawed action that writes only data the page does not show, or writes A's own value again, is missed (TestActionVerdict).
 - Data an app keeps only in attributes or in script text other than streamed flight rows is not compared: a change there is not seen, and a leak there is not found (none on the gate apps or Porchlet: 24 scans each measured with a log of such changes, measure runs 46254057101 and 46257296548).
 - Values that move between slots of the same name, and a page whose two layouts show different text, are compared as values per slot, not in order (rows in another order are the same answer).
 - The flight format is Next.js 16.4.6's; another version's outcome that cannot be read falls back to A's read.

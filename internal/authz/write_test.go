@@ -1359,9 +1359,10 @@ func TestWriteCheckLayouts(t *testing.T) {
 }
 
 // TestWriteCheckServerAction: Next.js answers a refused Server Action with
-// 200 and the form's state (issue #95). A replay is accepted when it gets
-// a success header A's recorded answer had, or, when A's answer had none,
-// when A's read of the page changed. Other writes keep the 2xx rule.
+// 200 and the form's state (issue #95). A replay is accepted when its
+// outcome is the one A's recorded answer had, or, when A's outcome says
+// nothing, when A's read of the page changed and stayed (S2, ADR 0074).
+// Other writes keep the 2xx rule.
 func TestWriteCheckServerAction(t *testing.T) {
 	var mu sync.Mutex
 	title, notes := "t", 0
@@ -1665,6 +1666,8 @@ func TestActionVerdict(t *testing.T) {
 		{"no outcome, no read", act("", empty, "", empty), false, true, findings.Medium},
 		{"no outcome, the read after failed", read(act("", empty, "", empty), page("2 notes"), Answer{Err: "connection reset"}, Answer{}), false, true, findings.Medium},
 		{"no outcome, the settle read got 429", read(act("", empty, "", empty), page("2 notes"), page("3 notes"), Answer{Status: 429}), false, true, findings.Medium},
+		{"no outcome, the reads after got 429 twice", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 429}, Answer{Status: 429}), false, true, findings.Medium},
+		{"no outcome, A's session lost after", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 401}, Answer{Status: 401}), false, true, findings.Medium},
 		{"no outcome, the refusal is a 403", act("", empty, "", nil), false, false, 0},
 	} {
 		if c.name == "no outcome, the refusal is a 403" {
@@ -1763,7 +1766,9 @@ func TestWriteFindingsOneURL(t *testing.T) {
 // accepted replay is not lowered to b-only-write by a C "refused" that
 // was never shown (the owner's third review of PR #99).
 func TestWriteCheckInconclusiveRead(t *testing.T) {
-	for _, mode := range []string{"settle 429", "after fails"} {
+	// "after and settle 429": two 429s are not a change that stayed (the
+	// independent review of PR #99 had them as a high).
+	for _, mode := range []string{"settle 429", "after fails", "after and settle 429"} {
 		var mu sync.Mutex
 		notes, trip := 0, 0
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1778,9 +1783,13 @@ func TestWriteCheckInconclusiveRead(t *testing.T) {
 			case r.Method == "GET" && r.URL.Path == "/w/1":
 				if trip > 0 {
 					trip++
-					if mode == "after fails" && trip == 2 || mode == "settle 429" && trip == 3 {
+					if mode == "after and settle 429" && trip == 2 {
+						http.Error(w, "slow down", http.StatusTooManyRequests)
+						return
+					}
+					if mode == "after fails" && trip == 2 || mode != "after fails" && trip == 3 {
 						trip = 0
-						if mode == "settle 429" {
+						if mode != "after fails" {
 							http.Error(w, "slow down", http.StatusTooManyRequests)
 							return
 						}
@@ -1831,6 +1840,10 @@ func TestWriteCheckInconclusiveRead(t *testing.T) {
 		}
 		if got := ruleList(WriteFindings(u, res), u); !slices.Equal(got, []string{"cross-account-write /w/1 medium"}) {
 			t.Errorf("%s: findings %q", mode, got)
+		}
+		// The person resets what an undetermined replay may have changed.
+		if sum := res.WriteSummary(ws); !strings.Contains(sum, "1 got a success answer that SiegeKit could not tell from a refusal and may have changed data: POST /w/1") {
+			t.Errorf("%s: summary %q", mode, sum)
 		}
 	}
 }
