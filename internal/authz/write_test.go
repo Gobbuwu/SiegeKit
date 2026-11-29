@@ -1666,7 +1666,8 @@ func TestActionVerdict(t *testing.T) {
 		{"no outcome, the read after failed", read(act("", empty, "", empty), page("2 notes"), Answer{Err: "connection reset"}, Answer{}), false, true, findings.Medium},
 		{"no outcome, the settle read got 429", read(act("", empty, "", empty), page("2 notes"), page("3 notes"), Answer{Status: 429}), false, true, findings.Medium},
 		{"no outcome, the reads after got 429 twice", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 429}, Answer{Status: 429}), false, true, findings.Medium},
-		{"no outcome, A's session lost after", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 401}, Answer{Status: 401}), false, true, findings.Medium},
+		{"no outcome, the reads after got 503 twice", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 503}, Answer{Status: 503}), false, true, findings.Medium},
+		{"no outcome, A's object taken: A's reads after got 400 twice", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 400}, Answer{Status: 400}), true, false, findings.High},
 		{"no outcome, the refusal is a 403", act("", empty, "", nil), false, false, 0},
 	} {
 		if c.name == "no outcome, the refusal is a 403" {

@@ -1366,7 +1366,7 @@ type readResult int
 const (
 	// readInconclusive: no read, reads before that cannot be compared or
 	// are not 2xx, a read after (or its settle read) not about the data
-	// (aboutData: a 429, a 5xx, A's session lost, a block that ended the
+	// (aboutData: a failed request, a 429, a 5xx, a block that ended the
 	// check), or a settle read with another status than the read after.
 	readInconclusive readResult = iota
 	readUnchanged
@@ -1406,14 +1406,15 @@ func (r WriteReplay) read() readResult {
 	return readUnchanged
 }
 
-// aboutData reports whether a read of A's page answers about its data: a
-// 2xx answer, or a 404 or 410 (the data is gone). Any other answer, such
-// as a 429, a 5xx, a 401 or 403 or a redirect (A's session lost), says
-// something about the server or the session, not about the data, so a
-// read after that gets one, twice, proves no change (the independent
-// review of PR #99: two 429s read as a change that stayed).
+// aboutData reports whether a read of A's page is an answer about its
+// data: any answer but a failed request, a 429 or a 5xx, which say the
+// server did not answer it (the independent review of PR #99: two 429s
+// read as a change that stayed). A 4xx or a redirect after the write is
+// the app's answer to A and can be the proof: on Juice Shop, A's read of
+// its address answers 400 once C has changed it (2 of 2 replays, gate run
+// 46294818214), and a deleted object answers 404.
 func aboutData(a Answer) bool {
-	return a.Err == "" && (ok2xx(a) || a.Status == http.StatusNotFound || a.Status == http.StatusGone)
+	return a.Err == "" && a.Status != 0 && a.Status != http.StatusTooManyRequests && a.Status < 500
 }
 
 // took reports whether the answer itself says the write was taken: a 2xx
@@ -1523,7 +1524,7 @@ func (r WriteReplay) readNote() string {
 	case r.Noisy || !ok2xx(r.Before):
 		return fmt.Sprintf("the two reads before the replay could not be compared (%s, then %s)", answerText(r.Before), answerText(r.Again))
 	case !aboutData(r.After):
-		return "the read after the replay got an answer that is not about the data (" + answerText(r.After) + ")"
+		return "the read after the replay got no answer about the data (" + answerText(r.After) + ")"
 	default:
 		return fmt.Sprintf("the read after the replay changed, and the next read got another answer (%s, then %s)", answerText(r.After), answerText(r.Settle))
 	}
