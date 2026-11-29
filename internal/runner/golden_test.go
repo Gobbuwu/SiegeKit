@@ -38,9 +38,6 @@ func TestRecordedToolOutput(t *testing.T) {
 			if len(fs) == 0 {
 				t.Fatal("no findings")
 			}
-			for i := range fs {
-				fs[i].RedactCredentials()
-			}
 			got, err := json.MarshalIndent(fs, "", "  ")
 			if err != nil {
 				t.Fatal(err)
