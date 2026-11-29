@@ -6,7 +6,7 @@
 # Server Action rule S2. Prints
 # counts only: Porchlet's own findings are never printed in a public log.
 set -uo pipefail
-M=$REPO/.github/gate/measure
+M=$REPO/.github/gate/measure; mkdir -p "$W"
 P=S2
 main() {
 for Q in M1 M1R M1D; do for X in 1 2 3; do
