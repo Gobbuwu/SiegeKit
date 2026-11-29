@@ -70,8 +70,9 @@ type Write struct {
 	Action string
 	// PageRead is a recorded GET of a POST's own path, when the recording
 	// has one: the page a Server Action or form posts to. A reads it before
-	// and after a Server Action whose recorded answer had no success header
-	// (Accepted).
+	// and after a Server Action whose recorded answer had no success header,
+	// or had x-action-revalidated, which a session refresh can send too
+	// (needsRead, Accepted).
 	PageRead       string
 	PageReadHeader http.Header
 	// CSRF: the write carries an anti-forgery token from A's session, in
@@ -873,6 +874,9 @@ type WriteReplay struct {
 	Settle      Answer
 	settleNoise []bool
 	unsettled   bool
+	// cookieRevalidated: the write's answer set a cookie and said
+	// x-action-revalidated: 1, which is then no proof (cookieRevalidation).
+	cookieRevalidated bool
 	// Reads counts A's reads of ReadPath for this replay.
 	Reads int
 	// Signals are the write answer's success headers (successSignals).
@@ -1060,7 +1064,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				rp.Read, rp.ReadPath = true, w.Parent
 				readHeader = w.ParentHeader.Clone()
 				readHeader.Del("Content-Type")
-			} else if w.Method == http.MethodPost && w.PageRead != "" && w.Action != "" && !(WriteReplay{Write: w}).hadSignal() {
+			} else if w.Method == http.MethodPost && w.PageRead != "" && w.Action != "" && (WriteReplay{Write: w}).needsRead() {
 				rp.Read, rp.ReadPath = true, w.PageRead
 				readHeader = w.PageReadHeader.Clone()
 				readHeader.Del("Content-Type")
@@ -1140,6 +1144,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 			}
 			rp.Location = lastHeader.Get("Location")
 			rp.Signals = signalsOf(lastHeader)
+			rp.cookieRevalidated = cookieRevalidation(rp.Signals, len(lastHeader.Values("Set-Cookie")) > 0)
 			if rp.Read && ok2xx(rp.Before) {
 				if rp.After, err = do(http.MethodGet, rp.ReadPath, readHeader, nil); err != nil {
 					return res, err
@@ -1283,9 +1288,40 @@ func (r WriteReplay) Accepted() bool {
 		return true
 	}
 	if r.hadSignal() {
-		return r.anySignal()
+		if r.anySignal() {
+			return true
+		}
+		// x-action-revalidated: 1 on an answer that set a cookie proves
+		// nothing, so A's read decides (the owner's sixth review of PR #99).
+		if !r.cookieRevalidated || !revalidated(r.RecordedSignals.Get("X-Action-Revalidated")) {
+			return false
+		}
 	}
 	return r.readInconclusive() || r.readChanged()
+}
+
+// needsRead reports whether A reads a Server Action's page around the
+// replay: when A's recorded answer had no success header, or had
+// x-action-revalidated, which the replay's answer may carry only because
+// a cookie changed (cookieRevalidation). A redirect header cannot come
+// from a cookie, so an action that had one needs no read.
+func (r WriteReplay) needsRead() bool {
+	return !r.hadSignal() || revalidated(r.RecordedSignals.Get("X-Action-Revalidated"))
+}
+
+// cookieRevalidation drops x-action-revalidated: 1 from an answer's
+// signals when the answer set a cookie, and reports whether it did. Next.js
+// 16.4.6 sends 1 whenever the request changed a cookie, in the action or in
+// middleware (action-handler.js, isCookieRevalidated), such as a Supabase
+// session refresh, also on a refused action (measured on the gate's app and
+// Porchlet with account C's session expired, ADR 0074 item 3). 2 comes
+// only from refresh() and stays.
+func cookieRevalidation(h http.Header, setCookie bool) bool {
+	if setCookie && h.Get("X-Action-Revalidated") == "1" {
+		h.Del("X-Action-Revalidated")
+		return true
+	}
+	return false
 }
 
 // readInconclusive reports whether A's read of the page cannot tell a
@@ -1377,12 +1413,15 @@ var signalNames = []string{"Location", "X-Action-Redirect", "X-Action-Revalidate
 // successSignals keeps a recorded answer's signal headers.
 func successSignals(hs []harHeader) http.Header {
 	h := http.Header{}
+	setCookie := false
 	for _, kv := range hs {
 		k := http.CanonicalHeaderKey(kv.Name)
 		if slices.Contains(signalNames, k) && kv.Value != "" {
 			h.Set(k, kv.Value)
 		}
+		setCookie = setCookie || k == "Set-Cookie"
 	}
+	cookieRevalidation(h, setCookie)
 	return h
 }
 

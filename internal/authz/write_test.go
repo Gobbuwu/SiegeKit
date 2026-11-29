@@ -1444,6 +1444,99 @@ func TestWriteCheckServerAction(t *testing.T) {
 	}
 }
 
+// TestWriteCheckSessionRefresh: Next.js 16.4.6 sends x-action-revalidated: 1
+// whenever a request changed a cookie, such as a session refresh of an
+// expired login, also on a refused action (measured on the gate's app and
+// Porchlet with account C's session expired; the owner's sixth review of
+// PR #99). With a cookie set, that header proves nothing and A's read of
+// the page decides.
+func TestWriteCheckSessionRefresh(t *testing.T) {
+	var mu sync.Mutex
+	archived, pins, stars := false, 0, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		who := map[string]string{"Bearer A": "alice", "Bearer B": "bob", "Bearer C": "carol"}[r.Header.Get("Authorization")]
+		if who == "" {
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+		// carol's access token has expired: every answer refreshes it.
+		if who == "carol" {
+			w.Header().Add("Set-Cookie", "sb-auth-token=base64-new; Path=/")
+		}
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/w/1":
+			fmt.Fprintf(w, "<!DOCTYPE html><p>archived %v</p><p>%d pins</p><p>%d stars</p>", archived, pins, stars)
+		case r.Method == "POST" && r.URL.Path == "/w/1":
+			owner := who == "alice"
+			act := r.Header.Get("Next-Action")
+			switch {
+			case act == "archive" && owner:
+				archived = !archived
+			case act == "pin": // the flaw: anyone may pin
+				pins++
+			case act == "star" && owner:
+				stars++
+			default:
+				fmt.Fprint(w, `0:{"error":"not allowed"}`)
+				if who == "carol" {
+					w.Header().Set("X-Action-Revalidated", "1")
+				}
+				return
+			}
+			w.Header().Set("X-Action-Revalidated", "1")
+			fmt.Fprint(w, `0:{}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	noSleep(t)
+	a := map[string]string{"Authorization": "Bearer A"}
+	act := func(id string) map[string]string {
+		return map[string]string{"Authorization": "Bearer A", "Next-Action": id}
+	}
+	u := srv.URL
+	rv := map[string]string{"X-Action-Revalidated": "1"}
+	har := writeHAR(t, []writeEntry{
+		{method: "GET", url: u + "/w/1", headers: a, status: 200, answer: "<!DOCTYPE html><p>archived false</p><p>0 pins</p><p>0 stars</p>"},
+		{method: "POST", url: u + "/w/1", headers: act("archive"), mime: "text/plain", body: `["a"]`, status: 200, answer: "0:{}", answerHeaders: rv},
+		{method: "POST", url: u + "/w/1", headers: act("pin"), mime: "text/plain", body: `["p"]`, status: 200, answer: "0:{}", answerHeaders: rv},
+		// A's own login was refreshed when A starred the page.
+		{method: "POST", url: u + "/w/1", headers: act("star"), mime: "text/plain", body: `["s"]`, status: 200, answer: "0:{}",
+			answerHeaders: map[string]string{"X-Action-Revalidated": "1", "Set-Cookie": "sb-auth-token=base64-a; Path=/"}},
+	})
+	tu := mustTarget(t, u+"/")
+	ws, err := ParseWrites(har, tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{B: http.Header{"Authorization": {"Bearer B"}}, C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, rp := range res.Replays {
+		if rp.Accepted() {
+			got = append(got, rp.Action+" "+whoName(rp.Who))
+		}
+	}
+	// carol's archive and star were refused, with the refresh's header; her
+	// pin changed A's page. bob was not sent the pin (carol's was accepted).
+	want := []string{"pin account C"}
+	if !slices.Equal(got, want) {
+		t.Errorf("accepted %q, want %q", got, want)
+	}
+	if fs := WriteFindings("", res); len(fs) != 1 || fs[0].RuleID != "cross-account-write" || fs[0].Severity != findings.High {
+		for _, f := range fs {
+			t.Logf("%s %s %s", f.Severity, f.RuleID, f.Message)
+		}
+		t.Errorf("%d findings, want carol's pin as one high cross-account-write", len(fs))
+	}
+}
+
 // TestWriteCheckJSONEcho: a JSON API with no owner check answers a PUT with
 // the stored object, as its GET does. B's replay of A's own value changes
 // nothing A can read, but the app took it: medium, not a method the page
@@ -1507,6 +1600,19 @@ func TestRevalidated(t *testing.T) {
 		a := WriteReplay{Write: Write{RecordedSignals: http.Header{"X-Action-Revalidated": {v}}}}
 		if got := a.hadSignal(); got != want {
 			t.Errorf("recorded %q: %v, want %v", v, got, want)
+		}
+	}
+	// 1 on an answer that set a cookie is no proof: Next.js sends it for any
+	// cookie change, such as a session refresh (the owner's sixth review of
+	// PR #99). 2 comes only from refresh() and stays.
+	for v, want := range map[string]bool{"1": false, "2": true} {
+		hs := []harHeader{{Name: "x-action-revalidated", Value: v}, {Name: "set-cookie", Value: "sb-auth-token=x; Path=/"}}
+		if got := (WriteReplay{Write: Write{RecordedSignals: successSignals(hs)}}).hadSignal(); got != want {
+			t.Errorf("recorded %q with a cookie: %v, want %v", v, got, want)
+		}
+		h := http.Header{"X-Action-Revalidated": {v}}
+		if got := cookieRevalidation(h, true); got == want || (h.Get("X-Action-Revalidated") != "") != want {
+			t.Errorf("replay %q with a cookie: dropped %v, left %q", v, got, h.Get("X-Action-Revalidated"))
 		}
 	}
 }
