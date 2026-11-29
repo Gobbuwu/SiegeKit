@@ -1150,6 +1150,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				}
 				rp.Reads++
 				if rp.changedOnce() {
+					diagDump("changed", rp.noise, rp.Before, rp.After, rp.Again)
 					if rp.Settle, err = do(http.MethodGet, rp.ReadPath, readHeader, nil); err != nil {
 						return res, err
 					}
@@ -1179,6 +1180,9 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				noise, ok := contentNoise(rp.Page, p2)
 				rp.MethodIgnored = ok && rp.Answer.Err == "" && rp.Answer.Status == rp.Page.Status && isPage(rp.Page.Body) &&
 					!contentChanged(rp.Answer, rp.Page, noise) && contentHasUnits(rp.Answer, noise)
+				if !rp.MethodIgnored {
+					diagDump("method", noise, rp.Answer, rp.Page, p2)
+				}
 			}
 			// A deletes the copy it made, so A's create works again for the
 			// next replay on apps that refuse a second identical object
@@ -1564,7 +1568,7 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 		case pathOf(r.ReadPath) != pathOf(r.Sent):
 			readOf = pathOf(r.ReadPath)
 		}
-		proof := fmt.Sprintf("Account A read %s twice before the replay and twice after: it changed (status %d, %d bytes before; status %d, %d bytes after), outside any part that differed between the two reads before or the two after.", readOf, r.Before.Status, len(r.Before.Body), r.After.Status, len(r.After.Body))
+		proof := fmt.Sprintf("Account A read %s twice before the replay and twice after: it changed (status %d, %d bytes before; status %d, %d bytes after), outside any part that differed between the two reads before, and the second read after showed the same.", readOf, r.Before.Status, len(r.Before.Body), r.After.Status, len(r.After.Body))
 		took := r.tookText()
 		switch {
 		case r.Undetermined():

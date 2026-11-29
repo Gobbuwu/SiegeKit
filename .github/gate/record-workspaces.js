@@ -45,18 +45,25 @@ const [base, emailA, emailB, emailC, password, out, sessionB, sessionC] = proces
   // hands it to the page whole, and writes any body the HAR lost back into
   // it after the recording.
   const bodies = [];
+  // Each Server Action's form, so the gate names a finding by its form, not
+  // by the action's ID, which a clean build changes.
+  const forms = {};
+  let form = '';
   await ctx.route((u) => u.origin === base, async (route) => {
     const req = route.request();
     if (!req.headers()['next-action']) return route.fallback();
     const response = await route.fetch();
     const body = await response.body();
     bodies.push({ url: req.url(), post: req.postData() || '', text: body.toString() });
+    const a = req.headers()['next-action'];
+    forms[a] = forms[a] && forms[a] !== form ? forms[a] + '+' + form : form;
     return route.fulfill({ response, body });
   });
   let p, id;
-  const submit = async (form, values, wait) => {
-    for (const [k, v] of Object.entries(values)) await p.fill(`#${form} input[name="${k}"]`, v);
-    await p.click(`#${form} button`);
+  const submit = async (id, values, wait) => {
+    form = id;
+    for (const [k, v] of Object.entries(values)) await p.fill(`#${id} input[name="${k}"]`, v);
+    await p.click(`#${id} button`);
     await wait();
     await p.waitForTimeout(700);
   };
@@ -121,5 +128,6 @@ const [base, emailA, emailB, emailC, password, out, sessionB, sessionC] = proces
     if (!e.response.content.text) { e.response.content.text = b.text; e.response.content.size = Buffer.byteLength(b.text); restored++; }
   }
   fs.writeFileSync(out, JSON.stringify(har));
+  fs.writeFileSync(out + '.forms.json', JSON.stringify(forms));
   console.log('recorded workspace ' + id + ' (' + restored + ' Server Action answer bodies the HAR lost were restored)');
 })();

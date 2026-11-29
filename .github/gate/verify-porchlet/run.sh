@@ -1,6 +1,6 @@
 #!/bin/bash
 # TEMPORARY (PR #99, removed before merge): record Porchlet (a public
-# checkout at $PORCHLET, read only) afresh three times and scan it with
+# checkout at $PORCHLET, read only) afresh eight times and scan it with
 # access-control and access-control-write. Prints counts only: Porchlet's
 # own findings are never printed in a public log; they go in a blob only
 # the thread's private key opens.
@@ -30,7 +30,7 @@ mail_ready() {
   echo "  mail not ready after $(( $(date +%s) - t0 ))s"; return 1
 }
 main() {
-for X in 1 2 3; do
+for X in 1 2 3 4 5 6 7 8; do
   O=$W/p-$X; rm -rf "$O"; mkdir -p "$O/private"; chmod 700 "$O/private"
   (cd "$PORCHLET" && scripts/e2e/make-admin.sh >/dev/null 2>&1) || { echo "repeat $X: make-admin failed"; continue; }
   mail_ready || continue
@@ -38,9 +38,11 @@ for X in 1 2 3; do
     { echo "repeat $X: recording failed at $(grep -o 'r2-record.spec.ts:[0-9]*' "$O/record.log" | head -1)"; mkdir -p "$W/private-out/fail-$X"; cp "$O/record.log" "$W/private-out/fail-$X/"; continue; }
   printf '#!/bin/bash\nexec %s scan --no-save --fail-on info --only access-control,access-control-write --har %s/private/a.har --har-user %s --replay-writes --report-dir %s/report http://127.0.0.1:3000/\n' "$SK" "$O" "$(jq -r .a "$O/private/accounts.json")" "$O" > "$O/scan.sh"
   chmod +x "$O/scan.sh"
-  printf 'test accounts\nchange test data\n' | SIEGEKIT_SESSION_B="$(cat "$O/private/session-b.txt")" SIEGEKIT_SESSION_C="$(cat "$O/private/session-c.txt")" script -qec "$O/scan.sh" "$O/scan.log" >/dev/null
+  mkdir -p "$W/private-out/diag-$X"
+  printf 'test accounts\nchange test data\n' | SIEGEKIT_DIAG_DIR="$W/private-out/diag-$X" SIEGEKIT_SESSION_B="$(cat "$O/private/session-b.txt")" SIEGEKIT_SESSION_C="$(cat "$O/private/session-c.txt")" script -qec "$O/scan.sh" "$O/scan.log" >/dev/null
   echo "== repeat $X exit $?"
   jq -r '.plugins[] | "  \(.id): \(.status), \(.findings) finding(s), \(.requests) requests"' "$O/report/report.json"
+  echo "  diagnostics: $(ls "$W/private-out/diag-$X" | grep -c '\.json$') ($(ls "$W/private-out/diag-$X" | sed -n 's/^[0-9]*-\([a-z]*\)\.json$/\1/p' | sort | uniq -c | tr '\n' ' '))"
   mkdir -p "$W/private-out/$X"; cp "$O/report/report.json" "$W/private-out/$X/"
 done
 }

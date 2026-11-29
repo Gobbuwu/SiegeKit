@@ -264,10 +264,16 @@ SH
   # topic, add member) answer 200 with the form's state: none of them is a
   # finding (issues #95 and #96). The pattern pages: y1, y3 and y4 (props
   # only in the streamed rows) and z6 to z8 are flawed; y2, y5 and z1 to z5
-  # owner-only.
+  # owner-only, and z5 is still a medium: it answers its refusal exactly as
+  # its success, with only a cookie different. High where A's page shows the
+  # change (note, feedback, y1, y3, y4, z8); medium where it does not
+  # (webhook, z6, z7). B is a member of the workspace, so B's reads of /y
+  # and /z are low (b-only-read).
   local got want
-  got=$(jq -c '[.findings[] | "\(.severity) \(.ruleId) \(.message | (capture("^(?<m>[A-Z]+) (?<p>[^ ]+)(?<a> \\(Server Action[^)]*\\))?") // {m: "UNPARSED", p: .[0:60]}) | "\(.m) \(.p)\(.a // "")" | gsub("[0-9a-f]{8}-[0-9a-f-]{27}"; "ID"))"] | sort' "$W/report-ws/report.json")
-  want='KNOWN'
+  # Server Actions are named by their form (the recorder's map): a clean
+  # build gives them new IDs.
+  got=$(jq -c --slurpfile f "$W/a.har.forms.json" '[.findings[] | "\(.severity) \(.ruleId) \(.message | (capture("^(?<m>[A-Z]+) (?<p>[^ ]+)(?<a> \\(Server Action[^)]*\\))?") // {m: "UNPARSED", p: .[0:60]}) | "\(.m) \(.p)\(.a // "")" | gsub("[0-9a-f]{8}-[0-9a-f-]{27}"; "ID") | gsub("Server Action (?<x>[0-9a-f]{40,})"; "Server Action \($f[0][.x] // "UNKNOWN")"))"] | sort' "$W/report-ws/report.json")
+  want='["high cross-account-read GET /ws/ID/notes","high cross-account-write POST /p/ID (Server Action feedback)","high cross-account-write POST /ws/ID (Server Action note)","high cross-account-write POST /y/ID (Server Action y1)","high cross-account-write POST /y/ID (Server Action y3)","high cross-account-write POST /y/ID (Server Action y4)","high cross-account-write POST /z/ID (Server Action z8)","high no-login-write POST /p/ID (Server Action feedback)","low b-only-read GET /y/ID","low b-only-read GET /z/ID","medium cross-account-read GET /latest?_rsc=…","medium cross-account-write POST /ws/ID (Server Action webhook)","medium cross-account-write POST /z/ID (Server Action z5)","medium cross-account-write POST /z/ID (Server Action z6)","medium cross-account-write POST /z/ID (Server Action z7)"]'
   echo "  findings: $got"
   if [ "$got" != "$want" ]; then echo "  FAIL: not the known answers"; return 1; fi
   jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("; [0-9]+ Next.js router prefetch\\(es\\) \\(Next-Router-Prefetch: 1\\) not compared")))] | length == 1' "$W/report-ws/report.json"
