@@ -645,6 +645,9 @@ func (r Replay) sameAsA(y Answer) bool {
 	if same(r.A, y) {
 		return true
 	}
+	if protoE {
+		return r.noiseOK && ok2xx(r.A) && ok2xx(y) && compare(r.A, y, r.noise) == eSame
+	}
 	return r.noiseOK && ok2xx(r.A) && ok2xx(y) && r.A.Status == y.Status && !contentChanged(r.A, y, r.noise) && contentHasUnits(r.A, r.noise)
 }
 

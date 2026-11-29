@@ -402,8 +402,9 @@ func differingSlots(x, y map[string]map[string]int) map[string]bool {
 type noiseSet map[string]slotNoise
 
 type slotNoise struct {
-	stable map[string]int // values (with their counts) both reads showed
-	lo, hi int            // how many values the slot held on the two reads
+	stable map[string]int  // values (with their counts) both reads showed
+	seen   map[string]bool // every value either read showed
+	lo, hi int             // how many values the slot held on the two reads
 }
 
 // diff says how z differs from A's reads in this noisy slot: the stable
@@ -433,14 +434,18 @@ func contentNoise(x, y Answer) (noise noiseSet, ok bool) {
 	sx, sy := slots(x.Body), slots(y.Body)
 	noise = noiseSet{}
 	for k := range differingSlots(sx, sy) {
-		st := map[string]int{}
+		st, seen := map[string]int{}, map[string]bool{}
 		for v, c := range sx[k] {
+			seen[v] = true
 			if d := min(c, sy[k][v]); d > 0 {
 				st[v] = d
 			}
 		}
+		for v := range sy[k] {
+			seen[v] = true
+		}
 		a, b := total(sx[k]), total(sy[k])
-		noise[k] = slotNoise{stable: st, lo: min(a, b), hi: max(a, b)}
+		noise[k] = slotNoise{stable: st, seen: seen, lo: min(a, b), hi: max(a, b)}
 	}
 	return noise, true
 }
@@ -458,6 +463,78 @@ func contentChanged(x, y Answer, noise noiseSet) bool {
 		}
 	}
 	return false
+}
+
+// evidence is what comparing an answer y with base, one of the two reads
+// with nothing done in between that noise came from, proves (ADR 0074
+// card 8). It is the one place every access-control decision that
+// compares content reads: A's read unchanged or changed, the method
+// check, and the read check's "same as A".
+type evidence int
+
+const (
+	// eNone: nothing proved either way. y shows, in a noisy slot, a value
+	// neither of the two reads showed, which may be noise or may hide a
+	// change, or no data value outside the noise was compared.
+	eNone evidence = iota
+	// eSame: no difference, every value of y in a noisy slot is one the
+	// two reads showed, and at least one data value (not a status field
+	// such as ok or message) matched outside the noise.
+	eSame
+	// eChanged: an exact difference: another status, a slot outside the
+	// noise with other values, or a noisy slot without a value both reads
+	// showed or with a count outside theirs.
+	eChanged
+)
+
+func compare(base, y Answer, noise noiseSet) evidence {
+	if base.Status != y.Status {
+		return eChanged
+	}
+	sb, sy := slots(base.Body), slots(y.Body)
+	unseen := false
+	for k := range differingSlots(sb, sy) {
+		n, noisy := noise[k]
+		if !noisy || n.diff(sy[k]) != "" {
+			return eChanged
+		}
+		for v := range sy[k] {
+			if !n.seen[v] {
+				unseen = true
+			}
+		}
+	}
+	if unseen {
+		return eNone
+	}
+	for k, vs := range sb {
+		if statusSlot(k) {
+			continue
+		}
+		if n, noisy := noise[k]; !noisy && len(vs) > 0 || noisy && len(n.stable) > 0 {
+			return eSame
+		}
+	}
+	return eNone
+}
+
+// statusSlot: a JSON or flight slot whose key is a status field
+// (statusKeys), such as ok or message: it says how a request went, not
+// whose data the answer holds (fresh review round 4 of PR #99).
+func statusSlot(k string) bool {
+	var key string
+	switch {
+	case strings.HasPrefix(k, "rsc:"):
+		key = k[len("rsc:"):]
+	case strings.HasPrefix(k, ".") || strings.HasPrefix(k, ":.") || strings.HasPrefix(k, "T:."):
+		key = k[strings.LastIndex(k, ".")+1:]
+	default:
+		return false
+	}
+	for strings.HasSuffix(key, "[]") {
+		key = strings.TrimSuffix(key, "[]")
+	}
+	return statusKeys[strings.ToLower(key)]
 }
 
 // contentChangeStayed: a slot shows other values after than before,

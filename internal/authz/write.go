@@ -23,6 +23,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -692,31 +693,7 @@ func (w Write) withID(oldID, newID, noun string) Write {
 	out := w
 	out.Header = w.Header.Clone()
 	keep := w.replacer(oldID, noun)
-	p, q, hasQ := strings.Cut(w.Path, "?")
-	segs := strings.Split(p, "/")
-	nouns := segNouns(segs)
-	for i, seg := range segs {
-		if s, err := url.PathUnescape(seg); err == nil && s == oldID && keep(nouns[i]) {
-			segs[i] = url.PathEscape(newID)
-		}
-	}
-	out.Path = strings.Join(segs, "/")
-	if hasQ {
-		if vals, err := url.ParseQuery(q); err == nil {
-			changed := false
-			for k, vs := range vals {
-				for i, v := range vs {
-					if v == oldID && keep(nounOf(k)) {
-						vals[k][i], changed = newID, true
-					}
-				}
-			}
-			if changed {
-				q = vals.Encode()
-			}
-		}
-		out.Path += "?" + q
-	}
+	out.Path = pathWithID(w.Path, oldID, newID, keep)
 	ct := strings.ToLower(w.Header.Get("Content-Type"))
 	scope, encode, isJSON := idScope(w.Body)
 	switch {
@@ -747,6 +724,37 @@ func (w Write) withID(oldID, newID, noun string) Write {
 			}
 			out.Body = []byte(vals.Encode())
 		}
+	}
+	return out
+}
+
+// pathWithID is p with oldID replaced by newID in its path segments and
+// query values, at the places keep allows (withID).
+func pathWithID(path, oldID, newID string, keep func(place string) bool) string {
+	p, q, hasQ := strings.Cut(path, "?")
+	segs := strings.Split(p, "/")
+	nouns := segNouns(segs)
+	for i, seg := range segs {
+		if s, err := url.PathUnescape(seg); err == nil && s == oldID && keep(nouns[i]) {
+			segs[i] = url.PathEscape(newID)
+		}
+	}
+	out := strings.Join(segs, "/")
+	if hasQ {
+		if vals, err := url.ParseQuery(q); err == nil {
+			changed := false
+			for k, vs := range vals {
+				for i, v := range vs {
+					if v == oldID && keep(nounOf(k)) {
+						vals[k][i], changed = newID, true
+					}
+				}
+			}
+			if changed {
+				q = vals.Encode()
+			}
+		}
+		out += "?" + q
 	}
 	return out
 }
@@ -852,6 +860,12 @@ func lockoutWord(s string) string {
 	return ""
 }
 
+// protoE (TEMPORARY, PR #99, removed before merge): the evidence rule at
+// every decision point (ADR 0074 card 8), switched on with
+// SIEGEKIT_PROTO_RULE=E so the gate and the Porchlet verify measure it
+// against the head on the same recording.
+var protoE = os.Getenv("SIEGEKIT_PROTO_RULE") == "E"
+
 // Who replayed a write.
 const (
 	AsB       = "B"
@@ -896,6 +910,14 @@ type WriteReplay struct {
 	// gets as the same sender (Page, read twice to see its noise), so the
 	// app ignored the method (issue #95).
 	MethodIgnored bool
+	// MethodUnclear: the PUT, PATCH or DELETE got a page, and comparing it
+	// with the GET's page proved neither (compare: eNone), so whether the
+	// app ignored the method is not known: undetermined (card 8).
+	MethodUnclear bool
+	// ReadNamesCopy: the copy was made and A's read path names it (its ID
+	// put in the way the write's path gets it). A read of a page that does
+	// not name the copy shows nothing about it staying unchanged (card 8).
+	ReadNamesCopy bool
 	// ReadSkipped: the page's URL names an action, so A's read of it is
 	// not sent (ADR 0048).
 	ReadSkipped bool
@@ -1086,6 +1108,9 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				readHeader = w.PageReadHeader.Clone()
 				readHeader.Del("Content-Type")
 			}
+			if protoE && rp.Read && rp.Recreated {
+				rp.ReadPath, rp.ReadNamesCopy = onCopy(w, copyID, rp.ReadPath)
+			}
 			if rp.Read && ActionReason(rp.ReadPath) != "" {
 				// A GET whose URL names an action is never sent (ADR 0048),
 				// so this replay can reach medium only.
@@ -1191,7 +1216,17 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				}
 				rp.PageReads = 2
 				noise, ok := contentNoise(rp.Page, p2)
-				rp.MethodIgnored = ok && rp.Answer.Err == "" && rp.Answer.Status == rp.Page.Status && isPage(rp.Page.Body) &&
+				if protoE {
+					switch {
+					case !ok:
+						rp.MethodUnclear = true
+					case compare(rp.Page, rp.Answer, noise) == eSame:
+						rp.MethodIgnored = true
+					case compare(rp.Page, rp.Answer, noise) == eNone:
+						rp.MethodUnclear = true
+					}
+				}
+				rp.MethodIgnored = rp.MethodIgnored || !protoE && ok && rp.Answer.Err == "" && rp.Answer.Status == rp.Page.Status && isPage(rp.Page.Body) &&
 					!contentChanged(rp.Answer, rp.Page, noise) && contentHasUnits(rp.Answer, noise)
 			}
 			// A deletes the copy it made, so A's create works again for the
@@ -1278,6 +1313,9 @@ func (r WriteReplay) judge() verdict {
 	if r.Blocked {
 		return vUndetermined // the write was sent and its answer was a block page
 	}
+	if r.MethodUnclear {
+		return vUndetermined
+	}
 	if !r.took() {
 		return vRefused
 	}
@@ -1329,6 +1367,10 @@ func (r WriteReplay) outcomeMatch() match {
 	switch {
 	case !rok || ro.empty() || !ok:
 		return mNone
+	case protoE && ro.status != po.status:
+		return mOther
+	case protoE && (ro.redirect != po.redirect || ro.err != po.err):
+		return mValue // card 8: only another status or the replay's own error refuses
 	case ro.status != po.status || ro.redirect != po.redirect || ro.err != po.err:
 		return mOther
 	case ro.value != po.value:
@@ -1419,6 +1461,15 @@ func (r WriteReplay) afterRead() readResult {
 	if !r.Read || r.Noisy || !ok2xx(r.Before) || !aboutData(r.After) {
 		return readInconclusive
 	}
+	if protoE {
+		switch compare(r.Before, r.After, r.noise) {
+		case eChanged:
+			return readChanged
+		case eSame:
+			return r.unchanged()
+		}
+		return readInconclusive
+	}
 	if !contentChanged(r.Before, r.After, r.noise) {
 		return readUnchanged
 	}
@@ -1438,7 +1489,38 @@ func (r WriteReplay) read() readResult {
 	if contentChangeStayed(r.Before, r.After, r.Settle, r.noise) {
 		return readChanged
 	}
+	if protoE {
+		// The change did not stay: unchanged only when the settle read is
+		// the page before, compared exactly.
+		if compare(r.Before, r.Settle, r.noise) == eSame {
+			return r.unchanged()
+		}
+		return readInconclusive
+	}
 	return readUnchanged
+}
+
+// unchanged is an exact "no change", unless A's read is of a page that
+// does not name the copy the write went to (card 8).
+func (r WriteReplay) unchanged() readResult {
+	if r.Recreated && !r.ReadNamesCopy {
+		return readInconclusive
+	}
+	return readUnchanged
+}
+
+// onCopy is A's read path p with the copy's ID put in place of the
+// recorded object's, at the places the write's own ID replacement uses
+// (withID), and whether p names the copy then. A PUT, PATCH or DELETE
+// reads its own path, which has the copy's ID already: it names the copy
+// when the recorded write's path named the object.
+func onCopy(w Write, copyID, p string) (string, bool) {
+	keep := w.replacer(w.Create.OldID, createNoun(*w.Create))
+	if q := pathWithID(w.Path, w.Create.OldID, copyID, keep); p == q && q != w.Path {
+		return p, true
+	}
+	q := pathWithID(p, w.Create.OldID, copyID, keep)
+	return q, q != p
 }
 
 // aboutData reports whether a read of A's page is an answer about its
@@ -1578,12 +1660,18 @@ func (r WriteReplay) undeterminedProof() string {
 	if r.Blocked {
 		return "Its answer was replaced by the block page, so SiegeKit could not see what it did: it may have changed account A's data. Check it by hand."
 	}
+	if r.MethodUnclear {
+		return fmt.Sprintf("The %s got an HTML page, as a GET of its URL does, and SiegeKit could not compare the two exactly (a part of the page differs on every read), so the app may have ignored the method and refused nothing, or taken the write: check it by hand.", r.Method)
+	}
 	var what string
 	switch r.outcomeMatch() {
 	case mPartial:
 		what = "this one's answer matches account A's recorded answer only where SiegeKit could not compare it exactly (an ID, a number, a time or a reference to another part of the answer), so it may be the same success or a refusal"
 	case mValue:
 		what = "this one's return value differs from account A's recorded one, which may be the replay's own new value or a refusal"
+		if protoE {
+			what = "this one's redirect or return value differs from account A's recorded one, which may be the replay's own new object or value, or a refusal"
+		}
 	default:
 		what = "this one's answer says nothing about what it did (no redirect and no value, as in account A's recorded answer)"
 	}
