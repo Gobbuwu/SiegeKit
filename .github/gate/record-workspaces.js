@@ -38,13 +38,20 @@ const [base, emailA, emailB, emailC, password, out, sessionB, sessionC] = proces
   }
   const ctx = await browser.newContext({ recordHar: { path: out, content: 'embed' } });
   // Chromium sometimes drops a response body before Playwright reads it for
-  // the HAR ("No resource with given identifier found"), at random and more
-  // often on CI runners. SiegeKit compares a Server Action's answer with the
-  // recorded one, so the gate fetches each action's answer itself and hands
-  // it to the page whole: the HAR then always holds the body.
+  // the HAR (Network.getResponseBody: "No resource with given identifier
+  // found"), at random and more often on CI runners, also for a response
+  // the route below fulfilled. SiegeKit compares a Server Action's answer
+  // with the recorded one, so the gate fetches each action's answer itself,
+  // hands it to the page whole, and writes any body the HAR lost back into
+  // it after the recording.
+  const bodies = [];
   await ctx.route((u) => u.origin === base, async (route) => {
-    if (!route.request().headers()['next-action'] || new URL(route.request().url()).pathname === '/login') return route.fallback();
-    return route.fulfill({ response: await route.fetch() });
+    const req = route.request();
+    if (!req.headers()['next-action']) return route.fallback();
+    const response = await route.fetch();
+    const body = await response.body();
+    bodies.push({ url: req.url(), post: req.postData() || '', text: body.toString() });
+    return route.fulfill({ response, body });
   });
   let p, id;
   const submit = async (form, values, wait) => {
@@ -88,5 +95,16 @@ const [base, emailA, emailB, emailC, password, out, sessionB, sessionC] = proces
   }
   await ctx.close();
   await browser.close();
-  console.log('recorded workspace ' + id);
+  const har = JSON.parse(fs.readFileSync(out, 'utf8'));
+  let restored = 0;
+  const actions = har.log.entries.filter((e) => e.request.headers.some((h) => h.name.toLowerCase() === 'next-action'));
+  if (actions.length !== bodies.length) throw new Error(`HAR has ${actions.length} Server Actions, the route saw ${bodies.length}`);
+  for (const e of actions) {
+    const i = bodies.findIndex((b) => b.url === e.request.url && b.post === (e.request.postData?.text || ''));
+    if (i < 0) throw new Error('the route did not see the HAR\'s Server Action to ' + e.request.url);
+    const [b] = bodies.splice(i, 1);
+    if (!e.response.content.text) { e.response.content.text = b.text; e.response.content.size = Buffer.byteLength(b.text); restored++; }
+  }
+  fs.writeFileSync(out, JSON.stringify(har));
+  console.log('recorded workspace ' + id + ' (' + restored + ' Server Action answer bodies the HAR lost were restored)');
 })();
