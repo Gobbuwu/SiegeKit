@@ -16,7 +16,8 @@ for Q in M0 M1; do for X in 1 2 3; do
   printf 'test accounts\nchange test data\n' | SIEGEKIT_PROTO_HIDDEN="$O/private/hidden.log" SIEGEKIT_PROTO_LOG="$O/private/decisions.log" SIEGEKIT_PROTO_ACCEPT=$P SIEGEKIT_PROTO_PAGE=$Q SIEGEKIT_SESSION_B="$(cat "$O/private/session-b.txt")" SIEGEKIT_SESSION_C="$(cat "$O/private/session-c.txt")" script -qec "$O/scan.sh" "$O/scan.log" >/dev/null
   echo "== $P $Q repeat $X exit $?"
   jq -r '.plugins[] | "  \(.id): \(.status), \(.findings) finding(s), \(.requests) requests"' "$O/report/report.json"
-  mkdir -p "$W/private-out/$Q-$X"; cp "$O/report/report.json" "$O/private/decisions.log" "$W/private-out/$Q-$X/" 2>/dev/null
+  python3 -I "$M/hidden.py" --counts "$O/private/hidden.log"
+  mkdir -p "$W/private-out/$Q-$X"; cp "$O/report/report.json" "$O/private/decisions.log" "$O/private/hidden.log" "$W/private-out/$Q-$X/" 2>/dev/null
 done; done
 # Porchlet's findings and decisions, readable only with the thread's private
 # key: the public log shows ciphertext only.

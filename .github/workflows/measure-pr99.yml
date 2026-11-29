@@ -100,15 +100,16 @@ jobs:
           set -euo pipefail
           command -v psql >/dev/null || sudo apt-get install -y -q postgresql-client >/dev/null
           npm ci --no-audit --no-fund >/dev/null
-          # Supabase's ports (54320-54329) are in Linux's ephemeral range
-          # (32768-60999): an outgoing connection's source port can take one
-          # first, and rootless Podman then cannot listen on it (run
-          # 46253839390: "listen tcp 0.0.0.0:54322: bind: address already in
-          # use"). Reserved ports are never chosen as source ports.
-          sysctl net.ipv4.ip_local_port_range
-          sudo sysctl -w net.ipv4.ip_local_reserved_ports=54320-54329
-          ss -tanH "sport >= :54320 and sport <= :54329" || true
-          npx supabase start -x realtime,storage-api,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor > /dev/null
+          # Run 46253839390 (Podman amd64): "rootlessport listen tcp
+          # 0.0.0.0:54322: bind: address already in use" although the ports
+          # are reserved (step above), so the cause is not a source port.
+          # Unexplained: on a failed start, show what holds the ports.
+          if ! npx supabase start -x realtime,storage-api,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor > /dev/null; then
+            sysctl net.ipv4.ip_local_reserved_ports
+            sudo ss -tanpH "sport >= :54320 and sport <= :54329" || true
+            ${{ matrix.engine }} ps -a || true
+            exit 1
+          fi
           scripts/e2e/write-env.sh > /dev/null
           npm run build > "$RUNNER_TEMP/porchlet-build.log" 2>&1
           npx playwright install chromium > /dev/null
