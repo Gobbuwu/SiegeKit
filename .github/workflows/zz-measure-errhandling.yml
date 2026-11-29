@@ -5,10 +5,13 @@ name: Measure error handling (temporary)
 # both engines and both chips. The prototype is .github/zz-measure/c-proto.patch,
 # applied here so the code tree of this branch stays main's. ZZ_OPT picks the
 # option; unset is main's behaviour.
-# Ran once on 93bd4b1 (run 46300309978); manual only from then on, so later
-# commits of this measurement PR do not run it again.
+# Round 2: the registry stall is made at the registry itself (round 1's
+# stalled HTTPS_PROXY was cut by Go's own one-minute CONNECT limit), and
+# every job ends with a short summary.
 on:
-  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/zz-measure-errhandling.yml
 
 permissions:
   contents: read
@@ -61,6 +64,11 @@ jobs:
           grep '^ZZ:' "$RUNNER_TEMP/$name.out" | tail -40 || true
           grep -v '^ZZ:' "$RUNNER_TEMP/$name.out" | tail -12
           echo "----"
+          {
+            echo "RESULT $name exit=$code secs=$secs"
+            grep -E '^ZZ: (size|pull)' "$RUNNER_TEMP/$name.out" | sed -E 's/@sha256:[0-9a-f]{64}//; s/^ZZ: //; s#(docker\.io|ghcr\.io)/##' | cut -c1-170 | sort | uniq -c | sed 's/^/   /'
+            grep -v '^ZZ:' "$RUNNER_TEMP/$name.out" | grep -iE 'not working|did not|stopped|timed out|failed|could not|error|Error' | sed -E 's/@sha256:[0-9a-f]{64}//g' | cut -c1-220 | head -4 | sed 's/^/   > /'
+          } >> "$RUNNER_TEMP/summary.txt"
           SH
           chmod +x "$RUNNER_TEMP/case.sh"
           mkdir -p "$RUNNER_TEMP/target" && printf 'import subprocess\nsubprocess.call("ls", shell=True)\n' > "$RUNNER_TEMP/target/app.py"
@@ -71,14 +79,31 @@ jobs:
       - name: C1 registry stall, options base / ca / cb / cc
         if: matrix.part == 'registry'
         run: |
-          python3 .github/zz-measure/stub.py stall 18080 "$RUNNER_TEMP/stub.log" &
-          sleep 1
           S="$RUNNER_TEMP/siegekit"
           "$RUNNER_TEMP/case.sh" control-no-stall 600 env ZZ_OPT=base "$S" scan --no-save "$RUNNER_TEMP/target"
+          # Round 1's method, kept as one data point: a proxy that never
+          # answers CONNECT.
+          python3 .github/zz-measure/stub.py stall 18080 "$RUNNER_TEMP/proxy.log" &
+          sleep 1
+          "$RUNNER_TEMP/case.sh" proxy-stall-base 420 env ZZ_OPT=base HTTPS_PROXY=http://127.0.0.1:18080 "$S" scan --no-save "$RUNNER_TEMP/target"
+          # The registry itself stalls: ghcr.io and registry-1.docker.io
+          # point at a TLS stub with a certificate the system trusts; it
+          # completes TLS, reads the request and never answers.
+          d="$RUNNER_TEMP/ca"; mkdir -p "$d"
+          openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=zz-measure-ca -keyout "$d/ca.key" -out "$d/ca.crt" -days 2 \
+            -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign 2> /dev/null
+          openssl req -newkey rsa:2048 -nodes -subj /CN=ghcr.io -keyout "$d/leaf.key" -out "$d/leaf.csr" 2> /dev/null
+          printf 'subjectAltName=DNS:ghcr.io,DNS:registry-1.docker.io,DNS:auth.docker.io\n' > "$d/ext"
+          openssl x509 -req -in "$d/leaf.csr" -CA "$d/ca.crt" -CAkey "$d/ca.key" -CAcreateserial -days 2 -extfile "$d/ext" -out "$d/leaf.crt" 2> /dev/null
+          sudo cp "$d/ca.crt" /usr/local/share/ca-certificates/zz-measure.crt && sudo update-ca-certificates > /dev/null
+          echo "127.0.0.1 ghcr.io registry-1.docker.io auth.docker.io" | sudo tee -a /etc/hosts > /dev/null
+          sudo python3 .github/zz-measure/stub.py stall 443 "$RUNNER_TEMP/registry.log" "$d/leaf.crt" "$d/leaf.key" &
+          sleep 1
+          curl -s -m 5 -o /dev/null -w 'check: curl to the stalled registry: %{http_code} (000 = no answer in 5 s)\n' https://ghcr.io/v2/ || true
           for o in base ca cb cc; do
-            "$RUNNER_TEMP/case.sh" registry-$o 420 env ZZ_OPT=$o HTTPS_PROXY=http://127.0.0.1:18080 "$S" scan --no-save "$RUNNER_TEMP/target"
+            "$RUNNER_TEMP/case.sh" registry-$o 420 env ZZ_OPT=$o "$S" scan --no-save "$RUNNER_TEMP/target"
           done
-          echo "Stub log (connections the stub held):"; grep -c accept "$RUNNER_TEMP/stub.log" || true
+          echo "Registry stub: $(sudo grep -c stalled "$RUNNER_TEMP/registry.log") requests held, $(sudo grep -c tls-fail "$RUNNER_TEMP/registry.log") TLS failures" | tee -a "$RUNNER_TEMP/summary.txt"
 
       # C2: the engine hangs. A wrapper named like the engine is first on
       # PATH and stalls one command kind.
@@ -139,8 +164,8 @@ jobs:
             "$RUNNER_TEMP/case.sh" relay-$o 420 env ZZ_OPT=$o "$S" scan --no-save --only ffuf --authorized-host 127.0.0.1 http://127.0.0.1:18090/
           done
           : > /tmp/zz-stall
-          echo "Wrapper log (stalls):"; grep STALL /tmp/zz-engine.log | cut -c1-160 || true
-          echo "Leftover relay containers:"; /usr/bin/env PATH=/usr/bin:/bin $E ps -a --filter name=siegekit-relay --format '{{.Names}} {{.Status}}' || true
+          echo "Wrapper stalls: $(grep -c STALL /tmp/zz-engine.log)" | tee -a "$RUNNER_TEMP/summary.txt"
+          echo "Leftover relay containers: $(/usr/bin/env PATH=/usr/bin:/bin $E ps -a --filter name=siegekit-relay --format '{{.Names}}' | wc -l)" | tee -a "$RUNNER_TEMP/summary.txt"
 
       # E1: access-control against a target that answers its start page and
       # stalls every other request. 20 recorded GETs, no B or C session: A is
@@ -161,11 +186,16 @@ jobs:
           printf 'test accounts\n' | timeout -k 15 1800 script -qec "$RUNNER_TEMP/e1.sh" "$RUNNER_TEMP/e1.log" > /dev/null
           code=$?
           set -e
-          echo "RESULT e1 exit=$code secs=$(awk "BEGIN{printf \"%.1f\", $(date +%s.%N) - $start}")"
+          echo "RESULT e1 exit=$code secs=$(awk "BEGIN{printf \"%.1f\", $(date +%s.%N) - $start}")" | tee -a "$RUNNER_TEMP/summary.txt"
           tail -15 "$RUNNER_TEMP/e1.log"
           jq '.plugins[] | select(.id == "access-control") | {status, reason, result, requests}' "$RUNNER_TEMP/report/report.json" || true
-          echo "Stub: $(grep -c '^.* stalled GET /api/items' "$RUNNER_TEMP/stub.log") stalled requests, $(grep -c 'request GET / ' "$RUNNER_TEMP/stub.log") start-page reads"
+          jq -c '.plugins[] | select(.id == "access-control") | {status, reason, result, requests}' "$RUNNER_TEMP/report/report.json" | cut -c1-400 >> "$RUNNER_TEMP/summary.txt" || true
+          echo "Stub: $(grep -c '^.* stalled GET /api/items' "$RUNNER_TEMP/stub.log") stalled requests, $(grep -c 'request GET / ' "$RUNNER_TEMP/stub.log") start-page reads" | tee -a "$RUNNER_TEMP/summary.txt"
           grep -E 'stalled GET /api/items' "$RUNNER_TEMP/stub.log" | awk 'NR>1{printf "gap %.1fs\n", $1-p} {p=$1}' | sort | uniq -c | sort -rn | head -5
+
+      - name: Summary
+        if: always()
+        run: cat "$RUNNER_TEMP/summary.txt" 2>/dev/null || echo "no summary"
 
   zapcookie:
     # F2: can account A's HAR session reach a report through ZAP's evidence?
@@ -237,5 +267,6 @@ jobs:
             p=0; for part in $(tr . ' ' <<<"$ta"); do [ ${#part} -ge 20 ] && p=$((p + $(grep -c -F -- "$part" "$f" || true))); done
             echo "RESULT $(basename "$f"): token lines=$t, token-part lines=$p, marker lines=$m"
           done
+          echo "zap-active: $(jq -c '.plugins[] | select(.id == "zap-active") | {status, requests, findings}' "$RUNNER_TEMP/report/report.json")"
           echo "Findings whose text holds 'token=' or 'zzmark':"
           jq -r '.findings[] | select((.message + " " + (.snippet // "")) | test("token=|zzmark")) | "\(.ruleId) \(.location.uri)"' "$RUNNER_TEMP/report/report.json" | sort | uniq -c
