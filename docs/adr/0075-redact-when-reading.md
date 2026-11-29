@@ -14,6 +14,7 @@ A tool's findings need several steps after its report is read: credential redact
 | Credential redaction | yes | yes | **no** |
 | Git-ignored note, suppressed count, ignore settings and markers | yes | **no** | (URL checks: not used) |
 | Unreadable-files reason, missing-input note, old-data warning | yes | **no** | (URL checks: not used) |
+| served-secrets keeps Gitleaks' findings and its stop | yes | **no**: dropped, while the reason said they were kept | (dropped by ADR 0071's filter only when read from the block page) |
 
 The host-blocked branch (`internal/runner/url.go`, PR #92) kept a URL tool's findings with no redaction. A review found it on 2026-11-29, with a probe: a finding with CWE-798 and a quoted value kept the value in `report.json`, `report.html`, `report.sarif` and the saved run.
 
@@ -25,7 +26,8 @@ Root cause: the steps were post-processing that each exit path had to repeat, so
 
 1. `readReport`, the only function that turns any tool's output into findings (every parser), masks the credentials of every finding it returns. The per-path redaction copies are removed.
 2. A local run's other steps are in one function (`keep` in `runPlugin`) that both the normal end and `stopped` call. A run cut short now keeps its findings with the git-ignored note, the suppressed count and the repository's ignore settings and markers, and its reason names unreadable files, a missing input's note and old data, as a run that ends does.
-3. The tool's own "not done" list (ADR 0040) is still read on a normal end only: a run cut short is already incomplete.
+3. `served-secrets` takes Gitleaks' status, stop and kept findings whatever the outcome; before, a run cut short lost its findings and its stop while its reason said "the N finding(s) reported before the stop are kept".
+4. The tool's own "not done" list (ADR 0040) is still read on a normal end only: a run cut short is already incomplete.
 
 SiegeKit's own checks are not changed: they build their findings themselves and mask at creation (`weak-passwords` uses `MaskSecret`); `served-secrets` reads Gitleaks through `readReport`.
 
@@ -44,11 +46,13 @@ The 9 paths (`TestCredentialsRedactedOnEveryExit`): ZAP host-blocked as seen by 
 
 The other steps (`TestStoppedRunDoesEveryStep`, Gitleaks and Trivy, normal end, time limit and memory kill): on main both stop paths fail (no note, suppressed 0, no ignore settings or markers, no unreadable reason, no input note or old-data warning); with this change all 3 paths pass.
 
+`TestScanURLServedSecretsCutShort` (a whole scan, Gitleaks on the served files, normal end and time limit): on main the time-limit run reports 0 findings and no stop, with "the 1 finding(s) reported before the stop are kept" in its reason; with this change it keeps the finding, placed at its URL and masked, with the `time-limit` stop.
+
 Not measured: a real scanner's credential finding on a host-blocked run, because no pinned URL tool reports one (above).
 
 ## Consequences
 
-- No exit path, present or future, keeps a tool's finding unmasked or without its other steps, as long as it reads findings through `readReport` and, for local runs, `keep`.
+- No exit path, present or future, keeps a tool's finding unmasked or without its other steps, as long as it reads findings through `readReport` and, for local runs, `keep`. A check that wraps another run (served-secrets) takes its outcome whole.
 - Redaction now runs before SiegeKit's own additions to a message (the git-ignored note, served-secrets' "Found in ... served at <URL>"). Neither adds quoted text, so the output is unchanged.
 - A run cut short reports `suppressed`, `repoSettings` and `ignoreMarkers` like a run that ends, and fails with "no findings kept" if counting the ignore markers fails.
 - Gap: runs saved on `main` between 2026-11-26 and this change could hold an unmasked value from a host-blocked check, if a tool had reported one (none can, above). A later scan lists the previous run's findings in its comparison as they were saved. SiegeKit does not mask saved runs again, because that would garble its own findings, as option C does.

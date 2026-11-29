@@ -1711,11 +1711,10 @@ func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, s
 		pr.Status, pr.Reason = report.Failed, err.Error()
 		return pr, nil
 	}
+	// Gitleaks' outcome, and the findings it kept, a run cut short included
+	// (ADR 0067, ADR 0075).
 	tool := run.Plugins[0]
-	pr.Status, pr.Reason, pr.Suppressed = tool.Status, tool.Reason, tool.Suppressed
-	if tool.Status != report.Ran {
-		return pr, nil
-	}
+	pr.Status, pr.Stop, pr.Reason, pr.Suppressed = tool.Status, tool.Stop, tool.Reason, tool.Suppressed
 	fs := served.Findings(run.Findings, c.res)
 	pr.Findings = len(fs)
 	return pr, fs

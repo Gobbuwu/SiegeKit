@@ -76,3 +76,31 @@ func TestScanURLHostBlockedMasksCredentials(t *testing.T) {
 		t.Errorf("%d report or saved-run file(s) checked, want 4", checked)
 	}
 }
+
+// TestScanURLServedSecretsCutShort checks that served-secrets keeps what
+// Gitleaks found before a stop, with the stop, as every check does
+// (ADR 0067, ADR 0075).
+func TestScanURLServedSecretsCutShort(t *testing.T) {
+	old := resolver
+	resolver = fakeResolver{"localhost": "127.0.0.1"}
+	t.Cleanup(func() { resolver = old })
+	useActive(t)
+	useData(t)
+	const leaks = `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks","rules":[{"id":"github-pat","shortDescription":{"text":"GitHub token"}}]}},"results":[
+{"ruleId":"github-pat","message":{"text":"found"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"001-page.html"},"region":{"startLine":1,"snippet":{"text":"ghp_0123456789abcdef"}}}}]}]}]}`
+	for name, res := range map[string]*sandbox.Result{
+		"ran":        {Status: sandbox.Completed},
+		"time limit": {Status: sandbox.TimedOut, ExitCode: -1, Stop: sandbox.StopTimeLimit, StopReason: "stopped after 600 seconds, its time limit"},
+	} {
+		useEngine(t, &fakeEngine{run: fakeExec(func(s sandbox.Spec) (*sandbox.Result, error) {
+			return res, os.WriteFile(filepath.Join(s.OutDir, "gitleaks.sarif"), []byte(leaks), 0o644)
+		})}, nil)
+		var out, errb bytes.Buffer
+		run([]string{"scan", "--no-save", "--only", "served-secrets", "http://localhost:3000/"}, &out, &errb)
+		r := readRun(t)
+		p := pluginByID(r, "served-secrets")
+		if p.Stop != report.Stop(res.Stop) || p.Findings != 1 || len(r.Findings) != 1 || r.Findings[0].Location.URI != "start" || strings.Contains(r.Findings[0].Snippet, "0123456789") {
+			t.Errorf("%s: %+v, findings %+v\n%s%s", name, p, r.Findings, out.String(), errb.String())
+		}
+	}
+}
