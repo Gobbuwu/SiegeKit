@@ -1,0 +1,22 @@
+#!/bin/bash
+# The page-comparison rule (PR #99 redesign): record the gate's workspace
+# app with both pattern pages, three times, and scan each recording with
+# the read check and the write check under M0 (current) and M1 (what an
+# answer shows), with the approved Server Action rule S2.
+# Needs SK, W, REPO and APP_ENGINE as gate.sh; the app must be started.
+set -uo pipefail
+M=$REPO/.github/gate/measure; H=$REPO/.github/gate/logins
+for R in 1 2 3; do
+  O=$W/pg-$R; rm -rf $O; mkdir -p $O; chmod 700 $O
+  GATE_PATTERNS=1 node "$H/../record-workspaces.js" http://127.0.0.1:3100 gate-ws-a@siegekit.test gate-ws-b@siegekit.test gate-ws-c@siegekit.test \
+    "$(cat "$W/password")" "$O/a.har" "$O/session-b" "$O/session-c" > $O/record.log 2>&1 || { echo "recording $R failed"; tail -5 $O/record.log; continue; }
+  for Q in M0 M1; do
+    D=$O/$Q; mkdir -p $D; cp $O/a.har $D/a.har
+    printf '#!/bin/bash\nexec %s scan --yes --authorized-host 127.0.0.1 --no-save --report-dir %s/report --only access-control,access-control-write --har %s/a.har --har-user gate-ws-a@siegekit.test --replay-writes http://127.0.0.1:3100/\n' "$SK" $D $D > $D/scan.sh
+    chmod +x $D/scan.sh
+    printf 'test accounts\nchange test data\n' | SIEGEKIT_PROTO_LOG=$D/decisions.log SIEGEKIT_PROTO_ACCEPT=S2 SIEGEKIT_PROTO_PAGE=$Q SIEGEKIT_SESSION_B="$(cat $O/session-b)" SIEGEKIT_SESSION_C="$(cat $O/session-c)" script -qec $D/scan.sh $D/scan.log >/dev/null
+    echo "== recording $R page rule $Q exit $?"
+    python3 -I $M/label.py $D
+    python3 -I $M/reads.py $D
+  done
+done

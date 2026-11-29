@@ -2,7 +2,7 @@
 import json, sys, re
 d = sys.argv[1]
 har = json.load(open(d + "/a.har"))
-names = {"a1":"z1 err-page","a2":"z2 err-query","a3":"z3 revalidate-always","a4":"z4 flash-cookie","a5":"z5 same-redirect","pref":"z6 FLAW invisible+rv","hidden":"z7 FLAW invisible","a8":"z8 FLAW visible",
+names = {"a1":"z1 err-page","a2":"z2 err-query","a3":"z3 revalidate-always","a4":"z4 flash-cookie","a5":"z5 same-redirect","pref":"z6 FLAW invisible+rv","hidden":"z7 FLAW invisible","a8":"z8 FLAW visible","b1":"y1 FLAW shuffled","b2":"y2 owner-only silent","b3":"y3 FLAW silent",
          "name":"rename","note":"addNote FLAW","url":"setWebhook FLAW","topic":"setTopic","email":"addMember"}
 act = {}
 for e in har["log"]["entries"]:
@@ -19,10 +19,9 @@ rep = json.load(open(d + "/report/report.json"))
 out = []
 for f in rep["findings"]:
     m = re.search(r"Server Action ([0-9a-f]+)", f["message"])
-    if not m:
-        continue
     who = "C" if "as account C" in f["message"] else ("B" if "as account B" in f["message"] else "none")
-    out.append(f'{f["severity"]:6} {f["ruleId"]:20} {act.get(m.group(1), "?"):24} {who}')
+    lab = act.get(m.group(1), "?") if m else re.sub(r"[0-9a-f]{8}-[0-9a-f-]{27}", "ID", f["location"]["uri"].split("://")[-1].split("/", 1)[-1])
+    out.append(f'{f["severity"]:6} {f["ruleId"]:20} {lab:24} {who}')
 w = [p for p in rep["plugins"] if p["id"] == "access-control-write"][0]
 print(f'{w.get("requests")} requests')
 print("\n".join(sorted(out)))

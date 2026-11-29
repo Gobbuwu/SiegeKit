@@ -431,6 +431,7 @@ type Replay struct {
 	Again            Answer
 	noise            []bool
 	noiseOK          bool
+	cnoise           map[string]bool // PROTOTYPE (M1)
 	BTested, CTested bool
 }
 
@@ -561,6 +562,9 @@ func Check(ctx context.Context, cfg egress.Config, reqs []Request, acc Accounts,
 				return res, err
 			}
 			rp.noise, rp.noiseOK = pageNoise(rp.A, rp.Again)
+			if pageM1() {
+				rp.cnoise, rp.noiseOK = contentNoise(rp.A, rp.Again)
+			}
 		}
 		res.Replays = append(res.Replays, rp)
 	}
@@ -636,6 +640,12 @@ func lineUp(a, y Answer) bool {
 // needsAgain reports whether an answer of C, B or no login lines up with
 // A's word by word without being the same.
 func (r Replay) needsAgain() bool {
+	if pageM1() {
+		d := func(y Answer) bool {
+			return ok2xx(r.A) && ok2xx(y) && r.A.Status == y.Status && !bytes.Equal(r.A.Body, y.Body) && sameShape(r.A, y)
+		}
+		return d(r.C) || d(r.B) || d(r.None)
+	}
 	return lineUp(r.A, r.C) || lineUp(r.A, r.B) || lineUp(r.A, r.None)
 }
 
@@ -648,6 +658,9 @@ func (r Replay) needsAgain() bool {
 func (r Replay) sameAsA(y Answer) bool {
 	if same(r.A, y) {
 		return true
+	}
+	if pageM1() {
+		return r.noiseOK && ok2xx(r.A) && ok2xx(y) && r.A.Status == y.Status && !contentChanged(r.A, y, r.cnoise) && contentHasUnits(r.A, r.cnoise)
 	}
 	return r.noiseOK && r.noise != nil && ok2xx(r.A) && ok2xx(y) && r.A.Status == y.Status && !changedFrom(r.A, r.noise, y) && sameButNoise(r.A, y)
 }

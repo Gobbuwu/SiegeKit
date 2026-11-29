@@ -885,6 +885,7 @@ type WriteReplay struct {
 	Settle      Answer
 	settleNoise []bool
 	unsettled   bool
+	cnoise      map[string]bool // PROTOTYPE (M1)
 	// cookieRevalidated: the write's answer set a cookie and said
 	// x-action-revalidated: 1, which is then no proof (cookieRevalidation).
 	cookieRevalidated bool
@@ -1102,7 +1103,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 						return res, err
 					}
 					for _, b := range reads {
-						if linedUp(b, a) {
+						if pageM1() || linedUp(b, a) {
 							rp.Before, rp.Again, paired = b, a, true
 							break
 						}
@@ -1115,6 +1116,10 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				rp.Reads = len(reads)
 				var ok bool
 				rp.noise, ok = pageNoise(rp.Before, rp.Again)
+				if pageM1() {
+					rp.noise = nil
+					rp.cnoise, ok = contentNoise(rp.Before, rp.Again)
+				}
 				rp.Noisy = !ok
 			}
 			h := without(sw.Header, session)
@@ -1169,7 +1174,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				// the same status: A reads again, at most maxLayoutReads more times,
 				// for one that lines up. A change of layout that stays is a
 				// change.
-				for n := 0; n < maxLayoutReads && isPage(rp.Before.Body) && rp.After.Status == rp.Before.Status && !linedUp(rp.Before, rp.After); n++ {
+				for n := 0; !pageM1() && n < maxLayoutReads && isPage(rp.Before.Body) && rp.After.Status == rp.Before.Status && !linedUp(rp.Before, rp.After); n++ {
 					if rp.After, err = do(http.MethodGet, rp.ReadPath, readHeader, nil); err != nil {
 						return res, err
 					}
@@ -1182,7 +1187,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 					rp.Reads++
 					// The settle read can come in the other layout too: A
 					// reads again as for After (the owner's review of PR #99).
-					for n := 0; n < maxLayoutReads && isPage(rp.After.Body) && rp.Settle.Status == rp.After.Status && !linedUp(rp.After, rp.Settle); n++ {
+					for n := 0; !pageM1() && n < maxLayoutReads && isPage(rp.After.Body) && rp.Settle.Status == rp.After.Status && !linedUp(rp.After, rp.Settle); n++ {
 						if rp.Settle, err = do(http.MethodGet, rp.ReadPath, readHeader, nil); err != nil {
 							return res, err
 						}
@@ -1191,6 +1196,10 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 					var ok bool
 					rp.settleNoise, ok = pageNoise(rp.After, rp.Settle)
 					rp.unsettled = !ok
+					if pageM1() {
+						rp.settleNoise = nil
+						rp.unsettled = rp.Settle.Err != "" || rp.Settle.Status == 0 || rp.Settle.Status != rp.After.Status
+					}
 				}
 			}
 			// A PUT, PATCH or DELETE answered with an HTML page: the sender
@@ -1213,6 +1222,18 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 					}
 					rp.PageReads++
 					rp.MethodIgnored = sameButNoise(rp.Answer, rp.Page)
+					if pageM1() {
+						// Two GETs show what the page changes on its own.
+						p2, err := do(http.MethodGet, sw.Path, gh, nil)
+						if err != nil {
+							return res, err
+						}
+						rp.PageReads++
+						noise, ok := contentNoise(rp.Page, p2)
+						rp.MethodIgnored = ok && rp.Answer.Err == "" && rp.Answer.Status == rp.Page.Status && isPage(rp.Page.Body) &&
+							!contentChanged(rp.Answer, rp.Page, noise) && contentHasUnits(rp.Answer, noise)
+						break
+					}
 					if rp.Page.Status != rp.Answer.Status {
 						break
 					}
@@ -1494,12 +1515,18 @@ func signalTo(v string) bool {
 // readChanged reports whether A's read after the write differs from the
 // reads before it, outside their noise.
 func (r WriteReplay) readChanged() bool {
+	if pageM1() {
+		return r.changedOnce() && !r.unsettled && contentChangeStayed(r.Before, r.After, r.Settle, r.cnoise)
+	}
 	return r.changedOnce() && !r.unsettled && changedFrom(r.Before, orNoise(r.noise, r.settleNoise), r.After)
 }
 
 // changedOnce reports whether After differs from Before outside the words
 // that differed between the two reads before.
 func (r WriteReplay) changedOnce() bool {
+	if pageM1() {
+		return r.Read && !r.Noisy && ok2xx(r.Before) && r.After.Err == "" && r.After.Status != 0 && contentChanged(r.Before, r.After, r.cnoise)
+	}
 	return r.Read && !r.Noisy && ok2xx(r.Before) && r.After.Err == "" && r.After.Status != 0 && changedFrom(r.Before, r.noise, r.After)
 }
 

@@ -299,6 +299,7 @@ func TestWriteFindingsWithC(t *testing.T) {
 	none := WriteReplay{Write: w, Who: AsNoLogin, Answer: Answer{Status: 401}}
 	changed := func(r WriteReplay) WriteReplay {
 		r.Read, r.Before, r.After = true, Answer{Status: 200, Body: []byte("a")}, Answer{Status: 200, Body: []byte("b")}
+		r.Settle = r.After
 		return r
 	}
 	// C refused, but it carried A's CSRF token: B is not lowered.

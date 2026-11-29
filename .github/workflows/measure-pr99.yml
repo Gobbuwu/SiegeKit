@@ -1,6 +1,6 @@
 # TEMPORARY (PR #99 redesign measurement, removed before merge): the
-# prototype Server Action rules S0, S2 and S2L through SiegeKit on all four
-# platforms, on the gate's workspace app with its patterns page and on
+# prototype page-comparison rules M0 and M1 (with the Server Action rule
+# S2) through SiegeKit on all four platforms, on the gate's workspace app with its patterns page and on
 # Porchlet (public, read only; only counts are printed).
 name: Measure PR 99 rules
 
@@ -49,7 +49,7 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npx --no-install playwright install chromium
       - run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/logins" REPO="$GITHUB_WORKSPACE" .github/gate/logins/gate.sh start
-      - run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/logins" REPO="$GITHUB_WORKSPACE" .github/gate/measure/gate.sh
+      - run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/logins" REPO="$GITHUB_WORKSPACE" .github/gate/measure/page.sh
 
   porchlet:
     name: Measure rules on Porchlet (${{ matrix.engine }}${{ matrix.os == 'ubuntu-24.04-arm' && ', arm64' || '' }})

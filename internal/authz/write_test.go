@@ -885,7 +885,7 @@ func TestWriteCheckTriesAndSteps(t *testing.T) {
 			got = append(got, fmt.Sprintf("%s %s %v", f.RuleID, strings.TrimPrefix(f.Location.URI, u), f.Severity))
 		}
 		checkout := "cross-account-write /rest/basket/5/checkout high"
-		if noise == "layout" {
+		if noise == "layout" && !pageM1() { // PROTOTYPE: M1 sees "items" change
 			checkout = "cross-account-write /rest/basket/5/checkout medium"
 		}
 		wantF := []string{checkout, "cross-account-write /api/notes/7 high"}
@@ -1265,7 +1265,11 @@ func TestWriteCheckMethodIgnored(t *testing.T) {
 				continue
 			}
 			tried++
-			if !r.MethodIgnored || r.Accepted() || r.PageReads != k+1 {
+			reads := k + 1
+			if pageM1() { // PROTOTYPE: the layouts show the same content
+				reads = 2
+			}
+			if !r.MethodIgnored || r.Accepted() || r.PageReads != reads {
 				t.Errorf("k %d, %s: ignored %v accepted %v page reads %d", k, r.Label(), r.MethodIgnored, r.Accepted(), r.PageReads)
 			}
 		}
@@ -1316,10 +1320,10 @@ func TestWriteCheckLayouts(t *testing.T) {
 					afterB++
 				}
 				if tc.other[afterB] {
-					fmt.Fprintf(w, `<!DOCTYPE html><s>push("a");</s><s>push("deleted=%v")</s>`, deleted)
+					fmt.Fprintf(w, `<!DOCTYPE html><script>push("a");</script><script>push("deleted=%v")</script><p>deleted=%v</p>`, deleted, deleted)
 					return
 				}
-				fmt.Fprintf(w, `<!DOCTYPE html><s>push("a deleted=%v")</s>`, deleted)
+				fmt.Fprintf(w, `<!DOCTYPE html><script>push("a deleted=%v")</script><p>deleted=%v</p>`, deleted, deleted)
 			case r.Method == "DELETE" && r.URL.Path == "/items/7":
 				if u == "bob" {
 					afterB = 0
@@ -1334,7 +1338,7 @@ func TestWriteCheckLayouts(t *testing.T) {
 		a := map[string]string{"Authorization": "Bearer A"}
 		u := srv.URL
 		har := writeHAR(t, []writeEntry{
-			{method: "GET", url: u + "/items/7", headers: a, status: 200, answer: `<!DOCTYPE html><s>push("a deleted=false")</s>`},
+			{method: "GET", url: u + "/items/7", headers: a, status: 200, answer: `<!DOCTYPE html><script>push("a deleted=false")</script><p>deleted=false</p>`},
 			{method: "DELETE", url: u + "/items/7", headers: a, status: 200, answer: `{"ok":true}`},
 		})
 		tu := mustTarget(t, u+"/")
@@ -1853,7 +1857,11 @@ func TestWriteCheckShuffledPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := ruleList(WriteFindings(u, res), u); !slices.Equal(got, []string{"cross-account-write /w/1 medium"}) {
+	want := "cross-account-write /w/1 medium"
+	if pageM1() { // PROTOTYPE: M1 compares rows in any order and sees the vote
+		want = "cross-account-write /w/1 high"
+	}
+	if got := ruleList(WriteFindings(u, res), u); !slices.Equal(got, []string{want}) {
 		t.Errorf("findings %q, want C's vote medium", got)
 	}
 }

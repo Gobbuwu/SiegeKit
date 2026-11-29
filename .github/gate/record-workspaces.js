@@ -80,6 +80,13 @@ const [base, emailA, emailB, emailC, password, out, sessionB, sessionC] = proces
       await p.goto(base + '/z/' + id); await p.waitForTimeout(700);
       for (const k of ['1', '2', '5']) await submit('z' + k, { ['a' + k]: 'x' }, notice('z' + k));
       for (const [k, f] of [['3', 'a3'], ['4', 'a4'], ['6', 'pref'], ['7', 'hidden'], ['8', 'a8']]) await submit('z' + k, { [f]: 'x' }, status('z' + k, 'z' + k));
+    }], ['use the page-comparison page', async () => {
+      await p.goto(base + '/y/' + id); await p.waitForTimeout(700);
+      await submit('y1', { b1: 'x' }, status('y1', 'y1'));
+      for (const k of ['2', '3']) await submit('y' + k, { ['b' + k]: 'x' }, () => p.waitForLoadState('networkidle'));
+      await p.reload(); await p.waitForTimeout(700);
+      const t = await p.locator('ul').innerText();
+      if (!/y2: 1/.test(t) || !/y3: 1/.test(t)) throw new Error('page shows ' + t);
     }]] : []),
     ['read the notes', async () => { await p.goto(base + '/ws/' + id + '/notes'); await p.waitForTimeout(700); }],
     ['send feedback', async () => { await p.goto(base + '/p/' + id); await p.waitForTimeout(700); await submit('feedback', {}, notice('thanks')); }],
