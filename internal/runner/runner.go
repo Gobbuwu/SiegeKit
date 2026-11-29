@@ -435,13 +435,12 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	if err == nil {
 		pr.Usage = usage(res, spec)
 	}
-	// keep reads the tool's findings and does every step they need. Every
-	// path that keeps them, a run cut short included, goes through it
-	// (ADR 0075).
 	// kept is set once the tool's report is read: every step about kept
 	// findings depends on that alone, never on the status (ADR 0075).
 	var kept bool
 	var ignoreErr error
+	// keep reads the tool's findings and does every step they need. Every
+	// path that keeps them, a run cut short included, goes through it.
 	keep := func(pr *report.PluginResult) ([]findings.Finding, error) {
 		var suppressed int
 		fs, err := readReport(filepath.Join(out, m.Output.File), m, &suppressed, reportContext{})

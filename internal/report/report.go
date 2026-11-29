@@ -670,8 +670,8 @@ type Outcome struct {
 	Stops    []string // why the run was cut short, in the order the stops came
 	Lost     string   // why a stopped run's report could not be read: no findings kept
 	Dropped  int      // findings dropped as read from a block page (ADR 0071)
-	Problems []string // what left the kept findings incomplete, in the order found
-	Input    string   // a missing input's note (ADR 0066), said when the run did not run
+	Problems []string // what left the kept findings incomplete, in the order added
+	Input    string   // a missing input's note (ADR 0066), said unless the run ran to the end
 	Notes    []string // said last: old data, a failed cleanup
 }
 
