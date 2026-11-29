@@ -32,10 +32,15 @@ func diagDump(kind string, noise map[string]bool, x, y Answer, more ...Answer) {
 	for k := range differingSlots(sx, sy) {
 		ds = append(ds, d{k, noise[k], sx[k], sy[k]})
 	}
+	var st []int
+	for _, a := range append([]Answer{x, y}, more...) {
+		st = append(st, a.Status)
+	}
 	b, _ := json.MarshalIndent(struct {
-		Kind  string
-		Diffs []d
-	}{kind, ds}, "", " ")
+		Kind     string
+		Statuses []int
+		Diffs    []d
+	}{kind, st, ds}, "", " ")
 	base := filepath.Join(dir, fmt.Sprintf("%03d-%s", n, kind))
 	_ = os.WriteFile(base+".json", b, 0o600)
 	for i, a := range append([]Answer{x, y}, more...) {

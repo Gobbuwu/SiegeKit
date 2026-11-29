@@ -1,6 +1,6 @@
 #!/bin/bash
 # TEMPORARY (PR #99, removed before merge): record Porchlet (a public
-# checkout at $PORCHLET, read only) afresh eight times and scan it with
+# checkout at $PORCHLET, read only) afresh 20 times and scan it with
 # access-control and access-control-write. Prints counts only: Porchlet's
 # own findings are never printed in a public log; they go in a blob only
 # the thread's private key opens.
@@ -30,7 +30,7 @@ mail_ready() {
   echo "  mail not ready after $(( $(date +%s) - t0 ))s"; return 1
 }
 main() {
-for X in 1 2 3 4 5 6 7 8; do
+for X in $(seq 1 20); do
   O=$W/p-$X; rm -rf "$O"; mkdir -p "$O/private"; chmod 700 "$O/private"
   (cd "$PORCHLET" && scripts/e2e/make-admin.sh >/dev/null 2>&1) || { echo "repeat $X: make-admin failed"; continue; }
   mail_ready || continue
@@ -52,3 +52,4 @@ echo "PRIVATE-KEY-BLOB $(base64 -w0 "$W/k.enc")"
 echo "PRIVATE-DATA-BLOB $(base64 -w0 "$W/private-out.enc")"
 # The counts again after the blobs, so a short log tail shows them.
 echo "== SUMMARY"; cat "$W/summary.txt"
+echo "TOTAL: $(grep -c '^== repeat' "$W/summary.txt") scans, $(grep -o 'access-control[a-z-]*: ran, [0-9]* finding' "$W/summary.txt" | awk '{s+=$3} END {print s+0}') findings, $(cat "$W"/private-out/diag-*/*.json 2>/dev/null | grep -c '"Kind"') diagnostics, $(grep -c 'recording failed\|make-admin failed' "$W/summary.txt") failed"
