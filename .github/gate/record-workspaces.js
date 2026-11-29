@@ -37,6 +37,15 @@ const [base, emailA, emailB, emailC, password, out, sessionB, sessionC] = proces
     } catch (e) { await fail('log in ' + email, e); }
   }
   const ctx = await browser.newContext({ recordHar: { path: out, content: 'embed' } });
+  // Chromium sometimes drops a response body before Playwright reads it for
+  // the HAR ("No resource with given identifier found"), at random and more
+  // often on CI runners. SiegeKit compares a Server Action's answer with the
+  // recorded one, so the gate fetches each action's answer itself and hands
+  // it to the page whole: the HAR then always holds the body.
+  await ctx.route((u) => u.origin === base, async (route) => {
+    if (!route.request().headers()['next-action'] || new URL(route.request().url()).pathname === '/login') return route.fallback();
+    return route.fulfill({ response: await route.fetch() });
+  });
   let p, id;
   const submit = async (form, values, wait) => {
     for (const [k, v] of Object.entries(values)) await p.fill(`#${form} input[name="${k}"]`, v);
