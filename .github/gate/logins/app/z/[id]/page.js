@@ -19,7 +19,7 @@ export default async function Z({ params }) {
     <ActionForm action={z4} id={id} name="z4" label="z4" fields={['a4']} />
     <ActionForm action={z5} id={id} name="z5" label="z5" fields={['a5']} />
     <ActionForm action={z6} id={id} name="z6" label="z6" fields={['pref']} />
-    <ActionForm action={z7} id={id} name="z7" label="z7" fields={['secret']} />
+    <ActionForm action={z7} id={id} name="z7" label="z7" fields={['hidden']} />
     <ActionForm action={z8} id={id} name="z8" label="z8" fields={['a8']} />
   </main>)
 }

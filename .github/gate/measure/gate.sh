@@ -11,7 +11,8 @@ for P in S0 S2 S2L; do for X in none c; do
   [ $X = c ] && python3 -I $M/expire.py $O/session-c $O/session-c >/dev/null
   printf '#!/bin/bash\nexec %s scan --yes --authorized-host 127.0.0.1 --no-save --report-dir %s/report --only access-control-write --har %s/a.har --har-user gate-ws-a@siegekit.test --replay-writes http://127.0.0.1:3100/\n' "$SK" $O $O > $O/scan.sh
   chmod +x $O/scan.sh
-  printf 'test accounts\nchange test data\n' | SIEGEKIT_PROTO_ACCEPT=$P SIEGEKIT_SESSION_B="$(cat $O/session-b)" SIEGEKIT_SESSION_C="$(cat $O/session-c)" script -qec $O/scan.sh $O/scan.log >/dev/null
+  printf 'test accounts\nchange test data\n' | SIEGEKIT_PROTO_LOG=$O/decisions.log SIEGEKIT_PROTO_ACCEPT=$P SIEGEKIT_SESSION_B="$(cat $O/session-b)" SIEGEKIT_SESSION_C="$(cat $O/session-c)" script -qec $O/scan.sh $O/scan.log >/dev/null
   echo "== $P C=$X exit $?"
   python3 -I $M/label.py $O
+  python3 -I $M/decisions.py $O
 done; done

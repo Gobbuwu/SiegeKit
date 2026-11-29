@@ -2,7 +2,7 @@
 import json, sys, re
 d = sys.argv[1]
 har = json.load(open(d + "/a.har"))
-names = {"a1":"z1 err-page","a2":"z2 err-query","a3":"z3 revalidate-always","a4":"z4 flash-cookie","a5":"z5 same-redirect","pref":"z6 FLAW invisible+rv","secret":"z7 FLAW invisible","a8":"z8 FLAW visible",
+names = {"a1":"z1 err-page","a2":"z2 err-query","a3":"z3 revalidate-always","a4":"z4 flash-cookie","a5":"z5 same-redirect","pref":"z6 FLAW invisible+rv","hidden":"z7 FLAW invisible","a8":"z8 FLAW visible",
          "name":"rename","note":"addNote FLAW","url":"setWebhook FLAW","topic":"setTopic","email":"addMember"}
 act = {}
 for e in har["log"]["entries"]:

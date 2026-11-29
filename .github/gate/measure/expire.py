@@ -1,7 +1,8 @@
 # usage: expire.py IN OUT - set expires_at in the Supabase session cookie of a "Cookie: ..." session file to 60 s ago
 import sys, json, base64, re, time
 line = open(sys.argv[1]).read().strip()
-assert line.startswith("Cookie: ")
+if not line.startswith("Cookie: "):
+    sys.exit("not a Cookie: session file")
 parts = [p.split("=", 1) for p in line[8:].split("; ")]
 groups = {}
 for n, v in parts:
@@ -18,7 +19,8 @@ def load(chunks):
     return d if isinstance(d, dict) and "access_token" in d else None
 found = [(b, c, load(c)) for b, c in groups.items()]
 found = [f for f in found if f[2] is not None]
-assert len(found) == 1, [f[0] for f in found]
+if len(found) != 1:
+    sys.exit("expected one Supabase session cookie, found %d" % len(found))
 base, chunks, s = found[0]
 s["expires_at"] = int(time.time()) - 60
 nv = "base64-" + base64.urlsafe_b64encode(json.dumps(s, separators=(",", ":")).encode()).decode().rstrip("=")

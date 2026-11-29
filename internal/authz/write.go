@@ -1302,6 +1302,15 @@ func (r WriteReplay) Accepted() bool {
 	if r.Action == "" {
 		return true
 	}
+	if f := os.Getenv("SIEGEKIT_PROTO_LOG"); f != "" {
+		ro, ok1 := actionOutcome(r.RecordedStatus, r.recordedRedirect(), r.RecordedBody)
+		po, ok2 := actionOutcome(r.Answer.Status, r.rawRedirect, r.Answer.Body)
+		if fh, err := os.OpenFile(f, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			fmt.Fprintf(fh, "%s %s recorded{ok=%v empty=%v %q %q len=%d} replay{ok=%v %q %q status=%d len=%d} read{read=%v inconclusive=%v changed=%v}\n",
+				r.Action, whoName(r.Who), ok1, ro.empty(), ro.redirect, ro.value, len(r.RecordedBody), ok2, po.redirect, po.value, r.Answer.Status, len(r.Answer.Body), r.Read, r.readInconclusive(), r.readChanged())
+			fh.Close()
+		}
+	}
 	switch protoAccept {
 	case "S1": // A's view alone
 		return !r.readInconclusive() && r.readChanged()

@@ -28,6 +28,6 @@ export async function z5(_s, f) { const { w, owner } = await get(f); if (!owner)
 // z6 (flawed): any account sets a preference no page shows; revalidates.
 export async function z6(_s, f) { const { w } = await get(f); if (!w) return { error: 'not-found' }; w.pref = String(f.get('pref') || ''); revalidatePath(page(w.id)); return { notice: 'z6' } }
 // z7 (flawed): any account sets a value no page shows; no header at all.
-export async function z7(_s, f) { const { w } = await get(f); if (!w) return { error: 'not-found' }; w.secret = String(f.get('secret') || ''); return { notice: 'z7' } }
+export async function z7(_s, f) { const { w } = await get(f); if (!w) return { error: 'not-found' }; w.hidden = String(f.get('hidden') || ''); return { notice: 'z7' } }
 // z8 (flawed): any account bumps a counter the page shows; no header.
 export async function z8(_s, f) { const { w } = await get(f); if (!w) return { error: 'not-found' }; bump(w, 'z8'); return { notice: 'z8' } }
