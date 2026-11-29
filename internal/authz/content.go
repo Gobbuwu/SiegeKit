@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"html"
 	"io"
-	"os"
 	"regexp"
 	"strings"
 )
@@ -27,32 +26,12 @@ func contentUnits(b []byte) map[unit]int {
 	u := map[unit]int{}
 	t := bytes.TrimLeft(b, " \t\r\n")
 	if len(t) > 0 && (t[0] == '{' || t[0] == '[') {
-		var v any
-		d := json.NewDecoder(bytes.NewReader(b))
-		d.UseNumber()
-		if protoRContent() { // TEMPORARY prototype R: every JSON value to the end, or none
-			vs, ok := []any{}, true
-			for {
-				var x any
-				err := d.Decode(&x)
-				if err == io.EOF {
-					break
-				}
-				if err != nil {
-					ok = false
-					break
-				}
-				vs = append(vs, x)
+		// Every JSON value to the end of the body (one document, or NDJSON
+		// rows), or none: a body that is JSON only at its start is text.
+		if vs, ok := jsonValues(b); ok {
+			for _, v := range vs {
+				jsonUnits("", v, u)
 			}
-			if ok && len(vs) > 0 {
-				for _, x := range vs {
-					jsonUnits("", x, u)
-				}
-				return u
-			}
-			d = nil
-		} else if d.Decode(&v) == nil {
-			jsonUnits("", v, u)
 			return u
 		}
 	}
@@ -512,5 +491,20 @@ func isPage(b []byte) bool {
 	return bytes.HasPrefix(h, []byte("<!doctype html")) || bytes.HasPrefix(h, []byte("<html"))
 }
 
-// protoRContent is the prototype R switch (TEMPORARY, PR #99).
-func protoRContent() bool { return os.Getenv("SIEGEKIT_PROTO_RULE") == "R" }
+// jsonValues decodes every JSON value in b up to its end. It is false when
+// any part of b is not JSON.
+func jsonValues(b []byte) ([]any, bool) {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	var vs []any
+	for {
+		var v any
+		switch err := d.Decode(&v); {
+		case err == io.EOF:
+			return vs, len(vs) > 0
+		case err != nil:
+			return nil, false
+		}
+		vs = append(vs, v)
+	}
+}

@@ -89,6 +89,18 @@ func TestActionReason(t *testing.T) {
 		"/api/item?mode=delete":             "",
 		"/user/settings/account":            "",
 		"/r%C3%A9sum%C3%A9/remove%E2%80%8B": `its path names the action "remove"`,
+		// Only whole words match: an ID's part never names an action
+		// (Porchlet verify run 46304216071, podman amd64, repeat 13).
+		"/w/61d872fe-c319-4345-add6-94f2a67714cd": "",
+		"/w/5f2b9c0e1d3a4b6c7d8e9f0a/x2delete":    "",
+		"/v2/items/7/delete_all":                  `its path names the action "delete"`,
+		"/api/item?action=delete2":                "",
+		// A pair that does not decode is still checked (fail closed).
+		"/x?action=delete%":   `its parameter action names the action "delete"`,
+		"/x?password=a%":      `it sends the parameter "password"`,
+		"/x?pass%zz=1":        `it sends the parameter "pass%zz"`,
+		"/x?q=1;action=reset": `its parameter action names the action "reset"`,
+		"/x?q=50%&op=update":  `its parameter op names the action "update"`,
 	} {
 		if got := ActionReason(p); got != want {
 			t.Errorf("%s: %q, want %q", p, got, want)

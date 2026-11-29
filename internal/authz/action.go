@@ -1,7 +1,6 @@
 package authz
 
 import (
-	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -39,30 +38,52 @@ func setOf(s string) map[string]bool {
 	return m
 }
 
-// words splits s into lower-case words of letters at every other character
-// and at camelCase boundaries: "saveLoginIp" and "change-password" give
-// save, login, ip and change, password.
+// words splits s into lower-case tokens. A token is a run of ASCII
+// letters and digits; every other character separates (/ - _ . + space,
+// and anything not ASCII). A token of letters only is also split at its
+// camelCase boundaries: "saveLoginIp" and "change-password" give save,
+// login, ip and change, password. A token with a digit is kept whole, so
+// an ID's part ("add6" in a UUID, "x2delete") can never be an action word:
+// only a whole word matches (ADR 0074).
 func words(s string) []string {
 	var out []string
-	var cur []rune
-	flush := func() {
-		if len(cur) > 0 {
-			out = append(out, strings.ToLower(string(cur)))
-			cur = cur[:0]
-		}
-	}
-	rs := []rune(s)
-	for i, r := range rs {
-		if r > unicode.MaxASCII || !unicode.IsLetter(r) {
-			flush()
+	for _, tok := range strings.FieldsFunc(s, func(r rune) bool {
+		return r > unicode.MaxASCII || !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	}) {
+		if strings.ContainsFunc(tok, unicode.IsDigit) {
+			out = append(out, strings.ToLower(tok))
 			continue
 		}
-		if unicode.IsUpper(r) && i > 0 && unicode.IsLower(rs[i-1]) {
-			flush()
+		start := 0
+		for i := 1; i < len(tok); i++ {
+			if unicode.IsUpper(rune(tok[i])) && unicode.IsLower(rune(tok[i-1])) {
+				out = append(out, strings.ToLower(tok[start:i]))
+				start = i
+			}
 		}
-		cur = append(cur, r)
+		out = append(out, strings.ToLower(tok[start:]))
 	}
-	flush()
+	return out
+}
+
+// queryPairs splits a raw query into its key and value pairs at & and ;
+// (servers differ on ;), each decoded where it can be and kept as raw text
+// where it cannot. A guard sees every pair: one that does not decode
+// ("action=delete%") is still checked, not dropped (fail closed).
+func queryPairs(query string) [][2]string {
+	var out [][2]string
+	for _, part := range strings.FieldsFunc(query, func(r rune) bool { return r == '&' || r == ';' }) {
+		k, v, _ := strings.Cut(part, "=")
+		if u, err := url.QueryUnescape(k); err == nil {
+			k = u
+		}
+		if u, err := url.QueryUnescape(v); err == nil {
+			v = u
+		}
+		out = append(out, [2]string{k, v})
+	}
+	// Sorted by key, so the reason named is the same on every run.
+	slices.SortStableFunc(out, func(a, b [2]string) int { return strings.Compare(a[0], b[0]) })
 	return out
 }
 
@@ -81,18 +102,15 @@ func ActionReason(p string) string {
 			}
 		}
 	}
-	q, _ := url.ParseQuery(query)
-	for _, k := range slices.Sorted(maps.Keys(q)) { // a map's order changes each run
-		vs := q[k]
+	for _, kv := range queryPairs(query) {
+		k, v := kv[0], kv[1]
 		if reSecretParam.MatchString(k) {
 			return "it sends the parameter \"" + k + "\""
 		}
 		if actionParams[strings.ToLower(k)] {
-			for _, v := range vs {
-				for _, w := range words(v) {
-					if actionWords[w] {
-						return "its parameter " + k + " names the action \"" + w + "\""
-					}
+			for _, w := range words(v) {
+				if actionWords[w] {
+					return "its parameter " + k + " names the action \"" + w + "\""
 				}
 			}
 		}

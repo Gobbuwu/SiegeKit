@@ -328,7 +328,8 @@ func TestWriteFindingsWithC(t *testing.T) {
 	}
 	// C's Server Action replay undetermined (no page to read), B's changed
 	// A's read: B's proof does not lift C's finding to high (the
-	// independent review of PR #99).
+	// independent review of PR #99), and B's high is not folded into C's
+	// medium either (fresh review round 2): two findings.
 	act := Write{Method: "POST", Path: "/w/5", Action: "60aa", RecordedStatus: 200, RecordedBody: []byte("0:{}")}
 	ans := Answer{Status: 200, Body: []byte("0:{}")}
 	und := WriteResult{CTested: true, BTested: true, Replays: []WriteReplay{
@@ -337,7 +338,8 @@ func TestWriteFindingsWithC(t *testing.T) {
 	if und.Replays[0].judge() != vUndetermined || und.Replays[1].judge() != vAccepted {
 		t.Fatalf("setup: C undetermined %v, B accepted %v", und.Replays[0].judge() == vUndetermined, und.Replays[1].judge() == vAccepted)
 	}
-	if fs = WriteFindings("", und); len(fs) != 1 || fs[0].Severity != findings.Medium || strings.Contains(fs[0].Message, "the proof below is from B's replay") || !strings.Contains(fs[0].Message, "Account B's replay was accepted as well.") {
+	if fs = WriteFindings("", und); len(fs) != 2 || fs[0].Severity != findings.Medium || !strings.Contains(fs[0].Message, "as account C") || strings.Contains(fs[0].Message, "the proof below is from B's replay") ||
+		fs[1].Severity != findings.High || !strings.Contains(fs[1].Message, "as account B") || !strings.Contains(fs[1].Message, "Account C's replay is reported on its own") {
 		t.Errorf("C undetermined: %+v", fs)
 	}
 	// C got a 500: B keeps its tier.

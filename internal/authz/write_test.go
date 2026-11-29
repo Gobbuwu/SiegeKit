@@ -1619,7 +1619,8 @@ func TestWriteCheckJSONEcho(t *testing.T) {
 
 // TestActionVerdict: a Server Action's outcome decides when A's recorded
 // answer says something: the same redirect (IDs aside) or return value is
-// accepted, another one or an error row is refused. When A's recorded
+// accepted, another redirect, status or an error row is refused, and
+// another value goes to A's read. When A's recorded
 // outcome says nothing, A's read of the page decides, and a read that
 // proves nothing leaves the replay undetermined: medium, with a note, and
 // no refusal of C's (ADR 0074, approved 2026-11-29).
@@ -1654,12 +1655,18 @@ func TestActionVerdict(t *testing.T) {
 	}{
 		{"same value", act("", ret(`{"ok":true}`), "", ret(`{"ok":true}`)), true, false, findings.Medium},
 		{"same value, A's page changed", read(act("", ret(`{"ok":true}`), "", ret(`{"ok":true}`)), page("2 notes"), page("3 notes"), page("3 notes")), true, false, findings.High},
-		{"another value", act("", ret(`{"ok":true}`), "", ret(`{"error":"Only the owner can do this."}`)), false, false, 0},
-		{"another value, A's page changed", read(act("", ret(`{"ok":true}`), "", ret(`{"error":"no"}`)), page("2 notes"), page("3 notes"), page("3 notes")), false, false, 0},
+		// Another value goes to A's read: it may be the replay's own
+		// counter, time or ID in a shape no placeholder knows (card 6).
+		{"another value, no read", act("", ret(`{"ok":true}`), "", ret(`{"error":"Only the owner can do this."}`)), false, true, findings.Medium},
+		{"another value, A's page the same", read(act("", ret(`{"ok":true}`), "", ret(`{"error":"no"}`)), page("2 notes"), page("2 notes"), Answer{}), false, false, 0},
+		{"another value, A's page changed", read(act("", ret(`{"ok":true}`), "", ret(`{"error":"no"}`)), page("2 notes"), page("3 notes"), page("3 notes")), true, false, findings.High},
 		{"a new counter and time each call", act("", ret(`{"notice":"z9","id":40,"at":"2026-11-29T18:37:50.123Z"}`), "", ret(`{"notice":"z9","id":41,"at":"2026-11-29T18:38:02.456Z"}`)), true, false, findings.Medium},
-		{"a zero count where A's call changed one", act("", ret(`{"notice":"z10","updated":1}`), "", ret(`{"notice":"z10","updated":0}`)), false, false, 0},
+		{"a zero count where A's call changed one, no read", act("", ret(`{"notice":"z10","updated":1}`), "", ret(`{"notice":"z10","updated":0}`)), false, true, findings.Medium},
+		{"a zero count where A's call changed one, A's page the same", read(act("", ret(`{"notice":"z10","updated":1}`), "", ret(`{"notice":"z10","updated":0}`)), page("2 notes"), page("2 notes"), Answer{}), false, false, 0},
+		{"a zero count written as text, no read", act("", ret(`{"updated":"1"}`), "", ret(`{"updated":"0"}`)), false, true, findings.Medium},
+		{"a count written as text both times", act("", ret(`{"updated":"1"}`), "", ret(`{"updated":"2"}`)), true, false, findings.Medium},
 		{"a zero count both times", act("", ret(`{"updated":0}`), "", ret(`{"updated":0}`)), true, false, findings.Medium},
-		{"another flag", act("", ret(`{"ok":true,"n":3}`), "", ret(`{"ok":false,"n":3}`)), false, false, 0},
+		{"another flag, no read", act("", ret(`{"ok":true,"n":3}`), "", ret(`{"ok":false,"n":3}`)), false, true, findings.Medium},
 		{"an error row", act("", ret(`{"ok":true}`), "", []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:E{\"digest\":\"1\"}\n")), false, false, 0},
 		{"the same redirect, another ID", act("/ws/7f3a9c2e-1b4d-4c8e-9a6f-2d5e8b1c4a7f;push", empty, "/ws/0b9c5c1e-6d2a-4f7b-8e3c-9a1d5f2b6c8e;push", empty), true, false, findings.Medium},
 		{"another redirect", act("/ws/1?done=1;push", empty, "/login;replace", empty), false, false, 0},
@@ -1716,7 +1723,7 @@ func TestActionVerdict(t *testing.T) {
 	// A refusal whose answer set a cookie is not C's clear refusal: its
 	// session may have changed during the request (the owner's sixth
 	// review of PR #99).
-	r := act("", ret(`{"ok":true}`), "", ret(`{"error":"no"}`))
+	r := read(act("", ret(`{"ok":true}`), "", ret(`{"error":"no"}`)), page("2 notes"), page("2 notes"), Answer{})
 	r.Who = AsC
 	if !r.cRefused() {
 		t.Error("C's refusal not counted")
@@ -2059,5 +2066,61 @@ func TestVerdictConsumers(t *testing.T) {
 				t.Errorf("verdict %d, read %v: severity %v, changed data %v, %q; want %v, %v, %q", v, rd, sev, v.changedData(), v.tookText(), w.sev, w.changed, w.took)
 			}
 		}
+	}
+}
+
+// TestActionValueShapes: a value in a shape no placeholder knows (a React
+// Date "$D...", a BigInt "$n...") goes to A's read, which decides (fresh
+// review round 2 of PR #99; ADR 0074 card 6). With no read it is
+// undetermined, not refused.
+func TestActionValueShapes(t *testing.T) {
+	ret := func(v string) []byte { return []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:" + v + "\n") }
+	page := func(s string) Answer {
+		return Answer{Status: 200, Body: []byte("<!doctype html><html><body><p>" + s + "</p></body></html>")}
+	}
+	for _, c := range []struct{ name, rec, got string }{
+		{"Date", `{"notice":"saved","at":"$D2026-11-29T10:00:00.000Z"}`, `{"notice":"saved","at":"$D2026-11-29T10:05:01.123Z"}`},
+		{"BigInt", `{"notice":"saved","id":"$n41"}`, `{"notice":"saved","id":"$n42"}`},
+	} {
+		r := WriteReplay{Write: Write{Method: "POST", Path: "/ws/1", Action: "a1", RecordedStatus: 200, RecordedBody: ret(c.rec)},
+			Who: AsC, Answer: Answer{Status: 200, Body: ret(c.got)}}
+		if r.judge() != vUndetermined {
+			t.Errorf("%s, no read: %v, want undetermined", c.name, r.judge())
+		}
+		r.Read, r.Before, r.Again, r.After, r.Settle = true, page("2 notes"), page("2 notes"), page("3 notes"), page("3 notes")
+		r.noise, _ = contentNoise(r.Before, r.Again)
+		if sev, ok := r.Severity(); r.judge() != vAccepted || !ok || sev != findings.High {
+			t.Errorf("%s, A's page changed: %v %v, want accepted high", c.name, r.judge(), sev)
+		}
+	}
+	// An error row outside the value slot is a streamed part of the page.
+	r := WriteReplay{Write: Write{Method: "POST", Path: "/ws/1", Action: "a1", RecordedStatus: 200, RecordedBody: ret(`{"ok":true}`)},
+		Who: AsC, Answer: Answer{Status: 200, Body: []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:{\"ok\":true}\n2:E{\"digest\":\"9\"}\n")}}
+	if r.judge() != vAccepted {
+		t.Errorf("an error row outside the value slot: %v, want accepted", r.judge())
+	}
+	// A write whose own answer was the block page that ended the check was
+	// sent: whether it took is not known.
+	r.Blocked = true
+	if sev, ok := r.Severity(); r.judge() != vUndetermined || !ok || sev != findings.Medium || !strings.Contains(r.readNote(), "block page") {
+		t.Errorf("blocked: %v %v %q", r.judge(), sev, r.readNote())
+	}
+}
+
+// TestContentUnitsNDJSON: every JSON value of the body is compared, so
+// account C's own NDJSON lines are not account A's (fresh review round 2).
+func TestContentUnitsNDJSON(t *testing.T) {
+	a := Answer{Status: 200, Body: []byte("{\"type\":\"meta\",\"v\":1}\n{\"owner\":\"alice\",\"note\":\"alice's private note\"}\n")}
+	c := Answer{Status: 200, Body: []byte("{\"type\":\"meta\",\"v\":1}\n{\"owner\":\"carol\",\"note\":\"carol's note\"}\n")}
+	r := Replay{Request: Request{Method: "GET", Path: "/api/export"}, A: a, Again: a, C: c, None: Answer{Status: 401}, CTested: true}
+	r.noise, r.noiseOK = contentNoise(r.A, r.Again)
+	if r.Outsider() {
+		t.Error("C's own NDJSON lines counted as A's data")
+	}
+	if r.C = a; !r.Outsider() {
+		t.Error("A's NDJSON lines answered to C not counted")
+	}
+	if _, ok := jsonValues([]byte(`{"a":1} not json`)); ok {
+		t.Error("a body that is JSON only at its start decoded as JSON")
 	}
 }

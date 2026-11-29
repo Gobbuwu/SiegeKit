@@ -558,7 +558,7 @@ func Check(ctx context.Context, cfg egress.Config, reqs []Request, acc Accounts,
 		}
 		if rp.needsAgain() {
 			if rp.Again, err = do(r, r.Header); err != nil {
-				if protoRContent() && egress.IsBlocked(err) { // TEMPORARY prototype R: A, C, B and no login were all sent
+				if egress.IsBlocked(err) { // A, C, B and no login were all sent: keep their answers
 					res.Replays = append(res.Replays, rp)
 				}
 				return res, err

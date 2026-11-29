@@ -23,7 +23,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -898,10 +897,10 @@ type WriteReplay struct {
 	// app ignored the method (issue #95).
 	MethodIgnored bool
 	// Blocked: the write was sent and its answer was the block page that
-	// ended the check (TEMPORARY prototype R).
-	Blocked bool
-	Page          Answer
-	PageReads     int
+	// ended the check, so whether it took is not known.
+	Blocked   bool
+	Page      Answer
+	PageReads int
 	// StepsSent counts A's earlier writes sent again before this replay.
 	StepsSent int
 	// NotSent says why this identity was not sent, or "".
@@ -1141,7 +1140,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				}
 			}
 			if rp.Answer, err = do(sw.Method, sw.Path, h, body); err != nil {
-				if protoR() && egress.IsBlocked(err) { // TEMPORARY prototype R: the write was sent
+				if egress.IsBlocked(err) { // the write was sent: keep it, undetermined
 					rp.Blocked = true
 					res.Replays = append(res.Replays, rp)
 				}
@@ -1289,9 +1288,11 @@ func (r WriteReplay) judge() verdict {
 		if ro == po {
 			return vAccepted
 		}
-		// TEMPORARY prototype R (PR #99): only an outcome that says another
-		// thing (status, redirect) refuses; a value that differs goes to A's read.
-		if !protoR() || ro.status != po.status || ro.redirect != po.redirect || ro.err != po.err {
+		// Only an outcome that says another thing (status, redirect, an
+		// error) refuses. A value that differs may be the replay's own new
+		// counter, time or ID in any shape, so it goes to A's read (ADR 0074
+		// card 6) rather than to a decoder per shape.
+		if ro.status != po.status || ro.redirect != po.redirect || ro.err != po.err {
 			return vRefused
 		}
 	}
@@ -1645,12 +1646,12 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 		_, cOK := rc.Severity()
 		alsoB := ""
 		switch {
-		case r.Who == AsB && hasC && cOK && !(protoR() && rc.judge() == vUndetermined && sev > mustSev(rc)):
+		case r.Who == AsB && hasC && cOK && !(rc.judge() == vUndetermined && sev > mustSev(rc)):
 			continue // folded into C's finding below
 		case r.Who == AsC:
 			for _, rb := range res.Replays {
 				if rb.Who == AsB && rb.Index == r.Index {
-					if bSev, bOK := rb.Severity(); bOK && !(protoR() && r.judge() == vUndetermined && bSev > sev) {
+					if bSev, bOK := rb.Severity(); bOK && !(r.judge() == vUndetermined && bSev > sev) {
 						alsoB = " Account B's replay " + rb.tookText() + " as well."
 						if bSev > sev && r.judge() == vAccepted { // B's proof lifts only a C replay that was accepted
 							// B's replay showed the change; C's did not.
@@ -1715,7 +1716,7 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 					note = " Account C was not compared: the request with no login, sent first, was accepted on account A's recorded object, so account C met another state of it."
 				case rc.CSRF && !rc.CSRFSwapped:
 					note = " Account C was not compared: no page gave account C its own CSRF token, so its refusal says nothing about access control."
-				case protoR() && rc.judge() == vUndetermined:
+				case rc.judge() == vUndetermined:
 					note = " Account C's replay is reported on its own: it got a success answer that SiegeKit could not tell from a refusal."
 				case rc.Action != "" && rc.SetCookie:
 					note = " Account C was not compared: its answer set a cookie, so its session may have changed during the request (such as a refresh that logged it out) and its refusal says nothing about access control."
@@ -2308,8 +2309,8 @@ func (o outcome) empty() bool {
 
 // actionOutcome reads a Server Action's answer: its status, its
 // x-action-redirect header ("URL;type") and its flight rows, whose row 0
-// names the action's return value ("a": "$@<row>") and whose E rows are
-// errors. ok is false when the answer cannot be read so.
+// names the row of the action's return value ("a": "$@<row>"), an E row
+// there being an error. ok is false when the answer cannot be read so.
 func actionOutcome(status int, redirect string, body []byte) (outcome, bool) {
 	o := outcome{status: status}
 	if redirect != "" {
@@ -2343,39 +2344,32 @@ func actionOutcome(status int, redirect string, body []byte) (outcome, bool) {
 	}
 	rows := map[string]string{}
 	for _, ln := range strings.Split(string(body), "\n") {
-		id, rest, ok := strings.Cut(ln, ":")
-		if !ok {
-			continue
-		}
-		rows[id] = rest
-		if strings.HasPrefix(rest, "E{") {
-			o.err = true
+		if id, rest, ok := strings.Cut(ln, ":"); ok {
+			rows[id] = rest
 		}
 	}
-	if protoR() { // TEMPORARY prototype R: an error only in the value slot
-		o.err = false
-		if r0, ok := rows["0"]; ok {
-			var head map[string]any
-			if json.Unmarshal([]byte(r0), &head) == nil {
-				if a, ok := head["a"].(string); ok && strings.HasPrefix(a, "$@") && strings.HasPrefix(rows[strings.TrimPrefix(a, "$@")], "E{") {
-					o.err = true
-				}
-			}
-		}
+	var head map[string]any
+	if r0, ok := rows["0"]; ok && json.Unmarshal([]byte(r0), &head) != nil && o.redirect == "" {
+		return o, false
 	}
-	if r0, ok := rows["0"]; ok && o.redirect == "" {
-		var head map[string]any
-		if json.Unmarshal([]byte(r0), &head) != nil {
+	// An error counts only in the value slot: an E row elsewhere is a
+	// streamed part of the page, not the action's answer.
+	a, _ := head["a"].(string)
+	if !strings.HasPrefix(a, "$@") {
+		return o, true
+	}
+	val := rows[strings.TrimPrefix(a, "$@")]
+	if strings.HasPrefix(val, "E{") {
+		o.err = true
+		return o, true
+	}
+	if o.redirect == "" {
+		var v any
+		if json.Unmarshal([]byte(val), &v) != nil {
 			return o, false
 		}
-		if a, ok := head["a"].(string); ok && strings.HasPrefix(a, "$@") && !strings.HasPrefix(rows[strings.TrimPrefix(a, "$@")], "E{") {
-			var v any
-			if json.Unmarshal([]byte(rows[strings.TrimPrefix(a, "$@")]), &v) != nil {
-				return o, false
-			}
-			b, _ := json.Marshal(normIDs(v))
-			o.value = string(b)
-		}
+		b, _ := json.Marshal(normIDs(v))
+		o.value = string(b)
 	}
 	return o, true
 }
@@ -2383,8 +2377,8 @@ func actionOutcome(status int, redirect string, body []byte) (outcome, bool) {
 // normIDs puts a placeholder for every part of a value that differs
 // from call to call even when the action did the same thing: :id for an
 // ID-shaped string (the replay's own new object), :time for a timestamp
-// and :n for a non-zero number (a counter or a new row's number). Zero
-// stays as it is, because an action that refuses quietly often says so
+// and :n for a non-zero number (a counter or a new row's number), also
+// one written as text. Zero stays as it is, because an action that refuses quietly often says so
 // with a zero count ({updated: 0}), while A's call changed one row. On
 // the gate's Next.js app (ADR 0074, all four platforms) this keeps an
 // action that returns a new counter and the time accepted and an
@@ -2398,8 +2392,11 @@ func normIDs(v any) any {
 			return ":n"
 		}
 	case string:
-		if protoR() && strings.Trim(x, "0") == "" && x != "" { // TEMPORARY prototype R: 0 is never an identifier
-			return v
+		if reNumText.MatchString(x) { // a number written as text takes the number rule
+			if strings.Trim(x, "0") == "" {
+				return v
+			}
+			return ":n"
 		}
 		if isID(x) {
 			return ":id"
@@ -2423,9 +2420,8 @@ func normIDs(v any) any {
 // Date.toISOString and most JSON encoders write one.
 var reTime = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$`)
 
-// TEMPORARY prototype switch (PR #99, removed before merge): the redesign
-// after fresh review round 2 (R) against B5.
-func protoR() bool { return os.Getenv("SIEGEKIT_PROTO_RULE") == "R" }
+// reNumText matches a number written as text.
+var reNumText = regexp.MustCompile(`^[0-9]+$`)
 
-// mustSev is a reported replay's severity (TEMPORARY prototype R).
+// mustSev is a reported replay's severity.
 func mustSev(r WriteReplay) findings.Severity { sev, _ := r.Severity(); return sev }

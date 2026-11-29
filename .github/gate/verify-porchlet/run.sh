@@ -38,9 +38,8 @@ for X in $(seq 1 20); do
     { echo "repeat $X: recording failed at $(grep -o 'r2-record.spec.ts:[0-9]*' "$O/record.log" | head -1)"; mkdir -p "$W/private-out/fail-$X"; cp "$O/record.log" "$W/private-out/fail-$X/"; continue; }
   printf '#!/bin/bash\nexec %s scan --no-save --fail-on info --only access-control,access-control-write --har %s/private/a.har --har-user %s --replay-writes --report-dir %s/report http://127.0.0.1:3000/\n' "$SK" "$O" "$(jq -r .a "$O/private/accounts.json")" "$O" > "$O/scan.sh"
   chmod +x "$O/scan.sh"
-  order="B5 R"; [ $((X % 2)) -eq 0 ] && order="R B5"  # each rule goes first half the time
-  for R in $order; do
-    printf 'test accounts\nchange test data\n' | SIEGEKIT_PROTO_RULE=${R#B5} SIEGEKIT_SESSION_B="$(cat "$O/private/session-b.txt")" SIEGEKIT_SESSION_C="$(cat "$O/private/session-c.txt")" script -qec "$O/scan.sh" "$O/scan.log" >/dev/null
+  for R in final; do
+    printf 'test accounts\nchange test data\n' | SIEGEKIT_SESSION_B="$(cat "$O/private/session-b.txt")" SIEGEKIT_SESSION_C="$(cat "$O/private/session-c.txt")" script -qec "$O/scan.sh" "$O/scan.log" >/dev/null
     echo "== repeat $X rule $R exit $?"
     jq -r '.plugins[] | "  \(.id): \(.status), \(.findings) finding(s), \(.requests) requests"' "$O/report/report.json"
     mkdir -p "$W/private-out/$X-$R"; cp "$O/report/report.json" "$W/private-out/$X-$R/"
@@ -53,7 +52,4 @@ echo "PRIVATE-KEY-BLOB $(base64 -w0 "$W/k.enc")"
 echo "PRIVATE-DATA-BLOB $(base64 -w0 "$W/private-out.enc")"
 # The counts again after the blobs, so a short log tail shows them.
 echo "== SUMMARY"; cat "$W/summary.txt"
-for R in B5 R; do
-  echo "RULE $R: $(grep -c "^== repeat [0-9]* rule $R " "$W/summary.txt") scans, $(awk -v r="$R" '/^== repeat/ {on = ($4 == r)} on && /access-control[a-z-]*: ran, [0-9]* finding/ {s += $3} END {print s + 0}' "$W/summary.txt") findings"
-done
 echo "TOTAL: $(grep -c '^== repeat' "$W/summary.txt") scans, $(grep -o 'access-control[a-z-]*: ran, [0-9]* finding' "$W/summary.txt" | awk '{s+=$3} END {print s+0}') findings, $(cat "$W"/private-out/diag-*/*.json 2>/dev/null | grep -c '"Kind"') diagnostics, $(grep -c 'recording failed\|make-admin failed' "$W/summary.txt") failed"
