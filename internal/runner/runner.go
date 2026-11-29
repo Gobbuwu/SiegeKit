@@ -151,7 +151,8 @@ type Options struct {
 	Unavailable map[string]Unavailable
 	// Notes say, by plugin ID, why an input a plugin can use is missing,
 	// such as a declined Go module download (ADR 0066). A note is added to
-	// the plugin's reason when the plugin reports work it could not do.
+	// the plugin's reason when a run that kept its findings did not run to
+	// the end (ADR 0075).
 	Notes map[string]string
 }
 
