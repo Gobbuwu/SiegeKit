@@ -1211,7 +1211,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 					res.CleanedUp++
 				}
 			}
-			if who != AsNoLogin && !rp.Recreated && rp.Accepted() && (w.Method != http.MethodPost || hasID(w.Path)) {
+			if who != AsNoLogin && rp.changedRecorded() {
 				onRecorded = who
 			}
 			res.Replays = append(res.Replays, rp)
@@ -1498,21 +1498,54 @@ func (r WriteReplay) cRefused() bool {
 	return r.NotSent == "" && clearAnswer(r.Answer) && !r.Accepted() && (!r.CSRF || r.CSRFSwapped)
 }
 
-// CWorks reports whether C's session was seen to work in the write
-// replay: for one write sent both as C and with no login, C got an answer
-// a logged-out client does not (seenLoggedIn, ADR 0051 item 4).
-func (r WriteResult) CWorks() bool {
-	if !r.CTested {
-		return false
+// changedRecorded reports whether the replay was accepted on account A's
+// recorded object, which it may have changed or deleted: a later sender
+// meets another state of it.
+func (r WriteReplay) changedRecorded() bool {
+	return r.NotSent == "" && !r.Recreated && r.Accepted() && (r.Method != http.MethodPost || hasID(r.Path))
+}
+
+// noLoginChanged reports whether the request with no login, sent first,
+// was accepted on A's recorded object of write i: C and B then met another
+// state of it, so C's answer there says nothing about C's session or
+// access (the owner's fourth review of PR #99).
+func (r WriteResult) noLoginChanged(i int) bool {
+	for _, rp := range r.Replays {
+		if rp.Index == i && rp.Who == AsNoLogin && rp.changedRecorded() {
+			return true
+		}
 	}
+	return false
+}
+
+// pairs gives, for each write sent both as C and with no login on the same
+// state of A's object, C's answer and no login's.
+func (r WriteResult) pairs() [][2]Answer {
 	c := map[int]Answer{}
 	for _, rp := range r.Replays {
 		if rp.Who == AsC && rp.NotSent == "" {
 			c[rp.Index] = rp.Answer
 		}
 	}
+	var out [][2]Answer
 	for _, rp := range r.Replays {
-		if a, ok := c[rp.Index]; ok && rp.Who == AsNoLogin && rp.NotSent == "" && seenLoggedIn(a, rp.Answer) {
+		if a, ok := c[rp.Index]; ok && rp.Who == AsNoLogin && rp.NotSent == "" && !rp.changedRecorded() {
+			out = append(out, [2]Answer{a, rp.Answer})
+		}
+	}
+	return out
+}
+
+// CWorks reports whether C's session was seen to work in the write
+// replay: for one write sent both as C and with no login on the same state
+// of A's object, C got an answer a logged-out client does not
+// (seenLoggedIn, ADR 0051 item 4).
+func (r WriteResult) CWorks() bool {
+	if !r.CTested {
+		return false
+	}
+	for _, p := range r.pairs() {
+		if seenLoggedIn(p[0], p[1]) {
 			return true
 		}
 	}
@@ -1520,21 +1553,9 @@ func (r WriteResult) CWorks() bool {
 }
 
 // cCompared reports whether any write was sent both as C and with no
-// login, so that CWorks had a pair to compare.
-func (r WriteResult) cCompared() bool {
-	c := map[int]bool{}
-	for _, rp := range r.Replays {
-		if rp.Who == AsC && rp.NotSent == "" {
-			c[rp.Index] = true
-		}
-	}
-	for _, rp := range r.Replays {
-		if c[rp.Index] && rp.Who == AsNoLogin && rp.NotSent == "" {
-			return true
-		}
-	}
-	return false
-}
+// login on the same state of A's object, so that CWorks had a pair to
+// compare.
+func (r WriteResult) cCompared() bool { return len(r.pairs()) > 0 }
 
 // cNote says why C's session was not seen to work: no write was sent both
 // as C and with no login, or every pair got the same status (issue #95).
@@ -1616,7 +1637,7 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 		case alsoB != "" || r.Who == AsC:
 			f.RuleID, f.Title, f.CWEs = "cross-account-write", "Another account can change this data", []string{cwe}
 			f.Message = fmt.Sprintf("%s %s, %s as account C (%s, an account outside every space account A shares) on %s, was accepted (status %d). Any logged-in account can likely change or delete account A's data: broken access control (OWASP API1 and API5).%s %s", r.Method, label, how, SessionEnvC, obj, rc.Answer.Status, alsoB, proof)
-		case r.Who == AsB && res.CTested && cWorks && hasC && rc.cRefused():
+		case r.Who == AsB && res.CTested && cWorks && hasC && rc.cRefused() && !res.noLoginChanged(r.Index):
 			f.Severity, f.RuleID, f.Title, f.CWEs = findings.Low, "b-only-write", "Only account B can change this data", []string{cwe}
 			f.Message = fmt.Sprintf("%s %s, %s as account B on %s, was accepted (status %d), while account C (%s, an account outside every space account A shares) was refused (status %d). B has access C lacks: expected if B is a member of a space A shares with it, such as a group, team, project or conversation; a flaw if B should not have it, such as a role or group the app trusts wrongly. Check it by hand. %s", r.Method, label, how, obj, r.Answer.Status, SessionEnvC, rc.Answer.Status, proof)
 		case r.Who == AsB:
@@ -1629,6 +1650,8 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 					note = " Account C was not compared: this write was not sent as account C."
 				case rc.NotSent != "":
 					note = " Account C was not compared: " + rc.NotSent + "."
+				case res.noLoginChanged(r.Index):
+					note = " Account C was not compared: the request with no login, sent first, was accepted on account A's recorded object, so account C met another state of it."
 				case rc.CSRF && !rc.CSRFSwapped:
 					note = " Account C was not compared: no page gave account C its own CSRF token, so its refusal says nothing about access control."
 				default:

@@ -362,3 +362,79 @@ func TestSeenLoggedIn(t *testing.T) {
 		t.Error("C counted as working")
 	}
 }
+
+// TestWriteCheckExpiredCAfterNoLogin: no login goes first (ADR 0074 item
+// 6) and its DELETE, open to anyone, deletes A's recorded item; C's
+// expired session then gets a 404 on the item that is gone, where no
+// login got 200. That pair compares two states of the object, not two
+// sessions: it must not show C's session working, or B's real write on
+// the project would be lowered to b-only-write because C "was refused"
+// (ADR 0051 item 4; the owner's fourth review of PR #99).
+func TestWriteCheckExpiredCAfterNoLogin(t *testing.T) {
+	var mu sync.Mutex
+	name, item := "secret-ab", true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		who := map[string]string{"Bearer A": "alice", "Bearer B": "bob"}[r.Header.Get("Authorization")]
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/items/9", "DELETE /api/items/9": // no owner or login check
+			if !item {
+				http.NotFound(w, r)
+				return
+			}
+			if r.Method == "DELETE" {
+				item = false
+			}
+			fmt.Fprint(w, `{"id":9,"name":"draft"}`)
+		case "GET /api/projects/5", "PUT /api/projects/5":
+			if who == "" {
+				http.Error(w, "log in first", http.StatusUnauthorized)
+				return
+			}
+			if r.Method == "PUT" {
+				name += "!"
+			}
+			fmt.Fprintf(w, `{"id":5,"name":%q}`, name)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	noSleep(t)
+	a := http.Header{"Authorization": {"Bearer A"}, "Content-Type": {"application/json"}}
+	ws := []Write{
+		{Method: "DELETE", Path: "/api/items/9", Header: a, RecordedStatus: 200},
+		{Method: "PUT", Path: "/api/projects/5", Header: a, Body: []byte(`{"name":"x"}`), RecordedStatus: 200},
+	}
+	cfg := egress.Config{Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	res, err := WriteCheck(context.Background(), cfg, ws, Accounts{B: sessB, C: sessX}, "alice", 10, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CWorks() {
+		t.Error("C's expired session counted as working from a pair on a deleted item")
+	}
+	if got := ruleList(WriteFindings(srv.URL, res), srv.URL); !slices.Contains(got, "cross-account-write /api/projects/5 high") {
+		t.Errorf("findings %q, want B's PUT high", got)
+	}
+
+	// C's session works (write 0), but no login, sent first, changed A's
+	// recorded object of write 1: C's refusal there met another state of
+	// it, so B's accepted replay of write 1 is not lowered.
+	w := Write{Method: "PUT", Path: "/api/projects/5", RecordedStatus: 200}
+	ok := Answer{Status: 200, Body: []byte(`{"success":true}`)}
+	res = WriteResult{CTested: true, BTested: true, Replays: []WriteReplay{
+		{Write: w, Index: 0, Who: AsNoLogin, Answer: Answer{Status: 401}}, {Write: w, Index: 0, Who: AsC, Answer: Answer{Status: 403}},
+		{Write: w, Index: 1, Who: AsNoLogin, Answer: ok}, {Write: w, Index: 1, Who: AsC, Answer: Answer{Status: 409}}, {Write: w, Index: 1, Who: AsB, Answer: ok},
+	}}
+	if !res.CWorks() {
+		t.Fatal("C's 403 against no login's 401 shows C's session works")
+	}
+	for _, f := range WriteFindings("", res) {
+		if f.RuleID == "b-only-write" || f.RuleID == "cross-account-write" && !strings.Contains(f.Message, "so account C met another state of it") {
+			t.Errorf("B lowered, or C's refusal not explained, after no login changed A's object: %+v", f)
+		}
+	}
+}
