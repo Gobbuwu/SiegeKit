@@ -37,13 +37,10 @@ func contentUnits(b []byte) map[unit]int {
 		flightUnits(t, u)
 		return u
 	}
-	htmlUnits(b, u) // a page, a fragment or plain text (one text)
+	shown := map[string]bool{}
+	htmlUnits(b, u, shown) // a page, a fragment or plain text (one text)
 	if f := streamedRows(b); f != "" {
-		r := map[unit]int{}
-		flightUnits([]byte(f), r)
-		for k, n := range r {
-			u[unit{"rsc:" + k.slot, k.value}] += n
-		}
+		streamedUnits(f, shown, u)
 	}
 	return u
 }
@@ -72,13 +69,14 @@ func jsonUnits(path string, v any, u map[unit]int) {
 
 // htmlUnits adds a page's text and form values. Text runs end at a tag;
 // comments do not split them (React puts <!-- --> between adjacent text).
-func htmlUnits(b []byte, u map[unit]int) {
+func htmlUnits(b []byte, u map[unit]int, shown map[string]bool) {
 	s := string(b)
 	var text strings.Builder
 	flush := func() {
-		t := strings.Join(strings.Fields(html.UnescapeString(text.String())), " ")
+		t := squash(html.UnescapeString(text.String()))
 		if t != "" {
 			u[unit{"text:" + reDigits.ReplaceAllString(t, "#"), t}]++
+			shown[t] = true
 		}
 		text.Reset()
 	}
@@ -131,6 +129,9 @@ func htmlUnits(b []byte, u map[unit]int) {
 			continue
 		}
 		flush()
+		for _, v := range attrs {
+			shown[squash(v)] = true
+		}
 		switch name {
 		case "script", "style", "template", "textarea", "title":
 			end := strings.Index(strings.ToLower(s), "</"+name)
@@ -140,6 +141,7 @@ func htmlUnits(b []byte, u map[unit]int) {
 			if name == "textarea" || name == "title" {
 				t := strings.TrimSpace(html.UnescapeString(s[:end]))
 				u[unit{name + ":" + attrs["name"], t}]++
+				shown[squash(t)] = true
 			}
 			s = s[end:]
 		case "input":
@@ -158,6 +160,77 @@ func htmlUnits(b []byte, u map[unit]int) {
 	flush()
 }
 
+// squash joins a text's words with one space.
+func squash(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// streamedUnits adds the data of the flight rows a Next.js page streams in
+// its scripts that the page's HTML does not show: a client component's
+// props it renders only later (ADR 0074). The rows are another encoding of
+// the same render, and Next.js streams them in more than one shape for the
+// same page (one payload, or a first payload and a second one after a
+// not-found, with the page's metadata in it: measured on Porchlet, where
+// both shapes show the same HTML). So a value counts once, in the slot of
+// the prop it is in, whatever its place in the tree; a value the HTML
+// shows as text or an attribute is left out, as are React's own values
+// (element types and keys, "$" references, null and booleans), values in
+// no prop (a row that is a bare value: on Porchlet a number the layout
+// sets, 2841 in one and 2892 in the other) and rows that are not JSON.
+// Text rows (T) count as they are.
+func streamedUnits(f string, shown map[string]bool, u map[unit]int) {
+	var walk func(v any, key string)
+	walk = func(v any, key string) {
+		switch x := v.(type) {
+		case []any:
+			if len(x) == 4 && x[0] == "$" {
+				walk(x[3], key) // an element: only its props
+				return
+			}
+			for _, e := range x {
+				walk(e, key)
+			}
+		case map[string]any:
+			for k, e := range x {
+				walk(e, k)
+			}
+		case string:
+			if key == "" {
+				return
+			}
+			if strings.HasPrefix(x, "$") {
+				if !strings.HasPrefix(x, "$$") {
+					return
+				}
+				x = x[1:] // React escapes a string that starts with "$"
+			}
+			if !shown[squash(x)] {
+				b, _ := json.Marshal(x)
+				u[unit{"rsc:" + key, string(b)}] = 1
+			}
+		case json.Number:
+			if key != "" && !shown[x.String()] {
+				u[unit{"rsc:" + key, x.String()}] = 1
+			}
+		}
+	}
+	for _, r := range flightRows(f) {
+		m := reFlightRow.FindStringSubmatchIndex(r)
+		if m == nil {
+			continue
+		}
+		switch tag, rest := r[m[4]:m[5]], r[m[1]:]; tag {
+		case "T":
+			u[unit{"rsc:T", rest}] = 1
+		case "":
+			var v any
+			d := json.NewDecoder(strings.NewReader(rest))
+			d.UseNumber()
+			if d.Decode(&v) == nil {
+				walk(v, "")
+			}
+		}
+	}
+}
+
 // reFlightRow is the start of a row of React's flight format (an RSC
 // answer, text/x-component): a hex row ID, a colon and an optional tag.
 var reFlightRow = regexp.MustCompile(`^([0-9a-f]+):([A-Z]*)`)
@@ -167,15 +240,7 @@ var reFlightRow = regexp.MustCompile(`^([0-9a-f]+):([A-Z]*)`)
 // stream, not data). A line that starts no row continues the one before
 // (a text row with a line break); a row that is not JSON is one value.
 func flightUnits(b []byte, u map[unit]int) {
-	var rows []string
-	for l := range strings.SplitSeq(string(b), "\n") {
-		if m := reFlightRow.FindStringIndex(l); m != nil || len(rows) == 0 {
-			rows = append(rows, l)
-		} else {
-			rows[len(rows)-1] += "\n" + l
-		}
-	}
-	for _, r := range rows {
+	for _, r := range flightRows(string(b)) {
 		m := reFlightRow.FindStringSubmatchIndex(r)
 		if m == nil {
 			if r = strings.TrimSpace(r); r != "" {
@@ -200,6 +265,20 @@ func flightUnits(b []byte, u map[unit]int) {
 			u[unit{"row:" + tag, rest}]++
 		}
 	}
+}
+
+// flightRows splits a flight answer into rows: a line that starts no row
+// continues the one before (a text row with a line break).
+func flightRows(s string) []string {
+	var rows []string
+	for l := range strings.SplitSeq(s, "\n") {
+		if m := reFlightRow.FindStringIndex(l); m != nil || len(rows) == 0 {
+			rows = append(rows, l)
+		} else {
+			rows[len(rows)-1] += "\n" + l
+		}
+	}
+	return rows
 }
 
 // reDigits: a text's slot is the text with its numbers left out, so a

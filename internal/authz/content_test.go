@@ -100,3 +100,27 @@ func TestContentStreamedRows(t *testing.T) {
 		}
 	}
 }
+
+// TestContentStreamedLayouts: Next.js streams one page in two shapes (the
+// not-found page after a write, measured on Porchlet): the same HTML, but
+// one shape repeats the page's metadata in a second payload and sets a
+// bare number row to another value. Only a prop the HTML doesn't show is
+// the page's data (ADR 0074).
+func TestContentStreamedLayouts(t *testing.T) {
+	page := func(rows ...string) Answer {
+		b := `<!DOCTYPE html><head><meta name="robots" content="noindex"></head><p>Not found</p>`
+		for _, r := range rows {
+			b += `<script>self.__next_f.push([1,` + r + `])</script>`
+		}
+		return Answer{Status: 200, Body: []byte(b)}
+	}
+	one := page(`"5:[\"$\",\"$L6\",null,{\"count\":3}]\n19:2841\n"`)
+	two := page(`"5:[\"$\",\"$L6\",null,{\"count\":3}]\n19:2892\n"`,
+		`"3:[[\"$\",\"meta\",null,{\"name\":\"robots\",\"content\":\"noindex\"}],[\"$\",\"p\",null,{\"children\":\"Not found\"}]]\n"`)
+	if contentChanged(one, two, nil) {
+		t.Error("two shapes of one page read as changed")
+	}
+	if !contentChanged(one, page(`"5:[\"$\",\"$L6\",null,{\"count\":4}]\n19:2841\n"`), nil) {
+		t.Error("a prop the HTML doesn't show changed and read as the same")
+	}
+}
