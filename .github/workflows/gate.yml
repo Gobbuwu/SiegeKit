@@ -308,7 +308,7 @@ jobs:
         # requests, measured 2026-11-21; ADR 0046).
         # access-control must replay the 12 GET requests (49 sent: A, C, B
         # and no login, plus A's second read of /rest/user/whoami, whose
-        # answer to B and C lines up with A's word by word), report exactly
+        # answer to B and C shows A's with other values, ADR 0074), report exactly
         # 4 reads by C, which B gets too: A's basket and user record, the user list and the complaints, and the
         # password hashes /rest/memories/ gives anyone (measured 2026-11-20,
         # ADR 0035; with C 2026-11-22, ADR 0051).
@@ -344,7 +344,6 @@ jobs:
           test -n "$SIEGEKIT_LOGIN_PASSWORD"
           export SIEGEKIT_SESSION_B SIEGEKIT_SESSION_C SIEGEKIT_LOGIN_PASSWORD
           set +e
-          set -a; . .github/gate/measure/proto.env; set +a  # TEMPORARY (PR #99 measurement)
           printf 'test accounts\n' | script -qec "$RUNNER_TEMP/gate-scan.sh" "$RUNNER_TEMP/scan.log"
           code=$?
           set -e
@@ -352,7 +351,6 @@ jobs:
           if [ "$code" -ne 0 ] && [ "$code" -ne 3 ]; then exit 1; fi
           grep -q 'B (SIEGEKIT_SESSION_B) and C (SIEGEKIT_SESSION_C). Type "test accounts" to confirm' "$RUNNER_TEMP/scan.log"
           r="$RUNNER_TEMP/report/report.json"
-          bash .github/gate/measure/gate-print.sh "$r"  # TEMPORARY (PR #99 measurement)
           jq -e --arg e "$EXPECT_ENGINE" '.environment.engine | (.name + (if .rootless then " rootless" else " rootful" end)) == $e' "$r"
           jq '.plugins[] | {id, status, cause, reason, input, result, requests, refused, refusedTo, findings}' "$r"
           jq -e '[.plugins[] | select(.status == "ran" and .requests > 0) | .id] | sort == ["access-control", "ffuf", "login-throttle", "nuclei", "nuclei-default-login", "nuclei-intrusive", "public-maps", "rate-limit", "schemathesis", "served-secrets", "zap", "zap-active"]' "$r"
@@ -497,7 +495,6 @@ jobs:
           SIEGEKIT_EXTRA_HEADERS="X-Vercel-Protection-Bypass: $(cat "$RUNNER_TEMP/secret")"
           export SIEGEKIT_SESSION_B SIEGEKIT_SESSION_C SIEGEKIT_LOGIN_PASSWORD SIEGEKIT_EXTRA_HEADERS
           set +e
-          set -a; . .github/gate/measure/proto.env; set +a  # TEMPORARY (PR #99 measurement)
           printf 'test accounts\n' | script -qec "$RUNNER_TEMP/gate-scan.sh" "$RUNNER_TEMP/scan.log"
           code=$?
           set -e
@@ -505,7 +502,6 @@ jobs:
           if [ "$code" -ne 0 ] && [ "$code" -ne 3 ]; then exit 1; fi
           grep -q 'Every request to http://127.0.0.1:3000 carries X-Vercel-Protection-Bypass from SIEGEKIT_EXTRA_HEADERS (values hidden' "$RUNNER_TEMP/scan.log"
           r="$RUNNER_TEMP/report/report.json"
-          bash .github/gate/measure/gate-print.sh "$r"  # TEMPORARY (PR #99 measurement)
           jq -e --arg e "$EXPECT_ENGINE" '.environment.engine | (.name + (if .rootless then " rootless" else " rootful" end)) == $e' "$r"
           jq '.plugins[] | {id, status, cause, reason, input, result, requests, refused, findings}' "$r"
           jq -e '[.plugins[] | select(.status == "ran" and .requests > 0) | .id] | sort == ["access-control", "ffuf", "login-throttle", "nuclei", "nuclei-default-login", "nuclei-intrusive", "public-maps", "rate-limit", "schemathesis", "served-secrets", "zap", "zap-active"]' "$r"
@@ -697,8 +693,8 @@ jobs:
         # SiegeKit's own requests are counted (User-Agent "SiegeKit/<version>"
         # alone): the reachability GET, the 11 spec paths, then
         # access-control's 49 (4 per replay, plus A's second read of
-        # /rest/user/whoami, whose answer to B and C lines up with A's word
-        # by word), so the 56th is its 44th: /rest/memories/ as B. A's
+        # /rest/user/whoami, whose answer to B and C shows A's with other
+        # values), so the 56th is its 44th: /rest/memories/ as B. A's
         # replays that get the block page are not sent as the other
         # accounts, so 3 requests get it (measured locally).
         run: |
@@ -716,13 +712,11 @@ jobs:
           SIEGEKIT_SESSION_C="$(cat "$RUNNER_TEMP/session-c")"
           export SIEGEKIT_SESSION_B SIEGEKIT_SESSION_C
           set +e
-          set -a; . .github/gate/measure/proto.env; set +a  # TEMPORARY (PR #99 measurement)
           printf 'test accounts\n' | script -qec "$RUNNER_TEMP/gate-scan.sh" "$RUNNER_TEMP/c-scan.log"
           code=$?
           set -e
           kill "$(cat "$RUNNER_TEMP/gate.pid")"
           r="$RUNNER_TEMP/c/report.json"
-          bash .github/gate/measure/gate-print.sh "$r"  # TEMPORARY (PR #99 measurement)
           jq '.plugins[] | {id, status, stop, reason, requests, findings}' "$r"
           echo "exit code $code"
           test "$code" -eq 3
@@ -876,7 +870,6 @@ jobs:
           SIEGEKIT_SESSION_C="$(cat "$RUNNER_TEMP/session-c")"
           export SIEGEKIT_SESSION_B SIEGEKIT_SESSION_C
           set +e
-          set -a; . .github/gate/measure/proto.env; set +a  # TEMPORARY (PR #99 measurement)
           printf 'test accounts\nchange test data\n' | script -qec "$RUNNER_TEMP/gate-scan.sh" "$RUNNER_TEMP/scan.log"
           code=$?
           set -e
@@ -884,7 +877,6 @@ jobs:
           if [ "$code" -ne 0 ] && [ "$code" -ne 3 ]; then exit 1; fi
           grep -q 'Type "change test data" to run them' "$RUNNER_TEMP/scan.log"
           r="$RUNNER_TEMP/report/report.json"
-          bash .github/gate/measure/gate-print.sh "$r"  # TEMPORARY (PR #99 measurement)
           jq '.plugins[] | {id, status, cause, reason, input, result, requests, findings}' "$r"
           # No container: the check ran in SiegeKit's own process.
           jq -e '.environment.engine == null and ([.plugins[] | select(.id == "access-control-write" and .status == "ran")] | length == 1)' "$r"

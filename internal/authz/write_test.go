@@ -884,11 +884,7 @@ func TestWriteCheckTriesAndSteps(t *testing.T) {
 		for _, f := range WriteFindings(u, res) {
 			got = append(got, fmt.Sprintf("%s %s %v", f.RuleID, strings.TrimPrefix(f.Location.URI, u), f.Severity))
 		}
-		checkout := "cross-account-write /rest/basket/5/checkout high"
-		if noise == "layout" && !pageM1() { // PROTOTYPE: M1 sees "items" change
-			checkout = "cross-account-write /rest/basket/5/checkout medium"
-		}
-		wantF := []string{checkout, "cross-account-write /api/notes/7 high"}
+		wantF := []string{"cross-account-write /rest/basket/5/checkout high", "cross-account-write /api/notes/7 high"}
 		if !slices.Equal(got, wantF) {
 			t.Errorf("noise %s: findings %q, want %q", noise, got, wantF)
 		}
@@ -1265,11 +1261,7 @@ func TestWriteCheckMethodIgnored(t *testing.T) {
 				continue
 			}
 			tried++
-			reads := k + 1
-			if pageM1() { // PROTOTYPE: the layouts show the same content
-				reads = 2
-			}
-			if !r.MethodIgnored || r.Accepted() || r.PageReads != reads {
+			if !r.MethodIgnored || r.Accepted() || r.PageReads != 2 {
 				t.Errorf("k %d, %s: ignored %v accepted %v page reads %d", k, r.Label(), r.MethodIgnored, r.Accepted(), r.PageReads)
 			}
 		}
@@ -1544,7 +1536,7 @@ func TestWriteCheckSessionRefresh(t *testing.T) {
 	var rules []string
 	for _, f := range fs {
 		rules = append(rules, f.Severity.String()+" "+f.RuleID)
-		if f.RuleID == "cross-account-write" && strings.Contains(f.Message, "as account B") && !strings.Contains(f.Message, "its session changed during the request") {
+		if f.RuleID == "cross-account-write" && strings.Contains(f.Message, "as account B") && !strings.Contains(f.Message, "its session may have changed during the request") {
 			t.Errorf("bob's finding does not say why carol was not compared: %s", f.Message)
 		}
 	}
@@ -1552,9 +1544,9 @@ func TestWriteCheckSessionRefresh(t *testing.T) {
 		t.Errorf("findings %q, want carol's pin and bob's rename, both high cross-account-write", rules)
 	}
 
-	// With no recorded GET of the page, A cannot read it: carol's refused
-	// archive falls back to the 2xx rule (medium), and its finding says
-	// the header may come from a session refresh.
+	// With no recorded GET of the page, A cannot read it, and the action's
+	// answer says nothing: carol's archive is undetermined (medium), and its
+	// finding says SiegeKit could not tell it from a refusal (ADR 0074).
 	archived = false
 	har2 := writeHAR(t, []writeEntry{
 		{method: "POST", url: u + "/w/1", headers: act("archive"), mime: "text/plain", body: `["a"]`, status: 200, answer: "0:{}", answerHeaders: rv},
@@ -1568,11 +1560,11 @@ func TestWriteCheckSessionRefresh(t *testing.T) {
 		t.Fatal(err)
 	}
 	fs2 := WriteFindings("", res2)
-	if len(fs2) != 1 || fs2[0].Severity != findings.Medium || !strings.Contains(fs2[0].Message, "such as a session refresh") {
+	if len(fs2) != 1 || fs2[0].Severity != findings.Medium || !strings.Contains(fs2[0].Message, "could not tell from a refusal") || !strings.Contains(fs2[0].Message, "has no read of the page") {
 		for _, f := range fs2 {
 			t.Logf("%s %s %s", f.Severity, f.RuleID, f.Message)
 		}
-		t.Errorf("%d findings, want carol's archive as medium with the refresh note", len(fs2))
+		t.Errorf("%d findings, want carol's archive as medium, undetermined", len(fs2))
 	}
 }
 
@@ -1624,35 +1616,96 @@ func TestWriteCheckJSONEcho(t *testing.T) {
 	}
 }
 
-// TestRevalidated: Next.js 16.4.6 sends x-action-revalidated 1 or 2 when an
-// action revalidated something, and no header otherwise.
-func TestRevalidated(t *testing.T) {
-	rec := WriteReplay{Write: Write{RecordedSignals: http.Header{"X-Action-Revalidated": {"1"}}}}
-	for v, want := range map[string]bool{"1": true, "2": true, "0": false, "": false, "true": false, "[]": false} {
-		rec.Signals = http.Header{}
-		if v != "" {
-			rec.Signals.Set("X-Action-Revalidated", v)
+// TestActionVerdict: a Server Action's outcome decides when A's recorded
+// answer says something: the same redirect (IDs aside) or return value is
+// accepted, another one or an error row is refused. When A's recorded
+// outcome says nothing, A's read of the page decides, and a read that
+// proves nothing leaves the replay undetermined: medium, with a note, and
+// no refusal of C's (ADR 0074, approved 2026-11-29).
+func TestActionVerdict(t *testing.T) {
+	ret := func(v string) []byte { return []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:" + v + "\n") }
+	page := func(s string) Answer {
+		return Answer{Status: 200, Body: []byte("<!doctype html><html><body><p>" + s + "</p></body></html>")}
+	}
+	// read gives the replay A's reads: two before, one after and, when
+	// that one changed, the settle read.
+	read := func(r WriteReplay, before, after, settle Answer) WriteReplay {
+		r.Read, r.Before, r.Again, r.After = true, before, before, after
+		var ok bool
+		r.noise, ok = contentNoise(r.Before, r.Again)
+		r.Noisy = !ok
+		if r.changedOnce() {
+			r.Settle = settle
+			r.unsettled = settle.Err != "" || settle.Status == 0 || settle.Status != after.Status
 		}
-		if got := rec.anySignal(); got != want {
-			t.Errorf("replay %q: %v, want %v", v, got, want)
+		return r
+	}
+	act := func(recRedirect string, recBody []byte, redirect string, body []byte) WriteReplay {
+		return WriteReplay{Write: Write{Method: "POST", Path: "/ws/1", Action: "a1", RecordedStatus: 200, RecordedRedirect: recRedirect, RecordedBody: recBody},
+			Who: AsB, Redirect: redirect, Answer: Answer{Status: 200, Body: body}}
+	}
+	empty := ret(`"$undefined"`)
+	for _, c := range []struct {
+		name         string
+		r            WriteReplay
+		accepted     bool
+		undetermined bool
+		sev          findings.Severity // 0: no finding
+	}{
+		{"same value", act("", ret(`{"ok":true}`), "", ret(`{"ok":true}`)), true, false, findings.Medium},
+		{"same value, A's page changed", read(act("", ret(`{"ok":true}`), "", ret(`{"ok":true}`)), page("2 notes"), page("3 notes"), page("3 notes")), true, false, findings.High},
+		{"another value", act("", ret(`{"ok":true}`), "", ret(`{"error":"Only the owner can do this."}`)), false, false, 0},
+		{"another value, A's page changed", read(act("", ret(`{"ok":true}`), "", ret(`{"error":"no"}`)), page("2 notes"), page("3 notes"), page("3 notes")), false, false, 0},
+		{"an error row", act("", ret(`{"ok":true}`), "", []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:E{\"digest\":\"1\"}\n")), false, false, 0},
+		{"the same redirect, another ID", act("/ws/7f3a9c2e-1b4d-4c8e-9a6f-2d5e8b1c4a7f;push", empty, "/ws/0b9c5c1e-6d2a-4f7b-8e3c-9a1d5f2b6c8e;push", empty), true, false, findings.Medium},
+		{"another redirect", act("/ws/1?done=1;push", empty, "/login;replace", empty), false, false, 0},
+		{"no outcome, A's page changed and stayed", read(act("", empty, "", empty), page("2 notes"), page("3 notes"), page("3 notes")), true, false, findings.High},
+		{"no outcome, A's page the same", read(act("", empty, "", empty), page("2 notes"), page("2 notes"), Answer{}), false, false, 0},
+		{"no outcome, A's change did not stay", read(act("", empty, "", empty), page("2 notes"), page("3 notes"), page("2 notes")), false, false, 0},
+		{"no outcome, no read", act("", empty, "", empty), false, true, findings.Medium},
+		{"no outcome, the read after failed", read(act("", empty, "", empty), page("2 notes"), Answer{Err: "connection reset"}, Answer{}), false, true, findings.Medium},
+		{"no outcome, the settle read got 429", read(act("", empty, "", empty), page("2 notes"), page("3 notes"), Answer{Status: 429}), false, true, findings.Medium},
+		{"no outcome, the refusal is a 403", act("", empty, "", nil), false, false, 0},
+	} {
+		if c.name == "no outcome, the refusal is a 403" {
+			c.r.Answer = Answer{Status: 403}
 		}
-		a := WriteReplay{Write: Write{RecordedSignals: http.Header{"X-Action-Revalidated": {v}}}}
-		if got := a.hadSignal(); got != want {
-			t.Errorf("recorded %q: %v, want %v", v, got, want)
+		if got := c.r.Accepted(); got != c.accepted {
+			t.Errorf("%s: accepted %v, want %v", c.name, got, c.accepted)
+		}
+		if got := c.r.Undetermined(); got != c.undetermined {
+			t.Errorf("%s: undetermined %v, want %v", c.name, got, c.undetermined)
+		}
+		sev, ok := c.r.Severity()
+		if !ok {
+			sev = 0
+		}
+		if sev != c.sev {
+			t.Errorf("%s: severity %v, want %v", c.name, sev, c.sev)
+		}
+		if c.undetermined {
+			cr := c.r
+			cr.Who = AsC
+			if cr.cRefused() {
+				t.Errorf("%s: an undetermined replay of C's counted as a refusal", c.name)
+			}
+			fs := WriteFindings("http://h", WriteResult{Replays: []WriteReplay{c.r}})
+			if len(fs) != 1 || !strings.Contains(fs[0].Message, "got a success answer that SiegeKit could not tell from a refusal") || !strings.Contains(fs[0].Message, "Check it by hand") {
+				t.Errorf("%s: findings %+v, want one medium saying it could not tell", c.name, fs)
+			}
 		}
 	}
-	// 1 on an answer that set a cookie is no proof: Next.js sends it for any
-	// cookie change, such as a session refresh (the owner's sixth review of
-	// PR #99). 2 comes only from refresh() and stays.
-	for v, want := range map[string]bool{"1": false, "2": true} {
-		hs := []harHeader{{Name: "x-action-revalidated", Value: v}, {Name: "set-cookie", Value: "sb-auth-token=x; Path=/"}}
-		if got := (WriteReplay{Write: Write{RecordedSignals: successSignals(hs)}}).hadSignal(); got != want {
-			t.Errorf("recorded %q with a cookie: %v, want %v", v, got, want)
-		}
-		h := http.Header{"X-Action-Revalidated": {v}}
-		if got := cookieRevalidation(h, true); got == want || (h.Get("X-Action-Revalidated") != "") != want {
-			t.Errorf("replay %q with a cookie: dropped %v, left %q", v, got, h.Get("X-Action-Revalidated"))
-		}
+	// A refusal whose answer set a cookie is not C's clear refusal: its
+	// session may have changed during the request (the owner's sixth
+	// review of PR #99).
+	r := act("", ret(`{"ok":true}`), "", ret(`{"error":"no"}`))
+	r.Who = AsC
+	if !r.cRefused() {
+		t.Error("C's refusal not counted")
+	}
+	r.SetCookie = true
+	if r.cRefused() {
+		t.Error("C's refusal that set a cookie counted")
 	}
 }
 
@@ -1705,8 +1758,8 @@ func TestWriteFindingsOneURL(t *testing.T) {
 
 // TestWriteCheckInconclusiveRead: C's Server Action changes A's page, but
 // A's read after it proves nothing: the settle read gets a 429, or the read
-// after fails. That is no proof of a refusal: the replay falls back to the
-// 2xx rule (medium), as when A's reads before prove nothing, and B's
+// after fails. That is no proof of a refusal: the replay is undetermined
+// (medium, ADR 0074), as when A's reads before prove nothing, and B's
 // accepted replay is not lowered to b-only-write by a C "refused" that
 // was never shown (the owner's third review of PR #99).
 func TestWriteCheckInconclusiveRead(t *testing.T) {
@@ -1773,8 +1826,8 @@ func TestWriteCheckInconclusiveRead(t *testing.T) {
 		if c == nil {
 			t.Fatalf("%s: no replay of C's note", mode)
 		}
-		if !c.Accepted() || c.cRefused() {
-			t.Errorf("%s: C's replay not accepted (after %d %q, unsettled %v)", mode, c.After.Status, c.After.Err, c.unsettled)
+		if !c.Undetermined() || c.cRefused() {
+			t.Errorf("%s: C's replay not undetermined (after %d %q, unsettled %v)", mode, c.After.Status, c.After.Err, c.unsettled)
 		}
 		if got := ruleList(WriteFindings(u, res), u); !slices.Equal(got, []string{"cross-account-write /w/1 medium"}) {
 			t.Errorf("%s: findings %q", mode, got)
@@ -1857,12 +1910,9 @@ func TestWriteCheckShuffledPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "cross-account-write /w/1 medium"
-	if pageM1() { // PROTOTYPE: M1 compares rows in any order and sees the vote
-		want = "cross-account-write /w/1 high"
-	}
+	want := "cross-account-write /w/1 high"
 	if got := ruleList(WriteFindings(u, res), u); !slices.Equal(got, []string{want}) {
-		t.Errorf("findings %q, want C's vote medium", got)
+		t.Errorf("findings %q, want C's vote high", got)
 	}
 }
 

@@ -76,7 +76,12 @@ const [base, emailA, emailB, emailC, password, out, sessionB, sessionC] = proces
     ['add B', async () => { await submit('member', { email: emailB }, notice('member-added')); }],
     ['add a note', async () => { await submit('note', { note: 'private note' }, notice('note-added')); }],
     ['set the webhook', async () => { await submit('webhook', { url: 'http://127.0.0.1:9/hook' }, notice('webhook-saved')); }],
-    ...(process.env.GATE_PATTERNS ? [['use the pattern page', async () => {
+    // The pattern pages (ADR 0074): /z/ID's Server Actions answer in the
+    // ways Next.js can (redirect, return value, state, nothing), and /y/ID's
+    // compare pages: y1 and y3 are flawed (any account counts), y2 and y5
+    // owner-only, and y4 and y5's counts are only in a client component's
+    // props (shown after a click), so only in the page's streamed rows.
+    ['use the pattern page', async () => {
       await p.goto(base + '/z/' + id); await p.waitForTimeout(700);
       for (const k of ['1', '2', '5']) await submit('z' + k, { ['a' + k]: 'x' }, notice('z' + k));
       for (const [k, f] of [['3', 'a3'], ['4', 'a4'], ['6', 'pref'], ['7', 'hidden'], ['8', 'a8']]) await submit('z' + k, { [f]: 'x' }, status('z' + k, 'z' + k));
@@ -90,7 +95,7 @@ const [base, emailA, emailB, emailC, password, out, sessionB, sessionC] = proces
       if (await p.locator('#details').count()) throw new Error('details shown before the click');
       await p.click('text=details'); const d = await p.locator('#details').innerText();
       if (d !== 'y4: 1, y5: 1') throw new Error('details show ' + d);
-    }]] : []),
+    }],
     ['read the notes', async () => { await p.goto(base + '/ws/' + id + '/notes'); await p.waitForTimeout(700); }],
     ['send feedback', async () => { await p.goto(base + '/p/' + id); await p.waitForTimeout(700); await submit('feedback', {}, notice('thanks')); }],
     ['open the list', async () => {

@@ -2,36 +2,22 @@ package authz
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"html"
-	"os"
 	"regexp"
-	"sort"
 	"strings"
 )
 
-// PROTOTYPE (measurement only): the page-comparison rule on the redesign
-// card, chosen by SIEGEKIT_PROTO_PAGE (M0 or empty = current, M1 = what an
-// answer shows).
-var protoPage = os.Getenv("SIEGEKIT_PROTO_PAGE")
-
-func pageM1() bool { return protoPage == "M1" || protoPage == "M1R" || protoPage == "M1D" }
-
-// M1D: M1R with only a flight answer's data rows (model and text rows),
-// in RSC answers and in the rows a page streams.
-// M1R: M1 plus the React flight rows Next.js streams inside an HTML page's
-// self.__next_f.push scripts (slot: rsc: and the row's tag and key path),
-// where a client component's props are when it does not render them.
-
 // A unit is one thing an answer shows, in a slot: an HTML page's text
 // (slot: the text without its numbers) and its form controls' values
-// (slot: the control's name), or a JSON answer's leaf values (slot: the
-// key path).
-// Markup, scripts, styles and React's pending Suspense fallbacks are not
-// shown content, so a nonce, a per-request ID or a streaming order cannot
-// differ in units.
+// (slot: the control's name), a JSON answer's leaf values (slot: the key
+// path), or a React flight row's data (slot: the row's tag and key path),
+// in an RSC answer or streamed inside a Next.js page's
+// self.__next_f.push scripts (slot: "rsc:" first), where a client
+// component's props are even when it does not render them (ADR 0074).
+// Markup, other scripts, styles and React's pending Suspense fallbacks are
+// not shown content, so a nonce, a per-request ID or a streaming order
+// cannot differ in units.
 type unit struct{ slot, value string }
 
 // contentUnits counts the units of a body.
@@ -52,13 +38,11 @@ func contentUnits(b []byte) map[unit]int {
 		return u
 	}
 	htmlUnits(b, u) // a page, a fragment or plain text (one text)
-	if protoPage == "M1R" || protoPage == "M1D" {
-		if f := streamedRows(b); f != "" {
-			r := map[unit]int{}
-			flightUnits([]byte(f), r)
-			for k, n := range r {
-				u[unit{"rsc:" + k.slot, k.value}] += n
-			}
+	if f := streamedRows(b); f != "" {
+		r := map[unit]int{}
+		flightUnits([]byte(f), r)
+		for k, n := range r {
+			u[unit{"rsc:" + k.slot, k.value}] += n
 		}
 	}
 	return u
@@ -200,10 +184,11 @@ func flightUnits(b []byte, u map[unit]int) {
 			continue
 		}
 		tag, rest := r[m[4]:m[5]], r[m[1]:]
-		// M1D: only model rows (no tag) and text rows (T) carry the app's
-		// data; the other tags are the protocol's own rows (I imports, H
-		// hints, C a stream's end, D debug, W console, E an error digest...).
-		if protoPage == "M1D" && tag != "" && tag != "T" {
+		// Only model rows (no tag) and text rows (T) carry the app's data;
+		// the other tags are the protocol's own rows (I imports, H hints, C a
+		// stream's end, whose ID differs on every answer, D debug, W console,
+		// E an error digest; measured on Porchlet, ADR 0074).
+		if tag != "" && tag != "T" {
 			continue
 		}
 		var v any
@@ -400,10 +385,6 @@ func total(v map[string]int) (n int) {
 	return n
 }
 
-// PROTOTYPE (measurement only): what M1 leaves out of an HTML page, to
-// measure the coverage it gives up. SIEGEKIT_PROTO_HIDDEN names a log file.
-var protoHidden = os.Getenv("SIEGEKIT_PROTO_HIDDEN")
-
 var reNextF = regexp.MustCompile(`self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)`)
 
 // streamedRows joins the flight rows Next.js streams in an HTML page's
@@ -419,140 +400,12 @@ func streamedRows(b []byte) string {
 	return f.String()
 }
 
-// hiddenUnits: an HTML page's attributes (slot: tag.attribute), its
-// scripts' text, and the React flight rows that Next.js streams inside
-// self.__next_f.push scripts (slot: rsc: and the row's tag and key path).
-func hiddenUnits(b []byte) map[unit]int {
-	u := map[unit]int{}
-	t := bytes.TrimLeft(b, " \t\r\n")
-	if len(t) == 0 || t[0] == '{' || t[0] == '[' || reFlightRow.Match(t) {
-		return u
-	}
-	s := string(b)
-	var flight strings.Builder
-	for len(s) > 0 {
-		i := strings.IndexByte(s, '<')
-		if i < 0 {
-			break
-		}
-		s = s[i:]
-		if strings.HasPrefix(s, "<!--") {
-			end := strings.Index(s[4:], "-->")
-			if end < 0 {
-				break
-			}
-			s = s[4+end+3:]
-			continue
-		}
-		name, attrs, rest, ok := htmlTag(s)
-		if !ok {
-			s = s[1:]
-			continue
-		}
-		s = rest
-		for k, v := range attrs {
-			u[unit{"attr:" + name + "." + k, v}]++
-		}
-		if name == "script" {
-			end := strings.Index(strings.ToLower(s), "</script")
-			if end < 0 {
-				end = len(s)
-			}
-			body := s[:end]
-			if ms := reNextF.FindAllStringSubmatch(body, -1); ms != nil {
-				for _, m := range ms {
-					var str string
-					if json.Unmarshal([]byte(m[1]), &str) == nil {
-						flight.WriteString(str)
-					}
-				}
-			} else if tb := strings.TrimSpace(body); tb != "" {
-				u[unit{"script:" + reDigits.ReplaceAllString(tb, "#"), tb}]++
-			}
-			s = s[end:]
-		}
-	}
-	if flight.Len() > 0 {
-		f := map[unit]int{}
-		flightUnits([]byte(flight.String()), f)
-		for k, n := range f {
-			u[unit{"rsc:" + k.slot, k.value}] += n
-		}
-	}
-	return u
-}
-
-func hiddenSlotsOf(b []byte) map[string]map[string]int {
-	out := map[string]map[string]int{}
-	for k, n := range hiddenUnits(b) {
-		if out[k.slot] == nil {
-			out[k.slot] = map[string]int{}
-		}
-		out[k.slot][k.value] = n
-	}
-	return out
-}
-
-// hiddenChange: the hidden slots outside the hidden noise (Before vs Again)
-// that differ after and hold on the settle read.
-func hiddenChange(before, again, after, settle Answer) []string {
-	hb, ha, hf, hs := hiddenSlotsOf(before.Body), hiddenSlotsOf(again.Body), hiddenSlotsOf(after.Body), hiddenSlotsOf(settle.Body)
-	noise := differingSlots(hb, ha)
-	var out []string
-	for k := range differingSlots(hb, hf) {
-		if !noise[k] && sameValues(hf[k], hs[k]) {
-			out = append(out, k)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-// hiddenDiffer: hidden slots outside A's hidden noise that differ in y.
-func hiddenDiffer(a, again, y Answer) []string {
-	ha := hiddenSlotsOf(a.Body)
-	noise := differingSlots(ha, hiddenSlotsOf(again.Body))
-	var out []string
-	for k := range differingSlots(ha, hiddenSlotsOf(y.Body)) {
-		if !noise[k] {
-			out = append(out, k)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-func protoHiddenLog(format string, args ...any) {
-	if protoHidden == "" {
-		return
-	}
-	if fh, err := os.OpenFile(protoHidden, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil { // #nosec G304 G703 -- TEMPORARY: the measurement's own log path
-		fmt.Fprintf(fh, format+"\n", args...)
-		_ = fh.Close()
-	}
-}
-
-func cut80(xs []string) string {
-	for i, x := range xs {
-		if strings.HasPrefix(x, "script:") { // a script's text can hold a token: its hash only
-			xs[i] = fmt.Sprintf("script:%x", sha256.Sum256([]byte(x)))[:15]
-		} else if len(x) > 80 {
-			xs[i] = x[:80]
-		}
-	}
-	return strings.Join(xs, " | ")
-}
-
-// visibleChange: the slots M1 compares that differ between A's reads before
-// and after a write, outside the noise of the two reads before.
-func visibleChange(before, again, after Answer) []string {
-	noise, _ := contentNoise(before, again)
-	var out []string
-	for k := range differingSlots(slots(before.Body), slots(after.Body)) {
-		if !noise[k] {
-			out = append(out, k)
-		}
-	}
-	sort.Strings(out)
-	return out
+// isPage reports whether a body is an HTML page: a PUT, PATCH or DELETE
+// answered with one may be a page that ignored the method (Next.js renders
+// a page for any method, issue #95).
+func isPage(b []byte) bool {
+	b = bytes.TrimLeft(b, " \t\r\n")
+	n := min(len(b), 14)
+	h := bytes.ToLower(b[:n])
+	return bytes.HasPrefix(h, []byte("<!doctype html")) || bytes.HasPrefix(h, []byte("<html"))
 }

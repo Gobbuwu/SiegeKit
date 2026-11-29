@@ -1,58 +1,31 @@
-# TEMPORARY (PR #99 redesign measurement, removed before merge): the
-# prototype page-comparison rules M0 and M1 (with the Server Action rule
-# S2) through SiegeKit on all four platforms, on the gate's workspace app with its patterns page and on
-# Porchlet (public, read only; only counts are printed).
-name: Measure PR 99 rules
+# TEMPORARY (PR #99, removed before merge): SiegeKit's access checks on
+# Porchlet (public, read only; only counts are printed) on all four
+# platforms, with the rebuilt rules (ADR 0074).
+name: Verify PR 99 on Porchlet
 
 on:
   pull_request:
     paths:
-      - .github/workflows/measure-pr99.yml
-      - .github/gate/measure/**
+      - .github/workflows/verify-porchlet-pr99.yml
+      - .github/gate/verify-porchlet/**
+      - cmd/**
+      - internal/**
+      - go.mod
+      - go.sum
 
 permissions:
   contents: read
 
 concurrency:
-  group: measure-pr99-${{ github.ref }}
+  group: verify-porchlet-pr99-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   GO_VERSION: "1.27.4"
 
 jobs:
-  gateapp:
-    name: Measure rules on the gate app (${{ matrix.engine }}${{ matrix.os == 'ubuntu-24.04-arm' && ', arm64' || '' }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        engine: [podman, docker]
-        os: [ubuntu-latest, ubuntu-24.04-arm]
-    env:
-      APP_ENGINE: ${{ matrix.engine }}
-      GATE_REFRESH_LIMIT: "100000"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
-      - working-directory: .github/gate/logins
-        run: npm ci --ignore-scripts --no-audit --no-fund
-      - working-directory: .github/gate
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          npx --no-install playwright install chromium
-      - run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/logins" REPO="$GITHUB_WORKSPACE" .github/gate/logins/gate.sh start
-      - run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/logins" REPO="$GITHUB_WORKSPACE" .github/gate/measure/page.sh
-
   porchlet:
-    name: Measure rules on Porchlet (${{ matrix.engine }}${{ matrix.os == 'ubuntu-24.04-arm' && ', arm64' || '' }})
+    name: Porchlet (${{ matrix.engine }}${{ matrix.os == 'ubuntu-24.04-arm' && ', arm64' || '' }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -100,11 +73,10 @@ jobs:
           set -euo pipefail
           command -v psql >/dev/null || sudo apt-get install -y -q postgresql-client >/dev/null
           npm ci --no-audit --no-fund >/dev/null
-          # Run 46253839390 (Podman amd64): "rootlessport listen tcp
-          # 0.0.0.0:54322: bind: address already in use" although the ports
-          # are reserved (step above), so the cause is not a source port.
-          # Unexplained: on a failed start, show what holds the ports.
-          echo "before start: $(sudo ss -tanpH 'sport >= :54320 and sport <= :54329' | wc -l) sockets on 54320-54329"
+          # Run 46253839390 (Podman amd64) once failed with "rootlessport
+          # listen tcp 0.0.0.0:54322: bind: address already in use" with the
+          # ports reserved; 10 cold restarts since were clean (cause
+          # unverified). On a failed start, show what holds the ports.
           if ! npx supabase start --debug -x realtime,storage-api,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor > "$RUNNER_TEMP/sb-start.log" 2>&1; then
             # The CLI's own steps around the failed start (no key or token lines).
             grep -v -i -E 'key|secret|jwt|token|password|eyJ' "$RUNNER_TEMP/sb-start.log" | grep -i -E '5432|start|retry|in use|error|stop|creat' | tail -40 || true
@@ -120,5 +92,4 @@ jobs:
           nohup npx next start -p 3000 > "$RUNNER_TEMP/porchlet-app.log" 2>&1 &
           for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:3000/login && break; sleep 2; done
           curl -sf -o /dev/null http://127.0.0.1:3000/login
-      - run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/m" PORCHLET="$GITHUB_WORKSPACE/porchlet" REPO="$GITHUB_WORKSPACE" .github/gate/measure/porchlet.sh
-      - run: W="$RUNNER_TEMP/cold" PORCHLET="$GITHUB_WORKSPACE/porchlet" REPO="$GITHUB_WORKSPACE" .github/gate/measure/cold.sh
+      - run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/m" PORCHLET="$GITHUB_WORKSPACE/porchlet" REPO="$GITHUB_WORKSPACE" .github/gate/verify-porchlet/run.sh

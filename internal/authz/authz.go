@@ -421,17 +421,16 @@ type Answer struct {
 }
 
 // Replay is one request replayed as A, as B, as C and with no login.
-// Again is A's second answer, sent when another answer lines up with A's
-// word by word but is not the same: the words that differ between A's two
-// answers are page noise, such as a nonce, and are left out of the
-// comparison (noise, issue #95).
+// Again is A's second answer, sent when another answer shows what A's does
+// with some values changed (sameShape): the slots whose values differ
+// between A's two answers are page noise, such as a nonce or a render
+// time, and are left out of the comparison (noise, issue #95, ADR 0074).
 type Replay struct {
 	Request
 	A, B, C, None    Answer
 	Again            Answer
-	noise            []bool
+	noise            map[string]bool
 	noiseOK          bool
-	cnoise           map[string]bool // PROTOTYPE (M1)
 	BTested, CTested bool
 }
 
@@ -561,10 +560,7 @@ func Check(ctx context.Context, cfg egress.Config, reqs []Request, acc Accounts,
 			if rp.Again, err = do(r, r.Header); err != nil {
 				return res, err
 			}
-			rp.noise, rp.noiseOK = pageNoise(rp.A, rp.Again)
-			if pageM1() {
-				rp.cnoise, rp.noiseOK = contentNoise(rp.A, rp.Again)
-			}
+			rp.noise, rp.noiseOK = contentNoise(rp.A, rp.Again)
 		}
 		res.Replays = append(res.Replays, rp)
 	}
@@ -625,48 +621,28 @@ func same(x, y Answer) bool {
 	return ok2xx(x) && ok2xx(y) && x.Status == y.Status && bytes.Equal(x.Body, y.Body)
 }
 
-// lineUp reports whether y is a 2xx answer with A's status that differs
-// from A's only in words (pageWords): then A's request is sent again to
-// see which words are noise.
-func lineUp(a, y Answer) bool {
-	if !ok2xx(a) || !ok2xx(y) || a.Status != y.Status || bytes.Equal(a.Body, y.Body) {
-		return false
-	}
-	r1, w1 := pageWords(a.Body)
-	r2, w2 := pageWords(y.Body)
-	return bytes.Equal(r1, r2) && len(w1) == len(w2)
-}
-
-// needsAgain reports whether an answer of C, B or no login lines up with
-// A's word by word without being the same.
+// needsAgain reports whether an answer of C, B or no login is a 2xx
+// answer with A's status that shows what A's does with some values
+// changed (sameShape): then A's request is sent again to see which values
+// are noise.
 func (r Replay) needsAgain() bool {
-	if pageM1() {
-		d := func(y Answer) bool {
-			return ok2xx(r.A) && ok2xx(y) && r.A.Status == y.Status && !bytes.Equal(r.A.Body, y.Body) && sameShape(r.A, y)
-		}
-		return d(r.C) || d(r.B) || d(r.None)
+	d := func(y Answer) bool {
+		return ok2xx(r.A) && ok2xx(y) && r.A.Status == y.Status && !bytes.Equal(r.A.Body, y.Body) && sameShape(r.A, y)
 	}
-	return lineUp(r.A, r.C) || lineUp(r.A, r.B) || lineUp(r.A, r.None)
+	return d(r.C) || d(r.B) || d(r.None)
 }
 
 // sameAsA reports whether y is A's answer: the same bytes, or the same
-// outside the words that differed between A's own two answers. A word
-// that A got the same both times, such as the viewer's name, must match,
-// and the words that differ must look random (sameButNoise: a nonce or an
-// ID, at most maxNoiseValues): rows that come in another order on every
-// answer are data, not noise (the owner's review of PR #99).
+// units outside the slots whose values differed between A's own two
+// answers (contentChanged). A value that A got the same both times, such
+// as the viewer's name, must match, rows that come in another order are
+// the same units, and an answer whose every slot is noise shows nothing
+// to compare (contentHasUnits).
 func (r Replay) sameAsA(y Answer) bool {
 	if same(r.A, y) {
 		return true
 	}
-	if pageM1() {
-		ok := r.noiseOK && ok2xx(r.A) && ok2xx(y) && r.A.Status == y.Status && !contentChanged(r.A, y, r.cnoise) && contentHasUnits(r.A, r.cnoise)
-		if ok && protoHidden != "" {
-			protoHiddenLog("read-same %s %s len=%d/%d hiddenDiff=[%s]", r.Method, r.Path, len(r.A.Body), len(y.Body), cut80(hiddenDiffer(r.A, r.Again, y)))
-		}
-		return ok
-	}
-	return r.noiseOK && r.noise != nil && ok2xx(r.A) && ok2xx(y) && r.A.Status == y.Status && !changedFrom(r.A, r.noise, y) && sameButNoise(r.A, y)
+	return r.noiseOK && ok2xx(r.A) && ok2xx(y) && r.A.Status == y.Status && !contentChanged(r.A, y, r.noise) && contentHasUnits(r.A, r.noise)
 }
 
 // CrossAccount reports whether B got A's data (answer 4a): the same status

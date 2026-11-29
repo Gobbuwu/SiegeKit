@@ -1,5 +1,5 @@
 'use server'
-// Page-comparison patterns (PR #99 redesign): A's read of /y/ID is the
+// Page-comparison patterns (ADR 0074): A's read of /y/ID is the
 // only proof for y2 and y3, which say nothing either way.
 import { redirect } from 'next/navigation'
 import { byId, currentUser, isOwner } from '../../utils/workspaces'

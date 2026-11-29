@@ -2,8 +2,9 @@ package authz
 
 import "testing"
 
-// PROTOTYPE (M1): the cases of TestSameButNoise and TestPageNoiseMoved,
-// and the past page-comparison findings, through the content rule.
+// TestContentRule: what an answer shows, compared outside the slots that
+// differ between A's own reads (ADR 0074): the page-noise cases of the
+// owner's and the independent reviews of PR #99, and past findings.
 func TestContentRule(t *testing.T) {
 	page := func(s string) Answer { return Answer{Status: 200, Body: []byte("<!DOCTYPE html>" + s)} }
 	json := func(s string) Answer { return Answer{Status: 200, Body: []byte(s)} }
@@ -58,7 +59,7 @@ func TestContentRule(t *testing.T) {
 	}
 }
 
-// PROTOTYPE (M1): an RSC answer's rows, with React's per-request IDs.
+// TestContentFlight: an RSC answer's rows, with React's per-request IDs.
 func TestContentFlight(t *testing.T) {
 	a := Answer{Status: 200, Body: []byte("2:\"$Sreact.fragment\"\n0:{\"b\":\"ezyVN37x\",\"h\":[\"$\",\"$Ld\",\"6HdWcyd39-bKtwMW3MkNNv\"]}\n8:[\"$\",\"p\",null,{\"children\":\"Gate workspace bravo\"}]\n")}
 	again := Answer{Status: 200, Body: []byte("2:\"$Sreact.fragment\"\n0:{\"b\":\"ezyVN37x\",\"h\":[\"$\",\"$Ld\",\"qTrFdTZMZolUZS5fVy\"]}\n8:[\"$\",\"p\",null,{\"children\":\"Gate workspace bravo\"}]\n")}
@@ -67,5 +68,35 @@ func TestContentFlight(t *testing.T) {
 	noise, ok := contentNoise(a, again)
 	if !ok || !sameShape(a, c) || contentChanged(a, c, noise) || !contentChanged(a, other, noise) {
 		t.Errorf("noise %v ok %v shape %v changed %v other %v", noise, ok, sameShape(a, c), contentChanged(a, c, noise), contentChanged(a, other, noise))
+	}
+}
+
+// TestContentStreamedRows: a Next.js page streams its React rows inside
+// self.__next_f.push scripts, where a client component's props are even
+// when it does not render them (the gate's y4, ADR 0074): a change there
+// shows. Only model (untagged) and text (T) rows are data: the stream-end
+// row C, whose ID differs on every answer, and the other protocol rows do
+// not (measured on Porchlet).
+func TestContentStreamedRows(t *testing.T) {
+	page := func(rows ...string) Answer {
+		b := "<!DOCTYPE html><p>Workspace</p>"
+		for _, r := range rows {
+			b += `<script>self.__next_f.push([1,` + r + `])</script>`
+		}
+		return Answer{Status: 200, Body: []byte(b)}
+	}
+	before := page(`"5:[\"$\",\"$L6\",null,{\"count\":3}]\n"`, `"7:C\"a1b2\"\n"`, `"8:I[\"chunk-1.js\"]\n"`)
+	for _, c := range []struct {
+		name    string
+		after   Answer
+		changed bool
+	}{
+		{"props changed", page(`"5:[\"$\",\"$L6\",null,{\"count\":4}]\n"`, `"7:C\"a1b2\"\n"`, `"8:I[\"chunk-1.js\"]\n"`), true},
+		{"text row changed", page(`"5:[\"$\",\"$L6\",null,{\"count\":3}]\n"`, `"9:T5,hello"`), true},
+		{"stream end and imports differ", page(`"5:[\"$\",\"$L6\",null,{\"count\":3}]\n"`, `"7:C\"c3d4\"\n"`, `"8:I[\"chunk-2.js\"]\n"`), false},
+	} {
+		if got := contentChanged(before, c.after, nil); got != c.changed {
+			t.Errorf("%s: changed %v, want %v", c.name, got, c.changed)
+		}
 	}
 }
