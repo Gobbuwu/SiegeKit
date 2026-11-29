@@ -13,6 +13,7 @@ import (
 
 	"github.com/Gobbuwu/SiegeKit/internal/checks"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
@@ -270,6 +271,78 @@ func TestFailedEndNamesUnreadableFiles(t *testing.T) {
 		}
 		if p := r.Plugins[0]; p.Status != report.Failed || p.Findings != tc.findings || !strings.Contains(p.Reason, "could not read 1 path(s): private.go") {
 			t.Errorf("%s: %+v", name, p)
+		}
+	}
+}
+
+// dupSARIF is Gitleaks reporting two values of one rule on one line, as in
+// a minified file: one finding once duplicates are merged.
+const dupSARIF = `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks","rules":[{"id":"generic-api-key","shortDescription":{"text":"key"}}]}},"results":[
+{"ruleId":"generic-api-key","message":{"text":"found"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"/target/app.min.js"},"region":{"startLine":1,"snippet":{"text":"aaaaaaaaaaaaaaaa"}}}}]},
+{"ruleId":"generic-api-key","message":{"text":"found"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"/target/app.min.js"},"region":{"startLine":1,"snippet":{"text":"bbbbbbbbbbbbbbbb"}}}}]}]}]}`
+
+// TestCountsAreWhatTheCheckReports checks that a check's finding count, and
+// the count its reason gives, are the findings it reports: duplicates are
+// merged first (ADR 0075).
+func TestCountsAreWhatTheCheckReports(t *testing.T) {
+	for name, res := range map[string]*sandbox.Result{
+		"ran":        {Status: sandbox.Completed},
+		"time limit": {Status: sandbox.TimedOut, ExitCode: -1, Stop: sandbox.StopTimeLimit, StopReason: "stopped after 600 seconds, its time limit"},
+	} {
+		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+			write(t, s.OutDir, "gitleaks.sarif", dupSARIF)
+			return res, nil
+		}}
+		r, err := Run(context.Background(), f, []*manifest.Manifest{builtin(t, "gitleaks")}, opts(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := r.Plugins[0]
+		if p.Findings != 1 || len(r.Findings) != 1 || strings.Contains(p.Reason, "the 2 finding(s)") || (res.Stop != "" && !strings.Contains(p.Reason, "the 1 finding(s) reported before the stop are kept")) {
+			t.Errorf("%s: %+v, %d finding(s)", name, p, len(r.Findings))
+		}
+	}
+}
+
+// TestHostBlockedKeepsEveryEarlierReason checks that a host block after a
+// run cut short keeps all that run's reason, the steps' included, and that
+// its counts are the findings it keeps (ADR 0075): the path served-secrets
+// takes.
+func TestHostBlockedKeepsEveryEarlierReason(t *testing.T) {
+	old := countMarker
+	t.Cleanup(func() { countMarker = old })
+	countMarker = func(context.Context, string, string) (int, error) {
+		return 0, errors.New("open pgdata: permission denied")
+	}
+	block := &egress.Block{Page: egress.Shape{Status: 403, Type: "text/html", Len: 25000}, Reason: "the host stopped serving the app"}
+	for name, tc := range map[string]struct {
+		fromBlockPage bool
+		kept          string
+	}{
+		"finding kept":    {false, "; the 1 finding(s) reported before the stop are kept"},
+		"finding dropped": {true, "; 1 finding(s) read from answers like the block page dropped"},
+	} {
+		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+			write(t, s.OutDir, "gitleaks.sarif", gitleaksSARIF)
+			return &sandbox.Result{Status: sandbox.TimedOut, ExitCode: -1, Stop: sandbox.StopTimeLimit, StopReason: "stopped after 600 seconds, its time limit"}, nil
+		}}
+		o := opts(t)
+		o.Notes = map[string]string{"gitleaks": "The input note."}
+		r, err := Run(context.Background(), f, []*manifest.Manifest{builtin(t, "gitleaks")}, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.fromBlockPage {
+			r.Findings[0].Answers = []findings.Answer{{Status: 403, Length: 25000}}
+		}
+		p, fs := HostBlocked(r.Plugins[0], block, r.Findings)
+		for _, want := range []string{"stopped by SiegeKit: the host stopped serving the app", "the tool was also cut short: ", "stopped after 600 seconds, its time limit", "open pgdata: permission denied", "The input note.", tc.kept} {
+			if !strings.Contains(p.Reason, want) {
+				t.Errorf("%s: reason %q lacks %q", name, p.Reason, want)
+			}
+		}
+		if strings.Count(p.Reason, "are kept") > 1 || (tc.fromBlockPage && strings.Contains(p.Reason, "are kept")) || p.Findings != len(fs) || p.Stop != report.StopHostBlocked {
+			t.Errorf("%s: %+v, %d finding(s)", name, p, len(fs))
 		}
 	}
 }

@@ -1,5 +1,24 @@
 [
   {
+    "ruleId": "CKV_DOCKER_2",
+    "title": "Ensure that HEALTHCHECK instructions have been added to container images",
+    "message": "Ensure that HEALTHCHECK instructions have been added to container images",
+    "severity": "medium",
+    "location": {
+      "uri": "Dockerfile",
+      "startLine": 1
+    },
+    "snippet": "FROM ubuntu:latest\nRUN apt-get update\nUSER root",
+    "family": "iac",
+    "sources": [
+      {
+        "plugin": "checkov",
+        "ruleId": "CKV_DOCKER_2"
+      }
+    ],
+    "fingerprint": "de8b3ce6be3fe938eb530213b0c70330"
+  },
+  {
     "ruleId": "CKV_DOCKER_7",
     "title": "Ensure the base image uses a non latest version tag",
     "message": "Ensure the base image uses a non latest version tag",
@@ -55,24 +74,5 @@
       }
     ],
     "fingerprint": "672560ca93a5b8d95ae8efe812fd9a6d"
-  },
-  {
-    "ruleId": "CKV_DOCKER_2",
-    "title": "Ensure that HEALTHCHECK instructions have been added to container images",
-    "message": "Ensure that HEALTHCHECK instructions have been added to container images",
-    "severity": "medium",
-    "location": {
-      "uri": "Dockerfile",
-      "startLine": 1
-    },
-    "snippet": "FROM ubuntu:latest\nRUN apt-get update\nUSER root",
-    "family": "iac",
-    "sources": [
-      {
-        "plugin": "checkov",
-        "ruleId": "CKV_DOCKER_2"
-      }
-    ],
-    "fingerprint": "de8b3ce6be3fe938eb530213b0c70330"
   }
 ]

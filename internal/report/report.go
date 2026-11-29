@@ -119,9 +119,9 @@ type PluginResult struct {
 	// its findings up to the stop are kept, except for StopHostBlocked,
 	// which drops those read from the host's block page (ADR 0071).
 	Stop Stop `json:"stop,omitempty"`
-	// StopReason is the stop's own reason, without what was kept, so a
-	// later stop can name it (ADR 0075). It is not saved.
-	StopReason string `json:"-"`
+	// Outcome holds the facts a tool run's Reason is made from (ADR 0075).
+	// It is not saved.
+	Outcome Outcome `json:"-"`
 	// Gaps names what the check could not read, each with a typed cause
 	// (ADR 0067, decision 1); at most MaxGaps are listed and GapCount
 	// counts them all. Gaps do not change the exit code unless
@@ -661,3 +661,60 @@ code,pre{font:13px ui-monospace,monospace;white-space:pre-wrap;word-break:break-
 </body>
 </html>
 `))
+
+// Outcome is what a tool run's reason says, kept as facts: each step of a
+// run adds its own and none reads or edits another's text, and Explain
+// renders Reason from them (ADR 0075).
+type Outcome struct {
+	Ended    string   // why the run ended before any finding was read (failed or skipped)
+	Stops    []string // why the run was cut short, in the order the stops came
+	Lost     string   // why a stopped run's report could not be read: no findings kept
+	Dropped  int      // findings dropped as read from a block page (ADR 0071)
+	Problems []string // what left the kept findings incomplete, in the order found
+	Input    string   // a missing input's note (ADR 0066), said when the run did not run
+	Notes    []string // said last: old data, a failed cleanup
+}
+
+// Add returns list with v appended, never sharing list's array, so a copy
+// of a PluginResult can add facts without changing the original's.
+func Add(list []string, v string) []string {
+	return append(list[:len(list):len(list)], v)
+}
+
+// Explain sets Reason from Outcome and the kept findings' count. The last
+// stop leads; the earlier ones follow it.
+func (p *PluginResult) Explain() {
+	o := p.Outcome
+	head := o.Ended
+	if n := len(o.Stops); n > 0 {
+		head = o.Stops[n-1]
+		for i := n - 2; i >= 0; i-- {
+			head += "; the tool was also cut short: " + o.Stops[i]
+		}
+		if o.Ended != "" {
+			head += "; before that: " + o.Ended
+		}
+	}
+	if o.Dropped > 0 {
+		head += fmt.Sprintf("; %d finding(s) read from answers like the block page dropped", o.Dropped)
+	}
+	if len(o.Stops) > 0 {
+		switch {
+		case o.Lost != "":
+			head += "; no findings kept: " + o.Lost
+		case p.Findings > 0:
+			head += fmt.Sprintf("; the %d finding(s) reported before the stop are kept", p.Findings)
+		}
+	}
+	parts := append(append([]string(nil), o.Problems...), head)
+	if o.Input != "" && p.Status != Ran {
+		parts = append(parts, o.Input)
+	}
+	var said []string
+	for _, s := range append(parts, o.Notes...) {
+		if s = strings.TrimSpace(s); s != "" {
+			said = append(said, s)
+		}
+	}
+	p.Reason = strings.Join(said, " ")
+}

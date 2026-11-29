@@ -339,9 +339,12 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 
 func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Options, work string, unread *unreadable) (result report.PluginResult, found []findings.Finding) {
 	pr := report.PluginResult{ID: m.ID, Family: m.Family, Tool: m.Tool.Name, Version: m.Tool.Version}
+	// Each step adds facts to the outcome; its reason is written from
+	// them once, as the run returns (ADR 0075).
+	defer func() { result.Explain() }()
 	fail := func(status report.Status, format string, a ...any) (report.PluginResult, []findings.Finding) {
 		pr.Status = status
-		pr.Reason = fmt.Sprintf(format, a...)
+		pr.Outcome.Ended = fmt.Sprintf(format, a...)
 		return pr, nil
 	}
 	skip := func(cause report.Cause, format string, a ...any) (report.PluginResult, []findings.Finding) {
@@ -416,7 +419,7 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 		// outcome, and a failure to delete it is reported.
 		defer func() {
 			if err := removeScratch(ex, image, scratch); err != nil {
-				result.Reason = strings.TrimSpace(result.Reason + " " + err.Error())
+				result.Outcome.Notes = report.Add(result.Outcome.Notes, err.Error())
 			}
 		}()
 	}
@@ -484,9 +487,9 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 			missed, err := notDone(filepath.Join(out, o.File), filepath.Join(out, o.StderrFile), o.Parser, opt.TargetDir)
 			switch {
 			case err != nil:
-				pr.Status, pr.Reason = report.Failed, err.Error()
+				pr = incomplete(pr, err.Error())
 			case missed != "":
-				pr.Status, pr.Reason = report.Failed, missed
+				pr = incomplete(pr, missed)
 			default:
 				// The tool's own list of what it could not do was read and
 				// is empty (ADR 0040).
@@ -507,23 +510,21 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	if unread.affects(m) {
 		pr = incomplete(pr, unread.reason())
 	}
-	if note := opt.Notes[m.ID]; note != "" && pr.Status != report.Ran {
-		pr.Reason += " " + note
-	}
+	pr.Outcome.Input = opt.Notes[m.ID]
 	if warning != "" {
-		pr.Reason = strings.TrimSpace(pr.Reason + " " + warning)
+		pr.Outcome.Notes = report.Add(pr.Outcome.Notes, warning)
 	}
 	return pr, fs
 }
 
 // incomplete marks a run that kept its findings as incomplete for why: a
-// run that ran becomes failed, a stopped one keeps its status, and why
-// comes first in the reason.
+// run that ran becomes failed, a stopped one keeps its status, and why is
+// added to its problems (ADR 0075).
 func incomplete(pr report.PluginResult, why string) report.PluginResult {
 	if pr.Status == report.Ran {
 		pr.Status = report.Failed
 	}
-	pr.Reason = strings.TrimSpace(why + " " + pr.Reason)
+	pr.Outcome.Problems = report.Add(pr.Outcome.Problems, why)
 	return pr
 }
 
@@ -531,19 +532,17 @@ func incomplete(pr report.PluginResult, why string) report.PluginResult {
 // its typed stop, keeping the findings the tool wrote before the stop. read
 // gets them and does every step they need, as on a normal end (ADR 0075).
 func stopped(pr report.PluginResult, status sandbox.Status, stop report.Stop, reason string, read func(*report.PluginResult) ([]findings.Finding, error)) (report.PluginResult, []findings.Finding) {
-	pr.Status, pr.Stop, pr.Reason, pr.StopReason = report.Failed, stop, reason, reason
+	pr.Status, pr.Stop = report.Failed, stop
+	pr.Outcome.Stops = report.Add(pr.Outcome.Stops, reason)
 	if status == sandbox.TimedOut {
 		pr.Status = report.TimedOut
 	}
 	fs, err := read(&pr)
 	if err != nil {
-		pr.Reason += "; no findings kept: " + err.Error()
+		pr.Outcome.Lost = err.Error()
 		return pr, nil
 	}
 	pr.Findings = len(fs)
-	if len(fs) > 0 {
-		pr.Reason += fmt.Sprintf("; the %d finding(s) reported before the stop are kept", len(fs))
-	}
 	return pr, fs
 }
 
@@ -553,26 +552,20 @@ func stopped(pr report.PluginResult, status sandbox.Status, stop report.Stop, re
 // others were found before the block and are kept. Findings that carry no
 // answers, such as Nuclei's and ZAP's, cannot be told apart and are kept.
 func HostBlocked(pr report.PluginResult, b *egress.Block, fs []findings.Finding) (report.PluginResult, []findings.Finding) {
-	// Stops compose (ADR 0075): an earlier stop, such as the tool's own
-	// time limit, is named after the block's.
-	reason := "stopped by SiegeKit: " + b.Reason
-	if pr.Stop != "" && pr.Stop != report.StopHostBlocked {
-		reason += "; the tool was also cut short: " + pr.StopReason
-	}
-	pr.Status, pr.Stop, pr.Reason, pr.StopReason = report.Failed, report.StopHostBlocked, reason, reason
+	// Stops compose (ADR 0075): the block is added to the run's stops, so
+	// its reason leads and an earlier stop, such as the tool's own time
+	// limit, follows it with every other fact the run had.
+	pr.Status, pr.Stop = report.Failed, report.StopHostBlocked
+	pr.Outcome.Stops = report.Add(pr.Outcome.Stops, "stopped by SiegeKit: "+b.Reason)
 	kept := fs[:0:0]
 	for _, f := range fs {
 		if !slices.ContainsFunc(f.Answers, func(a findings.Answer) bool { return b.Matches(a.Status, a.Length) }) {
 			kept = append(kept, f)
 		}
 	}
-	if n := len(fs) - len(kept); n > 0 {
-		pr.Reason += fmt.Sprintf("; %d finding(s) read from answers like the block page dropped", n)
-	}
+	pr.Outcome.Dropped += len(fs) - len(kept)
 	pr.Findings = len(kept)
-	if len(kept) > 0 {
-		pr.Reason += fmt.Sprintf("; the %d finding(s) reported before the stop are kept", len(kept))
-	}
+	pr.Explain()
 	return pr, kept
 }
 
@@ -731,10 +724,15 @@ type reportContext struct {
 // finding that was not masked (ADR 0075).
 func readReport(path string, m *manifest.Manifest, suppressed *int, rc reportContext) ([]findings.Finding, error) {
 	fs, err := parseReport(path, m, suppressed, rc)
+	if err != nil {
+		return nil, err
+	}
 	for i := range fs {
 		fs[i].RedactCredentials()
 	}
-	return fs, err
+	// One finding per issue, so every count of the tool's findings, in
+	// its result or its reason, is what the report lists (ADR 0075).
+	return findings.Dedupe(fs), nil
 }
 
 // parseReport opens the tool's report without following symlinks, because

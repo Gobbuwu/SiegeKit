@@ -1702,13 +1702,15 @@ func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, s
 	pr.Input = "the start page " + start + " and the files it links"
 	pr.Requests = c.res.Requests
 	if c.err != nil {
-		pr.Status, pr.Reason = report.Failed, c.err.Error()
+		pr.Status, pr.Outcome.Ended = report.Failed, c.err.Error()
+		pr.Explain()
 		return pr, nil
 	}
 	pr.Result = c.res.Summary()
 	run, err := runner.Run(ctx, ex, []*manifest.Manifest{gl}, runner.Options{Version: version, TargetDir: c.files, WorkDir: c.work, FilesRoot: filesRoot})
 	if err != nil {
-		pr.Status, pr.Reason = report.Failed, err.Error()
+		pr.Status, pr.Outcome.Ended = report.Failed, err.Error()
+		pr.Explain()
 		return pr, nil
 	}
 	// Gitleaks' outcome whole, a run cut short included: only what names
@@ -1717,6 +1719,7 @@ func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, s
 	out.ID, out.Family, out.Input, out.Result, out.Requests = pr.ID, pr.Family, pr.Input, pr.Result, pr.Requests
 	fs := served.Findings(run.Findings, c.res)
 	out.Findings = len(fs)
+	out.Explain()
 	return out, fs
 }
 

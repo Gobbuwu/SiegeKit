@@ -23,27 +23,27 @@
     "fingerprint": "d654de78e05475f94d07d58b6105a91c"
   },
   {
-    "ruleId": "40012",
-    "title": "Cross Site Scripting (Reflected)",
-    "message": "Cross-site Scripting (XSS) is an attack technique that involves echoing attacker-supplied code into a user's browser instance. A browser instance can be a standard web browser client, or a browser object embedded in a software product such as the browser within WinAmp, an RSS reader, or an email client. The code itself is usually written in HTML/JavaScript, but may also extend to VBScript, ActiveX, Java, Flash, or any other browser-supported technology.\nWhen an attacker gets a user's browser to execute his/her code, the code will run within the security context (or zone) of the hosting web site. With this level of privilege, the code has the ability to read, modify and transmit any sensitive data accessible by the browser. A Cross-site Scripted user could have his/her account hijacked (cookie theft), their browser redirected to another location, or possibly shown fraudulent content delivered by the web site they are visiting. Cross-site Scripting attacks essentially compromise the trust relationship between a user and the web site. Applications utilizing browser object instances which load content from the file system may execute code under the local machine zone allowing for system compromise.\n\nThere are three types of Cross-site Scripting attacks: non-persistent, persistent and DOM-based.\nNon-persistent attacks and DOM-based attacks require a user to either visit a specially crafted link laced with malicious code, or visit a malicious web page containing a web form, which when posted to the vulnerable site, will mount the attack. Using a malicious form will oftentimes take place when the vulnerable resource only accepts HTTP POST requests. In such a case, the form can be submitted automatically, without the victim's knowledge (e.g. by using JavaScript). Upon clicking on the malicious link or submitting the malicious form, the XSS payload will get echoed back and will get interpreted by the user's browser and execute. Another technique to send almost arbitrary requests (GET and POST) is by using an embedded client, such as Adobe Flash.\nPersistent attacks occur when the malicious code is submitted to a web site where it's stored for a period of time. Examples of an attacker's favorite targets often include message board posts, web mail messages, and web chat software. The unsuspecting user is not required to interact with any additional site/link (e.g. an attacker site or a malicious link sent via email), just simply view the web page containing the code.",
+    "ruleId": "90020",
+    "title": "Remote OS Command Injection",
+    "message": "The scan rule was able to retrieve the content of a file or command by sending [cat /etc/passwd] to the operating system running this application.",
     "severity": "high",
     "cwes": [
-      "CWE-79"
+      "CWE-78"
     ],
     "location": {
-      "uri": "http://app.test:46199/search?q=%3C%2Fp%3E%3CscrIpt%3Ealert%281%29%3B%3C%2FscRipt%3E%3Cp%3E",
+      "uri": "http://app.test:46199/file?name=cat+%2Fetc%2Fpasswd",
       "startLine": 1
     },
-    "snippet": "\u003c/p\u003e\u003cscrIpt\u003ealert(1);\u003c/scRipt\u003e\u003cp\u003e",
+    "snippet": "root:x:0:0",
     "family": "dast",
     "sources": [
       {
         "plugin": "zap-active",
-        "ruleId": "40012"
+        "ruleId": "90020"
       }
     ],
-    "helpUri": "https://owasp.org/www-community/attacks/xss/",
-    "fingerprint": "75e3bd4af350b90246101f9953d58ada"
+    "helpUri": "https://cwe.mitre.org/data/definitions/78.html",
+    "fingerprint": "0cc9701463ee1772f3eaed3be9c49c13"
   },
   {
     "ruleId": "40018",
@@ -69,26 +69,26 @@
     "fingerprint": "7918d3796c4bd7898621222ecc874dae"
   },
   {
-    "ruleId": "90020",
-    "title": "Remote OS Command Injection",
-    "message": "The scan rule was able to retrieve the content of a file or command by sending [cat /etc/passwd] to the operating system running this application.",
+    "ruleId": "40012",
+    "title": "Cross Site Scripting (Reflected)",
+    "message": "Cross-site Scripting (XSS) is an attack technique that involves echoing attacker-supplied code into a user's browser instance. A browser instance can be a standard web browser client, or a browser object embedded in a software product such as the browser within WinAmp, an RSS reader, or an email client. The code itself is usually written in HTML/JavaScript, but may also extend to VBScript, ActiveX, Java, Flash, or any other browser-supported technology.\nWhen an attacker gets a user's browser to execute his/her code, the code will run within the security context (or zone) of the hosting web site. With this level of privilege, the code has the ability to read, modify and transmit any sensitive data accessible by the browser. A Cross-site Scripted user could have his/her account hijacked (cookie theft), their browser redirected to another location, or possibly shown fraudulent content delivered by the web site they are visiting. Cross-site Scripting attacks essentially compromise the trust relationship between a user and the web site. Applications utilizing browser object instances which load content from the file system may execute code under the local machine zone allowing for system compromise.\n\nThere are three types of Cross-site Scripting attacks: non-persistent, persistent and DOM-based.\nNon-persistent attacks and DOM-based attacks require a user to either visit a specially crafted link laced with malicious code, or visit a malicious web page containing a web form, which when posted to the vulnerable site, will mount the attack. Using a malicious form will oftentimes take place when the vulnerable resource only accepts HTTP POST requests. In such a case, the form can be submitted automatically, without the victim's knowledge (e.g. by using JavaScript). Upon clicking on the malicious link or submitting the malicious form, the XSS payload will get echoed back and will get interpreted by the user's browser and execute. Another technique to send almost arbitrary requests (GET and POST) is by using an embedded client, such as Adobe Flash.\nPersistent attacks occur when the malicious code is submitted to a web site where it's stored for a period of time. Examples of an attacker's favorite targets often include message board posts, web mail messages, and web chat software. The unsuspecting user is not required to interact with any additional site/link (e.g. an attacker site or a malicious link sent via email), just simply view the web page containing the code.",
     "severity": "high",
     "cwes": [
-      "CWE-78"
+      "CWE-79"
     ],
     "location": {
-      "uri": "http://app.test:46199/file?name=cat+%2Fetc%2Fpasswd",
+      "uri": "http://app.test:46199/search?q=%3C%2Fp%3E%3CscrIpt%3Ealert%281%29%3B%3C%2FscRipt%3E%3Cp%3E",
       "startLine": 1
     },
-    "snippet": "root:x:0:0",
+    "snippet": "\u003c/p\u003e\u003cscrIpt\u003ealert(1);\u003c/scRipt\u003e\u003cp\u003e",
     "family": "dast",
     "sources": [
       {
         "plugin": "zap-active",
-        "ruleId": "90020"
+        "ruleId": "40012"
       }
     ],
-    "helpUri": "https://cwe.mitre.org/data/definitions/78.html",
-    "fingerprint": "0cc9701463ee1772f3eaed3be9c49c13"
+    "helpUri": "https://owasp.org/www-community/attacks/xss/",
+    "fingerprint": "75e3bd4af350b90246101f9953d58ada"
   }
 ]

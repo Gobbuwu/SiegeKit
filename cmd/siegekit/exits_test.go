@@ -107,6 +107,32 @@ func TestScanURLServedSecretsCutShort(t *testing.T) {
 	}
 }
 
+// TestScanURLServedSecretsCountsWhatItReports runs a whole scan whose
+// served-secrets Gitleaks run is cut short after reporting two values of
+// one rule on one line: the check reports one finding, and its reason
+// says one was kept (ADR 0075).
+func TestScanURLServedSecretsCountsWhatItReports(t *testing.T) {
+	old := resolver
+	resolver = fakeResolver{"localhost": "127.0.0.1"}
+	t.Cleanup(func() { resolver = old })
+	useActive(t)
+	useData(t)
+	const leaks = `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks","rules":[{"id":"generic-api-key","shortDescription":{"text":"key"}}]}},"results":[
+{"ruleId":"generic-api-key","message":{"text":"found"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"001-page.html"},"region":{"startLine":1,"snippet":{"text":"aaaaaaaaaaaaaaaa"}}}}]},
+{"ruleId":"generic-api-key","message":{"text":"found"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"001-page.html"},"region":{"startLine":1,"snippet":{"text":"bbbbbbbbbbbbbbbb"}}}}]}]}]}`
+	useEngine(t, &fakeEngine{run: fakeExec(func(s sandbox.Spec) (*sandbox.Result, error) {
+		return &sandbox.Result{Status: sandbox.TimedOut, ExitCode: -1, Stop: sandbox.StopTimeLimit, StopReason: "stopped after 600 seconds, its time limit"},
+			os.WriteFile(filepath.Join(s.OutDir, "gitleaks.sarif"), []byte(leaks), 0o644)
+	})}, nil)
+	var out, errb bytes.Buffer
+	run([]string{"scan", "--no-save", "--only", "served-secrets", "http://localhost:3000/"}, &out, &errb)
+	r := readRun(t)
+	p := pluginByID(r, "served-secrets")
+	if p.Findings != 1 || len(r.Findings) != 1 || !strings.Contains(p.Reason, "the 1 finding(s) reported before the stop are kept") {
+		t.Errorf("%+v, findings %+v\n%s%s", p, r.Findings, out.String(), errb.String())
+	}
+}
+
 // TestScanStoppedRunDoesEveryStep runs a whole local scan whose Gitleaks
 // run is cut short: the report keeps its finding with the git-ignored
 // note, its suppressed count and the repository's ignore settings, as a

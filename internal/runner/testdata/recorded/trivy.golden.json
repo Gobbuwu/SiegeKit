@@ -1,90 +1,5 @@
 [
   {
-    "ruleId": "CVE-2021-23337",
-    "title": "nodejs-lodash: command injection via template",
-    "message": "Package: lodash\nInstalled Version: 4.17.20\nVulnerability CVE-2021-23337\nSeverity: HIGH\nFixed Version: 4.17.21\nLink: [CVE-2021-23337](https://avd.aquasec.com/nvd/cve-2021-23337)",
-    "severity": "high",
-    "cwes": [
-      "CWE-94"
-    ],
-    "location": {
-      "uri": "package-lock.json",
-      "startLine": 5
-    },
-    "family": "sca",
-    "sources": [
-      {
-        "plugin": "trivy",
-        "ruleId": "CVE-2021-23337"
-      }
-    ],
-    "helpUri": "https://avd.aquasec.com/nvd/cve-2021-23337",
-    "fingerprint": "4d305a9417cd6967d993f69e388c7977"
-  },
-  {
-    "ruleId": "CVE-2026-4800",
-    "title": "lodash: lodash: Arbitrary code execution via untrusted input in template imports",
-    "message": "Package: lodash\nInstalled Version: 4.17.20\nVulnerability CVE-2026-4800\nSeverity: HIGH\nFixed Version: 4.18.0\nLink: [CVE-2026-4800](https://avd.aquasec.com/nvd/cve-2026-4800)",
-    "severity": "high",
-    "cwes": [
-      "CWE-94"
-    ],
-    "location": {
-      "uri": "package-lock.json",
-      "startLine": 5
-    },
-    "family": "sca",
-    "sources": [
-      {
-        "plugin": "trivy",
-        "ruleId": "CVE-2026-4800"
-      }
-    ],
-    "helpUri": "https://avd.aquasec.com/nvd/cve-2026-4800",
-    "fingerprint": "a5015b41ea30a0d9d7402dbf470ceda4"
-  },
-  {
-    "ruleId": "CVE-2020-28500",
-    "title": "nodejs-lodash: ReDoS via the toNumber, trim and trimEnd functions",
-    "message": "Package: lodash\nInstalled Version: 4.17.20\nVulnerability CVE-2020-28500\nSeverity: MEDIUM\nFixed Version: 4.17.21\nLink: [CVE-2020-28500](https://avd.aquasec.com/nvd/cve-2020-28500)",
-    "severity": "medium",
-    "location": {
-      "uri": "package-lock.json",
-      "startLine": 5
-    },
-    "family": "sca",
-    "sources": [
-      {
-        "plugin": "trivy",
-        "ruleId": "CVE-2020-28500"
-      }
-    ],
-    "helpUri": "https://avd.aquasec.com/nvd/cve-2020-28500",
-    "fingerprint": "f1dbb66661e26882abd064d6f52f66f5"
-  },
-  {
-    "ruleId": "CVE-2025-13465",
-    "title": "lodash: prototype pollution in _.unset and _.omit functions",
-    "message": "Package: lodash\nInstalled Version: 4.17.20\nVulnerability CVE-2025-13465\nSeverity: MEDIUM\nFixed Version: 4.17.23\nLink: [CVE-2025-13465](https://avd.aquasec.com/nvd/cve-2025-13465)",
-    "severity": "medium",
-    "cwes": [
-      "CWE-1321"
-    ],
-    "location": {
-      "uri": "package-lock.json",
-      "startLine": 5
-    },
-    "family": "sca",
-    "sources": [
-      {
-        "plugin": "trivy",
-        "ruleId": "CVE-2025-13465"
-      }
-    ],
-    "helpUri": "https://avd.aquasec.com/nvd/cve-2025-13465",
-    "fingerprint": "46a88a6cccfb003c15decbded49ae96a"
-  },
-  {
     "ruleId": "CVE-2021-44906",
     "title": "minimist: prototype pollution",
     "message": "Package: minimist\nInstalled Version: 1.2.5\nVulnerability CVE-2021-44906\nSeverity: CRITICAL\nFixed Version: 1.2.6, 0.2.4\nLink: [CVE-2021-44906](https://avd.aquasec.com/nvd/cve-2021-44906) This is a development dependency: it is not part of the built app, but it runs on developer machines and in builds and CI, so a flaw in it can still reach your code and secrets.",
@@ -239,6 +154,50 @@
     "fingerprint": "8cfd328754f45cd58d207da4a42118d7"
   },
   {
+    "ruleId": "CVE-2021-23337",
+    "title": "nodejs-lodash: command injection via template",
+    "message": "Package: lodash\nInstalled Version: 4.17.20\nVulnerability CVE-2021-23337\nSeverity: HIGH\nFixed Version: 4.17.21\nLink: [CVE-2021-23337](https://avd.aquasec.com/nvd/cve-2021-23337)",
+    "severity": "high",
+    "cwes": [
+      "CWE-94"
+    ],
+    "location": {
+      "uri": "package-lock.json",
+      "startLine": 5
+    },
+    "family": "sca",
+    "sources": [
+      {
+        "plugin": "trivy",
+        "ruleId": "CVE-2021-23337"
+      }
+    ],
+    "helpUri": "https://avd.aquasec.com/nvd/cve-2021-23337",
+    "fingerprint": "4d305a9417cd6967d993f69e388c7977"
+  },
+  {
+    "ruleId": "CVE-2026-4800",
+    "title": "lodash: lodash: Arbitrary code execution via untrusted input in template imports",
+    "message": "Package: lodash\nInstalled Version: 4.17.20\nVulnerability CVE-2026-4800\nSeverity: HIGH\nFixed Version: 4.18.0\nLink: [CVE-2026-4800](https://avd.aquasec.com/nvd/cve-2026-4800)",
+    "severity": "high",
+    "cwes": [
+      "CWE-94"
+    ],
+    "location": {
+      "uri": "package-lock.json",
+      "startLine": 5
+    },
+    "family": "sca",
+    "sources": [
+      {
+        "plugin": "trivy",
+        "ruleId": "CVE-2026-4800"
+      }
+    ],
+    "helpUri": "https://avd.aquasec.com/nvd/cve-2026-4800",
+    "fingerprint": "a5015b41ea30a0d9d7402dbf470ceda4"
+  },
+  {
     "ruleId": "CVE-2019-14232",
     "title": "Django: backtracking in a regular expression in django.utils.text.Truncator leads to DoS",
     "message": "Package: django\nInstalled Version: 2.2.0\nVulnerability CVE-2019-14232\nSeverity: HIGH\nFixed Version: 1.11.23, 2.1.11, 2.2.4\nLink: [CVE-2019-14232](https://avd.aquasec.com/nvd/cve-2019-14232)",
@@ -305,50 +264,6 @@
     "fingerprint": "acb378be75560695f56f8ca0fa567853"
   },
   {
-    "ruleId": "CVE-2019-19118",
-    "title": "django: privilege escalation in the django admin",
-    "message": "Package: django\nInstalled Version: 2.2.0\nVulnerability CVE-2019-19118\nSeverity: HIGH\nFixed Version: 2.1.15, 2.2.8\nLink: [CVE-2019-19118](https://avd.aquasec.com/nvd/cve-2019-19118)",
-    "severity": "medium",
-    "cwes": [
-      "CWE-276"
-    ],
-    "location": {
-      "uri": "requirements.txt",
-      "startLine": 1
-    },
-    "family": "sca",
-    "sources": [
-      {
-        "plugin": "trivy",
-        "ruleId": "CVE-2019-19118"
-      }
-    ],
-    "helpUri": "https://avd.aquasec.com/nvd/cve-2019-19118",
-    "fingerprint": "b3fdc68998347eeb97b4302b4567797b"
-  },
-  {
-    "ruleId": "CVE-2020-13254",
-    "title": "django: potential data leakage via malformed memcached keys",
-    "message": "Package: django\nInstalled Version: 2.2.0\nVulnerability CVE-2020-13254\nSeverity: HIGH\nFixed Version: 2.2.13, 3.0.7\nLink: [CVE-2020-13254](https://avd.aquasec.com/nvd/cve-2020-13254)",
-    "severity": "medium",
-    "cwes": [
-      "CWE-295"
-    ],
-    "location": {
-      "uri": "requirements.txt",
-      "startLine": 1
-    },
-    "family": "sca",
-    "sources": [
-      {
-        "plugin": "trivy",
-        "ruleId": "CVE-2020-13254"
-      }
-    ],
-    "helpUri": "https://avd.aquasec.com/nvd/cve-2020-13254",
-    "fingerprint": "a043ca5993dff39d1b11e9ce9de89298"
-  },
-  {
     "ruleId": "CVE-2020-24583",
     "title": "django: incorrect permissions on intermediate-level directories on Python 3.7+",
     "message": "Package: django\nInstalled Version: 2.2.0\nVulnerability CVE-2020-24583\nSeverity: HIGH\nFixed Version: 2.2.16, 3.0.10, 3.1.1\nLink: [CVE-2020-24583](https://avd.aquasec.com/nvd/cve-2020-24583)",
@@ -369,6 +284,28 @@
     ],
     "helpUri": "https://avd.aquasec.com/nvd/cve-2020-24583",
     "fingerprint": "977db43bfd5e7fb80901d095092c702f"
+  },
+  {
+    "ruleId": "CVE-2020-24584",
+    "title": "django: permission escalation in intermediate-level directories of the file system cache on Python 3.7+",
+    "message": "Package: django\nInstalled Version: 2.2.0\nVulnerability CVE-2020-24584\nSeverity: MEDIUM\nFixed Version: 2.2.16, 3.0.10, 3.1.1\nLink: [CVE-2020-24584](https://avd.aquasec.com/nvd/cve-2020-24584)",
+    "severity": "high",
+    "cwes": [
+      "CWE-276"
+    ],
+    "location": {
+      "uri": "requirements.txt",
+      "startLine": 1
+    },
+    "family": "sca",
+    "sources": [
+      {
+        "plugin": "trivy",
+        "ruleId": "CVE-2020-24584"
+      }
+    ],
+    "helpUri": "https://avd.aquasec.com/nvd/cve-2020-24584",
+    "fingerprint": "f4e46800b9567c64ebd98017fa05376a"
   },
   {
     "ruleId": "CVE-2020-9402",
@@ -435,6 +372,25 @@
     ],
     "helpUri": "https://avd.aquasec.com/nvd/cve-2021-33571",
     "fingerprint": "b47dbb5452d55cc62e6fbfec563a315d"
+  },
+  {
+    "ruleId": "CVE-2021-44420",
+    "title": "django: potential bypass of an upstream access control based on URL paths",
+    "message": "Package: django\nInstalled Version: 2.2.0\nVulnerability CVE-2021-44420\nSeverity: MEDIUM\nFixed Version: 2.2.25, 3.1.14, 3.2.10\nLink: [CVE-2021-44420](https://avd.aquasec.com/nvd/cve-2021-44420)",
+    "severity": "high",
+    "location": {
+      "uri": "requirements.txt",
+      "startLine": 1
+    },
+    "family": "sca",
+    "sources": [
+      {
+        "plugin": "trivy",
+        "ruleId": "CVE-2021-44420"
+      }
+    ],
+    "helpUri": "https://avd.aquasec.com/nvd/cve-2021-44420",
+    "fingerprint": "3295b184b4cd030ee13058d24e305079"
   },
   {
     "ruleId": "CVE-2021-45115",
@@ -589,6 +545,47 @@
     "fingerprint": "dc49118fee7564d761af0bdaa5f38c21"
   },
   {
+    "ruleId": "CVE-2020-28500",
+    "title": "nodejs-lodash: ReDoS via the toNumber, trim and trimEnd functions",
+    "message": "Package: lodash\nInstalled Version: 4.17.20\nVulnerability CVE-2020-28500\nSeverity: MEDIUM\nFixed Version: 4.17.21\nLink: [CVE-2020-28500](https://avd.aquasec.com/nvd/cve-2020-28500)",
+    "severity": "medium",
+    "location": {
+      "uri": "package-lock.json",
+      "startLine": 5
+    },
+    "family": "sca",
+    "sources": [
+      {
+        "plugin": "trivy",
+        "ruleId": "CVE-2020-28500"
+      }
+    ],
+    "helpUri": "https://avd.aquasec.com/nvd/cve-2020-28500",
+    "fingerprint": "f1dbb66661e26882abd064d6f52f66f5"
+  },
+  {
+    "ruleId": "CVE-2025-13465",
+    "title": "lodash: prototype pollution in _.unset and _.omit functions",
+    "message": "Package: lodash\nInstalled Version: 4.17.20\nVulnerability CVE-2025-13465\nSeverity: MEDIUM\nFixed Version: 4.17.23\nLink: [CVE-2025-13465](https://avd.aquasec.com/nvd/cve-2025-13465)",
+    "severity": "medium",
+    "cwes": [
+      "CWE-1321"
+    ],
+    "location": {
+      "uri": "package-lock.json",
+      "startLine": 5
+    },
+    "family": "sca",
+    "sources": [
+      {
+        "plugin": "trivy",
+        "ruleId": "CVE-2025-13465"
+      }
+    ],
+    "helpUri": "https://avd.aquasec.com/nvd/cve-2025-13465",
+    "fingerprint": "46a88a6cccfb003c15decbded49ae96a"
+  },
+  {
     "ruleId": "CVE-2019-11358",
     "title": "jquery: Prototype pollution in object's prototype leading to denial of service, remote code execution, or property injection",
     "message": "Package: django\nInstalled Version: 2.2.0\nVulnerability CVE-2019-11358\nSeverity: MEDIUM\nFixed Version: 2.1.9, 2.2.2\nLink: [CVE-2019-11358](https://avd.aquasec.com/nvd/cve-2019-11358)",
@@ -655,6 +652,50 @@
     "fingerprint": "f7c85aa3e6022477ab49de09a7b090d3"
   },
   {
+    "ruleId": "CVE-2019-19118",
+    "title": "django: privilege escalation in the django admin",
+    "message": "Package: django\nInstalled Version: 2.2.0\nVulnerability CVE-2019-19118\nSeverity: HIGH\nFixed Version: 2.1.15, 2.2.8\nLink: [CVE-2019-19118](https://avd.aquasec.com/nvd/cve-2019-19118)",
+    "severity": "medium",
+    "cwes": [
+      "CWE-276"
+    ],
+    "location": {
+      "uri": "requirements.txt",
+      "startLine": 1
+    },
+    "family": "sca",
+    "sources": [
+      {
+        "plugin": "trivy",
+        "ruleId": "CVE-2019-19118"
+      }
+    ],
+    "helpUri": "https://avd.aquasec.com/nvd/cve-2019-19118",
+    "fingerprint": "b3fdc68998347eeb97b4302b4567797b"
+  },
+  {
+    "ruleId": "CVE-2020-13254",
+    "title": "django: potential data leakage via malformed memcached keys",
+    "message": "Package: django\nInstalled Version: 2.2.0\nVulnerability CVE-2020-13254\nSeverity: HIGH\nFixed Version: 2.2.13, 3.0.7\nLink: [CVE-2020-13254](https://avd.aquasec.com/nvd/cve-2020-13254)",
+    "severity": "medium",
+    "cwes": [
+      "CWE-295"
+    ],
+    "location": {
+      "uri": "requirements.txt",
+      "startLine": 1
+    },
+    "family": "sca",
+    "sources": [
+      {
+        "plugin": "trivy",
+        "ruleId": "CVE-2020-13254"
+      }
+    ],
+    "helpUri": "https://avd.aquasec.com/nvd/cve-2020-13254",
+    "fingerprint": "a043ca5993dff39d1b11e9ce9de89298"
+  },
+  {
     "ruleId": "CVE-2020-13596",
     "title": "django: possible XSS via admin ForeignKeyRawIdWidget",
     "message": "Package: django\nInstalled Version: 2.2.0\nVulnerability CVE-2020-13596\nSeverity: MEDIUM\nFixed Version: 2.2.13, 3.0.7\nLink: [CVE-2020-13596](https://avd.aquasec.com/nvd/cve-2020-13596)",
@@ -675,28 +716,6 @@
     ],
     "helpUri": "https://avd.aquasec.com/nvd/cve-2020-13596",
     "fingerprint": "a4b5c48165b8d531f77b9589dc52fa5a"
-  },
-  {
-    "ruleId": "CVE-2020-24584",
-    "title": "django: permission escalation in intermediate-level directories of the file system cache on Python 3.7+",
-    "message": "Package: django\nInstalled Version: 2.2.0\nVulnerability CVE-2020-24584\nSeverity: MEDIUM\nFixed Version: 2.2.16, 3.0.10, 3.1.1\nLink: [CVE-2020-24584](https://avd.aquasec.com/nvd/cve-2020-24584)",
-    "severity": "high",
-    "cwes": [
-      "CWE-276"
-    ],
-    "location": {
-      "uri": "requirements.txt",
-      "startLine": 1
-    },
-    "family": "sca",
-    "sources": [
-      {
-        "plugin": "trivy",
-        "ruleId": "CVE-2020-24584"
-      }
-    ],
-    "helpUri": "https://avd.aquasec.com/nvd/cve-2020-24584",
-    "fingerprint": "f4e46800b9567c64ebd98017fa05376a"
   },
   {
     "ruleId": "CVE-2021-28658",
@@ -787,25 +806,6 @@
     "fingerprint": "3906006c1dd0fd996f5fcb999d2bdc85"
   },
   {
-    "ruleId": "CVE-2021-44420",
-    "title": "django: potential bypass of an upstream access control based on URL paths",
-    "message": "Package: django\nInstalled Version: 2.2.0\nVulnerability CVE-2021-44420\nSeverity: MEDIUM\nFixed Version: 2.2.25, 3.1.14, 3.2.10\nLink: [CVE-2021-44420](https://avd.aquasec.com/nvd/cve-2021-44420)",
-    "severity": "high",
-    "location": {
-      "uri": "requirements.txt",
-      "startLine": 1
-    },
-    "family": "sca",
-    "sources": [
-      {
-        "plugin": "trivy",
-        "ruleId": "CVE-2021-44420"
-      }
-    ],
-    "helpUri": "https://avd.aquasec.com/nvd/cve-2021-44420",
-    "fingerprint": "3295b184b4cd030ee13058d24e305079"
-  },
-  {
     "ruleId": "CVE-2021-45452",
     "title": "django: Potential directory-traversal via Storage.save()",
     "message": "Package: django\nInstalled Version: 2.2.0\nVulnerability CVE-2021-45452\nSeverity: MEDIUM\nFixed Version: 2.2.26, 3.2.11, 4.0.1\nLink: [CVE-2021-45452](https://avd.aquasec.com/nvd/cve-2021-45452)",
@@ -848,28 +848,6 @@
     ],
     "helpUri": "https://avd.aquasec.com/nvd/cve-2022-22818",
     "fingerprint": "d76003266852200ebd630d10ecd4c8ee"
-  },
-  {
-    "ruleId": "CVE-2024-45231",
-    "title": "python-django: Potential user email enumeration via response status on password reset",
-    "message": "Package: django\nInstalled Version: 2.2.0\nVulnerability CVE-2024-45231\nSeverity: MEDIUM\nFixed Version: 5.1.1, 5.0.9, 4.2.16\nLink: [CVE-2024-45231](https://avd.aquasec.com/nvd/cve-2024-45231)",
-    "severity": "low",
-    "cwes": [
-      "CWE-203"
-    ],
-    "location": {
-      "uri": "requirements.txt",
-      "startLine": 1
-    },
-    "family": "sca",
-    "sources": [
-      {
-        "plugin": "trivy",
-        "ruleId": "CVE-2024-45231"
-      }
-    ],
-    "helpUri": "https://avd.aquasec.com/nvd/cve-2024-45231",
-    "fingerprint": "fd11179f0858026c5a4b756ded53b084"
   },
   {
     "ruleId": "CVE-2025-48432",
@@ -958,6 +936,28 @@
     ],
     "helpUri": "https://avd.aquasec.com/nvd/cve-2026-53878",
     "fingerprint": "7b8f2977b7c5ce35dbb38d3f5909ee07"
+  },
+  {
+    "ruleId": "CVE-2024-45231",
+    "title": "python-django: Potential user email enumeration via response status on password reset",
+    "message": "Package: django\nInstalled Version: 2.2.0\nVulnerability CVE-2024-45231\nSeverity: MEDIUM\nFixed Version: 5.1.1, 5.0.9, 4.2.16\nLink: [CVE-2024-45231](https://avd.aquasec.com/nvd/cve-2024-45231)",
+    "severity": "low",
+    "cwes": [
+      "CWE-203"
+    ],
+    "location": {
+      "uri": "requirements.txt",
+      "startLine": 1
+    },
+    "family": "sca",
+    "sources": [
+      {
+        "plugin": "trivy",
+        "ruleId": "CVE-2024-45231"
+      }
+    ],
+    "helpUri": "https://avd.aquasec.com/nvd/cve-2024-45231",
+    "fingerprint": "fd11179f0858026c5a4b756ded53b084"
   },
   {
     "ruleId": "CVE-2026-48587",

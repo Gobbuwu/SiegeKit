@@ -142,11 +142,14 @@ func SkipCause(m *manifest.Manifest) report.Cause {
 	return report.CauseTargetMode
 }
 
-func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt URLOptions, work string) (report.PluginResult, []findings.Finding) {
+func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt URLOptions, work string) (result report.PluginResult, found []findings.Finding) {
 	pr := report.PluginResult{ID: m.ID, Family: m.Family, Tool: m.Tool.Name, Version: m.Tool.Version}
+	// Its reason is written from the outcome's facts as it returns (ADR
+	// 0075).
+	defer func() { result.Explain() }()
 	fail := func(status report.Status, format string, a ...any) (report.PluginResult, []findings.Finding) {
 		pr.Status = status
-		pr.Reason = fmt.Sprintf(format, a...)
+		pr.Outcome.Ended = fmt.Sprintf(format, a...)
 		return pr, nil
 	}
 	skip := func(cause report.Cause, format string, a ...any) (report.PluginResult, []findings.Finding) {
@@ -267,14 +270,13 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	switch {
 	case blocked != nil:
 		if res.Stop != "" {
-			pr.Stop, pr.StopReason = report.Stop(res.Stop), res.StopReason
+			pr.Outcome.Stops = report.Add(pr.Outcome.Stops, res.StopReason)
 		}
 		fs, err := readFindings(&pr)
-		pr, fs = HostBlocked(pr, blocked, fs)
 		if err != nil {
-			pr.Reason += "; no findings kept: " + err.Error()
+			pr.Outcome.Lost = err.Error()
 		}
-		return pr, fs
+		return HostBlocked(pr, blocked, fs)
 	case res.Stopped != "":
 		// SiegeKit's proxy stopped the run: the target kept failing (ADR
 		// 0018). A run cut short (ADR 0067).
