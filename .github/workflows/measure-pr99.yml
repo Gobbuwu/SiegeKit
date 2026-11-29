@@ -66,6 +66,11 @@ jobs:
       # may hold one when the stack starts ("address already in use", run
       # 46239196251). Reserve them before anything connects.
       - run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54320-54329
+      # Anonymous pulls from public.ecr.aws (the Supabase CLI's default) hit
+      # "toomanyrequests: Data limit exceeded" from a shared runner and
+      # retried for 20 minutes (run 46240359273, Podman amd64); the same
+      # images come from ghcr.io.
+      - run: echo SUPABASE_INTERNAL_IMAGE_REGISTRY=ghcr.io >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
