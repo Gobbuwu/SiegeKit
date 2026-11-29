@@ -17,14 +17,6 @@ name: Real-repo gate
 # starts answering with a block page.
 on:
   workflow_dispatch:
-    # TEMPORARY (PR #99 measurement, removed before merge): the prototype rules.
-    inputs:
-      proto_accept:
-        description: Server Action rule (S0, S2)
-        default: ""
-      proto_page:
-        description: Page-comparison rule (M0, M1)
-        default: ""
   schedule:
     - cron: "17 4 * * 1" # Mondays 04:17 UTC
   # Also on every change to code the gate runs. A list of packages missed
@@ -46,13 +38,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: gate-${{ github.ref }}${{ inputs.proto_page }} # TEMPORARY: proto_page (PR #99 measurement)
+  group: gate-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   GO_VERSION: "1.27.4"
-  SIEGEKIT_PROTO_ACCEPT: ${{ inputs.proto_accept }} # TEMPORARY (PR #99 measurement)
-  SIEGEKIT_PROTO_PAGE: ${{ inputs.proto_page }}     # TEMPORARY (PR #99 measurement)
 
 jobs:
   scan:
