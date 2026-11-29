@@ -23,7 +23,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -1204,11 +1203,6 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 			if who != AsNoLogin && rp.changedRecorded() {
 				onRecorded, onRecordedTook = who, rp.tookText()
 			}
-			if os.Getenv("SIEGEKIT_PROTO_READS") != "" { // TEMPORARY (PR #99): statuses of A's reads, gate apps only
-				sev, _ := rp.Severity()
-				fmt.Fprintf(os.Stderr, "PROTO-READ %s %s as %s: answer %d, read %v, before %d %q, again %d, after %d %q, settle %d, afterRead %v, read %v, severity %v\n",
-					rp.Method, pathOf(rp.Sent), rp.Who, rp.Answer.Status, rp.Read, rp.Before.Status, rp.Before.Err, rp.Again.Status, rp.After.Status, rp.After.Err, rp.Settle.Status, rp.afterRead(), rp.read(), sev)
-			}
 			res.Replays = append(res.Replays, rp)
 		}
 	}
@@ -1281,14 +1275,10 @@ func (r WriteReplay) judge() verdict {
 		return vRefused // the action threw
 	}
 	if ro, rok := actionOutcome(r.RecordedStatus, r.RecordedRedirect, r.RecordedBody); rok && !ro.empty() && ok {
-		// TEMPORARY prototype B2 (PR #99, removed before merge): only the
-		// value differs, so A's read decides.
-		if !(protoValue() == "B2" && ro.status == po.status && ro.redirect == po.redirect && ro.value != po.value) {
-			if ro == po {
-				return vAccepted
-			}
-			return vRefused
+		if ro == po {
+			return vAccepted
 		}
+		return vRefused
 	}
 	switch r.read() {
 	case readChanged:
@@ -1366,8 +1356,9 @@ type readResult int
 const (
 	// readInconclusive: no read, reads before that cannot be compared or
 	// are not 2xx, a read after (or its settle read) not about the data
-	// (aboutData: a failed request, a 429, a 5xx, a block that ended the
-	// check), or a settle read with another status than the read after.
+	// (aboutData: anything but a 2xx, 400, 404 or 410, or a block that
+	// ended the check), or a settle read with another status than the read
+	// after.
 	readInconclusive readResult = iota
 	readUnchanged
 	readChanged
@@ -1407,14 +1398,26 @@ func (r WriteReplay) read() readResult {
 }
 
 // aboutData reports whether a read of A's page is an answer about its
-// data: any answer but a failed request, a 429 or a 5xx, which say the
-// server did not answer it (the independent review of PR #99: two 429s
-// read as a change that stayed). A 4xx or a redirect after the write is
-// the app's answer to A and can be the proof: on Juice Shop, A's read of
-// its address answers 400 once C has changed it (2 of 2 replays, gate run
-// 46294818214), and a deleted object answers 404.
+// data: a 2xx, or one of the 4xx answers that say what became of the
+// object, 404 and 410 (gone) and 400, which Juice Shop answers when A's
+// address is no longer A's (A's read 200 twice before C's PUT of
+// /api/Addresss/10, 400 twice after it, and the same for B; gate run
+// 46294818214). Every other answer says something about A's request, not
+// the data, and proves nothing: a failed request, a redirect (often to a
+// login page), 401 and 407 (A's login), 403 (a block or a session check),
+// 429, any other 4xx, and a 5xx (the independent review of PR #99: two
+// 429s read as a change that stayed). An answer it leaves out makes the
+// replay undetermined at worst, never refused: the reads before are 2xx,
+// so such an answer was a change before.
 func aboutData(a Answer) bool {
-	return a.Err == "" && a.Status != 0 && a.Status != http.StatusTooManyRequests && a.Status < 500
+	if a.Err != "" {
+		return false
+	}
+	switch a.Status {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusGone:
+		return true
+	}
+	return a.Status >= 200 && a.Status < 300
 }
 
 // took reports whether the answer itself says the write was taken: a 2xx
@@ -2347,24 +2350,28 @@ func actionOutcome(status int, redirect string, body []byte) (outcome, bool) {
 	return o, true
 }
 
-// normIDs puts :id for every ID-shaped string in a value, so that an
-// outcome naming the replay's own new object matches A's.
+// normIDs puts a placeholder for every part of a value that differs
+// from call to call even when the action did the same thing: :id for an
+// ID-shaped string (the replay's own new object), :time for a timestamp
+// and :n for a non-zero number (a counter or a new row's number). Zero
+// stays as it is, because an action that refuses quietly often says so
+// with a zero count ({updated: 0}), while A's call changed one row. On
+// the gate's Next.js app (ADR 0074, all four platforms) this keeps an
+// action that returns a new counter and the time accepted and an
+// owner-only action that returns a zero count refused; comparing values
+// literally missed the first, and a placeholder for every number
+// accepted the second.
 func normIDs(v any) any {
 	switch x := v.(type) {
-	case float64: // TEMPORARY prototype B1/B5 (PR #99, removed before merge)
-		switch protoValue() {
-		case "B1":
+	case float64:
+		if x != 0 {
 			return ":n"
-		case "B5":
-			if x != 0 {
-				return ":n"
-			}
 		}
 	case string:
 		if isID(x) {
 			return ":id"
 		}
-		if p := protoValue(); (p == "B1" || p == "B5") && reProtoTime.MatchString(x) {
+		if reTime.MatchString(x) {
 			return ":time"
 		}
 	case []any:
@@ -2379,10 +2386,6 @@ func normIDs(v any) any {
 	return v
 }
 
-// TEMPORARY prototype switch (PR #99, removed before merge): how a Server
-// Action's return value is compared. B0 literal (S2), B1 numbers and
-// timestamps as placeholders, B2 a differing value lets A's read decide,
-// B5 non-zero numbers and timestamps as placeholders.
-func protoValue() string { return os.Getenv("SIEGEKIT_PROTO_VALUE") }
-
-var reProtoTime = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$`)
+// reTime matches an ISO 8601 date and time, as JavaScript's
+// Date.toISOString and most JSON encoders write one.
+var reTime = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$`)
