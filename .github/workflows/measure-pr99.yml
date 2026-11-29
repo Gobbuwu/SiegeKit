@@ -61,6 +61,11 @@ jobs:
         engine: [podman, docker]
         os: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
+      # Supabase's local ports (54320-54329) lie in Linux's ephemeral range
+      # (32768-60999): any outgoing connection, such as a checkout or a pull,
+      # may hold one when the stack starts ("address already in use", run
+      # 46239196251). Reserve them before anything connects.
+      - run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54320-54329
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
