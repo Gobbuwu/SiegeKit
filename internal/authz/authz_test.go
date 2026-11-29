@@ -600,44 +600,56 @@ func TestCheckPrefetch(t *testing.T) {
 // (a nonce, an ID) may differ from A's answer (the owner's review of PR
 // #99). A nonce that differs is still noise.
 func TestCheckShuffledRows(t *testing.T) {
-	var mu sync.Mutex
-	n := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		n++
-		rows := map[string][]string{"Bearer A": {"apple", "pear", "plum"}, "Bearer B": {"grape", "lime", "kiwi"}}[r.Header.Get("Authorization")]
-		if rows == nil {
-			http.Error(w, "log in", http.StatusUnauthorized)
-			return
+	// Rows of names, and rows made only of IDs (the owner's fifth review
+	// of PR #99): an ID looks random, so only the reordering of A's own
+	// rows between its two reads shows that the rows are data.
+	for _, kind := range []string{"names", "ids"} {
+		accounts := map[string][]string{"Bearer A": {"apple", "pear", "plum"}, "Bearer B": {"grape", "lime", "kiwi"}}
+		if kind == "ids" {
+			accounts = map[string][]string{
+				"Bearer A": {"0b6f2c1e-4a8d-4c3e-9f71-2d5a8b9c0e11", "7c1d9e2f-3b4a-4d5c-8e6f-1a2b3c4d5e6f", "e4a1b2c3-d5e6-4f70-8192-a3b4c5d6e7f8"},
+				"Bearer B": {"5f0e1d2c-3b4a-4958-8776-655443322110", "9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d", "c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f"},
+			}
 		}
-		if n%2 == 0 {
-			rows = []string{rows[2], rows[0], rows[1]}
+		var mu sync.Mutex
+		n := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			n++
+			rows := accounts[r.Header.Get("Authorization")]
+			if rows == nil {
+				http.Error(w, "log in", http.StatusUnauthorized)
+				return
+			}
+			if n%2 == 0 {
+				rows = []string{rows[2], rows[0], rows[1]}
+			}
+			if r.URL.Path == "/nonce" {
+				rows = accounts["Bearer A"] // A's rows for everyone: a leak
+			}
+			fmt.Fprintf(w, `<!DOCTYPE html><script nonce="Kq%020dZw=="></script><ul><li>%s</li><li>%s</li><li>%s</li></ul>`, n, rows[0], rows[1], rows[2])
+		}))
+		noSleep(t)
+		tu := mustTarget(t, srv.URL+"/")
+		cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+		h, err := ParseHAR(har(t, []entry{{"GET", srv.URL + "/rows"}, {"GET", srv.URL + "/nonce"}}, map[string]string{"Authorization": "Bearer A"}), tu)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if r.URL.Path == "/nonce" {
-			rows = []string{"apple", "pear", "plum"} // A's rows for everyone: a leak
+		res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, 10)
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
 		}
-		fmt.Fprintf(w, `<!DOCTYPE html><script nonce="Kq%020dZw=="></script><ul><li>%s</li><li>%s</li><li>%s</li></ul>`, n, rows[0], rows[1], rows[2])
-	}))
-	defer srv.Close()
-	noSleep(t)
-	tu := mustTarget(t, srv.URL+"/")
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
-	h, err := ParseHAR(har(t, []entry{{"GET", srv.URL + "/rows"}, {"GET", srv.URL + "/nonce"}}, map[string]string{"Authorization": "Bearer A"}), tu)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got []string
-	for _, r := range res.Replays {
-		if r.CrossAccount() {
-			got = append(got, r.Path)
+		var got []string
+		for _, r := range res.Replays {
+			if r.CrossAccount() {
+				got = append(got, r.Path)
+			}
 		}
-	}
-	if want := []string{"/nonce"}; !slices.Equal(got, want) {
-		t.Errorf("read by B: %q, want %q", got, want)
+		if want := []string{"/nonce"}; !slices.Equal(got, want) {
+			t.Errorf("%s: read by B: %q, want %q", kind, got, want)
+		}
 	}
 }

@@ -387,7 +387,10 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 				creates = append(creates, recordedCreate{index: i, c: Create{Path: p, Header: hd.Clone(), Body: body, RPC: wr.RPC != "", RPCMethod: wr.RPC}, ids: ids, client: client})
 			}
 		}
-		key := method + " " + p + " " + string(body)
+		// A Server Action names itself in its Next-Action header, not its
+		// body: two actions of one page called with the same arguments send
+		// the same body (the owner's fifth review of PR #99).
+		key := method + " " + p + " " + wr.Action + " " + string(body)
 		if seen[key] {
 			w.Duplicate++
 			continue

@@ -26,6 +26,10 @@ func pageWords(b []byte) (rest []byte, ws [][]byte) {
 // when they cannot be lined up word by word (a different status or
 // layout): then no change after the write can be told from noise. noise
 // marks the words that differed; it is nil when the reads were the same.
+// ok is false too when a random-looking value that differed moved rather
+// than changed (it is in the other read at another place): rows that come
+// in another order on every answer are data, even rows made only of IDs,
+// which look random (the owner's fifth review of PR #99).
 func pageNoise(before, again Answer) (noise []bool, ok bool) {
 	if before.Err != "" || again.Err != "" || before.Status != again.Status {
 		return nil, false
@@ -38,9 +42,16 @@ func pageNoise(before, again Answer) (noise []bool, ok bool) {
 	if !bytes.Equal(r1, r2) || len(w1) != len(w2) {
 		return nil, false
 	}
+	in1, in2 := map[string]bool{}, map[string]bool{}
+	for i := range w1 {
+		in1[string(w1[i])], in2[string(w2[i])] = true, true
+	}
 	noise = make([]bool, len(w1))
 	for i := range w1 {
 		noise[i] = !bytes.Equal(w1[i], w2[i])
+		if noise[i] && (tokenLike(string(w1[i])) && in2[string(w1[i])] || tokenLike(string(w2[i])) && in1[string(w2[i])]) {
+			return nil, false
+		}
 	}
 	return noise, true
 }

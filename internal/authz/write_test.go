@@ -1629,3 +1629,30 @@ func TestWriteCheckInconclusiveRead(t *testing.T) {
 		}
 	}
 }
+
+// TestParseWritesActions: two Server Actions of one page called with the
+// same arguments (an empty list) send the same method, URL and body; only
+// their Next-Action header tells them apart, so neither is a duplicate of
+// the other (the owner's fifth review of PR #99).
+func TestParseWritesActions(t *testing.T) {
+	u := "http://127.0.0.1:3000"
+	act := func(id string) map[string]string {
+		return map[string]string{"Authorization": "Bearer A", "Next-Action": id}
+	}
+	har := writeHAR(t, []writeEntry{
+		{method: "POST", url: u + "/w/1", headers: act("60aa"), mime: "text/plain", body: `[]`, status: 200, answer: "0:{}"},
+		{method: "POST", url: u + "/w/1", headers: act("60bb"), mime: "text/plain", body: `[]`, status: 200, answer: "0:{}"},
+		{method: "POST", url: u + "/w/1", headers: act("60bb"), mime: "text/plain", body: `[]`, status: 200, answer: "0:{}"},
+	})
+	ws, err := ParseWrites(har, mustTarget(t, u+"/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, w := range ws.Writes {
+		got = append(got, w.Action)
+	}
+	if !slices.Equal(got, []string{"60aa", "60bb"}) || ws.Duplicate != 1 {
+		t.Errorf("kept %q, %d duplicate(s); want both actions kept and the repeat a duplicate", got, ws.Duplicate)
+	}
+}
