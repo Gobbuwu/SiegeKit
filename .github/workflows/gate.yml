@@ -870,8 +870,11 @@ jobs:
           SIEGEKIT_SESSION_C="$(cat "$RUNNER_TEMP/session-c")"
           export SIEGEKIT_SESSION_B SIEGEKIT_SESSION_C
           set +e
-          printf 'test accounts\nchange test data\n' | script -qec "$RUNNER_TEMP/gate-scan.sh" "$RUNNER_TEMP/scan.log"
+          printf 'test accounts\nchange test data\n' | SIEGEKIT_PROTO_READS=1 script -qec "$RUNNER_TEMP/gate-scan.sh" "$RUNNER_TEMP/scan.log"
           code=$?
+          # TEMPORARY (PR #99): each finding's severity, for the cause of a
+          # high read as medium on rootless Podman (run 46294242763).
+          jq -r '.findings[] | "FINDING \(.severity) \(.ruleId) \(.message[0:160])"' "$RUNNER_TEMP/report/report.json" || true
           set -e
           echo "exit code $code"
           if [ "$code" -ne 0 ] && [ "$code" -ne 3 ]; then exit 1; fi

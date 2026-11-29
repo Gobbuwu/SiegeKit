@@ -1207,6 +1207,11 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 			if who != AsNoLogin && rp.changedRecorded() {
 				onRecorded, onRecordedTook = who, rp.tookText()
 			}
+			if os.Getenv("SIEGEKIT_PROTO_READS") != "" { // TEMPORARY (PR #99): statuses of A's reads, gate apps only
+				sev, _ := rp.Severity()
+				fmt.Fprintf(os.Stderr, "PROTO-READ %s %s as %s: answer %d, read %v, before %d %q, again %d, after %d %q, settle %d, changedOnce %v, readChanged %v, severity %v\n",
+					rp.Method, pathOf(rp.Sent), rp.Who, rp.Answer.Status, rp.Read, rp.Before.Status, rp.Before.Err, rp.Again.Status, rp.After.Status, rp.After.Err, rp.Settle.Status, rp.changedOnce(), rp.readChanged(), sev)
+			}
 			res.Replays = append(res.Replays, rp)
 		}
 	}
