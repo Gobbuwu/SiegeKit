@@ -45,7 +45,11 @@ def handle(c, addr):
             n = counts["n"]
         status = "500 Internal Server Error" if n % 5 == 0 else "404 Not Found"
         body = b"stub"
-        c.sendall(f"HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+        try:
+            c.sendall(f"HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+        except OSError as e:
+            note(f"send-fail {status[:3]} {e} {line}")
+            return
         c.close()
         note(f"answered {status[:3]} {line}")
         return

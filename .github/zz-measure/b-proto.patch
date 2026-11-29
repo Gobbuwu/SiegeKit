@@ -51,10 +51,18 @@ index 1293495..ca976d8 100644
  			}
  			add(path, info.Size())
 diff --git a/internal/egress/egress.go b/internal/egress/egress.go
-index b5cdc2a..55613c8 100644
+index b5cdc2a..b470de6 100644
 --- a/internal/egress/egress.go
 +++ b/internal/egress/egress.go
-@@ -74,6 +74,7 @@ type Stats struct {
+@@ -19,6 +19,7 @@ import (
+ 	"net/http"
+ 	"net/http/httputil"
+ 	"net/netip"
++	"os"
+ 	"slices"
+ 	"strconv"
+ 	"strings"
+@@ -74,6 +75,7 @@ type Stats struct {
  	Requests     int // answered by the target
  	Refused      int // refused requests and connections
  	ServerErrors int // 5xx answers and failed upstream connections
@@ -62,7 +70,7 @@ index b5cdc2a..55613c8 100644
  	// RefusedTo lists what was refused, such as "CONNECT other.test:443"
  	// or "POST app.test:8080 (only GET and HEAD)", each once, at most
  	// MaxRefusedTo entries.
-@@ -384,7 +385,7 @@ func (p *Proxy) Serve(l net.Listener) error {
+@@ -384,7 +386,7 @@ func (p *Proxy) Serve(l net.Listener) error {
  		ReadHeaderTimeout: 30 * time.Second,
  		IdleTimeout:       60 * time.Second,
  		MaxHeaderBytes:    64 << 10,
@@ -71,7 +79,14 @@ index b5cdc2a..55613c8 100644
  	}
  	srv, fl := p.srv, p.listener
  	p.mu.Unlock()
-@@ -493,6 +494,15 @@ func (p *Proxy) tunnel(w http.ResponseWriter) {
+@@ -488,11 +490,21 @@ func (p *Proxy) tunnel(w http.ResponseWriter) {
+ 	if _, err := conn.Write([]byte("HTTP/1.1 200 Connection established\r\n\r\n")); err != nil {
+ 		return
+ 	}
+-	tc := tls.Server(conn, &tls.Config{
++	zc := &zzBytes{Conn: conn}
++	tc := tls.Server(zc, &tls.Config{
+ 		Certificates: []tls.Certificate{p.leaf},
  		MinVersion:   tls.VersionTLS12,
  		NextProtos:   []string{"http/1.1"},
  	})
@@ -81,13 +96,13 @@ index b5cdc2a..55613c8 100644
 +	herr := tc.HandshakeContext(hctx)
 +	hcancel()
 +	if herr != nil {
-+		zzCounter{p}.Write([]byte("tunnel TLS handshake failed: " + herr.Error() + "\n"))
++		zzCounter{p}.Write([]byte(fmt.Sprintf("tunnel TLS handshake failed after %s, tool sent bytes=%v: %s\n", zc.since(), zc.n.Load() > 0, lastWords(herr))))
 +		return
 +	}
  	inner := &http.Server{
  		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
  			if r.URL.IsAbs() && (r.URL.Scheme != "https" || !p.sameOrigin(r.URL.Host)) {
-@@ -504,7 +514,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter) {
+@@ -504,7 +516,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter) {
  		ReadHeaderTimeout: 30 * time.Second,
  		IdleTimeout:       60 * time.Second,
  		MaxHeaderBytes:    64 << 10,
@@ -96,6 +111,26 @@ index b5cdc2a..55613c8 100644
  	}
  	_ = inner.Serve(newOneConnListener(tc))
  }
+@@ -550,6 +562,9 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
+ 			p.mu.Lock()
+ 			p.stats.Requests++
+ 			p.mu.Unlock()
++			if resp.StatusCode >= 500 {
++				fmt.Fprintf(os.Stderr, "ZZ: answered %d\n", resp.StatusCode)
++			}
+ 			p.result(resp.StatusCode >= 500, fmt.Sprintf("the target answered %s", resp.Status))
+ 			if p.cfg.Watch != nil && resp.StatusCode != http.StatusSwitchingProtocols {
+ 				// The answer's shape is known once its body was copied to
+@@ -567,7 +582,8 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
+ 			}
+ 			return nil
+ 		},
+-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
++		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
++			zzUnreached(r, err)
+ 			p.result(true, "the target could not be reached: "+err.Error())
+ 			http.Error(w, "SiegeKit egress proxy: the target could not be reached", http.StatusBadGateway)
+ 		},
 diff --git a/internal/egress/zz_kinds_test.go b/internal/egress/zz_kinds_test.go
 new file mode 100644
 index 0000000..a06687f
@@ -295,10 +330,10 @@ index 0000000..a06687f
 +func mustURL(s string) *url.URL { u, _ := url.Parse(s); return u }
 diff --git a/internal/egress/zz_measure.go b/internal/egress/zz_measure.go
 new file mode 100644
-index 0000000..3e8adac
+index 0000000..b618819
 --- /dev/null
 +++ b/internal/egress/zz_measure.go
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,126 @@
 +package egress
 +
 +import (
@@ -306,8 +341,12 @@ index 0000000..3e8adac
 +	"errors"
 +	"fmt"
 +	"net"
++	"net/http"
 +	"os"
++	"strings"
++	"sync/atomic"
 +	"syscall"
++	"time"
 +)
 +
 +// Measurement only (error-handling audit 2026-11-29); never merged.
@@ -388,6 +427,39 @@ index 0000000..3e8adac
 +
 +// WrapB wraps err in a RequestError (D-b).
 +func WrapB(err error) error { return &RequestError{Kind: Classify(err), Err: err} }
++
++// zzUnreached logs why the target could not be reached, split by whether
++// the tool had already given up (its request context ended).
++func zzUnreached(r *http.Request, err error) {
++	fmt.Fprintf(os.Stderr, "ZZ: unreached toolGaveUp=%v kind=%v err=%s\n", r.Context().Err() != nil, Classify(err), lastWords(err))
++}
++
++// lastWords keeps the text after the last ": ", which drops addresses.
++func lastWords(err error) string {
++	s := err.Error()
++	if i := strings.LastIndex(s, ": "); i >= 0 {
++		s = s[i+2:]
++	}
++	return s
++}
++
++// zzBytes counts what the tool sent on a tunnel before its handshake.
++type zzBytes struct {
++	net.Conn
++	n     atomic.Int64
++	start time.Time
++}
++
++func (c *zzBytes) Read(b []byte) (int, error) {
++	if c.start.IsZero() {
++		c.start = time.Now()
++	}
++	n, err := c.Conn.Read(b)
++	c.n.Add(int64(n))
++	return n, err
++}
++
++func (c *zzBytes) since() time.Duration { return time.Since(c.start).Round(time.Second) }
 diff --git a/internal/publicmaps/publicmaps.go b/internal/publicmaps/publicmaps.go
 index 25b54aa..1b26f48 100644
 --- a/internal/publicmaps/publicmaps.go

@@ -71,6 +71,8 @@ jobs:
       - name: Helpers
         run: |
           cat > "$RUNNER_TEMP/run.sh" <<'SH'
+          #!/bin/bash
+          exec > >(tee -a "$RUNNER_TEMP/summary.txt")
           # run.sh NAME BIN ARGS...: a URL scan through a pseudo-terminal
           # (access-control asks for "test accounts"), report in $RUNNER_TEMP/NAME.
           name=$1 bin=$2; shift 2
@@ -80,10 +82,11 @@ jobs:
           start=$(date +%s)
           printf 'test accounts\n' | timeout -k 15 2400 script -qec "$RUNNER_TEMP/$name.sh" "$RUNNER_TEMP/$name.log" > /dev/null
           echo "RESULT $name exit=$? secs=$(( $(date +%s) - start ))"
-          grep -E '^ZZ:' "$RUNNER_TEMP/$name.log" | sort | uniq -c | sort -rn | head -10 || true
+          grep -E '^ZZ:' "$RUNNER_TEMP/$name.log" | sort | uniq -c | sort -rn | head -14 || true
           jq -c '.plugins[] | select(.status != "skipped") | {id, status, requests, findings, failures, input, result, reason}' "$RUNNER_TEMP/$name/report.json" 2>/dev/null | cut -c1-900
           jq -r '.headline // empty' "$RUNNER_TEMP/$name/report.json" 2>/dev/null
           grep -o 'request(s) failed in [0-9]* check(s)' "$RUNNER_TEMP/$name/report.html" 2>/dev/null | head -1 || true
+          [ -f "$RUNNER_TEMP/$name/report.json" ] || sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$RUNNER_TEMP/$name.log" | tr -d '\r' | grep -v '^\s*$' | tail -15
           echo "----"
           SH
           chmod +x "$RUNNER_TEMP/run.sh"
@@ -100,7 +103,8 @@ jobs:
             pid=$!; sleep 1
             "$RUNNER_TEMP/run.sh" mixed-$b $b --only ffuf,nuclei https://127.0.0.1:18082/
             kill $pid
-            echo "Stub ($b): $(grep -c 'answered 500' "$RUNNER_TEMP/mixed-$b.log") answered 500, $(grep -c 'answered 404' "$RUNNER_TEMP/mixed-$b.log") answered 404, $(grep -c 'tls-fail' "$RUNNER_TEMP/mixed-$b.log") failed TLS handshakes"
+            l="$RUNNER_TEMP/mixed-$b.log"
+            echo "Stub ($b): $(grep -c ' accept ' "$l") accepted, $(grep -c ' request ' "$l") requests read, $(grep -c 'answered 500' "$l") answered 500, $(grep -c 'answered 404' "$l") answered 404, $(grep -c 'send-fail' "$l") answers not delivered, $(grep -c 'tls-fail' "$l") failed TLS handshakes" | tee -a "$RUNNER_TEMP/summary.txt"
           done
       # B8: public-maps' 11 spec probes against a target that stalls them.
       - name: B8 public-maps against a stub that stalls every path but /
@@ -109,7 +113,7 @@ jobs:
           python3 .github/zz-measure/stub.py target 18081 "$RUNNER_TEMP/target.log" &
           sleep 1
           for b in main proto; do "$RUNNER_TEMP/run.sh" maps-$b $b --only public-maps http://127.0.0.1:18081/; done
-          echo "Stub: $(grep -c stalled "$RUNNER_TEMP/target.log") stalled requests"
+          echo "Stub: $(grep -c stalled "$RUNNER_TEMP/target.log") stalled requests" | tee -a "$RUNNER_TEMP/summary.txt"
       # B3: access-control's code sweep with a source folder it cannot read.
       - name: B3 --source with an unreadable folder
         if: matrix.part == 'stubs'
@@ -134,7 +138,7 @@ jobs:
           echo rmrelay > /tmp/zz-stall
           for b in main proto; do PATH="$RUNNER_TEMP/zzbin:$PATH" "$RUNNER_TEMP/run.sh" rmrelay-$b $b --only ffuf http://127.0.0.1:18090/; done
           : > /tmp/zz-stall
-          echo "Relay containers left running:"; $E ps -a --filter name=siegekit-relay --format '{{.Names}} {{.Status}}'
+          { echo "Relay containers left running:"; $E ps -a --filter name=siegekit-relay --format '{{.Names}} {{.Status}}'; } | tee -a "$RUNNER_TEMP/summary.txt"
 
       # No false counts on a real app: the proxy tools on Juice Shop, main
       # and the prototype, same findings expected.
@@ -149,4 +153,8 @@ jobs:
         if: matrix.part == 'juice-shop'
         run: |
           for b in main proto; do "$RUNNER_TEMP/run.sh" js-$b $b --only ffuf,nuclei,zap,public-maps http://127.0.0.1:3000/; done
-          for b in main proto; do echo "$b findings per check: $(jq -c '[.plugins[] | select(.status != "skipped") | {(.id): .findings}] | add' "$RUNNER_TEMP/js-$b/report.json")"; done
+          for b in main proto; do echo "$b findings per check: $(jq -c '[.plugins[] | select(.status != "skipped") | {(.id): .findings}] | add' "$RUNNER_TEMP/js-$b/report.json")"; done | tee -a "$RUNNER_TEMP/summary.txt"
+          echo "Juice Shop container log lines with status 5xx: $(docker logs juice-shop 2>&1 | grep -cE '" 5[0-9][0-9] |status(Code)?[":= ]+5[0-9][0-9]')" | tee -a "$RUNNER_TEMP/summary.txt"
+      - name: Summary
+        if: always()
+        run: cat "$RUNNER_TEMP/summary.txt" 2>/dev/null || true
