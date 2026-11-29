@@ -395,11 +395,10 @@ func differingSlots(x, y map[string]map[string]int) map[string]bool {
 }
 
 // noiseSet is the slots whose values differ between two of A's reads
-// with nothing done in between. Under the head's rule a noisy slot is not
-// compared at all; under prototype P (fresh review round 3 of PR #99) only
-// its values that differed are left out: the values both reads showed
-// (stable) are compared exactly, so one ticking number does not hide the
-// other numbers of its slot.
+// with nothing done in between. Only the values that differed are left
+// out: the values both reads showed (stable) are compared exactly, so one
+// ticking number does not hide the other numbers of its slot (fresh review
+// round 3 of PR #99; ADR 0074 card 7).
 type noiseSet map[string]slotNoise
 
 type slotNoise struct {
@@ -409,11 +408,8 @@ type slotNoise struct {
 
 // diff says how z differs from A's reads in this noisy slot: the stable
 // values z lacks, and whether its count is outside A's two. "" is no
-// difference (always under the head's rule).
+// difference.
 func (n slotNoise) diff(z map[string]int) string {
-	if !protoP() {
-		return ""
-	}
 	var miss []string
 	for v, c := range n.stable {
 		if z[v] < c {
@@ -492,7 +488,7 @@ func contentChangeStayed(before, after, settle Answer, noise noiseSet) bool {
 // same data rather than nothing that can be told apart.
 func contentHasUnits(x Answer, noise noiseSet) bool {
 	for k := range slots(x.Body) {
-		if n, noisy := noise[k]; !noisy || protoP() && len(n.stable) > 0 {
+		if n, noisy := noise[k]; !noisy || len(n.stable) > 0 {
 			return true
 		}
 	}

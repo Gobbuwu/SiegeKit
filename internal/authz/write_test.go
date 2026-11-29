@@ -1618,9 +1618,10 @@ func TestWriteCheckJSONEcho(t *testing.T) {
 }
 
 // TestActionVerdict: a Server Action's outcome decides when A's recorded
-// answer says something: the same redirect (IDs aside) or return value is
-// accepted, another redirect, status or an error row is refused, and
-// another value goes to A's read. When A's recorded
+// answer says something: the same redirect or return value, compared
+// exactly, is accepted; the same only after placeholders goes to A's read
+// and is undetermined unless it changed; another redirect, status or an
+// error row is refused, and another value goes to A's read. When A's recorded
 // outcome says nothing, A's read of the page decides, and a read that
 // proves nothing leaves the replay undetermined: medium, with a note, and
 // no refusal of C's (ADR 0074, approved 2026-11-29).
@@ -1660,15 +1661,26 @@ func TestActionVerdict(t *testing.T) {
 		{"another value, no read", act("", ret(`{"ok":true}`), "", ret(`{"error":"Only the owner can do this."}`)), false, true, findings.Medium},
 		{"another value, A's page the same", read(act("", ret(`{"ok":true}`), "", ret(`{"error":"no"}`)), page("2 notes"), page("2 notes"), Answer{}), false, false, 0},
 		{"another value, A's page changed", read(act("", ret(`{"ok":true}`), "", ret(`{"error":"no"}`)), page("2 notes"), page("3 notes"), page("3 notes")), true, false, findings.High},
-		{"a new counter and time each call", act("", ret(`{"notice":"z9","id":40,"at":"2026-11-29T18:37:50.123Z"}`), "", ret(`{"notice":"z9","id":41,"at":"2026-11-29T18:38:02.456Z"}`)), true, false, findings.Medium},
+		// Coverage lost to card 7: the same only after placeholders is not
+		// proof on its own, so with no change on A's page it is an
+		// undetermined medium, not an accepted one.
+		{"placeholder-only match: a new counter and time each call", act("", ret(`{"notice":"z9","id":40,"at":"2026-11-29T18:37:50.123Z"}`), "", ret(`{"notice":"z9","id":41,"at":"2026-11-29T18:38:02.456Z"}`)), false, true, findings.Medium},
+		{"placeholder-only match, A's page the same", read(act("", ret(`{"notice":"z9","id":40}`), "", ret(`{"notice":"z9","id":41}`)), page("2 notes"), page("2 notes"), Answer{}), false, true, findings.Medium},
+		{"placeholder-only match, A's page changed", read(act("", ret(`{"notice":"z9","id":40}`), "", ret(`{"notice":"z9","id":41}`)), page("2 notes"), page("3 notes"), page("3 notes")), true, false, findings.High},
+		{"the same value, the same ID", act("", ret(`{"notice":"z9","id":40}`), "", ret(`{"notice":"z9","id":40}`)), true, false, findings.Medium},
 		{"a zero count where A's call changed one, no read", act("", ret(`{"notice":"z10","updated":1}`), "", ret(`{"notice":"z10","updated":0}`)), false, true, findings.Medium},
 		{"a zero count where A's call changed one, A's page the same", read(act("", ret(`{"notice":"z10","updated":1}`), "", ret(`{"notice":"z10","updated":0}`)), page("2 notes"), page("2 notes"), Answer{}), false, false, 0},
 		{"a zero count written as text, no read", act("", ret(`{"updated":"1"}`), "", ret(`{"updated":"0"}`)), false, true, findings.Medium},
-		{"a count written as text both times", act("", ret(`{"updated":"1"}`), "", ret(`{"updated":"2"}`)), true, false, findings.Medium},
+		{"placeholder-only match: a count written as text", act("", ret(`{"updated":"1"}`), "", ret(`{"updated":"2"}`)), false, true, findings.Medium},
 		{"a zero count both times", act("", ret(`{"updated":0}`), "", ret(`{"updated":0}`)), true, false, findings.Medium},
 		{"another flag, no read", act("", ret(`{"ok":true,"n":3}`), "", ret(`{"ok":false,"n":3}`)), false, true, findings.Medium},
 		{"an error row", act("", ret(`{"ok":true}`), "", []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:E{\"digest\":\"1\"}\n")), false, false, 0},
-		{"the same redirect, another ID", act("/ws/7f3a9c2e-1b4d-4c8e-9a6f-2d5e8b1c4a7f;push", empty, "/ws/0b9c5c1e-6d2a-4f7b-8e3c-9a1d5f2b6c8e;push", empty), true, false, findings.Medium},
+		{"placeholder-only match: the same redirect, another ID", act("/ws/7f3a9c2e-1b4d-4c8e-9a6f-2d5e8b1c4a7f;push", empty, "/ws/0b9c5c1e-6d2a-4f7b-8e3c-9a1d5f2b6c8e;push", empty), false, true, findings.Medium},
+		{"the same redirect, the same ID", act("/ws/7f3a9c2e-1b4d-4c8e-9a6f-2d5e8b1c4a7f;push", empty, "/ws/7f3a9c2e-1b4d-4c8e-9a6f-2d5e8b1c4a7f;push", empty), true, false, findings.Medium},
+		// React moves a string of 1,024 or more characters to its own row
+		// and the value holds "$2": a reference, never compared (fresh
+		// review round 3 of PR #99).
+		{"placeholder-only match: a long text in its own row", act("", []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:{\"message\":\"$2\"}\n2:T400,"+strings.Repeat("saved ", 200)+"\n"), "", []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:{\"message\":\"$2\"}\n2:T400,"+strings.Repeat("owner only ", 110)+"\n")), false, true, findings.Medium},
 		{"another redirect", act("/ws/1?done=1;push", empty, "/login;replace", empty), false, false, 0},
 		{"no outcome, A's page changed and stayed", read(act("", empty, "", empty), page("2 notes"), page("3 notes"), page("3 notes")), true, false, findings.High},
 		{"no outcome, A's page the same", read(act("", empty, "", empty), page("2 notes"), page("2 notes"), Answer{}), false, false, 0},
@@ -2122,5 +2134,82 @@ func TestContentUnitsNDJSON(t *testing.T) {
 	}
 	if _, ok := jsonValues([]byte(`{"a":1} not json`)); ok {
 		t.Error("a body that is JSON only at its start decoded as JSON")
+	}
+}
+
+// TestNoisePerValue: one value that changes between A's two reads, such as
+// a view counter, does not hide the other values of its slot (every bare
+// number shares the slot "text:#", every row of a JSON array its key
+// path): those are compared exactly (fresh review round 3 of PR #99; ADR
+// 0074 card 7).
+func TestNoisePerValue(t *testing.T) {
+	page := func(s string) Answer {
+		return Answer{Status: 200, Body: []byte("<!doctype html><html><body>" + s + "</body></html>")}
+	}
+	// Read check: C's own balance is not A's.
+	for name, ans := range map[string][3]Answer{
+		"html": {page("<h1>Balance</h1><b>4532</b><p>Online now</p><b>17</b>"), page("<h1>Balance</h1><b>4532</b><p>Online now</p><b>18</b>"), page("<h1>Balance</h1><b>9981</b><p>Online now</p><b>19</b>")},
+		"json": {{Status: 200, Body: []byte(`[{"k":"balance","v":4532},{"k":"online","v":17}]`)}, {Status: 200, Body: []byte(`[{"k":"balance","v":4532},{"k":"online","v":18}]`)}, {Status: 200, Body: []byte(`[{"k":"balance","v":9981},{"k":"online","v":19}]`)}},
+	} {
+		r := Replay{Request: Request{Method: "GET", Path: "/accounts/42/summary"}, A: ans[0], Again: ans[1], C: ans[2], None: Answer{Status: 401}, CTested: true}
+		r.noise, r.noiseOK = contentNoise(r.A, r.Again)
+		if r.Outsider() {
+			t.Errorf("%s: C's own balance counted as A's", name)
+		}
+		r.C = page("<h1>Balance</h1><b>4532</b><p>Online now</p><b>19</b>")
+		if name == "json" {
+			r.C = Answer{Status: 200, Body: []byte(`[{"k":"balance","v":4532},{"k":"online","v":19}]`)}
+		}
+		if !r.Outsider() {
+			t.Errorf("%s: A's balance answered to C not counted", name)
+		}
+	}
+	// Write check: a cart change next to a view counter is seen and stays.
+	qc := func(n, v string) Answer { return page("<p>Quantity</p><b>" + n + "</b><p>Views</p><b>" + v + "</b>") }
+	r := WriteReplay{Write: Write{Method: "POST", Path: "/cart/1", Action: "a1", RecordedStatus: 200, RecordedBody: []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:\"$undefined\"\n")},
+		Who: AsC, Answer: Answer{Status: 200, Body: []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:\"$undefined\"\n")}}
+	r.Read, r.Before, r.Again, r.After, r.Settle = true, qc("3", "100"), qc("3", "101"), qc("5", "102"), qc("5", "103")
+	r.noise, _ = contentNoise(r.Before, r.Again)
+	if sev, ok := r.Severity(); r.judge() != vAccepted || !ok || sev != findings.High {
+		t.Errorf("cart change next to a counter: %v %v, want accepted high", r.judge(), sev)
+	}
+	r.After, r.Settle = qc("3", "102"), qc("3", "103")
+	if r.judge() != vRefused {
+		t.Errorf("only the counter moved: %v, want refused", r.judge())
+	}
+	r.After, r.Settle = qc("5", "102"), qc("3", "103")
+	if r.read() != readUnchanged {
+		t.Errorf("a change that did not stay: %v", r.read())
+	}
+}
+
+// TestUndeterminedText: an undetermined finding names its real cause
+// (fresh review round 3 of PR #99).
+func TestUndeterminedText(t *testing.T) {
+	ret := func(v string) []byte { return []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:" + v + "\n") }
+	act := func(rec, got []byte) WriteReplay {
+		return WriteReplay{Write: Write{Method: "POST", Path: "/ws/1", Action: "a1", RecordedStatus: 200, RecordedBody: rec}, Who: AsC, Answer: Answer{Status: 200, Body: got}}
+	}
+	for _, c := range []struct {
+		name string
+		r    WriteReplay
+		want string
+	}{
+		{"value differs", act(ret(`{"ok":true}`), ret(`{"error":"Only the owner"}`)), "this one's return value differs from account A's recorded one"},
+		{"placeholder only", act(ret(`{"id":40}`), ret(`{"id":41}`)), "only where SiegeKit could not compare it exactly"},
+		{"says nothing", act(ret(`"$undefined"`), ret(`"$undefined"`)), "says nothing about what it did"},
+		{"blocked", WriteReplay{Write: Write{Method: "PUT", Path: "/api/Products/1", RecordedStatus: 200}, Who: AsC, Blocked: true}, "replaced by the block page"},
+		{"read skipped", func() WriteReplay { r := act(ret(`"$undefined"`), ret(`"$undefined"`)); r.ReadSkipped = true; return r }(), "the page's URL names an action"},
+	} {
+		if c.r.judge() != vUndetermined {
+			t.Fatalf("%s: %v", c.name, c.r.judge())
+		}
+		fs := WriteFindings("http://h", WriteResult{Replays: []WriteReplay{c.r}})
+		if len(fs) != 1 || !strings.Contains(fs[0].Message, c.want) {
+			t.Errorf("%s: %+v, want %q", c.name, fs, c.want)
+		}
+		if c.name == "blocked" && strings.Contains(fs[0].Message, "Server Action") {
+			t.Errorf("blocked PUT named a Server Action: %s", fs[0].Message)
+		}
 	}
 }

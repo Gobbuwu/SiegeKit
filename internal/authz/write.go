@@ -23,7 +23,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -1266,14 +1265,15 @@ func newID(a Answer, field []string, rpc bool) (string, bool) {
 // 2026-11-21, ADR 0049). A 2xx answer that reports a refusal inside is
 // not accepted: GraphQL errors, a "success" that is false, or a method
 // call's error (ADR 0050). A Next.js Server Action answers a refusal with
-// 200 and the form's state, so its outcome decides (issue #95, ADR 0074):
-// the replay is accepted when its outcome (actionOutcome: where it
-// redirected, what the action returned, whether it answered an error) is
-// the one A's recorded answer had, and refused when it is another or an
-// error (the action threw). When A's recorded outcome says nothing (no
-// redirect and no value) or cannot be read, A's read of the page decides:
-// a change that stays is accepted, none is refused, and a read that
-// proves nothing leaves the replay undetermined.
+// 200 and the form's state, so its outcome decides (issue #95, ADR 0074,
+// outcomeMatch): an outcome the same as A's recorded one, every value
+// compared exactly, is accepted; another status, redirect or an error (the
+// action threw) is refused. An outcome the same only after placeholders
+// is accepted when A's read of the page changed and is otherwise
+// undetermined: such a comparison never decides on its own (card 7). When
+// only the value differs, or A's recorded outcome says nothing or cannot
+// be read, A's read decides: a change that stays is accepted, none is
+// refused, and a read that proves nothing leaves the replay undetermined.
 func (r WriteReplay) judge() verdict {
 	if r.Blocked {
 		return vUndetermined // the write was sent and its answer was a block page
@@ -1290,9 +1290,6 @@ func (r WriteReplay) judge() verdict {
 	case mSame:
 		return vAccepted
 	case mPartial:
-		if !protoP() {
-			return vAccepted
-		}
 		// The same only where it was not compared exactly: A's read decides
 		// an acceptance, and nothing decides a refusal.
 		if r.read() == readChanged {
@@ -2445,20 +2442,16 @@ func actionOutcome(status int, redirect string, body []byte) (outcome, bool) {
 
 // normValue puts a placeholder for every part of a value that differs
 // from call to call even when the action did the same thing: :id for an
-// ID-shaped string (the replay's own new object), :time for a timestamp
-// and :n for a non-zero number (a counter or a new row's number), also
-// one written as text. Zero stays as it is, because an action that refuses quietly often says so
-// with a zero count ({updated: 0}), while A's call changed one row. On
-// the gate's Next.js app (ADR 0074, all four platforms) this keeps an
-// action that returns a new counter and the time accepted and an
-// owner-only action that returns a zero count refused; comparing values
-// literally missed the first, and a placeholder for every number
-// accepted the second.
-// Under prototype P it also sets *refs when a string is a reference to
-// another row of a React flight answer ("$2", "$@3", "$Q4"; a string of
-// 1,024 or more characters is moved to its own row so) or another value
-// React encodes ("$D" a Date, "$n" a BigInt): those become ":ref", never
-// compared (prototype P). "$$" is a literal dollar, "$undefined" nothing.
+// ID-shaped string (the replay's own new object), :time for a timestamp,
+// :n for a non-zero number (a counter or a new row's number), also one
+// written as text, and :ref, setting *refs, for a reference to another row
+// of a React flight answer ("$2", "$@3"; React moves a string of 1,024 or
+// more characters to its own row so) or another value React encodes ("$D"
+// a Date, "$n" a BigInt). "$$" is a literal dollar, "$undefined" nothing.
+// Zero stays as it is: an action that refuses quietly often says so with a
+// zero count ({updated: 0}) where A's call changed one row. A value equal
+// to A's only after placeholders is never proof on its own (ADR 0074 card
+// 7): A's read decides.
 func normValue(v any, refs *bool) any {
 	switch x := v.(type) {
 	case float64:
@@ -2466,7 +2459,7 @@ func normValue(v any, refs *bool) any {
 			return ":n"
 		}
 	case string:
-		if refs != nil && protoP() && strings.HasPrefix(x, "$") && !strings.HasPrefix(x, "$$") && x != "$undefined" {
+		if refs != nil && strings.HasPrefix(x, "$") && !strings.HasPrefix(x, "$$") && x != "$undefined" {
 			*refs = true
 			return ":ref"
 		}
@@ -2497,10 +2490,6 @@ func normValue(v any, refs *bool) any {
 // reTime matches an ISO 8601 date and time, as JavaScript's
 // Date.toISOString and most JSON encoders write one.
 var reTime = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$`)
-
-// TEMPORARY prototype switch (PR #99, removed before merge): the one
-// comparison gate after fresh review round 3 (P) against the head.
-func protoP() bool { return os.Getenv("SIEGEKIT_PROTO_RULE") == "P" }
 
 // reNumText matches a number written as text.
 var reNumText = regexp.MustCompile(`^[0-9]+$`)
