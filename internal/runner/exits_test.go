@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -185,6 +186,38 @@ func TestStoppedRunDoesEveryStep(t *testing.T) {
 		}
 		if tv.Findings == 0 || !strings.Contains(tv.Reason, "data is 10 days old") || (res.Stop != "") != strings.Contains(tv.Reason, "The input note.") {
 			t.Errorf("%s: trivy %+v", name, tv)
+		}
+	}
+}
+
+// TestIgnoreCountFailureKeepsFindings checks that a failure to count the
+// repository's ignore comments, such as a folder SiegeKit cannot list,
+// keeps the tool's findings on every exit path: the run is incomplete and
+// says why (ADR 0075).
+func TestIgnoreCountFailureKeepsFindings(t *testing.T) {
+	old := countMarker
+	t.Cleanup(func() { countMarker = old })
+	countMarker = func(context.Context, string, string) (int, error) {
+		return 0, errors.New("open pgdata: permission denied")
+	}
+	for name, tc := range map[string]struct {
+		res    *sandbox.Result
+		status report.Status
+	}{
+		"ran":        {&sandbox.Result{Status: sandbox.Completed}, report.Failed},
+		"time limit": {&sandbox.Result{Status: sandbox.TimedOut, ExitCode: -1, Stop: sandbox.StopTimeLimit, StopReason: "stopped after 600 seconds, its time limit"}, report.TimedOut},
+	} {
+		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+			write(t, s.OutDir, "gitleaks.sarif", gitleaksSARIF)
+			return tc.res, nil
+		}}
+		r, err := Run(context.Background(), f, []*manifest.Manifest{builtin(t, "gitleaks")}, opts(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := r.Plugins[0]
+		if p.Status != tc.status || p.Findings != 1 || len(r.Findings) != 1 || !strings.Contains(p.Reason, "open pgdata: permission denied") || r.Complete() {
+			t.Errorf("%s: %+v, %d finding(s)", name, p, len(r.Findings))
 		}
 	}
 }

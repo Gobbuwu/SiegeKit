@@ -184,6 +184,9 @@ func (u Unavailable) Result(m *manifest.Manifest) report.PluginResult {
 // getuid and getgid are replaced in tests.
 var getuid, getgid = os.Getuid, os.Getgid
 
+// countMarker counts a repository's ignore comments; tests replace it.
+var countMarker = checks.CountMarker
+
 // unreadable records which target files a tool cannot read (see
 // checks.Unreadable). It is only filled in when SiegeKit runs as root.
 type unreadable struct {
@@ -444,6 +447,10 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	// keep reads the tool's findings and does every step they need. Every
 	// path that keeps them, a run cut short included, goes through it
 	// (ADR 0075).
+	// A failure to count the repository's ignore comments keeps the
+	// findings: the run is incomplete (exit code 4) and says why, as for
+	// unreadable files.
+	var ignoreErr error
 	keep := func(pr *report.PluginResult) ([]findings.Finding, error) {
 		var suppressed int
 		fs, err := readReport(filepath.Join(out, m.Output.File), m, &suppressed, reportContext{})
@@ -461,9 +468,7 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 			}
 		}
 		pr.Suppressed = suppressed
-		if err := repoIgnores(ctx, pr, m, opt.TargetDir); err != nil {
-			return nil, err
-		}
+		ignoreErr = repoIgnores(ctx, pr, m, opt.TargetDir)
 		return fs, nil
 	}
 	// incomplete adds to the reason of a run that did not do all its work
@@ -482,6 +487,9 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 		return fail(report.Failed, "%v", err)
 	case res.Stop != "":
 		pr, fs := stopped(pr, res.Status, report.Stop(res.Stop), res.StopReason, keep)
+		if ignoreErr != nil {
+			pr.Reason += "; " + ignoreErr.Error()
+		}
 		return incomplete(pr), fs
 	case res.Status == sandbox.Failed:
 		return fail(report.Failed, "%s", lastLine(res.Stderr))
@@ -514,6 +522,9 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 		if pr.Status == report.Failed {
 			pr = incomplete(pr)
 		}
+	}
+	if ignoreErr != nil {
+		pr.Status, pr.Reason = report.Failed, strings.TrimSpace(ignoreErr.Error()+" "+pr.Reason)
 	}
 	return pr, fs
 }
@@ -628,7 +639,7 @@ func repoIgnores(ctx context.Context, pr *report.PluginResult, m *manifest.Manif
 			pr.RepoSettings = append(pr.RepoSettings, f)
 		}
 	}
-	n, err := checks.CountMarker(ctx, root, r.Marker)
+	n, err := countMarker(ctx, root, r.Marker)
 	if errors.Is(err, checks.ErrTooManyFiles) {
 		pr.AddGap(report.Gap{Cause: report.GapOverLimit, Path: ".", Detail: fmt.Sprintf("%q comments were counted in the first %d files and folders only, so ignoreMarkers may be low", r.Marker, checks.MaxFiles)})
 	} else if err != nil {

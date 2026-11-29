@@ -33,7 +33,7 @@ SiegeKit's own checks are not changed: they build their findings themselves and 
 
 ## Options measured
 
-Through SiegeKit's runner and its `scan` command, with a fake container and real recorded tool reports (local: Claude cloud session, linux/amd64, go1.26.0, 2026-11-29). The change is Go code that runs after the tool, so it does not depend on the engine or the chip; CI runs the tests on rootless Podman and Docker, amd64 and arm64.
+Through SiegeKit's runner and its `scan` command, with a fake container and real recorded tool reports (local: Claude cloud session, linux/amd64, go1.26.0 and go1.27.4, 2026-11-29). The change is Go code that runs after the tool, so it does not depend on the engine or the chip; CI runs the tests on rootless Podman and Docker, amd64 and arm64.
 
 | Option | Redaction, exit paths masked (of 9) | Other effect |
 |---|---|---|
@@ -46,6 +46,8 @@ The 9 paths (`TestCredentialsRedactedOnEveryExit`): ZAP host-blocked as seen by 
 
 The other steps (`TestStoppedRunDoesEveryStep`, Gitleaks and Trivy, normal end, time limit and memory kill): on main both stop paths fail (no note, suppressed 0, no ignore settings or markers, no unreadable reason, no input note or old-data warning); with this change all 3 paths pass.
 
+`TestIgnoreCountFailureKeepsFindings` (Gitleaks, normal end and time limit, the count failing): findings kept, run incomplete, error in the reason; on the first version of this change the time-limit run kept 0 findings.
+
 `TestScanURLServedSecretsCutShort` (a whole scan, Gitleaks on the served files, normal end and time limit): on main the time-limit run reports 0 findings and no stop, with "the 1 finding(s) reported before the stop are kept" in its reason; with this change it keeps the finding, placed at its URL and masked, with the `time-limit` stop.
 
 Not measured: a real scanner's credential finding on a host-blocked run, because no pinned URL tool reports one (above).
@@ -53,8 +55,8 @@ Not measured: a real scanner's credential finding on a host-blocked run, because
 ## Consequences
 
 - No exit path, present or future, keeps a tool's finding unmasked or without its other steps, as long as it reads findings through `readReport` and, for local runs, `keep`. A check that wraps another run (served-secrets) takes its outcome whole.
-- Redaction now runs before SiegeKit's own additions to a message (the git-ignored note, served-secrets' "Found in ... served at <URL>"). Neither adds quoted text, so the output is unchanged.
-- A run cut short reports `suppressed`, `repoSettings` and `ignoreMarkers` like a run that ends, and fails with "no findings kept" if counting the ignore markers fails.
+- Redaction now runs before the git-ignored note is added to a message (before, after it). The note holds no quoted text, so the output is unchanged. served-secrets adds its "Found in ... served at <URL>" after redaction, as before.
+- A run cut short reports `suppressed`, `repoSettings` and `ignoreMarkers` like a run that ends. When counting the ignore comments fails (a folder SiegeKit cannot list), the findings are kept on every path and the run is incomplete with the error in its reason; before, a normal end failed with no findings (found by the fresh review of this change).
 - Gap: runs saved on `main` between 2026-11-26 and this change could hold an unmasked value from a host-blocked check, if a tool had reported one (none can, above). A later scan lists the previous run's findings in its comparison as they were saved. SiegeKit does not mask saved runs again, because that would garble its own findings, as option C does.
 
 ## Alternatives considered
