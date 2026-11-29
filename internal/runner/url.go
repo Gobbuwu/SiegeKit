@@ -255,7 +255,7 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	}
 	pr.Requests, pr.Refused, pr.RefusedTo = res.Stats.Requests, res.Stats.Refused, res.Stats.RefusedTo
 	pr.Usage = usage(res.Result, spec)
-	readFindings := func() ([]findings.Finding, error) {
+	readFindings := func(*report.PluginResult) ([]findings.Finding, error) {
 		return readReport(filepath.Join(outDir, m.Output.File), m, nil, rc)
 	}
 	blocked := res.Block
@@ -266,7 +266,7 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	}
 	switch {
 	case blocked != nil:
-		fs, err := readFindings()
+		fs, err := readFindings(&pr)
 		pr, fs = HostBlocked(pr, blocked, fs)
 		if err != nil {
 			pr.Reason += "; no findings kept: " + err.Error()
@@ -290,12 +290,9 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		// tested nothing (ADR 0009).
 		return fail(report.Failed, "the target answered no request from the tool")
 	}
-	fs, err := readReport(filepath.Join(outDir, m.Output.File), m, nil, rc)
+	fs, err := readFindings(&pr)
 	if err != nil {
 		return fail(report.Failed, "%v", err)
-	}
-	for i := range fs {
-		fs[i].RedactCredentials()
 	}
 	pr.Status, pr.Findings = report.Ran, len(fs)
 	return pr, fs

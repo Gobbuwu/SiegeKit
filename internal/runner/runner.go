@@ -320,13 +320,17 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 			continue
 		}
 		pr, fs := runPlugin(ctx, ex, m, opt, work)
-		if pr.Status == report.Ran && unread.affects(m) {
-			// Its findings are kept, but the run is incomplete (exit code 4).
+		if (pr.Status == report.Ran || pr.Stop != "") && unread.affects(m) {
+			// Its findings are kept, but the run is incomplete (exit code 4),
+			// whether it ended or was cut short (ADR 0075).
 			reason := unread.reason()
 			if pr.Reason != "" {
 				reason += " " + pr.Reason
 			}
-			pr.Status, pr.Reason = report.Failed, reason
+			pr.Reason = reason
+			if pr.Status == report.Ran {
+				pr.Status = report.Failed
+			}
 		}
 		run.Plugins = append(run.Plugins, pr)
 		all = append(all, fs...)
@@ -437,13 +441,48 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	if err == nil {
 		pr.Usage = usage(res, spec)
 	}
+	// keep reads the tool's findings and does every step they need. Every
+	// path that keeps them, a run cut short included, goes through it
+	// (ADR 0075).
+	keep := func(pr *report.PluginResult) ([]findings.Finding, error) {
+		var suppressed int
+		fs, err := readReport(filepath.Join(out, m.Output.File), m, &suppressed, reportContext{})
+		if err != nil {
+			return nil, err
+		}
+		if m.Output.GitIgnoredNote {
+			// Severity stays: an ignored file can still leave the machine,
+			// such as in a container image built with COPY . (ADR 0068).
+			g := checks.NewGitState(opt.TargetDir)
+			for i := range fs {
+				if g.IgnoredUntracked(fs[i].Location.URI) {
+					fs[i].Message = strings.TrimSpace(fs[i].Message + " " + checks.GitIgnoredNote)
+				}
+			}
+		}
+		pr.Suppressed = suppressed
+		if err := repoIgnores(ctx, pr, m, opt.TargetDir); err != nil {
+			return nil, err
+		}
+		return fs, nil
+	}
+	// incomplete adds to the reason of a run that did not do all its work
+	// why an input was missing and that its data is old (ADR 0066).
+	incomplete := func(pr report.PluginResult) report.PluginResult {
+		if note := opt.Notes[m.ID]; note != "" {
+			pr.Reason += " " + note
+		}
+		if warning != "" {
+			pr.Reason += " " + warning
+		}
+		return pr
+	}
 	switch {
 	case err != nil:
 		return fail(report.Failed, "%v", err)
 	case res.Stop != "":
-		return stopped(pr, res.Status, report.Stop(res.Stop), res.StopReason, func() ([]findings.Finding, error) {
-			return readReport(filepath.Join(out, m.Output.File), m, nil, reportContext{})
-		})
+		pr, fs := stopped(pr, res.Status, report.Stop(res.Stop), res.StopReason, keep)
+		return incomplete(pr), fs
 	case res.Status == sandbox.Failed:
 		return fail(report.Failed, "%s", lastLine(res.Stderr))
 	case res.ExitCode != 0 && !slices.Contains(m.Run.FindingsExitCodes, res.ExitCode):
@@ -451,27 +490,9 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 		// they find issues, so any other exit code means the tool failed.
 		return fail(report.Failed, "tool exited with code %d: %s", res.ExitCode, lastLine(res.Stderr))
 	}
-	var suppressed int
-	fs, err := readReport(filepath.Join(out, m.Output.File), m, &suppressed, reportContext{})
+	fs, err := keep(&pr)
 	if err != nil {
 		return fail(report.Failed, "%v", err)
-	}
-	if m.Output.GitIgnoredNote {
-		// Severity stays: an ignored file can still leave the machine, such
-		// as in a container image built with COPY . (ADR 0068).
-		g := checks.NewGitState(opt.TargetDir)
-		for i := range fs {
-			if g.IgnoredUntracked(fs[i].Location.URI) {
-				fs[i].Message = strings.TrimSpace(fs[i].Message + " " + checks.GitIgnoredNote)
-			}
-		}
-	}
-	pr.Suppressed = suppressed
-	if err := repoIgnores(ctx, &pr, m, opt.TargetDir); err != nil {
-		return fail(report.Failed, "%v", err)
-	}
-	for i := range fs {
-		fs[i].RedactCredentials()
 	}
 	pr.Status = report.Ran
 	pr.Reason = warning
@@ -490,30 +511,25 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 			// empty (ADR 0040).
 			pr.Completeness = report.Complete
 		}
-		if note := opt.Notes[m.ID]; note != "" && pr.Status == report.Failed {
-			pr.Reason += " " + note
-		}
-		if warning != "" && pr.Status == report.Failed {
-			pr.Reason += " " + warning
+		if pr.Status == report.Failed {
+			pr = incomplete(pr)
 		}
 	}
 	return pr, fs
 }
 
 // stopped reports a run cut short (ADR 0067): failed, or timed out, with
-// its typed stop, keeping the findings the tool wrote before the stop.
-func stopped(pr report.PluginResult, status sandbox.Status, stop report.Stop, reason string, read func() ([]findings.Finding, error)) (report.PluginResult, []findings.Finding) {
+// its typed stop, keeping the findings the tool wrote before the stop. read
+// gets them and does every step they need, as on a normal end (ADR 0075).
+func stopped(pr report.PluginResult, status sandbox.Status, stop report.Stop, reason string, read func(*report.PluginResult) ([]findings.Finding, error)) (report.PluginResult, []findings.Finding) {
 	pr.Status, pr.Stop, pr.Reason = report.Failed, stop, reason
 	if status == sandbox.TimedOut {
 		pr.Status = report.TimedOut
 	}
-	fs, err := read()
+	fs, err := read(&pr)
 	if err != nil {
 		pr.Reason += "; no findings kept: " + err.Error()
 		return pr, nil
-	}
-	for i := range fs {
-		fs[i].RedactCredentials()
 	}
 	pr.Findings = len(fs)
 	if len(fs) > 0 {
@@ -694,9 +710,21 @@ type reportContext struct {
 	BaseKnown bool
 }
 
-// readReport opens the tool's report without following symlinks, because the
-// output directory was writable by the tool (threat model T7).
+// readReport reads the tool's report and masks the credentials its
+// findings quote (ADR 0007, threat model T9). It is the only way a tool's
+// output becomes findings, so no exit path, a stop included, can keep a
+// finding that was not masked (ADR 0075).
 func readReport(path string, m *manifest.Manifest, suppressed *int, rc reportContext) ([]findings.Finding, error) {
+	fs, err := parseReport(path, m, suppressed, rc)
+	for i := range fs {
+		fs[i].RedactCredentials()
+	}
+	return fs, err
+}
+
+// parseReport opens the tool's report without following symlinks, because
+// the output directory was writable by the tool (threat model T7).
+func parseReport(path string, m *manifest.Manifest, suppressed *int, rc reportContext) ([]findings.Finding, error) {
 	f, err := openOutput(path)
 	if err != nil {
 		return nil, err
