@@ -1399,10 +1399,14 @@ func (r WriteReplay) read() readResult {
 
 // aboutData reports whether a read of A's page is an answer about its
 // data: a 2xx, or one of the 4xx answers that say what became of the
-// object, 404 and 410 (gone) and 400, which Juice Shop answers when A's
-// address is no longer A's (A's read 200 twice before C's PUT of
-// /api/Addresss/10, 400 twice after it, and the same for B; gate run
-// 46294818214). Every other answer says something about A's request, not
+// object, 404 and 410 (gone) and 400. A's read is the request that got a
+// 2xx twice before the write, so a 400 now is not a bad request but the
+// app's answer about the object: Juice Shop (revision 266448a, the gate's
+// image) gives C's PUT of A's address C's user ID (server.ts:482,
+// lib/insecurity.ts:178) and answers A's read of an address that is not
+// A's with 400 (routes/address.ts:18-22); measured: 200 twice before C's
+// PUT of /api/Addresss/10, 400 twice after it, and the same for B (gate
+// run 46294818214). Every other answer says something about A's request, not
 // the data, and proves nothing: a failed request, a redirect (often to a
 // login page), 401 and 407 (A's login), 403 (a block or a session check),
 // 429, any other 4xx, and a 5xx (the independent review of PR #99: two

@@ -1671,7 +1671,11 @@ func TestActionVerdict(t *testing.T) {
 		{"no outcome, the settle read got 429", read(act("", empty, "", empty), page("2 notes"), page("3 notes"), Answer{Status: 429}), false, true, findings.Medium},
 		{"no outcome, the reads after got 429 twice", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 429}, Answer{Status: 429}), false, true, findings.Medium},
 		{"no outcome, the reads after got 503 twice", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 503}, Answer{Status: 503}), false, true, findings.Medium},
+		// Juice Shop 266448a: a PUT of A's address as C gives it C's user ID
+		// (server.ts:482, lib/insecurity.ts:178), and A's read of it then
+		// answers 400 (routes/address.ts:18-22; gate run 46294818214).
 		{"no outcome, A's object taken: A's reads after got 400 twice", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 400}, Answer{Status: 400}), true, false, findings.High},
+		{"no outcome, a 400 on the read after, then a 200", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 400}, page("2 notes")), false, true, findings.Medium},
 		{"no outcome, A's object gone: A's reads after got 404 twice", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 404}, Answer{Status: 404}), true, false, findings.High},
 		{"no outcome, A's object gone: A's reads after got 410 twice", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 410}, Answer{Status: 410}), true, false, findings.High},
 		{"no outcome, A's reads after got 401 twice (A's login)", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 401}, Answer{Status: 401}), false, true, findings.Medium},
