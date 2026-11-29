@@ -5,11 +5,10 @@ name: Measure error handling (temporary)
 # both engines and both chips. The prototype is .github/zz-measure/c-proto.patch,
 # applied here so the code tree of this branch stays main's. ZZ_OPT picks the
 # option; unset is main's behaviour.
+# Ran once on 93bd4b1 (run 46300309978); manual only from then on, so later
+# commits of this measurement PR do not run it again.
 on:
-  pull_request:
-    paths:
-      - .github/workflows/zz-measure-errhandling.yml
-      - .github/zz-measure/**
+  workflow_dispatch:
 
 permissions:
   contents: read

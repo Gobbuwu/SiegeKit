@@ -1,0 +1,152 @@
+name: Measure failure counts and error kinds (temporary)
+
+# Temporary, never merged. Error-handling audit 2026-11-29, PR 1 options
+# B-a (one failure count per check: B1, B3, B4, B5, B6, B8) and D-a/D-b
+# (typed error kinds), through SiegeKit on both engines and both chips where
+# an engine is involved. The prototype is .github/zz-measure/b-proto.patch.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/zz-measure-failures.yml
+      - .github/zz-measure/b-proto.patch
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.27.4"
+
+jobs:
+  kinds:
+    # D-a and D-b classify real failures (refused, timeout, reset, EOF) the
+    # same on each OS and chip; B5 and B6 unit probes.
+    name: D kinds, B5/B6 probes (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - run: git apply .github/zz-measure/b-proto.patch
+      - run: go test ./internal/egress -run TestZZ -v -count=1 2>&1 | grep -E 'ZZ|^(--- |ok|FAIL)'
+      - name: Every egress test still passes with the prototype
+        run: go test ./internal/egress ./internal/report ./internal/publicmaps ./internal/coderoutes -count=1
+
+  failures:
+    name: B-a ${{ matrix.part }} (${{ matrix.engine }}, ${{ matrix.os == 'ubuntu-24.04-arm' && 'arm64' || 'amd64' }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [stubs, juice-shop]
+        engine: [podman, docker]
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    env:
+      E: ${{ matrix.engine }}
+      SIEGEKIT_ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build main and the prototype
+        run: |
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/main" ./cmd/siegekit
+          git apply .github/zz-measure/b-proto.patch
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/proto" ./cmd/siegekit
+          git checkout -- . && git clean -fdq internal cmd
+          uname -m; $E --version
+      - name: Helpers
+        run: |
+          cat > "$RUNNER_TEMP/run.sh" <<'SH'
+          # run.sh NAME BIN ARGS...: a URL scan through a pseudo-terminal
+          # (access-control asks for "test accounts"), report in $RUNNER_TEMP/NAME.
+          name=$1 bin=$2; shift 2
+          printf '#!/bin/bash\nexec %q scan --yes --no-save --authorized-host 127.0.0.1 --report-dir %q' "$RUNNER_TEMP/$bin" "$RUNNER_TEMP/$name" > "$RUNNER_TEMP/$name.sh"
+          printf ' %q' "$@" >> "$RUNNER_TEMP/$name.sh"
+          chmod +x "$RUNNER_TEMP/$name.sh"
+          start=$(date +%s)
+          printf 'test accounts\n' | timeout -k 15 2400 script -qec "$RUNNER_TEMP/$name.sh" "$RUNNER_TEMP/$name.log" > /dev/null
+          echo "RESULT $name exit=$? secs=$(( $(date +%s) - start ))"
+          grep -E '^ZZ:' "$RUNNER_TEMP/$name.log" | sort | uniq -c | sort -rn | head -10 || true
+          jq -c '.plugins[] | select(.status != "skipped") | {id, status, requests, findings, failures, input, result, reason}' "$RUNNER_TEMP/$name/report.json" 2>/dev/null | cut -c1-900
+          jq -r '.headline // empty' "$RUNNER_TEMP/$name/report.json" 2>/dev/null
+          grep -o 'request(s) failed in [0-9]* check(s)' "$RUNNER_TEMP/$name/report.html" 2>/dev/null | head -1 || true
+          echo "----"
+          SH
+          chmod +x "$RUNNER_TEMP/run.sh"
+
+      # B1 and B5: tools through the proxy against an HTTPS stub that answers
+      # every 5th request 500. The stub's own count is the cross-check.
+      - name: B1/B5 ffuf and nuclei against a stub that answers 1 in 5 with 500 (HTTPS)
+        if: matrix.part == 'stubs'
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
+            -keyout "$RUNNER_TEMP/k.pem" -out "$RUNNER_TEMP/c.pem" -days 2 2> /dev/null
+          for b in main proto; do
+            python3 .github/zz-measure/stub.py mixed 18082 "$RUNNER_TEMP/mixed-$b.log" "$RUNNER_TEMP/c.pem" "$RUNNER_TEMP/k.pem" &
+            pid=$!; sleep 1
+            "$RUNNER_TEMP/run.sh" mixed-$b $b --only ffuf,nuclei https://127.0.0.1:18082/
+            kill $pid
+            echo "Stub ($b): $(grep -c 'answered 500' "$RUNNER_TEMP/mixed-$b.log") answered 500, $(grep -c 'answered 404' "$RUNNER_TEMP/mixed-$b.log") answered 404, $(grep -c 'tls-fail' "$RUNNER_TEMP/mixed-$b.log") failed TLS handshakes"
+          done
+      # B8: public-maps' 11 spec probes against a target that stalls them.
+      - name: B8 public-maps against a stub that stalls every path but /
+        if: matrix.part == 'stubs'
+        run: |
+          python3 .github/zz-measure/stub.py target 18081 "$RUNNER_TEMP/target.log" &
+          sleep 1
+          for b in main proto; do "$RUNNER_TEMP/run.sh" maps-$b $b --only public-maps http://127.0.0.1:18081/; done
+          echo "Stub: $(grep -c stalled "$RUNNER_TEMP/target.log") stalled requests"
+      # B3: access-control's code sweep with a source folder it cannot read.
+      - name: B3 --source with an unreadable folder
+        if: matrix.part == 'stubs'
+        run: |
+          src="$RUNNER_TEMP/src"; mkdir -p "$src/ok" "$src/locked"
+          printf 'package main\nimport "net/http"\nfunc main() {\n\thttp.HandleFunc("/api/ok/{id}", nil)\n}\n' > "$src/ok/main.go"
+          printf 'package api\nimport "net/http"\nfunc init() {\n\thttp.HandleFunc("/api/locked/{id}", nil)\n}\n' > "$src/locked/api.go"
+          chmod 000 "$src/locked"
+          jq -n '{log: {entries: [{request: {method: "GET", url: "http://127.0.0.1:18081/", headers: [{name: "Cookie", value: "sid=zz"}]}}]}}' > "$RUNNER_TEMP/one.har"
+          for b in main proto; do "$RUNNER_TEMP/run.sh" src-$b $b --only access-control --har "$RUNNER_TEMP/one.har" --source "$src" http://127.0.0.1:18081/; done
+          chmod 755 "$src/locked"
+      # B4: the relay container cannot be removed.
+      - name: B4 relay removal fails
+        if: matrix.part == 'stubs'
+        run: |
+          mkdir -p "$RUNNER_TEMP/zzbin" "$RUNNER_TEMP/site" && echo '<p>site</p>' > "$RUNNER_TEMP/site/index.html"
+          (cd "$RUNNER_TEMP/site" && python3 -m http.server 18090 --bind 127.0.0.1 > /dev/null 2>&1 &)
+          sed "s|^real=.*|real=$(command -v $E)|" .github/zz-measure/engine-wrap.sh > "$RUNNER_TEMP/zzbin/$E"
+          chmod +x "$RUNNER_TEMP/zzbin/$E"
+          : > /tmp/zz-stall
+          "$RUNNER_TEMP/run.sh" relay-pull main --only ffuf http://127.0.0.1:18090/
+          echo rmrelay > /tmp/zz-stall
+          for b in main proto; do PATH="$RUNNER_TEMP/zzbin:$PATH" "$RUNNER_TEMP/run.sh" rmrelay-$b $b --only ffuf http://127.0.0.1:18090/; done
+          : > /tmp/zz-stall
+          echo "Relay containers left running:"; $E ps -a --filter name=siegekit-relay --format '{{.Names}} {{.Status}}'
+
+      # No false counts on a real app: the proxy tools on Juice Shop, main
+      # and the prototype, same findings expected.
+      - name: Start Juice Shop
+        if: matrix.part == 'juice-shop'
+        run: |
+          docker run -d --name juice-shop -p 127.0.0.1:3000:3000 \
+            docker.io/bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:3000/ && exit 0; sleep 2; done
+          exit 1
+      - name: Juice Shop, proxy tools and public-maps, main then prototype
+        if: matrix.part == 'juice-shop'
+        run: |
+          for b in main proto; do "$RUNNER_TEMP/run.sh" js-$b $b --only ffuf,nuclei,zap,public-maps http://127.0.0.1:3000/; done
+          for b in main proto; do echo "$b findings per check: $(jq -c '[.plugins[] | select(.status != "skipped") | {(.id): .findings}] | add' "$RUNNER_TEMP/js-$b/report.json")"; done
