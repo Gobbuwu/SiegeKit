@@ -188,7 +188,7 @@ func TestWriteCheckBlockedAfterWrite(t *testing.T) {
 	if !egress.IsBlocked(err) {
 		t.Fatalf("err %v, want a BlockedError", err)
 	}
-	if len(res.Replays) != 1 || res.Replays[0].Who != AsNoLogin || !res.Replays[0].Undetermined() {
+	if len(res.Replays) != 1 || res.Replays[0].Who != AsNoLogin || res.Replays[0].judge() != vUndetermined {
 		t.Fatalf("replays %+v, want no login's, undetermined", res.Replays)
 	}
 	if sum := res.WriteSummary(ws); !strings.Contains(sum, "may have changed data: POST /w/1") {

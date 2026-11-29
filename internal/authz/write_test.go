@@ -463,7 +463,7 @@ func TestWriteCheck(t *testing.T) {
 	// organisation (a redirect, as A's recorded write got); the request
 	// with no login went first and was sent to the login page.
 	for _, r := range res.Replays {
-		if pathOf(r.Path) == "/orgs/3/settings" && (r.Who == AsB && (!r.CSRFSwapped || r.Answer.Status != http.StatusSeeOther || !r.Accepted()) || r.Who == AsNoLogin && (r.NotSent != "" || r.Accepted())) {
+		if pathOf(r.Path) == "/orgs/3/settings" && (r.Who == AsB && (!r.CSRFSwapped || r.Answer.Status != http.StatusSeeOther || r.judge() != vAccepted) || r.Who == AsNoLogin && (r.NotSent != "" || r.judge() == vAccepted)) {
 			t.Errorf("form replay %+v", r)
 		}
 	}
@@ -511,7 +511,7 @@ func TestWriteCheckWithoutCopies(t *testing.T) {
 	}
 	ws := []Write{{Method: "DELETE", Path: "/api/items/8", Header: http.Header{"Authorization": {"Bearer A"}}}}
 	res, err := WriteCheck(context.Background(), cfg, ws, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, "", 10, target.Local)
-	if err != nil || len(res.Replays) != 2 || res.Replays[0].Who != AsNoLogin || res.Replays[0].NotSent != "" || res.Replays[0].Accepted() || res.Replays[1].Who != AsB || res.Replays[1].Recreated {
+	if err != nil || len(res.Replays) != 2 || res.Replays[0].Who != AsNoLogin || res.Replays[0].NotSent != "" || res.Replays[0].judge() == vAccepted || res.Replays[1].Who != AsB || res.Replays[1].Recreated {
 		t.Fatalf("%+v %v", res, err)
 	}
 	if fs := WriteFindings(srv.URL, res); len(fs) != 1 || fs[0].Severity != findings.High || !strings.Contains(fs[0].Message, "recorded object") {
@@ -525,7 +525,7 @@ func TestWriteCheckWithoutCopies(t *testing.T) {
 	form := Write{Method: "POST", Path: "/orgs/3/settings", RecordedStatus: 303, CSRF: true,
 		Header: http.Header{"Authorization": {"Bearer A"}, "Content-Type": {"application/x-www-form-urlencoded"}}, Body: []byte("_csrf=tok-alice-0123456789&name=A")}
 	res, err = WriteCheck(context.Background(), cfg, []Write{form}, Accounts{}, "", 10, target.Local)
-	if r := res.Replays[0]; err != nil || !r.CSRFSwapped || r.Answer.Status != http.StatusSeeOther || !strings.HasPrefix(r.Location, "/login") || r.Accepted() {
+	if r := res.Replays[0]; err != nil || !r.CSRFSwapped || r.Answer.Status != http.StatusSeeOther || !strings.HasPrefix(r.Location, "/login") || r.judge() == vAccepted {
 		t.Errorf("no-login form %+v %v", r, err)
 	}
 	// Without B, only the request with no login is sent.
@@ -1188,8 +1188,8 @@ func TestWriteCheckSettle(t *testing.T) {
 	if b == nil {
 		t.Fatalf("B not sent: %+v", res.Replays)
 	}
-	if !b.changedOnce() || b.Settle.Status != 200 || b.readChanged() {
-		t.Errorf("once %v settle %d changed %v", b.changedOnce(), b.Settle.Status, b.readChanged())
+	if b.afterRead() != readChanged || b.Settle.Status != 200 || b.read() != readUnchanged {
+		t.Errorf("after %v settle %d read %v", b.afterRead(), b.Settle.Status, b.read())
 	}
 	var got []string
 	for _, f := range WriteFindings(u, res) {
@@ -1261,8 +1261,8 @@ func TestWriteCheckMethodIgnored(t *testing.T) {
 				continue
 			}
 			tried++
-			if !r.MethodIgnored || r.Accepted() || r.PageReads != 2 {
-				t.Errorf("k %d, %s: ignored %v accepted %v page reads %d", k, r.Label(), r.MethodIgnored, r.Accepted(), r.PageReads)
+			if !r.MethodIgnored || r.judge() == vAccepted || r.PageReads != 2 {
+				t.Errorf("k %d, %s: ignored %v accepted %v page reads %d", k, r.Label(), r.MethodIgnored, r.judge() == vAccepted, r.PageReads)
 			}
 		}
 		if tried != 1 { // a DELETE: a PUT or PATCH is tried only on a JSON read
@@ -1429,7 +1429,7 @@ func TestWriteCheckServerAction(t *testing.T) {
 	}
 	var got []string
 	for _, rp := range res.Replays {
-		if rp.Accepted() {
+		if rp.judge() == vAccepted {
 			got = append(got, rp.Method+" "+rp.Path+" "+rp.Action+" "+whoName(rp.Who))
 		}
 	}
@@ -1520,7 +1520,7 @@ func TestWriteCheckSessionRefresh(t *testing.T) {
 	}
 	var got []string
 	for _, rp := range res.Replays {
-		if rp.Accepted() {
+		if rp.judge() == vAccepted {
 			got = append(got, rp.Action+" "+whoName(rp.Who))
 		}
 	}
@@ -1635,9 +1635,8 @@ func TestActionVerdict(t *testing.T) {
 		var ok bool
 		r.noise, ok = contentNoise(r.Before, r.Again)
 		r.Noisy = !ok
-		if r.changedOnce() {
+		if r.afterRead() == readChanged {
 			r.Settle = settle
-			r.unsettled = settle.Err != "" || settle.Status == 0 || settle.Status != after.Status
 		}
 		return r
 	}
@@ -1673,10 +1672,10 @@ func TestActionVerdict(t *testing.T) {
 		if c.name == "no outcome, the refusal is a 403" {
 			c.r.Answer = Answer{Status: 403}
 		}
-		if got := c.r.Accepted(); got != c.accepted {
+		if got := c.r.judge() == vAccepted; got != c.accepted {
 			t.Errorf("%s: accepted %v, want %v", c.name, got, c.accepted)
 		}
-		if got := c.r.Undetermined(); got != c.undetermined {
+		if got := c.r.judge() == vUndetermined; got != c.undetermined {
 			t.Errorf("%s: undetermined %v, want %v", c.name, got, c.undetermined)
 		}
 		sev, ok := c.r.Severity()
@@ -1835,8 +1834,8 @@ func TestWriteCheckInconclusiveRead(t *testing.T) {
 		if c == nil {
 			t.Fatalf("%s: no replay of C's note", mode)
 		}
-		if !c.Undetermined() || c.cRefused() {
-			t.Errorf("%s: C's replay not undetermined (after %d %q, unsettled %v)", mode, c.After.Status, c.After.Err, c.unsettled)
+		if c.judge() != vUndetermined || c.cRefused() {
+			t.Errorf("%s: C's replay not undetermined (after %d %q, read %v)", mode, c.After.Status, c.After.Err, c.read())
 		}
 		if got := ruleList(WriteFindings(u, res), u); !slices.Equal(got, []string{"cross-account-write /w/1 medium"}) {
 			t.Errorf("%s: findings %q", mode, got)
@@ -2003,6 +2002,46 @@ func TestPageReadQuery(t *testing.T) {
 	} {
 		if got, _ := pageRead(Write{Method: "POST", Path: c.post, Action: "60aa"}, reads); got != c.want {
 			t.Errorf("%s: read %q, want %q", c.post, got, c.want)
+		}
+	}
+}
+
+// TestVerdictConsumers: every verdict and every read result reaches each
+// use of them, with a table entry for each pair, so a new state cannot be
+// dropped as refused or lifted as accepted by a path that forgets it (the
+// independent review of PR #99 found four paths that dropped or lifted an
+// undetermined replay).
+func TestVerdictConsumers(t *testing.T) {
+	type want struct {
+		sev     findings.Severity // 0: not reported
+		changed bool
+		took    string
+	}
+	const und = "got a success answer that SiegeKit could not tell from a refusal"
+	table := map[verdict]map[readResult]want{
+		vRefused: {
+			readInconclusive: {0, false, "was refused"}, readUnchanged: {0, false, "was refused"}, readChanged: {0, false, "was refused"},
+		},
+		vAccepted: {
+			readInconclusive: {findings.Medium, true, "was accepted"}, readUnchanged: {findings.Medium, true, "was accepted"}, readChanged: {findings.High, true, "was accepted"},
+		},
+		vUndetermined: {
+			readInconclusive: {findings.Medium, true, und}, readUnchanged: {findings.Medium, true, und}, readChanged: {findings.Medium, true, und},
+		},
+	}
+	for v := verdict(0); v < verdicts; v++ {
+		for rd := readResult(0); rd < readResults; rd++ {
+			w, ok := table[v][rd]
+			if !ok {
+				t.Fatalf("verdict %d, read %v: no table entry", v, rd)
+			}
+			sev, rep := severityOf(v, rd)
+			if !rep {
+				sev = 0
+			}
+			if sev != w.sev || v.changedData() != w.changed || v.tookText() != w.took {
+				t.Errorf("verdict %d, read %v: severity %v, changed data %v, %q; want %v, %v, %q", v, rd, sev, v.changedData(), v.tookText(), w.sev, w.changed, w.took)
+			}
 		}
 	}
 }

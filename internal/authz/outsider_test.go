@@ -334,8 +334,8 @@ func TestWriteFindingsWithC(t *testing.T) {
 	und := WriteResult{CTested: true, BTested: true, Replays: []WriteReplay{
 		{Write: act, Who: AsC, Answer: ans}, changed(WriteReplay{Write: act, Who: AsB, Answer: ans}), {Write: act, Who: AsNoLogin, Answer: Answer{Status: 401}},
 	}}
-	if !und.Replays[0].Undetermined() || !und.Replays[1].Accepted() {
-		t.Fatalf("setup: C undetermined %v, B accepted %v", und.Replays[0].Undetermined(), und.Replays[1].Accepted())
+	if und.Replays[0].judge() != vUndetermined || und.Replays[1].judge() != vAccepted {
+		t.Fatalf("setup: C undetermined %v, B accepted %v", und.Replays[0].judge() == vUndetermined, und.Replays[1].judge() == vAccepted)
 	}
 	if fs = WriteFindings("", und); len(fs) != 1 || fs[0].Severity != findings.Medium || strings.Contains(fs[0].Message, "the proof below is from B's replay") || !strings.Contains(fs[0].Message, "Account B's replay was accepted as well.") {
 		t.Errorf("C undetermined: %+v", fs)

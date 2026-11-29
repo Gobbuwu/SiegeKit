@@ -884,10 +884,8 @@ type WriteReplay struct {
 	// and only a change that Settle shows too counts: a value that differs
 	// only on some answers (a render time, a "seconds ago") can match on
 	// the two reads before and still differ after (measured on Gitea's
-	// footer, issue #95). unsettled: Settle is not about the data
-	// (aboutData) or got another status than After, so it proves nothing.
-	Settle    Answer
-	unsettled bool
+	// footer, issue #95).
+	Settle Answer
 	// Redirect is the write answer's x-action-redirect header and
 	// SetCookie whether it set a cookie (a Server Action's outcome,
 	// Accepted and cRefused).
@@ -1157,12 +1155,11 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 					return sent(err)
 				}
 				rp.Reads++
-				if rp.changedOnce() {
+				if rp.afterRead() == readChanged {
 					if rp.Settle, err = do(http.MethodGet, rp.ReadPath, readHeader, nil); err != nil {
 						return sent(err)
 					}
 					rp.Reads++
-					rp.unsettled = !aboutData(rp.Settle) || rp.Settle.Status != rp.After.Status
 				}
 			}
 			// A PUT, PATCH or DELETE answered with an HTML page: the sender
@@ -1173,7 +1170,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 			// for other answers: a JSON API that answers a PUT with the
 			// stored object, as its GET does, took the write.
 			if sw.Method != http.MethodPost && ok2xx(rp.Answer) && isPage(rp.Answer.Body) &&
-				ActionReason(sw.Path) == "" && !rp.readChanged() {
+				ActionReason(sw.Path) == "" && rp.read() != readChanged {
 				gh := h.Clone()
 				gh.Del("Content-Type")
 				if rp.Page, err = do(http.MethodGet, sw.Path, gh, nil); err != nil {
@@ -1192,7 +1189,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 			// next replay on apps that refuse a second identical object
 			// (ADR 0049 item 2).
 			if rp.Recreated && strings.HasSuffix(pathOf(sw.Path), "/"+url.PathEscape(copyID)) &&
-				!(w.Method == http.MethodDelete && rp.Accepted()) {
+				!(w.Method == http.MethodDelete && rp.judge() == vAccepted) {
 				dh := sw.Header.Clone()
 				dh.Del("Content-Type")
 				ca, err := do(http.MethodDelete, pathOf(sw.Path), dh, nil)
@@ -1209,8 +1206,8 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 			}
 			if os.Getenv("SIEGEKIT_PROTO_READS") != "" { // TEMPORARY (PR #99): statuses of A's reads, gate apps only
 				sev, _ := rp.Severity()
-				fmt.Fprintf(os.Stderr, "PROTO-READ %s %s as %s: answer %d, read %v, before %d %q, again %d, after %d %q, settle %d, changedOnce %v, readChanged %v, severity %v\n",
-					rp.Method, pathOf(rp.Sent), rp.Who, rp.Answer.Status, rp.Read, rp.Before.Status, rp.Before.Err, rp.Again.Status, rp.After.Status, rp.After.Err, rp.Settle.Status, rp.changedOnce(), rp.readChanged(), sev)
+				fmt.Fprintf(os.Stderr, "PROTO-READ %s %s as %s: answer %d, read %v, before %d %q, again %d, after %d %q, settle %d, afterRead %v, read %v, severity %v\n",
+					rp.Method, pathOf(rp.Sent), rp.Who, rp.Answer.Status, rp.Read, rp.Before.Status, rp.Before.Err, rp.Again.Status, rp.After.Status, rp.After.Err, rp.Settle.Status, rp.afterRead(), rp.read(), sev)
 			}
 			res.Replays = append(res.Replays, rp)
 		}
@@ -1257,7 +1254,7 @@ func newID(a Answer, field []string, rpc bool) (string, bool) {
 	return idValue(v)
 }
 
-// Accepted reports whether the app took the replayed write: a 2xx answer,
+// judge is the replay's verdict, decided here only. Accepted: a 2xx answer,
 // or a redirect when A's own recorded write was answered with a redirect
 // too and this one does not lead to a login page. Server-rendered forms
 // answer a successful write with 303 (4 of 13 Gitea web writes, measured
@@ -1271,57 +1268,142 @@ func newID(a Answer, field []string, rpc bool) (string, bool) {
 // error (the action threw). When A's recorded outcome says nothing (no
 // redirect and no value) or cannot be read, A's read of the page decides:
 // a change that stays is accepted, none is refused, and a read that
-// proves nothing leaves the replay undetermined (Undetermined).
-func (r WriteReplay) Accepted() bool {
-	accepted, _ := r.verdict()
-	return accepted
-}
-
-// Undetermined reports whether a Server Action's replay got a 2xx answer
-// that could not be told accepted or refused: its outcome says nothing and
-// A's read of the page proves nothing either way (no page to read, reads
-// that failed or got another status). It is reported as medium, with a
-// note (ADR 0074).
-func (r WriteReplay) Undetermined() bool {
-	_, undetermined := r.verdict()
-	return undetermined
-}
-
-func (r WriteReplay) verdict() (accepted, undetermined bool) {
+// proves nothing leaves the replay undetermined.
+func (r WriteReplay) judge() verdict {
 	if !r.took() {
-		return false, false
+		return vRefused
 	}
 	if r.Action == "" {
-		return true, false
+		return vAccepted
 	}
 	po, ok := actionOutcome(r.Answer.Status, r.Redirect, r.Answer.Body)
 	if ok && po.err {
-		return false, false // the action threw
+		return vRefused // the action threw
 	}
 	if ro, rok := actionOutcome(r.RecordedStatus, r.RecordedRedirect, r.RecordedBody); rok && !ro.empty() && ok {
 		// TEMPORARY prototype B2 (PR #99, removed before merge): only the
 		// value differs, so A's read decides.
-		if protoValue() == "B2" && ro.status == po.status && ro.redirect == po.redirect && ro.value != po.value {
-			if r.readInconclusive() {
-				return false, true
+		if !(protoValue() == "B2" && ro.status == po.status && ro.redirect == po.redirect && ro.value != po.value) {
+			if ro == po {
+				return vAccepted
 			}
-			return r.readChanged(), false
+			return vRefused
 		}
-		return ro == po, false
 	}
-	if r.readInconclusive() {
-		return false, true
+	switch r.read() {
+	case readChanged:
+		return vAccepted
+	case readUnchanged:
+		return vRefused
+	case readInconclusive:
+		return vUndetermined
 	}
-	return r.readChanged(), false
+	panic("authz: unknown read result")
 }
 
-// readInconclusive reports whether A's read of the page cannot tell a
-// change from none: there is no read, the reads before could not be
-// compared or are not 2xx, the read after is not about the data
-// (aboutData: a 429, a 5xx, A's session lost), or the settle read is not
-// or got another status.
-func (r WriteReplay) readInconclusive() bool {
-	return !r.Read || r.Noisy || !ok2xx(r.Before) || !aboutData(r.After) || r.unsettled
+// verdict is what became of a replay. Every use of it handles all three
+// (TestVerdictConsumers), so an undetermined replay is never dropped as
+// refused or lifted as accepted (the independent review of PR #99 found
+// four paths that did).
+type verdict int
+
+const (
+	vRefused      verdict = iota
+	vAccepted             // reported: high when A's read changed, else medium
+	vUndetermined         // a Server Action's 2xx that may have been refused: medium
+	verdicts              // the number of verdicts, for the tests
+)
+
+// changedData reports whether the replay may have changed data: the
+// person resets it (ADR 0049 item 6), and a later sender meets another
+// state of A's recorded object.
+func (v verdict) changedData() bool {
+	switch v {
+	case vRefused:
+		return false
+	case vAccepted, vUndetermined:
+		return true
+	}
+	panic("authz: unknown verdict")
+}
+
+// tookText says what became of the replay, for a finding's message and
+// the summary.
+func (v verdict) tookText() string {
+	switch v {
+	case vRefused:
+		return "was refused"
+	case vAccepted:
+		return "was accepted"
+	case vUndetermined:
+		return "got a success answer that SiegeKit could not tell from a refusal"
+	}
+	panic("authz: unknown verdict")
+}
+
+// severityOf is the tier of a replay with verdict v whose A read gave rd
+// (ADR 0049 item 1, ADR 0074): high when accepted and A's read changed,
+// medium when accepted otherwise or undetermined, none when refused.
+func severityOf(v verdict, rd readResult) (findings.Severity, bool) {
+	switch v {
+	case vRefused:
+		return 0, false
+	case vAccepted:
+		if rd == readChanged {
+			return findings.High, true
+		}
+		return findings.Medium, true
+	case vUndetermined:
+		return findings.Medium, true
+	}
+	panic("authz: unknown verdict")
+}
+
+// readResult is what A's read of the page shows about a replay, decided
+// in one place (read) for the verdict, the severity and the method check.
+type readResult int
+
+const (
+	// readInconclusive: no read, reads before that cannot be compared or
+	// are not 2xx, a read after (or its settle read) not about the data
+	// (aboutData: a 429, a 5xx, A's session lost, a block that ended the
+	// check), or a settle read with another status than the read after.
+	readInconclusive readResult = iota
+	readUnchanged
+	readChanged
+	readResults // the number of results, for the tests
+)
+
+func (r readResult) String() string {
+	return [...]string{"inconclusive", "unchanged", "changed"}[r]
+}
+
+// afterRead compares only A's read after with the reads before: changed
+// here means A reads the page once more (Settle) before it counts.
+func (r WriteReplay) afterRead() readResult {
+	if !r.Read || r.Noisy || !ok2xx(r.Before) || !aboutData(r.After) {
+		return readInconclusive
+	}
+	if !contentChanged(r.Before, r.After, r.noise) {
+		return readUnchanged
+	}
+	return readChanged
+}
+
+// read is A's read of the page: a change counts when the settle read is
+// about the data, has the read after's status and shows the change too (a
+// value that differs on every read, such as a render time, does not stay).
+func (r WriteReplay) read() readResult {
+	if a := r.afterRead(); a != readChanged {
+		return a
+	}
+	if !aboutData(r.Settle) || r.Settle.Status != r.After.Status {
+		return readInconclusive
+	}
+	if contentChangeStayed(r.Before, r.After, r.Settle, r.noise) {
+		return readChanged
+	}
+	return readUnchanged
 }
 
 // aboutData reports whether a read of A's page answers about its data: a
@@ -1349,19 +1431,6 @@ func (r WriteReplay) took() bool {
 	}
 	return r.Answer.Err == "" && r.Answer.Status >= 300 && r.Answer.Status < 400 &&
 		r.RecordedStatus >= 300 && r.RecordedStatus < 400 && !toLogin(r.Location) && !echoed(r.Location, r.Sent, r.Body)
-}
-
-// readChanged reports whether A's read after the write shows other
-// values than the reads before, outside their noise, and the settle read
-// shows them too.
-func (r WriteReplay) readChanged() bool {
-	return r.changedOnce() && !r.unsettled && contentChangeStayed(r.Before, r.After, r.Settle, r.noise)
-}
-
-// changedOnce reports whether After differs from Before outside the slots
-// that differed between the two reads before.
-func (r WriteReplay) changedOnce() bool {
-	return r.Read && !r.Noisy && ok2xx(r.Before) && aboutData(r.After) && contentChanged(r.Before, r.After, r.noise)
 }
 
 // pageRead is the page a Server Action posts to, for the state rule: the
@@ -1426,14 +1495,7 @@ func (r WriteReplay) Severity() (findings.Severity, bool) {
 	if r.NotSent != "" {
 		return 0, false
 	}
-	accepted, undetermined := r.verdict()
-	switch {
-	case accepted && r.readChanged():
-		return findings.High, true
-	case accepted || undetermined:
-		return findings.Medium, true
-	}
-	return 0, false
+	return severityOf(r.judge(), r.read())
 }
 
 // cRefused reports whether C's replay was refused in a way that says
@@ -1444,19 +1506,14 @@ func (r WriteReplay) Severity() (findings.Severity, bool) {
 // may have changed during the request, such as a refresh that failed and
 // logged it out (the owner's sixth review of PR #99).
 func (r WriteReplay) cRefused() bool {
-	if r.Action != "" && (r.SetCookie || r.Undetermined()) {
+	if r.Action != "" && r.SetCookie {
 		return false
 	}
-	return r.NotSent == "" && clearAnswer(r.Answer) && !r.Accepted() && (!r.CSRF || r.CSRFSwapped)
+	return r.NotSent == "" && clearAnswer(r.Answer) && r.judge() == vRefused && (!r.CSRF || r.CSRFSwapped)
 }
 
 // tookText says what became of the replay, for a finding's message.
-func (r WriteReplay) tookText() string {
-	if r.Undetermined() {
-		return "got a success answer that SiegeKit could not tell from a refusal"
-	}
-	return "was accepted"
-}
+func (r WriteReplay) tookText() string { return r.judge().tookText() }
 
 // readNote says why A's read of the page proved nothing (readInconclusive).
 func (r WriteReplay) readNote() string {
@@ -1476,7 +1533,7 @@ func (r WriteReplay) readNote() string {
 // on account A's recorded object, which it may have changed or deleted: a
 // later sender meets another state of it.
 func (r WriteReplay) changedRecorded() bool {
-	return r.NotSent == "" && !r.Recreated && (r.Accepted() || r.Undetermined()) && (r.Method != http.MethodPost || hasID(r.Path))
+	return r.NotSent == "" && !r.Recreated && r.judge().changedData() && (r.Method != http.MethodPost || hasID(r.Path))
 }
 
 // noLoginChanged reports whether the request with no login, sent first,
@@ -1574,7 +1631,7 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 				if rb.Who == AsB && rb.Index == r.Index {
 					if bSev, bOK := rb.Severity(); bOK {
 						alsoB = " Account B's replay " + rb.tookText() + " as well."
-						if bSev > sev && r.Accepted() { // B's proof lifts only a C replay that was accepted
+						if bSev > sev && r.judge() == vAccepted { // B's proof lifts only a C replay that was accepted
 							// B's replay showed the change; C's did not.
 							sev, r = bSev, rb
 							alsoB = " Account B's replay was accepted too, and the proof below is from B's replay; account C's replay " + rc.tookText() + ", but SiegeKit could not see A's data change after it."
@@ -1599,7 +1656,7 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 		proof := fmt.Sprintf("Account A read %s twice before the replay and twice after: it changed (status %d, %d bytes before; status %d, %d bytes after), outside any part that differed between the two reads before, and the second read after showed the same.", readOf, r.Before.Status, len(r.Before.Body), r.After.Status, len(r.After.Body))
 		took := r.tookText()
 		switch {
-		case r.Undetermined():
+		case r.judge() == vUndetermined:
 			proof = "A Next.js Server Action answers a refusal with 200 too, and this one's answer says nothing about what it did (no redirect and no value, as in account A's recorded answer), and account A's read of its page proved nothing either way (" + r.readNote() + "): it may have been refused. Check it by hand."
 		case sev != findings.High:
 			proof = "SiegeKit could not see account A's data change (only a write whose URL or object A can read is checked, and a value that differs between A's two reads before shows nothing), and some apps allow this by design, such as a comment on a public item: check it by hand."
@@ -1682,11 +1739,11 @@ func (r WriteResult) WriteSummary(w *Writes) string {
 			low++
 		}
 	}
-	var accepted, undetermined, recreatedAt, notSent, notSentUndetermined, recreateFailed []string
+	var acceptedOps, undeterminedOps, recreatedAt, notSent, notSentUndetermined, recreateFailed []string
 	for _, rp := range r.Replays {
 		if rp.NotSent != "" {
 			op := rp.Method + " " + rp.op(pathOf(rp.Path))
-			if c := r.replayOf(AsC, rp.Index); c != nil && c.Undetermined() {
+			if c := r.replayOf(AsC, rp.Index); c != nil && c.judge() == vUndetermined {
 				notSentUndetermined = appendOnce(notSentUndetermined, op)
 			} else {
 				notSent = appendOnce(notSent, op)
@@ -1695,11 +1752,12 @@ func (r WriteResult) WriteSummary(w *Writes) string {
 		}
 		sent++
 		label := fmt.Sprintf("%s as %s", Write{Method: rp.Method, Path: pathOf(rp.Sent), GraphQL: rp.GraphQL, RPC: rp.RPC, Action: rp.Action}.Label(), whoName(rp.Who))
-		switch {
-		case rp.Accepted():
-			accepted = appendOnce(accepted, label)
-		case rp.Undetermined():
-			undetermined = appendOnce(undetermined, label)
+		switch rp.judge() {
+		case vAccepted:
+			acceptedOps = appendOnce(acceptedOps, label)
+		case vUndetermined:
+			undeterminedOps = appendOnce(undeterminedOps, label)
+		case vRefused:
 		}
 		if rp.Recreated && rp.Create != nil {
 			recreatedAt = appendOnce(recreatedAt, "POST "+pathOf(rp.Create.Path))
@@ -1728,15 +1786,15 @@ func (r WriteResult) WriteSummary(w *Writes) string {
 	if r.CTested {
 		s += fmt.Sprintf(", %d low (accepted for account B only)", low)
 	}
-	if len(accepted) > 0 {
-		s += fmt.Sprintf("; %d accepted and may have changed data: %s", len(accepted), strings.Join(accepted, ", "))
+	if len(acceptedOps) > 0 {
+		s += fmt.Sprintf("; %d accepted and may have changed data: %s", len(acceptedOps), strings.Join(acceptedOps, ", "))
 	} else {
 		s += "; none was accepted"
 	}
-	if len(undetermined) > 0 {
+	if len(undeterminedOps) > 0 {
 		// Undetermined replays may have changed data too: the person resets
 		// what they touched as well (ADR 0049 item 6).
-		s += fmt.Sprintf("; %d got a success answer that SiegeKit could not tell from a refusal and may have changed data: %s", len(undetermined), strings.Join(undetermined, ", "))
+		s += fmt.Sprintf("; %d got a success answer that SiegeKit could not tell from a refusal and may have changed data: %s", len(undeterminedOps), strings.Join(undeterminedOps, ", "))
 	}
 	if r.Recreated > 0 {
 		s += fmt.Sprintf("; %d object(s) made for account A", r.Recreated)

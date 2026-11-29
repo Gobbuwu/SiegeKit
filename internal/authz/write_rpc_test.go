@@ -303,7 +303,7 @@ func TestWriteCheckRPC(t *testing.T) {
 		t.Errorf("findings: %+v", fs)
 	}
 	for _, rp := range res.Replays {
-		if rp.RPC == "updateMessage" && (rp.Accepted() || !rp.Recreated) {
+		if rp.RPC == "updateMessage" && (rp.judge() == vAccepted || !rp.Recreated) {
 			t.Errorf("B's edit of A's copy: %+v", rp)
 		}
 	}
