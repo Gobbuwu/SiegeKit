@@ -38,31 +38,30 @@ func setOf(s string) map[string]bool {
 	return m
 }
 
-// words splits s into lower-case tokens. A token is a run of ASCII
-// letters and digits; every other character separates (/ - _ . + space,
-// and anything not ASCII). A token of letters only is also split at its
-// camelCase boundaries: "saveLoginIp" and "change-password" give save,
-// login, ip and change, password. A token with a digit is kept whole, so
-// an ID's part ("add6" in a UUID, "x2delete") can never be an action word:
-// only a whole word matches (ADR 0074).
+// words splits s into lower-case words of letters at every other character
+// and at camelCase boundaries: "saveLoginIp" and "change-password" give
+// save, login, ip and change, password.
 func words(s string) []string {
 	var out []string
-	for _, tok := range strings.FieldsFunc(s, func(r rune) bool {
-		return r > unicode.MaxASCII || !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	}) {
-		if strings.ContainsFunc(tok, unicode.IsDigit) {
-			out = append(out, strings.ToLower(tok))
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			out = append(out, strings.ToLower(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	rs := []rune(s)
+	for i, r := range rs {
+		if r > unicode.MaxASCII || !unicode.IsLetter(r) {
+			flush()
 			continue
 		}
-		start := 0
-		for i := 1; i < len(tok); i++ {
-			if unicode.IsUpper(rune(tok[i])) && unicode.IsLower(rune(tok[i-1])) {
-				out = append(out, strings.ToLower(tok[start:i]))
-				start = i
-			}
+		if unicode.IsUpper(r) && i > 0 && unicode.IsLower(rs[i-1]) {
+			flush()
 		}
-		out = append(out, strings.ToLower(tok[start:]))
+		cur = append(cur, r)
 	}
+	flush()
 	return out
 }
 
@@ -95,6 +94,13 @@ func ActionReason(p string) string {
 	for _, seg := range strings.Split(pathPart, "/") {
 		if u, err := url.PathUnescape(seg); err == nil {
 			seg = u
+		}
+		if reSweepStrict.MatchString(seg) {
+			// A whole ID (a UUID, 16 or more hex digits, a number) names no
+			// action: "add6" in a UUID is not "add". Any other segment is
+			// split at every non-letter, so a guess errs on not replaying
+			// (deleteS3Object, disable2fa).
+			continue
 		}
 		for _, w := range words(seg) {
 			if actionWords[w] {

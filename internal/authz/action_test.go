@@ -89,12 +89,19 @@ func TestActionReason(t *testing.T) {
 		"/api/item?mode=delete":             "",
 		"/user/settings/account":            "",
 		"/r%C3%A9sum%C3%A9/remove%E2%80%8B": `its path names the action "remove"`,
-		// Only whole words match: an ID's part never names an action
-		// (Porchlet verify run 46304216071, podman amd64, repeat 13).
+		// A whole ID names no action (Porchlet verify run 46304216071,
+		// podman amd64, repeat 13); any other segment is split at every
+		// non-letter, so the guard errs on not replaying (fresh review
+		// round 3 of PR #99).
 		"/w/61d872fe-c319-4345-add6-94f2a67714cd": "",
-		"/w/5f2b9c0e1d3a4b6c7d8e9f0a/x2delete":    "",
+		"/w/5f2b9c0e1d3a4b6c7d8e9f0a/x2delete":    `its path names the action "delete"`,
 		"/v2/items/7/delete_all":                  `its path names the action "delete"`,
-		"/api/item?action=delete2":                "",
+		"/api/item?action=delete2":                `its parameter action names the action "delete"`,
+		"/api/deleteS3Object?key=k":               `its path names the action "delete"`,
+		"/rest/revokeOAuth2Token":                 `its path names the action "revoke"`,
+		"/account/disable2fa":                     `its path names the action "disable"`,
+		"/api/uploadToS3":                         `its path names the action "upload"`,
+		"/api/v1/resetTOTP2":                      `its path names the action "reset"`,
 		// A pair that does not decode is still checked (fail closed).
 		"/x?action=delete%":   `its parameter action names the action "delete"`,
 		"/x?password=a%":      `it sends the parameter "password"`,

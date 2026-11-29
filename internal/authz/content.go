@@ -3,9 +3,11 @@ package authz
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"html"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -392,51 +394,105 @@ func differingSlots(x, y map[string]map[string]int) map[string]bool {
 	return d
 }
 
-// contentNoise is the slots whose values differ between two reads with
-// nothing done in between. ok is false when the reads cannot be compared
-// (an error or another status).
-func contentNoise(x, y Answer) (noise map[string]bool, ok bool) {
+// noiseSet is the slots whose values differ between two of A's reads
+// with nothing done in between. Under the head's rule a noisy slot is not
+// compared at all; under prototype P (fresh review round 3 of PR #99) only
+// its values that differed are left out: the values both reads showed
+// (stable) are compared exactly, so one ticking number does not hide the
+// other numbers of its slot.
+type noiseSet map[string]slotNoise
+
+type slotNoise struct {
+	stable map[string]int // values (with their counts) both reads showed
+	lo, hi int            // how many values the slot held on the two reads
+}
+
+// diff says how z differs from A's reads in this noisy slot: the stable
+// values z lacks, and whether its count is outside A's two. "" is no
+// difference (always under the head's rule).
+func (n slotNoise) diff(z map[string]int) string {
+	if !protoP() {
+		return ""
+	}
+	var miss []string
+	for v, c := range n.stable {
+		if z[v] < c {
+			miss = append(miss, fmt.Sprintf("%q*%d", v, c-z[v]))
+		}
+	}
+	slices.Sort(miss)
+	if t := total(z); t < n.lo || t > n.hi {
+		miss = append(miss, fmt.Sprintf("count %d", t))
+	}
+	return strings.Join(miss, " ")
+}
+
+// contentNoise is the noise between two reads with nothing done in
+// between. ok is false when the reads cannot be compared (an error or
+// another status).
+func contentNoise(x, y Answer) (noise noiseSet, ok bool) {
 	if x.Err != "" || y.Err != "" || x.Status != y.Status {
 		return nil, false
 	}
-	return differingSlots(slots(x.Body), slots(y.Body)), true
+	sx, sy := slots(x.Body), slots(y.Body)
+	noise = noiseSet{}
+	for k := range differingSlots(sx, sy) {
+		st := map[string]int{}
+		for v, c := range sx[k] {
+			if d := min(c, sy[k][v]); d > 0 {
+				st[v] = d
+			}
+		}
+		a, b := total(sx[k]), total(sy[k])
+		noise[k] = slotNoise{stable: st, lo: min(a, b), hi: max(a, b)}
+	}
+	return noise, true
 }
 
 // contentChanged: y has another status, or shows other values than x in
-// a slot outside the noise.
-func contentChanged(x, y Answer, noise map[string]bool) bool {
+// a slot outside the noise, or in a noisy slot outside its noise.
+func contentChanged(x, y Answer, noise noiseSet) bool {
 	if x.Status != y.Status {
 		return true
 	}
-	for k := range differingSlots(slots(x.Body), slots(y.Body)) {
-		if !noise[k] {
+	sy := slots(y.Body)
+	for k := range differingSlots(slots(x.Body), sy) {
+		if n, noisy := noise[k]; !noisy || n.diff(sy[k]) != "" {
 			return true
 		}
 	}
 	return false
 }
 
-// contentChangeStayed: a slot outside the noise shows other values after
-// than before, and the same values on the settle read as after. A slot
-// that differs on every answer, such as a render time, does not stay.
-func contentChangeStayed(before, after, settle Answer, noise map[string]bool) bool {
+// contentChangeStayed: a slot shows other values after than before,
+// outside the noise, and the settle read shows the same: in a slot outside
+// the noise the same values as after, in a noisy slot the same difference.
+// A slot that differs on every answer, such as a render time, does not
+// stay.
+func contentChangeStayed(before, after, settle Answer, noise noiseSet) bool {
 	if after.Status != before.Status {
 		return settle.Status == after.Status
 	}
 	sb, sa, ss := slots(before.Body), slots(after.Body), slots(settle.Body)
 	for k := range differingSlots(sb, sa) {
-		if !noise[k] && sameValues(sa[k], ss[k]) {
+		n, noisy := noise[k]
+		switch {
+		case !noisy:
+			if sameValues(sa[k], ss[k]) {
+				return true
+			}
+		case n.diff(sa[k]) != "" && n.diff(sa[k]) == n.diff(ss[k]):
 			return true
 		}
 	}
 	return false
 }
 
-// contentHasUnits: a slot outside the noise, so equal answers show the
+// contentHasUnits: a value outside the noise, so equal answers show the
 // same data rather than nothing that can be told apart.
-func contentHasUnits(x Answer, noise map[string]bool) bool {
+func contentHasUnits(x Answer, noise noiseSet) bool {
 	for k := range slots(x.Body) {
-		if !noise[k] {
+		if n, noisy := noise[k]; !noisy || protoP() && len(n.stable) > 0 {
 			return true
 		}
 	}

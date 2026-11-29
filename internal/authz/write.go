@@ -23,6 +23,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -878,7 +879,7 @@ type WriteReplay struct {
 	Read, Noisy                  bool
 	ReadPath                     string
 	Before, Again, Answer, After Answer
-	noise                        map[string]bool
+	noise                        noiseSet
 	// Settle: when After differs from Before, A reads ReadPath once more,
 	// and only a change that Settle shows too counts: a value that differs
 	// only on some answers (a render time, a "seconds ago") can match on
@@ -896,6 +897,9 @@ type WriteReplay struct {
 	// gets as the same sender (Page, read twice to see its noise), so the
 	// app ignored the method (issue #95).
 	MethodIgnored bool
+	// ReadSkipped: the page's URL names an action, so A's read of it is
+	// not sent (ADR 0048).
+	ReadSkipped bool
 	// Blocked: the write was sent and its answer was the block page that
 	// ended the check, so whether it took is not known.
 	Blocked   bool
@@ -1086,7 +1090,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 			if rp.Read && ActionReason(rp.ReadPath) != "" {
 				// A GET whose URL names an action is never sent (ADR 0048),
 				// so this replay can reach medium only.
-				rp.Read = false
+				rp.Read, rp.ReadSkipped = false, true
 			}
 			var err error
 			if rp.Read {
@@ -1280,21 +1284,21 @@ func (r WriteReplay) judge() verdict {
 	if r.Action == "" {
 		return vAccepted
 	}
-	po, ok := actionOutcome(r.Answer.Status, r.Redirect, r.Answer.Body)
-	if ok && po.err {
-		return vRefused // the action threw
-	}
-	if ro, rok := actionOutcome(r.RecordedStatus, r.RecordedRedirect, r.RecordedBody); rok && !ro.empty() && ok {
-		if ro == po {
+	switch r.outcomeMatch() {
+	case mOther:
+		return vRefused
+	case mSame:
+		return vAccepted
+	case mPartial:
+		if !protoP() {
 			return vAccepted
 		}
-		// Only an outcome that says another thing (status, redirect, an
-		// error) refuses. A value that differs may be the replay's own new
-		// counter, time or ID in any shape, so it goes to A's read (ADR 0074
-		// card 6) rather than to a decoder per shape.
-		if ro.status != po.status || ro.redirect != po.redirect || ro.err != po.err {
-			return vRefused
+		// The same only where it was not compared exactly: A's read decides
+		// an acceptance, and nothing decides a refusal.
+		if r.read() == readChanged {
+			return vAccepted
 		}
+		return vUndetermined
 	}
 	switch r.read() {
 	case readChanged:
@@ -1305,6 +1309,37 @@ func (r WriteReplay) judge() verdict {
 		return vUndetermined
 	}
 	panic("authz: unknown read result")
+}
+
+// match is what a Server Action replay's outcome and A's recorded one say
+// about each other: the one point where comparing them may decide.
+type match int
+
+const (
+	mNone    match = iota // nothing to compare: A's says nothing, or one cannot be read
+	mSame                 // the same, every value compared exactly and in full
+	mPartial              // the same only after placeholders (IDs, numbers, times, references)
+	mValue                // only the return value differs
+	mOther                // another status or redirect, or an error: refused
+)
+
+func (r WriteReplay) outcomeMatch() match {
+	po, ok := actionOutcome(r.Answer.Status, r.Redirect, r.Answer.Body)
+	if ok && po.err {
+		return mOther // the action threw
+	}
+	ro, rok := actionOutcome(r.RecordedStatus, r.RecordedRedirect, r.RecordedBody)
+	switch {
+	case !rok || ro.empty() || !ok:
+		return mNone
+	case ro.status != po.status || ro.redirect != po.redirect || ro.err != po.err:
+		return mOther
+	case ro.value != po.value:
+		return mValue
+	case ro.raw != po.raw || ro.refs || po.refs:
+		return mPartial
+	}
+	return mSame
 }
 
 // verdict is what became of a replay. Every use of it handles all three
@@ -1533,13 +1568,42 @@ func (r WriteReplay) cRefused() bool {
 }
 
 // tookText says what became of the replay, for a finding's message.
-func (r WriteReplay) tookText() string { return r.judge().tookText() }
+func (r WriteReplay) tookText() string {
+	if r.Blocked {
+		return "was sent, but its answer was the block page that ended the check, so SiegeKit could not tell whether it took"
+	}
+	return r.judge().tookText()
+}
+
+// undeterminedProof says why an undetermined replay could not be decided,
+// from its real cause (fresh review round 3 of PR #99).
+func (r WriteReplay) undeterminedProof() string {
+	if r.Blocked {
+		return "Its answer was replaced by the block page, so SiegeKit could not see what it did: it may have changed account A's data. Check it by hand."
+	}
+	var what string
+	switch r.outcomeMatch() {
+	case mPartial:
+		what = "this one's answer matches account A's recorded answer only where SiegeKit could not compare it exactly (an ID, a number, a time or a reference to another part of the answer), so it may be the same success or a refusal"
+	case mValue:
+		what = "this one's return value differs from account A's recorded one, which may be the replay's own new value or a refusal"
+	default:
+		what = "this one's answer says nothing about what it did (no redirect and no value, as in account A's recorded answer)"
+	}
+	seen := "proved nothing either way (" + r.readNote() + ")"
+	if r.read() == readUnchanged {
+		seen = "showed no change"
+	}
+	return "A Next.js Server Action answers a refusal with 200 too, and " + what + ", and account A's read of its page " + seen + ": it may have been refused. Check it by hand."
+}
 
 // readNote says why A's read of the page proved nothing (readInconclusive).
 func (r WriteReplay) readNote() string {
 	switch {
 	case r.Blocked:
 		return "the write's own answer was a block page, which ended the check"
+	case r.ReadSkipped:
+		return "the page's URL names an action, so account A's read of it is not sent"
 	case !r.Read:
 		return "the recording has no read of the page the action posts to"
 	case r.Noisy || !ok2xx(r.Before):
@@ -1679,7 +1743,7 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 		took := r.tookText()
 		switch {
 		case r.judge() == vUndetermined:
-			proof = "A Next.js Server Action answers a refusal with 200 too, and this one's answer says nothing about what it did (no redirect and no value, as in account A's recorded answer), and account A's read of its page proved nothing either way (" + r.readNote() + "): it may have been refused. Check it by hand."
+			proof = r.undeterminedProof()
 		case sev != findings.High:
 			proof = "SiegeKit could not see account A's data change (only a write whose URL or object A can read is checked, and a value that differs between A's two reads before shows nothing), and some apps allow this by design, such as a comment on a public item: check it by hand."
 		}
@@ -2299,6 +2363,10 @@ type outcome struct {
 	status          int
 	redirect, value string
 	err             bool
+	// raw is the redirect and value as answered, before placeholders;
+	// refs: the value holds a reference to another row of the answer.
+	raw  string
+	refs bool
 }
 
 // empty: the outcome says nothing about what the action did (no redirect,
@@ -2312,7 +2380,7 @@ func (o outcome) empty() bool {
 // names the row of the action's return value ("a": "$@<row>"), an E row
 // there being an error. ok is false when the answer cannot be read so.
 func actionOutcome(status int, redirect string, body []byte) (outcome, bool) {
-	o := outcome{status: status}
+	o := outcome{status: status, raw: redirect + "\n"}
 	if redirect != "" {
 		u, typ, _ := strings.Cut(redirect, ";")
 		pu, err := url.Parse(u)
@@ -2368,13 +2436,14 @@ func actionOutcome(status int, redirect string, body []byte) (outcome, bool) {
 		if json.Unmarshal([]byte(val), &v) != nil {
 			return o, false
 		}
-		b, _ := json.Marshal(normIDs(v))
+		o.raw += val
+		b, _ := json.Marshal(normValue(v, &o.refs))
 		o.value = string(b)
 	}
 	return o, true
 }
 
-// normIDs puts a placeholder for every part of a value that differs
+// normValue puts a placeholder for every part of a value that differs
 // from call to call even when the action did the same thing: :id for an
 // ID-shaped string (the replay's own new object), :time for a timestamp
 // and :n for a non-zero number (a counter or a new row's number), also
@@ -2385,13 +2454,22 @@ func actionOutcome(status int, redirect string, body []byte) (outcome, bool) {
 // owner-only action that returns a zero count refused; comparing values
 // literally missed the first, and a placeholder for every number
 // accepted the second.
-func normIDs(v any) any {
+// Under prototype P it also sets *refs when a string is a reference to
+// another row of a React flight answer ("$2", "$@3", "$Q4"; a string of
+// 1,024 or more characters is moved to its own row so) or another value
+// React encodes ("$D" a Date, "$n" a BigInt): those become ":ref", never
+// compared (prototype P). "$$" is a literal dollar, "$undefined" nothing.
+func normValue(v any, refs *bool) any {
 	switch x := v.(type) {
 	case float64:
 		if x != 0 {
 			return ":n"
 		}
 	case string:
+		if refs != nil && protoP() && strings.HasPrefix(x, "$") && !strings.HasPrefix(x, "$$") && x != "$undefined" {
+			*refs = true
+			return ":ref"
+		}
 		if reNumText.MatchString(x) { // a number written as text takes the number rule
 			if strings.Trim(x, "0") == "" {
 				return v
@@ -2406,11 +2484,11 @@ func normIDs(v any) any {
 		}
 	case []any:
 		for i := range x {
-			x[i] = normIDs(x[i])
+			x[i] = normValue(x[i], refs)
 		}
 	case map[string]any:
 		for k := range x {
-			x[k] = normIDs(x[k])
+			x[k] = normValue(x[k], refs)
 		}
 	}
 	return v
@@ -2419,6 +2497,10 @@ func normIDs(v any) any {
 // reTime matches an ISO 8601 date and time, as JavaScript's
 // Date.toISOString and most JSON encoders write one.
 var reTime = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$`)
+
+// TEMPORARY prototype switch (PR #99, removed before merge): the one
+// comparison gate after fresh review round 3 (P) against the head.
+func protoP() bool { return os.Getenv("SIEGEKIT_PROTO_RULE") == "P" }
 
 // reNumText matches a number written as text.
 var reNumText = regexp.MustCompile(`^[0-9]+$`)

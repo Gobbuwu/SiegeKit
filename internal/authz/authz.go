@@ -429,7 +429,7 @@ type Replay struct {
 	Request
 	A, B, C, None    Answer
 	Again            Answer
-	noise            map[string]bool
+	noise            noiseSet
 	noiseOK          bool
 	BTested, CTested bool
 }

@@ -43,6 +43,8 @@ concurrency:
 
 env:
   GO_VERSION: "1.27.4"
+  # TEMPORARY (PR #99, removed before merge): prototype P on every job.
+  SIEGEKIT_PROTO_RULE: P
 
 jobs:
   scan:
