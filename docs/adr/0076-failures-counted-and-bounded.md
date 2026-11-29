@@ -1,0 +1,46 @@
+# 0076. Failures are counted by kind, and every engine and registry call has a time limit
+
+- Status: Accepted (coordinator, delegated decisions 2026-11-29; owner /review-critical required before merge: egress proxy, sandbox)
+- Date: 2026-11-29
+- Amends: [0005](0005-target-authorization.md) item 3 (what the proxy's stop counts), [0016](0016-dependency-consent.md) (the size lookup has a time limit), [0067](0067-checks-finish-or-say-so.md) (failed requests are named like gaps)
+- Related: ADR [0018](0018-egress-proxy.md), [0021](0021-built-in-relay.md), [0046](0046-public-api-maps.md), [0071](0071-host-block-detector.md), [0075](0075-redact-when-reading.md); threat model T13, T21
+
+## Context
+
+An error-handling audit of main (244d7b8) on 2026-11-29 against the twelve rules in section 11 of the critical review checklist found three classes of failure outside `internal/authz`. Each was measured through `siegekit scan` on main and on a prototype, on GitHub Actions with rootless Podman and Docker on `ubuntu-latest` (amd64) and `ubuntu-24.04-arm` (arm64), Go 1.27.4 (draft PR #101, closed unmerged; runs 46300990153, 46305843599, 46305843597, 46310191254).
+
+1. **Calls with no time limit (C).** A registry that accepted the connection and never answered held the scan's plan for good: main was killed by the 420 s harness cap while one size request had waited 419.8 s. An engine that stopped answering did the same for `image inspect`, `pull` and the relay's `run -d`. All four combos.
+2. **Failures that were not counted, or counted as something else (B).**
+   - The proxy counted a connection reset, a refused connection and a request the tool itself gave up on as "server errors", in one field. On Juice Shop with no faults, every counted failure was a real 500 answer except one `context canceled` per run (3 of 4 combos): the tool had already given up, and main's `MaxServerErrors` stop counted it too. Against a stub that resets, nuclei's count mixed 2840 answers of 500 with 1208 to 1241 resets (cross-checked with the stub's own log: 16,211 requests accepted, 16,204 seen by the proxy).
+   - public-maps passed over a spec path that got no answer: 11 stalled probes, and the report said nothing. The spec-based checks then said "none was found".
+   - A relay container that could not be removed was not reported, while it stayed running (checked with `ps`).
+   - The proxy failing to serve left the tool to find no target, reported as the tool's failure.
+   - `coderoutes` walked `.venv`, `venv`, `__pycache__` and folders 41 to 64 deep that SiegeKit's own checks skip, and passed over unreadable folders without a word. Not reachable through the CLI today (`--source` is refused first when a folder cannot be read), so this is fixed by rule and unit-tested.
+3. **Errors matched by their text (D).** No caller could tell a timeout from a reset except by reading the message.
+
+## Decision
+
+1. **Typed error kinds (D-a).** `internal/errkind` names `ErrTimeout`, `ErrRefused` and `ErrReset`. `errkind.Wrap` adds the kind to a network error and keeps its text; callers use `errors.Is`. Chosen over a struct with a kind field (D-b), which needs `errors.As` plus a compare at each caller: both classified all four real failures (refused, timeout, reset, EOF as other) on linux/amd64, linux/arm64 and darwin/arm64.
+2. **Every metadata call has a time limit (C-a).** Each engine command that does not run a tool or download an image (`image inspect`, `info`, `logs`, `ps`, `rm`, the relay's `run -d`) ends after `sandbox.MetaLimit` (30 s) with "the engine did not answer within 30s", typed `ErrTimeout`; a child process still holding the command's output cannot hold it longer (`WaitDelay`). Each registry request ends after `registry.RequestTimeout` (30 s), and the download-size lookup stops at the first timeout instead of waiting 30 s per image. Measured: the registry lookup ended at 30 s (was a hang; C-a alone took 150 s for 5 images), `image inspect` at 30 s, relay `run -d` at 30 to 31 s, on all four combos. C-b (60 s for the whole flow) was slower everywhere. A relay whose `run -d` fails is removed.
+3. **Pulls keep no fixed limit.** A fixed cap (P1, 120 s) or a no-output limit (P2, 60 s) would cut a real pull on a slow link: the pinned ZAP image is 1202 MB compressed (amd64), about 480 s at 20 Mbit/s. A slow link could not be shaped on GitHub's runners, so this is its own queued item with a real slow-link measurement.
+4. **One failure count per check, by kind (B-a).** `PluginResult.Failures` counts a check's failed requests: `serverErrors` (5xx answers), `timeout`, `connectionRefused`, `reset` and `other`. The proxy counts 5xx answers apart from requests that never reached the target (`egress.Stats.Unreached`, by kind), and a request the tool itself gave up on is counted in neither. public-maps counts its own spec probes the same way and lists each failed path as a `no-answer` gap. The check's row names the failures and the headline sums them, so a run is never read as clean while its requests failed. B-b (a note per check with no shared total) was not built: it meets no "alert on rates" rule. B5 (counting the proxy's tool-side TLS errors) was dropped: every such error on a real tool was a tunnel the tool opened and never used (nuclei: 276 per run), so it only added false failures.
+5. **A spec path that got no usable answer is a failure, not "none found".** When no spec was found and some spec paths failed, the spec-based checks fail with the paths named, since a spec may be served there.
+6. **The proxy's stop counts only the target's failures.** A request the tool gave up on no longer counts toward `MaxServerErrors`. Whether requests that never reached the target count too (S1) or only 5xx answers do (S2) is decided by measurement; see "Stop: S1 or S2".
+7. **Failed steps are said.** A relay container that could not be removed is a note in the check's reason ("cleanup failed, a relay container may still be running"), as a failed scratch cleanup already is (ADR 0075). The proxy failing to serve stops the run and says so.
+8. **One walk rule.** `checks.SkipDir` (version control and dependencies: `.git`, `.hg`, `.svn`, `node_modules`, `vendor`, `.venv`, `venv`, `__pycache__`) and `checks.MaxDepth` (40) are the one rule for SiegeKit's own checks and `coderoutes`, which adds its own skips on top (build caches, tests, browser code). `coderoutes` counts folders past the depth (`TooDeep`, named in the route sweep's input) and returns an error for a folder it cannot list or stat, as the checks do. `.hg` and `.svn` are new to the checks' rule.
+
+## Stop: S1 or S2
+
+To be filled from the measurement (main vs this PR, reset stub, a target that goes down mid-scan, Juice Shop with no faults; both engines and both chips).
+
+## Consequences
+
+- `report.json` gains `failures` on a check whose requests failed (docs/agents.md). Old readers ignore it.
+- A metadata engine call slower than 30 s on a healthy engine now fails instead of waiting. On the runners none came near it (unverified on a loaded laptop).
+- A scan whose spec probe hit a failing path now marks its spec-based checks failed instead of skipped.
+- Pulls remain unbounded until their own item lands.
+
+## Verification
+
+- Unit tests with real listeners for the error kinds; a fake engine that hangs with a child holding its output; a blocking upstream for a tool give-up (fails without the fix); a closed upstream for the stop; public-maps' failed paths and gaps; `findSpec`'s failure; the walk rule against both walkers, with the unreadable case run as a non-root user.
+- The S1/S2 measurement and the CI of this PR, including the Intel macOS job, are recorded in docs/milestones/M2.md.

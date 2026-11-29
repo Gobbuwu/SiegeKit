@@ -594,6 +594,15 @@ func findSpec(ctx context.Context, cfg egress.Config, src specSource, deployed b
 	if s := p.First(); s != nil {
 		return s, "", false
 	}
+	if len(p.Failed) > 0 {
+		// A path with no usable answer may serve a spec: not knowing is a
+		// failure, not "none found" (error-handling audit 2026-11-29).
+		paths := make([]string, len(p.Failed))
+		for i, f := range p.Failed {
+			paths[i] = f.Path
+		}
+		return nil, fmt.Sprintf("no OpenAPI spec was given with --openapi, none was found, and %d of the %d spec paths got no usable answer, so one may be served there: %s", len(p.Failed), p.Tried, strings.Join(paths, ", ")), true
+	}
 	return nil, fmt.Sprintf("no OpenAPI spec was given with --openapi and none was found at %s", strings.Join(publicmaps.Paths(), ", ")), false
 }
 
@@ -1545,6 +1554,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			}
 			pr.Input = fmt.Sprintf("%d spec path(s) on %s, and the source maps of the files the start page %s links", len(publicmaps.Paths()), u.Origin(), u)
 			pr.Requests = p.Requests
+			p.Note(&pr)
 			if !collectCounted {
 				pr.Requests += col.res.Requests
 				collectCounted = true
@@ -1930,6 +1940,9 @@ func (o *urlScan) codeInput(inSpec int) string {
 	}
 	if c.TooBig > 0 {
 		left = append(left, fmt.Sprintf("%d file(s) over the size or count limits (not read)", c.TooBig))
+	}
+	if c.TooDeep > 0 {
+		left = append(left, fmt.Sprintf("%d folder(s) deeper than %d levels (not read)", c.TooDeep, checks.MaxDepth))
 	}
 	if c.Unparsed > 0 {
 		left = append(left, fmt.Sprintf("%d Go file(s) that did not parse", c.Unparsed))

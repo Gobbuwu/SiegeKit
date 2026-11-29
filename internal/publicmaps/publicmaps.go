@@ -8,6 +8,7 @@ package publicmaps
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/openapi"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/served"
 )
 
@@ -45,6 +47,46 @@ type Probe struct {
 	Specs    []Found
 	Tried    int // paths tried
 	Requests int // GET requests the target answered
+	// Failed are the paths whose request got no usable answer, so whether
+	// a spec is served there is unknown (error-handling audit 2026-11-29,
+	// ADR 0076).
+	Failed []Failed
+}
+
+// Failed is one path whose request failed: with no answer (Err), with a
+// 5xx answer (Status), or with an answer too large to read (both).
+type Failed struct {
+	Path   string
+	Status int
+	Err    error
+}
+
+// Note adds p's failed requests to r: each one counted by kind in
+// r.Failures and listed as a gap.
+func (p Probe) Note(r *report.PluginResult) {
+	if len(p.Failed) == 0 {
+		return
+	}
+	if r.Failures == nil {
+		r.Failures = &report.Failures{}
+	}
+	for _, f := range p.Failed {
+		g := report.Gap{Cause: report.GapNoAnswer, Path: f.Path}
+		switch {
+		case errors.Is(f.Err, egress.ErrTooLarge):
+			g.Cause, g.Detail = report.GapTooLarge, f.Err.Error()
+		case f.Err != nil:
+			r.Failures.Add(f.Err)
+			g.Detail = f.Err.Error()
+		default:
+			r.Failures.ServerErrors++
+			g.Detail = fmt.Sprintf("the target answered %d", f.Status)
+		}
+		r.AddGap(g)
+	}
+	if r.Failures.Empty() {
+		r.Failures = nil
+	}
 }
 
 // Getter sends one GET and returns the status and body, as egress.Get.
@@ -94,6 +136,9 @@ func ProbeSpecs(ctx context.Context, get Getter, cfg egress.Config, rate float64
 		}
 		if egress.IsBlocked(err) {
 			return p, nil // the watch reports the block (ADR 0071)
+		}
+		if err != nil || status >= 500 {
+			p.Failed = append(p.Failed, Failed{Path: path, Status: status, Err: err})
 		}
 		if err != nil || status != 200 {
 			continue

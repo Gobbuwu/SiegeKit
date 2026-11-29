@@ -3,6 +3,7 @@ package publicmaps
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -10,8 +11,10 @@ import (
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/openapi"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/served"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
@@ -182,5 +185,52 @@ func TestProbeSpecsStopsWhenBlocked(t *testing.T) {
 	}
 	if len(got) != 3 || waits != 2 || p.Tried != 3 || p.Requests != 3 || len(Paths()) <= 3 {
 		t.Errorf("sent %v, %d waits, %+v", got, waits, p)
+	}
+}
+
+// A path with no usable answer is counted by kind and listed as a gap: the
+// probe cannot tell whether a spec is served there (ADR 0076).
+func TestProbeSpecsFailed(t *testing.T) {
+	refused := fmt.Errorf("the target did not answer: %w", errkind.ErrRefused)
+	tooLarge := fmt.Errorf("%w %d bytes", egress.ErrTooLarge, openapi.MaxSize)
+	get := func(_ context.Context, _ egress.Config, path string, _ int64) (int, []byte, error) {
+		switch path {
+		case "/openapi.json":
+			return 0, nil, refused
+		case "/swagger.json":
+			return 503, []byte("busy"), nil
+		case "/v3/api-docs":
+			return 200, nil, tooLarge
+		}
+		return 404, nil, nil
+	}
+	old := sleep
+	sleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { sleep = old })
+	p, err := ProbeSpecs(context.Background(), get, cfgFor(t), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Failed{{Path: "/openapi.json", Err: refused}, {Path: "/swagger.json", Status: 503}, {Path: "/v3/api-docs", Status: 200, Err: tooLarge}}
+	if !slices.Equal(p.Failed, want) || p.Requests != 10 {
+		t.Fatalf("probe %+v", p)
+	}
+	var r report.PluginResult
+	p.Note(&r)
+	if f := r.Failures; f == nil || f.ConnRefused != 1 || f.ServerErrors != 1 || f.Requests() != 2 {
+		t.Errorf("failures %+v", r.Failures)
+	}
+	gaps := []report.Gap{
+		{Cause: report.GapNoAnswer, Path: "/openapi.json", Detail: refused.Error()},
+		{Cause: report.GapNoAnswer, Path: "/swagger.json", Detail: "the target answered 503"},
+		{Cause: report.GapTooLarge, Path: "/v3/api-docs", Detail: tooLarge.Error()},
+	}
+	if !slices.Equal(r.Gaps, gaps) || r.GapCount != 3 {
+		t.Errorf("gaps %+v", r.Gaps)
+	}
+	var none report.PluginResult
+	(Probe{}).Note(&none)
+	if none.Failures != nil || none.GapCount != 0 {
+		t.Errorf("nothing failed, got %+v", none)
 	}
 }

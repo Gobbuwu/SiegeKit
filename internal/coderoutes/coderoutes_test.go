@@ -1,6 +1,9 @@
 package coderoutes
 
 import (
+	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Gobbuwu/SiegeKit/internal/authz"
+	"github.com/Gobbuwu/SiegeKit/internal/checks"
 )
 
 // tree writes files under a temporary directory and returns it.
@@ -535,4 +539,53 @@ const chatEndpoints = API.v1.post('chat.delete', {
 		"/api/v1/chat.getDeletedMessages roomId,since",
 		"/api/v1/chat.getMessage msgId",
 	})
+}
+
+// The walk follows the rule SiegeKit's own checks follow (checks.SkipDir,
+// checks.MaxDepth), counts the folders past the depth, and fails on a
+// folder it cannot list instead of passing over its routes (error-handling
+// audit 2026-11-29, B3, ADR 0076).
+func TestWalkRule(t *testing.T) {
+	deep := strings.Repeat("d/", checks.MaxDepth) // MaxDepth folders are read
+	files := map[string]string{
+		"app.js":            "app.get('/ok', h)",
+		deep + "last.js":    "app.get('/deepest-read', h)",
+		deep + "d/skip.js":  "app.get('/too-deep', h)",
+		".venv/lib/a.js":    "app.get('/venv-a', h)",
+		"venv/b.js":         "app.get('/venv-b', h)",
+		"__pycache__/c.js":  "app.get('/pycache', h)",
+		".hg/d.js":          "app.get('/hg', h)",
+		"vendor/e.js":       "app.get('/vendor', h)",
+		"pkg/client/f.js":   "app.get('/client', h)", // coderoutes' own rule
+		"pkg/server/ok2.js": "app.get('/ok2', h)",
+	}
+	for _, d := range []string{".venv", "venv", "__pycache__", ".hg", "vendor"} {
+		if !checks.SkipDir(d) {
+			t.Errorf("checks.SkipDir(%q) is false", d)
+		}
+	}
+	dir := tree(t, files)
+	r := mustFrom(t, dir)
+	eq(t, paths(r.Routes), []string{"/deepest-read", "/ok", "/ok2"})
+	if r.TooDeep != 1 {
+		t.Errorf("too deep %d, want 1", r.TooDeep)
+	}
+	// The checks' walker reads the same files.
+	for name, want := range map[string]bool{"last.js": true, "skip.js": false, "a.js": false, "b.js": false, "c.js": false, "d.js": false, "e.js": false} {
+		if got, err := checks.HasFile(context.Background(), dir, []string{name}); err != nil || got != want {
+			t.Errorf("checks.HasFile(%s) = %v, %v; want %v", name, got, err, want)
+		}
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any folder; the unreadable case runs as a normal user (CI)")
+	}
+	locked := filepath.Join(dir, "pkg", "server")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	if _, err := FromPath(dir); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("unreadable folder: err %v, want permission denied", err)
+	}
 }

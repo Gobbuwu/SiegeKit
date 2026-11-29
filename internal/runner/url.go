@@ -257,6 +257,14 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		return fail(report.Failed, "%v", err)
 	}
 	pr.Requests, pr.Refused, pr.RefusedTo = res.Stats.Requests, res.Stats.Refused, res.Stats.RefusedTo
+	un := res.Stats.Unreached
+	f := &report.Failures{ServerErrors: res.Stats.ServerErrors, Timeout: un.Timeout, ConnRefused: un.Refused, Reset: un.Reset, Other: un.Other}
+	if res.CleanupErr != nil {
+		pr.Outcome.Notes = report.Add(pr.Outcome.Notes, "cleanup failed, a relay container may still be running: "+res.CleanupErr.Error())
+	}
+	if !f.Empty() {
+		pr.Failures = f
+	}
 	pr.Usage = usage(res.Result, spec)
 	readFindings := func(*report.PluginResult) ([]findings.Finding, error) {
 		return readReport(filepath.Join(outDir, m.Output.File), m, nil, rc)

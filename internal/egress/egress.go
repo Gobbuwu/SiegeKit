@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
@@ -73,12 +74,27 @@ type Config struct {
 type Stats struct {
 	Requests     int // answered by the target
 	Refused      int // refused requests and connections
-	ServerErrors int // 5xx answers and failed upstream connections
+	ServerErrors int // answers with a 5xx status
+	// Unreached counts requests the target did not answer, by kind. A
+	// request the tool gave up on first (it closed the connection or its
+	// own time limit ended) is not counted: the target did not fail it
+	// (error-handling audit 2026-11-29, ADR 0076).
+	Unreached Unreached
 	// RefusedTo lists what was refused, such as "CONNECT other.test:443"
 	// or "POST app.test:8080 (only GET and HEAD)", each once, at most
 	// MaxRefusedTo entries.
 	RefusedTo []string
 }
+
+// Unreached counts requests the target did not answer, by kind
+// (errkind): it took too long, refused the connection, reset it, or closed
+// it without an answer (Other).
+type Unreached struct {
+	Timeout, Refused, Reset, Other int
+}
+
+// Total is the number of requests the target did not answer.
+func (u Unreached) Total() int { return u.Timeout + u.Refused + u.Reset + u.Other }
 
 // MaxRefusedTo caps Stats.RefusedTo.
 const MaxRefusedTo = 20
@@ -228,7 +244,7 @@ func Reachable(ctx context.Context, cfg Config) error {
 	addExtra(req.Header, cfg.Header)
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
-		return fmt.Errorf("the target did not answer: %w", err)
+		return fmt.Errorf("the target did not answer: %w", errkind.Wrap(err))
 	}
 	return resp.Body.Close()
 }
@@ -313,7 +329,7 @@ func SendHeader(ctx context.Context, cfg Config, method, path string, header htt
 	start := time.Now()
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
-		return nil, fmt.Errorf("the target did not answer: %w", err)
+		return nil, fmt.Errorf("the target did not answer: %w", errkind.Wrap(err))
 	}
 	defer resp.Body.Close()
 	a := &Answer{Status: resp.StatusCode, Header: resp.Header}
@@ -549,8 +565,11 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 			// target counts none, so the plugin is reported as failed).
 			p.mu.Lock()
 			p.stats.Requests++
+			if resp.StatusCode >= 500 {
+				p.stats.ServerErrors++
+			}
 			p.mu.Unlock()
-			p.result(resp.StatusCode >= 500, fmt.Sprintf("the target answered %s", resp.Status))
+			p.result(resp.StatusCode >= 500, "the target answered "+resp.Status)
 			if p.cfg.Watch != nil && resp.StatusCode != http.StatusSwitchingProtocols {
 				// The answer's shape is known once its body was copied to
 				// the tool (an upgraded connection has no answer to measure).
@@ -567,8 +586,8 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil
 		},
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			p.result(true, "the target could not be reached: "+err.Error())
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			p.unreached(r, err)
 			http.Error(w, "SiegeKit egress proxy: the target could not be reached", http.StatusBadGateway)
 		},
 		ErrorLog: log.New(io.Discard, "", 0),
@@ -576,8 +595,31 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 	rp.ServeHTTP(w, r)
 }
 
+// unreached records a request the target did not answer. One the tool
+// gave up on first is not the target's failure: it is not counted and
+// does not move the stop below, either way.
+func (p *Proxy) unreached(r *http.Request, err error) {
+	if r.Context().Err() != nil && errors.Is(err, context.Canceled) {
+		return
+	}
+	p.mu.Lock()
+	switch errkind.Of(err) {
+	case errkind.ErrTimeout:
+		p.stats.Unreached.Timeout++
+	case errkind.ErrRefused:
+		p.stats.Unreached.Refused++
+	case errkind.ErrReset:
+		p.stats.Unreached.Reset++
+	default:
+		p.stats.Unreached.Other++
+	}
+	p.mu.Unlock()
+	p.result(true, "the target could not be reached: "+err.Error())
+}
+
 // result records one upstream outcome and stops the proxy after
-// MaxServerErrors failures in a row.
+// MaxServerErrors failures in a row: 5xx answers and requests the target
+// did not answer (ADR 0076).
 func (p *Proxy) result(failed bool, what string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -585,7 +627,6 @@ func (p *Proxy) result(failed bool, what string) {
 		p.consecutive = 0
 		return
 	}
-	p.stats.ServerErrors++
 	p.consecutive++
 	if p.consecutive >= p.cfg.MaxServerErrors && p.stopReason == "" {
 		p.stopReason = fmt.Sprintf("%d server errors in a row (last: %s)", p.consecutive, what)

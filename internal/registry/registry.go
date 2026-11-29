@@ -16,6 +16,9 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
+
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 )
 
 // MaxManifestSize is the largest manifest read.
@@ -28,6 +31,7 @@ const accept = "application/vnd.oci.image.index.v1+json, application/vnd.docker.
 // Client reads manifests. The zero value uses http.DefaultClient and the real
 // registry hosts.
 type Client struct {
+	// HTTP sends the requests; nil uses one with RequestTimeout.
 	HTTP *http.Client
 	// Base maps a registry host to its base URL; for tests.
 	Base func(host string) string
@@ -156,10 +160,19 @@ func (c *Client) do(ctx context.Context, u, token string) (*http.Response, error
 	}
 	h := c.HTTP
 	if h == nil {
-		h = http.DefaultClient
+		h = defaultHTTP
 	}
-	return h.Do(req)
+	resp, err := h.Do(req)
+	return resp, errkind.Wrap(err)
 }
+
+// RequestTimeout bounds each registry request, reading the answer
+// included. With no limit, a registry that accepted the connection and
+// never answered held the scan's plan for good (measured 420 s and still
+// waiting, error-handling audit 2026-11-29, ADR 0076).
+const RequestTimeout = 30 * time.Second
+
+var defaultHTTP = &http.Client{Timeout: RequestTimeout}
 
 var reParam = regexp.MustCompile(`([a-z]+)="([^"]*)"`)
 

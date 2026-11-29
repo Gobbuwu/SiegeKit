@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	"github.com/Gobbuwu/SiegeKit/internal/authz"
+	"github.com/Gobbuwu/SiegeKit/internal/checks"
 	"github.com/Gobbuwu/SiegeKit/internal/testpath"
 )
 
@@ -32,7 +33,6 @@ const (
 	MaxFiles     = 50_000    // source files read
 	MaxFileSize  = 64 << 20  // bytes per file (a server bundle is 20 to 24 MB)
 	MaxTotalSize = 512 << 20 // bytes in all
-	maxDepth     = 64        // directory depth
 )
 
 // Result is what the extractors found.
@@ -45,6 +45,8 @@ type Result struct {
 	// TooBig counts files over MaxFileSize, and files past MaxFiles or
 	// MaxTotalSize; Unparsed counts Go files go/parser refused.
 	TooBig, Unparsed int
+	// TooDeep counts folders deeper than checks.MaxDepth, not read.
+	TooDeep int
 	// Truncated is set when the Go walk stopped at its limit: routes
 	// after it were not found.
 	Truncated bool
@@ -61,16 +63,17 @@ const (
 )
 
 // skipDir reports directories that hold no server routes of the app:
-// dependencies, version control, build caches, tests (the shared
-// definition, testpath), and browser code ("client"), whose HTTP calls
+// version control and dependencies (the rule every source walk shares,
+// checks.SkipDir), build caches, tests (the shared definition, testpath),
+// and browser code ("client"), whose HTTP calls
 // (sdk.rest.get('/v1/x', params)) look like Express routes: in Rocket.Chat
 // 8.9.1 they gave 16 paths no server registers.
 func skipDir(name string) bool {
 	switch name {
-	case ".git", ".hg", ".svn", "node_modules", "vendor", ".meteor", ".next", ".cache", "coverage", "dist-tests", "client":
+	case ".meteor", ".next", ".cache", "coverage", "dist-tests", "client":
 		return true
 	}
-	return testpath.IsTestDir(name)
+	return checks.SkipDir(name) || testpath.IsTestDir(name)
 }
 
 // skipFile reports test files and type declarations.
@@ -92,7 +95,9 @@ func isJS(name string) bool {
 var ErrNoSource = errors.New("no Go, JavaScript or TypeScript file found")
 
 // FromPath reads the server code at root (a directory or one file) and
-// returns its GET routes. Symbolic links are not followed.
+// returns its GET routes. Symbolic links are not followed. A folder or
+// file it cannot list or stat is an error, as in SiegeKit's own checks: a
+// route skipped without a word would read as a route the app lacks.
 func FromPath(root string) (Result, error) {
 	res := Result{Found: map[string]int{}}
 	st, err := os.Lstat(root)
@@ -132,11 +137,21 @@ func FromPath(root string) (Result, error) {
 	} else if st.IsDir() {
 		err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
-				return nil // unreadable entries are skipped
+				return err
 			}
 			if d.IsDir() {
-				rel, _ := filepath.Rel(root, path)
-				if path != root && (skipDir(d.Name()) || strings.Count(rel, string(filepath.Separator)) >= maxDepth) {
+				if path == root {
+					return nil
+				}
+				if skipDir(d.Name()) {
+					return filepath.SkipDir
+				}
+				rel, err := filepath.Rel(root, path)
+				if err != nil {
+					return err
+				}
+				if strings.Count(rel, string(filepath.Separator)) >= checks.MaxDepth {
+					res.TooDeep++
 					return filepath.SkipDir
 				}
 				return nil
@@ -146,7 +161,7 @@ func FromPath(root string) (Result, error) {
 			}
 			info, err := d.Info()
 			if err != nil {
-				return nil
+				return err
 			}
 			add(path, info.Size())
 			return nil

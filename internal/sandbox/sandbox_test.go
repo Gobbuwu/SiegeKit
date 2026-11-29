@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 )
 
 // testImage is Alpine 3.20 pinned by digest (multi-architecture index).
@@ -1097,5 +1100,38 @@ func TestEngineCommandsShareEnv(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "secret")
 	if slices.ContainsFunc(minimalEnv(), func(v string) bool { return strings.HasPrefix(v, "GITHUB_TOKEN=") }) {
 		t.Error("the engine got an unrelated variable")
+	}
+}
+
+// TestEngineCommandTimeout checks that an engine that stops answering ends
+// a metadata command at MetaLimit with a typed timeout, even when a child
+// it started still holds its output, and that the scan's own cancel is not
+// reported as the engine's timeout (error-handling audit 2026-11-29, ADR
+// 0076).
+func TestEngineCommandTimeout(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "engine")
+	// The child sleep keeps stdout and stderr open after the shell is killed.
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nsleep 60\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := MetaLimit
+	MetaLimit = 200 * time.Millisecond
+	t.Cleanup(func() { MetaLimit = old })
+	e := &Engine{Bin: bin}
+	img := "docker.io/library/alpine@sha256:" + strings.Repeat("a", 64)
+	start := time.Now()
+	_, err := e.HasImage(context.Background(), img)
+	if took := time.Since(start); took > MetaLimit+waitDelay+2*time.Second {
+		t.Errorf("took %s", took)
+	}
+	if !errors.Is(err, errkind.ErrTimeout) || !strings.Contains(err.Error(), "the engine did not answer within 200ms") {
+		t.Errorf("err %v, want the engine's timeout", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	MetaLimit = time.Minute
+	if _, err := e.HasImage(ctx, img); err == nil || errors.Is(err, errkind.ErrTimeout) {
+		t.Errorf("caller's deadline: err %v, want an error that is not the engine's timeout", err)
 	}
 }

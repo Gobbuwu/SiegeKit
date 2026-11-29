@@ -179,7 +179,8 @@ func TestUnreachableTargetCountsNoRequest(t *testing.T) {
 	if code, _, err := get(t, c, origin+"/", nil); err != nil || code != http.StatusBadGateway {
 		t.Errorf("answered %d %v, want 502", code, err)
 	}
-	if s := p.Stats(); s.Requests != 0 || s.ServerErrors != 1 {
+	// A closed port is a refused connection, not a 5xx answer.
+	if s := p.Stats(); s.Requests != 0 || s.ServerErrors != 0 || s.Unreached != (Unreached{Refused: 1}) {
 		t.Errorf("stats %+v", s)
 	}
 }
@@ -234,8 +235,8 @@ func TestUpstreamCertificate(t *testing.T) {
 	if code, _, err := get(t, c, origin+"/", nil); err != nil || code != http.StatusBadGateway {
 		t.Errorf("untrusted target certificate: %d %v", code, err)
 	}
-	if p.Stats().ServerErrors != 1 {
-		t.Errorf("stats %+v", p.Stats())
+	if s := p.Stats(); s.ServerErrors != 0 || s.Unreached != (Unreached{Other: 1}) {
+		t.Errorf("stats %+v", s)
 	}
 	// Local mode accepts it (self-signed development servers).
 	_, c, origin = start(t, u, "https", "example.com", func(c *Config) { c.RootCAs = x509.NewCertPool(); c.VerifyTLS = false })
@@ -304,6 +305,58 @@ func TestStopsAfterServerErrors(t *testing.T) {
 		t.Error("request forwarded after stop")
 	}
 	if s := p.Stats(); s.Requests != 6 || s.ServerErrors != 5 {
+		t.Errorf("stats %+v", s)
+	}
+}
+
+// TestToolGaveUpIsNotCounted checks that a request the tool abandons
+// before the target answers is neither a failure nor a reason to stop: on
+// Juice Shop, Nuclei gave up on one request per run, and the proxy counted
+// it as a server error (error-handling audit 2026-11-29, ADR 0076).
+func TestToolGaveUpIsNotCounted(t *testing.T) {
+	release := make(chan struct{})
+	u := newUpstream(t, false, func() int { <-release; return 200 })
+	defer close(release)
+	p, c, origin := start(t, u, "http", "app.test", func(c *Config) { c.MaxServerErrors = 1 })
+	impatient := *c
+	impatient.Timeout = 200 * time.Millisecond
+	for range 3 {
+		if _, _, err := get(t, &impatient, origin+"/", nil); err == nil {
+			t.Fatal("the slow target answered within the tool's time limit")
+		}
+	}
+	// The proxy sees the tool's request end shortly after the tool does.
+	deadline := time.Now().Add(2 * time.Second)
+	for u.hits.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	select {
+	case <-p.Stopped():
+		t.Fatalf("stopped after requests the tool gave up on: %s", p.StopReason())
+	default:
+	}
+	if s := p.Stats(); s.ServerErrors != 0 || s.Unreached.Total() != 0 {
+		t.Errorf("stats %+v, want no failures", s)
+	}
+}
+
+// TestUnreachedStops checks that a target that stops answering still
+// stops the tool: requests it does not answer count toward
+// MaxServerErrors like 5xx answers (option S1, ADR 0076).
+func TestUnreachedStops(t *testing.T) {
+	u := newUpstream(t, false, nil)
+	p, c, origin := start(t, u, "http", "app.test", func(c *Config) { c.MaxServerErrors = 3 })
+	u.srv.Close()
+	for range 3 {
+		get(t, c, origin+"/", nil)
+	}
+	select {
+	case <-p.Stopped():
+	default:
+		t.Fatalf("not stopped; stats %+v", p.Stats())
+	}
+	if s := p.Stats(); s.Unreached.Refused != 3 || s.ServerErrors != 0 {
 		t.Errorf("stats %+v", s)
 	}
 }

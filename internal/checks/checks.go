@@ -78,8 +78,17 @@ const (
 	MaxDepth    = 40
 )
 
-// skipDirs are never descended into: dependencies and version control.
-var skipDirs = map[string]bool{".git": true, "node_modules": true, "vendor": true, ".venv": true, "venv": true, "__pycache__": true}
+// SkipDir reports folders no source walk descends into: version control
+// and dependencies. It is the one rule for SiegeKit's own checks and
+// coderoutes, which adds its own on top (error-handling audit 2026-11-29,
+// B3, ADR 0076).
+func SkipDir(name string) bool {
+	switch name {
+	case ".git", ".hg", ".svn", "node_modules", "vendor", ".venv", "venv", "__pycache__":
+		return true
+	}
+	return false
+}
 
 // ErrTooManyFiles is returned when a tree has more than MaxFiles entries.
 var ErrTooManyFiles = errors.New("too many files; the check stopped early")
@@ -143,7 +152,7 @@ func walkTree(ctx context.Context, root string, g *gaps, visit func(p, rel strin
 		}
 		rel = filepath.ToSlash(rel)
 		if d.IsDir() {
-			if p != root && skipDirs[d.Name()] {
+			if p != root && SkipDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			if p != root && strings.Count(rel, "/") >= MaxDepth {

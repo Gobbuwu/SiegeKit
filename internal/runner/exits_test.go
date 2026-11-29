@@ -341,3 +341,38 @@ func TestHostBlockedKeepsEveryEarlierReason(t *testing.T) {
 		}
 	}
 }
+
+// TestRunURLRecordsFailures checks that the proxy's failed requests reach
+// the check's row by kind, on a run that ends and on one the proxy stops,
+// and that a relay left running is said in the reason (ADR 0076).
+func TestRunURLRecordsFailures(t *testing.T) {
+	zap := builtin(t, "zap")
+	stats := egress.Stats{Requests: 20, ServerErrors: 2, Unreached: egress.Unreached{Timeout: 3, Reset: 1}}
+	for name, res := range map[string]*ActiveResult{
+		"ran":                  {Result: &sandbox.Result{Status: sandbox.Completed}, Stats: stats, CleanupErr: errors.New("rm: engine did not answer")},
+		"stopped by the proxy": {Result: &sandbox.Result{Status: sandbox.Failed, ExitCode: -1}, Stats: stats, Stopped: "the target kept failing", CleanupErr: errors.New("rm: engine did not answer")},
+	} {
+		_, w := newStartPage(t)
+		opt := urlOpts(t)
+		opt.Watch = w
+		r, err := RunURL(context.Background(), func(_ context.Context, s sandbox.Spec, _ egress.Config) (*ActiveResult, error) {
+			if err := os.WriteFile(filepath.Join(s.OutDir, zap.Output.File), []byte(zapSecretReport), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return res, nil
+		}, []*manifest.Manifest{zap}, opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := r.Plugins[0]
+		if f := p.Failures; f == nil || *f != (report.Failures{ServerErrors: 2, Timeout: 3, Reset: 1}) {
+			t.Errorf("%s: failures %+v", name, p.Failures)
+		}
+		if !strings.Contains(p.Reason, "cleanup failed, a relay container may still be running: rm: engine did not answer") {
+			t.Errorf("%s: reason %q", name, p.Reason)
+		}
+		if h := r.Headline(); !strings.Contains(h, "6 request(s) failed in 1 check(s)") {
+			t.Errorf("%s: headline %q", name, h)
+		}
+	}
+}
