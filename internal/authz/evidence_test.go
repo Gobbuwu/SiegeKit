@@ -301,3 +301,36 @@ func TestMethodCheckBothWays(t *testing.T) {
 		}
 	}
 }
+
+// TestOptionF: noise per number inside one text (card 8 option F). A
+// render time's ticking numbers are noise; a number that held still
+// between A's two reads and then moved proves nothing (a clock's minute
+// rolls over), and so does a count in the same text.
+func TestOptionF(t *testing.T) {
+	withProtoE(t)
+	old := protoF
+	protoF = true
+	t.Cleanup(func() { protoF = old })
+	ft := func(s string) Answer { return page("<p>3 notes</p><footer>Rendered at " + s + "</footer>") }
+	n, _ := contentNoise(ft("2026-11-29T23:09:40.123Z"), ft("2026-11-29T23:09:41.456Z"))
+	for _, c := range []struct {
+		y    Answer
+		want evidence
+	}{
+		{ft("2026-11-29T23:09:42.789Z"), eSame},
+		{ft("2026-11-29T23:10:02.001Z"), eNone},
+		{page("<p>4 notes</p><footer>Rendered at 2026-11-29T23:09:42.789Z</footer>"), eChanged},
+	} {
+		if got := compare(ft("2026-11-29T23:09:40.123Z"), c.y, n); got != c.want {
+			t.Errorf("%s: %v, want %v", c.y.Body, got, c.want)
+		}
+	}
+	one := func(s string) Answer { return page("<p>" + s + "</p>") }
+	n, _ = contentNoise(one("0 notes · rendered 10:00:01"), one("0 notes · rendered 10:00:02"))
+	if got := compare(one("0 notes · rendered 10:00:01"), one("1 notes · rendered 10:00:03"), n); got != eNone {
+		t.Errorf("a count beside the clock: %v, want none", got)
+	}
+	if got := compare(one("0 notes · rendered 10:00:01"), one("0 notes · rendered 10:00:03"), n); got != eNone {
+		t.Errorf("only the clock: %v, want none (no data value outside the noise)", got)
+	}
+}

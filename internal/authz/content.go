@@ -405,6 +405,27 @@ type slotNoise struct {
 	stable map[string]int  // values (with their counts) both reads showed
 	seen   map[string]bool // every value either read showed
 	lo, hi int             // how many values the slot held on the two reads
+	// one: the slot held one value on each read, the same text with only
+	// numbers changed; ticks marks the numbers (in order) that differed.
+	// Option F (card 8): another value there that differs from the first
+	// read only in those numbers is noise too.
+	one   string
+	ticks []bool
+}
+
+// noiseOnly reports whether v differs from the slot's one value only in
+// numbers that differed between A's two reads (option F).
+func (n slotNoise) noiseOnly(v string) bool {
+	if !protoF || n.ticks == nil || reDigits.ReplaceAllString(v, "#") != reDigits.ReplaceAllString(n.one, "#") {
+		return false
+	}
+	a, b := reDigits.FindAllString(n.one, -1), reDigits.FindAllString(v, -1)
+	for i := range a {
+		if a[i] != b[i] && !n.ticks[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // diff says how z differs from A's reads in this noisy slot: the stable
@@ -445,7 +466,24 @@ func contentNoise(x, y Answer) (noise noiseSet, ok bool) {
 			seen[v] = true
 		}
 		a, b := total(sx[k]), total(sy[k])
-		noise[k] = slotNoise{stable: st, seen: seen, lo: min(a, b), hi: max(a, b)}
+		sn := slotNoise{stable: st, seen: seen, lo: min(a, b), hi: max(a, b)}
+		if a == 1 && b == 1 {
+			var vx, vy string
+			for v := range sx[k] {
+				vx = v
+			}
+			for v := range sy[k] {
+				vy = v
+			}
+			if reDigits.ReplaceAllString(vx, "#") == reDigits.ReplaceAllString(vy, "#") {
+				nx, ny := reDigits.FindAllString(vx, -1), reDigits.FindAllString(vy, -1)
+				sn.one, sn.ticks = vx, make([]bool, len(nx))
+				for i := range nx {
+					sn.ticks[i] = nx[i] != ny[i]
+				}
+			}
+		}
+		noise[k] = sn
 	}
 	return noise, true
 }
@@ -499,7 +537,7 @@ func compare(base, y Answer, noise noiseSet) evidence {
 			return eChanged
 		}
 		for v := range sy[k] {
-			if !n.seen[v] {
+			if !n.seen[v] && !n.noiseOnly(v) {
 				unseen = true
 			}
 		}

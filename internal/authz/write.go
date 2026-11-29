@@ -864,7 +864,14 @@ func lockoutWord(s string) string {
 // every decision point (ADR 0074 card 8), switched on with
 // SIEGEKIT_PROTO_RULE=E so the gate and the Porchlet verify measure it
 // against the head on the same recording.
-var protoE = os.Getenv("SIEGEKIT_PROTO_RULE") == "E"
+// F adds noise per number inside a single text (card 8 option F), G adds
+// on F that a replay's redirect to a login page refuses (option G).
+var (
+	protoRule = os.Getenv("SIEGEKIT_PROTO_RULE")
+	protoE    = protoRule == "E" || protoRule == "F" || protoRule == "G"
+	protoF    = protoRule == "F" || protoRule == "G"
+	protoG    = protoRule == "G"
+)
 
 // Who replayed a write.
 const (
@@ -1369,6 +1376,8 @@ func (r WriteReplay) outcomeMatch() match {
 		return mNone
 	case protoE && ro.status != po.status:
 		return mOther
+	case protoG && ro.redirect != po.redirect && toLoginPage(r.Redirect) && !toLoginPage(r.RecordedRedirect):
+		return mOther // option G: sent to the login page, as A's was not
 	case protoE && (ro.redirect != po.redirect || ro.err != po.err):
 		return mValue // card 8: only another status or the replay's own error refuses
 	case ro.status != po.status || ro.redirect != po.redirect || ro.err != po.err:
@@ -1498,6 +1507,12 @@ func (r WriteReplay) read() readResult {
 		return readInconclusive
 	}
 	return readUnchanged
+}
+
+// toLoginPage: an x-action-redirect ("URL;type") to a login page.
+func toLoginPage(redirect string) bool {
+	u, _, _ := strings.Cut(redirect, ";")
+	return u != "" && webform.LoginPage(u)
 }
 
 // unchanged is an exact "no change", unless A's read is of a page that

@@ -27,7 +27,7 @@ jobs:
   porchlet:
     name: Porchlet (${{ matrix.engine }}${{ matrix.os == 'ubuntu-24.04-arm' && ', arm64' || '' }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 110
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
