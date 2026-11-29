@@ -1,27 +1,5 @@
 [
   {
-    "ruleId": "G501",
-    "title": "Blocklisted import crypto/md5: weak cryptographic primitive",
-    "message": "Blocklisted import crypto/md5: weak cryptographic primitive",
-    "severity": "high",
-    "cwes": [
-      "CWE-327"
-    ],
-    "location": {
-      "uri": "main.go",
-      "startLine": 4
-    },
-    "snippet": "\"crypto/md5\"",
-    "family": "sast",
-    "sources": [
-      {
-        "plugin": "gosec",
-        "ruleId": "G501"
-      }
-    ],
-    "fingerprint": "d3f968abd4e61dad7caa3fd65c5ceafb"
-  },
-  {
     "ruleId": "G401",
     "title": "Use of weak cryptographic primitive",
     "message": "Use of weak cryptographic primitive",
@@ -42,5 +20,27 @@
       }
     ],
     "fingerprint": "81c30d973483edb43516a133ce431431"
+  },
+  {
+    "ruleId": "G501",
+    "title": "Blocklisted import crypto/md5: weak cryptographic primitive",
+    "message": "Blocklisted import crypto/md5: weak cryptographic primitive",
+    "severity": "high",
+    "cwes": [
+      "CWE-327"
+    ],
+    "location": {
+      "uri": "main.go",
+      "startLine": 4
+    },
+    "snippet": "\"crypto/md5\"",
+    "family": "sast",
+    "sources": [
+      {
+        "plugin": "gosec",
+        "ruleId": "G501"
+      }
+    ],
+    "fingerprint": "d3f968abd4e61dad7caa3fd65c5ceafb"
   }
 ]

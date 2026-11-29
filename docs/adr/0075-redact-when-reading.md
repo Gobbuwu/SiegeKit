@@ -24,7 +24,7 @@ Root cause: the steps were post-processing that each exit path had to repeat, so
 
 ## Decision
 
-1. `readReport`, the only function that turns any tool's output into findings (every parser), masks the credentials of every finding it returns. The per-path redaction copies are removed. It also merges a tool's duplicate findings (same file, line and weakness), so every count of a tool's findings, in its result or its reason, is the number the report lists.
+1. `readReport`, the only function that turns any tool's output into findings (every parser), masks the credentials of every finding it returns. The per-path redaction copies are removed.
 2. A local run's other steps run on one fact: the tool's report was read and its findings kept. Status plays no part. `runPlugin` has one tail that both the normal end and `stopped` reach, and it applies the git-ignored note, the suppressed count, the repository's ignore settings and markers, the unreadable-files reason (moved from `Run`), a missing input's note and old data. A run cut short now gets them as a run that ends does.
 3. No step drops findings. A step that fails (counting the ignore comments) marks the run incomplete (Ran becomes Failed, other statuses stay) and adds its reason. Only a report that cannot be read means no findings are kept.
 4. A run's reason is made from facts, never edited as text. Each step adds its own to `PluginResult.Outcome` (not saved): why the run ended or was cut short (stops in the order they came), why its report could not be read, how many findings a block dropped, what left it incomplete, a missing input's note, old data and a failed cleanup. `Explain` renders `Reason` from those facts and the kept count when the run returns; no step reads or rewrites another's text. So stops compose: a host block after the tool's own stop leads the reason, and the earlier stop follows it ("the tool was also cut short: ...") with every step's reason kept.
@@ -60,15 +60,20 @@ Items 2-5 replace a first version of this change that added the missing steps pa
 
 Under R a new exit path has one place to call; under P, one per step. R's other effects, each tested: a run incomplete because of unreadable files also names the missing-input note; "the tool was also cut short" comes right after the block reason; a stop whose report cannot be read gets no unreadable, note or old-data text (as on main).
 
-A fresh review of R found two more cases of the same class: served-secrets' count was after duplicates were merged while its reason's count was before (two values of one rule on one line of a minified file: "the 2 finding(s) ... are kept" with 1 finding), and a host block after a run cut short rebuilt the reason from the stop alone, losing the steps' reasons. Both come from one cause: the reason mixed causes with counts as text, and later layers redid one or the other. Measured (same environment), each with item 1's merge of duplicates:
+A fresh review of R found two more cases of the same class: served-secrets' count was taken after duplicates were merged while its reason's count was taken before (two values of one rule on one line of a minified file: "the 2 finding(s) ... are kept" with 1 finding), and a host block after a run cut short rebuilt the reason from the stop alone, losing the steps' reasons. Both come from one cause: the reason mixed causes with counts as text, and later layers redid one or the other. Measured (same environment); the first three columns also merged duplicates in `readReport`:
 
 | Test | R | Patch: recount in `runServed`, steps' text copied for a later stop | Remove the kept sentence by exact match in `HostBlocked` | Facts, rendered once (item 4, taken) |
 |---|---|---|---|---|
-| `TestCountsAreWhatTheCheckReports` (local Gitleaks with a duplicate, normal end and time limit) | fail | fail (the patch has no merge) | pass | pass |
+| local Gitleaks with a duplicate: count equals the findings listed | fail | fail (the patch has no merge) | pass | not a claim (below) |
 | `TestScanURLServedSecretsCountsWhatItReports` (a whole scan) | fail | pass | pass | pass |
 | `TestHostBlockedKeepsEveryEarlierReason` (block after a time limit with a step error and a note; finding kept or dropped) | fail | pass | pass | pass |
 | every earlier exit-path test | pass | pass | pass | pass |
 | places that edit or replace a reason another step wrote (the tail, the cleanup, `HostBlocked`, the URL block branch, `runServed`) | 4 | 5 | 4 | 0 |
+
+A fresh review of the facts version found three more things, now fixed:
+- Merging duplicates in `readReport` changed what a check's count means. The real-repository gate's known answers hold the tool's own count, duplicates included (`internal/knownanswers`), so 10 known counts on 7 repositories could no longer match. The merge is not part of this change. A reason's count is now rendered from the check's final count, so the two cannot disagree (`TestReasonCountIsTheCheckCount`: 2 in both, with 1 listed after the merge). That a check's count can exceed the findings it lists is an M2 check item recorded before this change.
+- served-secrets named a block twice when the host blocked before it started: its collection error is the block, and `HostBlocked` added the block again. A block is now added once, by `HostBlocked` (`TestScanURLServedSecretsBlockSaidOnce`, a whole scan: twice on the facts version, once now).
+- The stop now leads the reason, and each fact is its own sentence (`TestExplain` pins the text for each kind of fact). Before, the steps' problems came first and ran into the next sentence.
 
 `TestScanURLServedSecretsCutShort` (a whole scan, Gitleaks on the served files, normal end and time limit): on main the time-limit run reports 0 findings and no stop, with "the 1 finding(s) reported before the stop are kept" in its reason; with this change it keeps the finding, placed at its URL and masked, with the `time-limit` stop.
 
@@ -77,7 +82,6 @@ Not measured: a real scanner's credential finding on a host-blocked run, because
 ## Consequences
 
 - No exit path, present or future, keeps a tool's finding unmasked or without its other steps, as long as it reads findings through `readReport` and, for local runs, reaches `runPlugin`'s one tail. A check that wraps another run takes its outcome whole.
-- A tool's findings are merged and sorted when read. The recorded-output golden files changed to exactly `Dedupe` of the old ones (measured), so the reports list the same findings as before; a check's own count now matches them (the recorded ZAP run: 19 before, 15 listed and counted now).
 - SiegeKit's own URL checks still write their reason as text, so a host block after one of them failed replaces that reason, as on main. The two that can reach this, access-control and access-control-write, are being redesigned in another PR; it is an M2 check item.
 - Redaction now runs before the git-ignored note is added to a message (before, after it). The note holds no quoted text, so the output is unchanged. served-secrets adds its "Found in ... served at <URL>" after redaction, as before.
 - A run cut short reports `suppressed`, `repoSettings` and `ignoreMarkers` like a run that ends. When counting the ignore comments fails (a folder SiegeKit cannot list), the findings are kept on every path and the run is incomplete with the error in its reason; before, a normal end failed with no findings (found by the fresh review of this change).

@@ -724,15 +724,10 @@ type reportContext struct {
 // finding that was not masked (ADR 0075).
 func readReport(path string, m *manifest.Manifest, suppressed *int, rc reportContext) ([]findings.Finding, error) {
 	fs, err := parseReport(path, m, suppressed, rc)
-	if err != nil {
-		return nil, err
-	}
 	for i := range fs {
 		fs[i].RedactCredentials()
 	}
-	// One finding per issue, so every count of the tool's findings, in
-	// its result or its reason, is what the report lists (ADR 0075).
-	return findings.Dedupe(fs), nil
+	return fs, err
 }
 
 // parseReport opens the tool's report without following symlinks, because

@@ -281,26 +281,21 @@ const dupSARIF = `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks
 {"ruleId":"generic-api-key","message":{"text":"found"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"/target/app.min.js"},"region":{"startLine":1,"snippet":{"text":"aaaaaaaaaaaaaaaa"}}}}]},
 {"ruleId":"generic-api-key","message":{"text":"found"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"/target/app.min.js"},"region":{"startLine":1,"snippet":{"text":"bbbbbbbbbbbbbbbb"}}}}]}]}]}`
 
-// TestCountsAreWhatTheCheckReports checks that a check's finding count, and
-// the count its reason gives, are the findings it reports: duplicates are
-// merged first (ADR 0075).
-func TestCountsAreWhatTheCheckReports(t *testing.T) {
-	for name, res := range map[string]*sandbox.Result{
-		"ran":        {Status: sandbox.Completed},
-		"time limit": {Status: sandbox.TimedOut, ExitCode: -1, Stop: sandbox.StopTimeLimit, StopReason: "stopped after 600 seconds, its time limit"},
-	} {
-		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
-			write(t, s.OutDir, "gitleaks.sarif", dupSARIF)
-			return res, nil
-		}}
-		r, err := Run(context.Background(), f, []*manifest.Manifest{builtin(t, "gitleaks")}, opts(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		p := r.Plugins[0]
-		if p.Findings != 1 || len(r.Findings) != 1 || strings.Contains(p.Reason, "the 2 finding(s)") || (res.Stop != "" && !strings.Contains(p.Reason, "the 1 finding(s) reported before the stop are kept")) {
-			t.Errorf("%s: %+v, %d finding(s)", name, p, len(r.Findings))
-		}
+// TestReasonCountIsTheCheckCount checks that the count a stopped run's
+// reason gives is the check's own finding count, duplicates included as
+// the known answers count them (ADR 0075).
+func TestReasonCountIsTheCheckCount(t *testing.T) {
+	f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+		write(t, s.OutDir, "gitleaks.sarif", dupSARIF)
+		return &sandbox.Result{Status: sandbox.TimedOut, ExitCode: -1, Stop: sandbox.StopTimeLimit, StopReason: "stopped after 600 seconds, its time limit"}, nil
+	}}
+	r, err := Run(context.Background(), f, []*manifest.Manifest{builtin(t, "gitleaks")}, opts(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := r.Plugins[0]
+	if p.Findings != 2 || len(r.Findings) != 1 || p.Reason != "stopped after 600 seconds, its time limit; the 2 finding(s) reported before the stop are kept" {
+		t.Errorf("%+v, %d finding(s)", p, len(r.Findings))
 	}
 }
 

@@ -1702,7 +1702,12 @@ func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, s
 	pr.Input = "the start page " + start + " and the files it links"
 	pr.Requests = c.res.Requests
 	if c.err != nil {
-		pr.Status, pr.Outcome.Ended = report.Failed, c.err.Error()
+		pr.Status = report.Failed
+		if !egress.IsBlocked(c.err) || c.block == nil {
+			// A block is the caller's fact, added once by HostBlocked
+			// (ADR 0075).
+			pr.Outcome.Ended = c.err.Error()
+		}
 		pr.Explain()
 		return pr, nil
 	}

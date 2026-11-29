@@ -681,8 +681,9 @@ func Add(list []string, v string) []string {
 	return append(list[:len(list):len(list)], v)
 }
 
-// Explain sets Reason from Outcome and the kept findings' count. The last
-// stop leads; the earlier ones follow it.
+// Explain sets Reason from Outcome and the kept findings' count: why the
+// run ended, the last stop first, then what left it incomplete, then the
+// notes, one sentence each.
 func (p *PluginResult) Explain() {
 	o := p.Outcome
 	head := o.Ended
@@ -706,15 +707,20 @@ func (p *PluginResult) Explain() {
 			head += fmt.Sprintf("; the %d finding(s) reported before the stop are kept", p.Findings)
 		}
 	}
-	parts := append(append([]string(nil), o.Problems...), head)
+	parts := append([]string{head}, o.Problems...)
 	if o.Input != "" && p.Status != Ran {
 		parts = append(parts, o.Input)
 	}
 	var said []string
 	for _, s := range append(parts, o.Notes...) {
-		if s = strings.TrimSpace(s); s != "" {
-			said = append(said, s)
+		if s = strings.TrimSpace(s); s == "" {
+			continue
 		}
+		// Each fact is its own sentence.
+		if n := len(said); n > 0 && !strings.HasSuffix(said[n-1], ".") {
+			said[n-1] += "."
+		}
+		said = append(said, s)
 	}
 	p.Reason = strings.Join(said, " ")
 }

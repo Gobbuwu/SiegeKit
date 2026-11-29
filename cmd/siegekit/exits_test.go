@@ -13,6 +13,7 @@ import (
 
 	"github.com/Gobbuwu/SiegeKit/internal/checks"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/ratelimit"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/runner"
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
@@ -130,6 +131,33 @@ func TestScanURLServedSecretsCountsWhatItReports(t *testing.T) {
 	p := pluginByID(r, "served-secrets")
 	if p.Findings != 1 || len(r.Findings) != 1 || !strings.Contains(p.Reason, "the 1 finding(s) reported before the stop are kept") {
 		t.Errorf("%+v, findings %+v\n%s%s", p, r.Findings, out.String(), errb.String())
+	}
+}
+
+// TestScanURLServedSecretsBlockSaidOnce runs a whole scan in which the
+// host blocks before served-secrets starts: its reason names the block
+// once (ADR 0075).
+func TestScanURLServedSecretsBlockSaidOnce(t *testing.T) {
+	old := resolver
+	resolver = fakeResolver{"localhost": "127.0.0.1"}
+	t.Cleanup(func() { resolver = old })
+	f := useActive(t)
+	useData(t)
+	h := useHostPage(t, f)
+	useRateLimit(t, ratelimit.Result{}, nil)
+	stub := rateLimitCheck
+	rateLimitCheck = func(ctx context.Context, cfg egress.Config, e *ratelimit.Endpoint, n int) (ratelimit.Result, error) {
+		h.blocked.Store(true) // the host blocks during rate-limit, before served-secrets
+		return stub(ctx, cfg, e, n)
+	}
+	var out, errb bytes.Buffer
+	run(append([]string{"scan", "--no-save", "--only", "rate-limit,served-secrets,public-maps", "--authorized-host", "localhost"}, append(rateArgs, "http://localhost:3000/")...), &out, &errb)
+	r := readRun(t)
+	for _, id := range []string{"served-secrets", "public-maps"} {
+		p := pluginByID(r, id)
+		if p.Stop != report.StopHostBlocked || strings.Count(p.Reason, "the host stopped serving the app") != 1 {
+			t.Errorf("%s: %+v\n%s%s", id, p, out.String(), errb.String())
+		}
 	}
 }
 
