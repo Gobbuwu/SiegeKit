@@ -1,12 +1,12 @@
 #!/bin/bash
 # Record Porchlet (a public checkout at $PORCHLET, read only) afresh and scan
-# it under each page-comparison rule (M0 = current, M1 = what an answer
-# shows), three times each, with the approved Server Action rule S2. Prints
+# it under each page-comparison rule (M1 = what an answer shows, M1R = M1
+# plus the flight rows a page streams in its scripts), three times each, with the approved Server Action rule S2. Prints
 # counts only: Porchlet's own findings are never printed in a public log.
 set -uo pipefail
 M=$REPO/.github/gate/measure
 P=S2
-for Q in M0 M1; do for X in 1 2 3; do
+for Q in M1 M1R; do for X in 1 2 3; do
   O=$W/p-$Q-$X; rm -rf "$O"; mkdir -p "$O/private"; chmod 700 "$O/private"
   (cd $PORCHLET && scripts/e2e/make-admin.sh >/dev/null 2>&1) || { echo "$P $X: make-admin failed"; continue; }
   (cd $PORCHLET && R2_OUT="$O/private" npx playwright test -c scripts/siegekit/playwright.config.ts > "$O/record.log" 2>&1) || { echo "$P $X: recording failed"; continue; }

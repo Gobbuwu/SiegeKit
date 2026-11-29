@@ -1247,6 +1247,9 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 			if protoHidden != "" && rp.Read && rp.acceptedAny() {
 				protoHiddenLog("write %s %s action=%s who=%s reads=%d pageReads=%d accepted=%v visibleChanged=%v changedOnce=%v hidden=[%s]", sw.Method, sw.Path, rp.Action, rp.Who, rp.Reads, rp.PageReads, rp.Accepted(), rp.readChanged(), rp.changedOnce(), cut80(hiddenChange(rp.Before, rp.Again, rp.After, rp.Settle)))
 			}
+			if protoHidden != "" && rp.Action != "" && rp.undetermined() {
+				protoHiddenLog("undetermined %s %s action=%s who=%s read=%v before=%d after=%d/%q settle=%d noisy=%v unsettled=%v", sw.Method, sw.Path, rp.Action, rp.Who, rp.Read, rp.Before.Status, rp.After.Status, rp.After.Err, rp.Settle.Status, rp.Noisy, rp.unsettled)
+			}
 			// A deletes the copy it made, so A's create works again for the
 			// next replay on apps that refuse a second identical object
 			// (ADR 0049 item 2).

@@ -17,7 +17,11 @@ import (
 // answer shows).
 var protoPage = os.Getenv("SIEGEKIT_PROTO_PAGE")
 
-func pageM1() bool { return protoPage == "M1" }
+func pageM1() bool { return protoPage == "M1" || protoPage == "M1R" }
+
+// M1R: M1 plus the React flight rows Next.js streams inside an HTML page's
+// self.__next_f.push scripts (slot: rsc: and the row's tag and key path),
+// where a client component's props are when it does not render them.
 
 // A unit is one thing an answer shows, in a slot: an HTML page's text
 // (slot: the text without its numbers) and its form controls' values
@@ -46,6 +50,15 @@ func contentUnits(b []byte) map[unit]int {
 		return u
 	}
 	htmlUnits(b, u) // a page, a fragment or plain text (one text)
+	if protoPage == "M1R" {
+		if f := streamedRows(b); f != "" {
+			r := map[unit]int{}
+			flightUnits([]byte(f), r)
+			for k, n := range r {
+				u[unit{"rsc:" + k.slot, k.value}] += n
+			}
+		}
+	}
 	return u
 }
 
@@ -384,6 +397,19 @@ func total(v map[string]int) (n int) {
 var protoHidden = os.Getenv("SIEGEKIT_PROTO_HIDDEN")
 
 var reNextF = regexp.MustCompile(`self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)`)
+
+// streamedRows joins the flight rows Next.js streams in an HTML page's
+// self.__next_f.push scripts, in their order.
+func streamedRows(b []byte) string {
+	var f strings.Builder
+	for _, m := range reNextF.FindAllSubmatch(b, -1) {
+		var str string
+		if json.Unmarshal(m[1], &str) == nil {
+			f.WriteString(str)
+		}
+	}
+	return f.String()
+}
 
 // hiddenUnits: an HTML page's attributes (slot: tag.attribute), its
 // scripts' text, and the React flight rows that Next.js streams inside

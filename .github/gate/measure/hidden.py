@@ -10,7 +10,7 @@ try:
 except FileNotFoundError:
     lines = []
 n = {'write': 0, 'write-visible': 0, 'write-hidden-only': 0, 'write-both': 0,
-     'read-same': 0, 'read-same-hidden-diff': 0, 'method-ignored': 0, 'method-ignored-hidden-diff': 0}
+     'read-same': 0, 'read-same-hidden-diff': 0, 'method-ignored': 0, 'method-ignored-hidden-diff': 0, 'undetermined': 0}
 show = []
 for l in lines:
     kind = l.split(' ', 1)[0]
@@ -24,6 +24,8 @@ for l in lines:
             n['write-hidden-only'] += 1; show.append(l)
         if hid and vis:
             n['write-both'] += 1
+    elif kind == 'undetermined':
+        n[kind] += 1; show.append(l)
     elif kind in ('read-same', 'method-ignored'):
         n[kind] += 1
         if hid:

@@ -104,10 +104,12 @@ jobs:
           # 0.0.0.0:54322: bind: address already in use" although the ports
           # are reserved (step above), so the cause is not a source port.
           # Unexplained: on a failed start, show what holds the ports.
+          echo "before start: $(sudo ss -tanpH 'sport >= :54320 and sport <= :54329' | wc -l) sockets on 54320-54329"
           if ! npx supabase start -x realtime,storage-api,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor > /dev/null; then
             sysctl net.ipv4.ip_local_reserved_ports
             sudo ss -tanpH "sport >= :54320 and sport <= :54329" || true
             ${{ matrix.engine }} ps -a || true
+            pgrep -a rootlessport || true
             exit 1
           fi
           scripts/e2e/write-env.sh > /dev/null
