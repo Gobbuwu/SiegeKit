@@ -1778,3 +1778,19 @@ func TestCNoteNoLoginChanged(t *testing.T) {
 		t.Errorf("%q", n)
 	}
 }
+
+// TestPageReadQuery: A reads a Server Action's page with its query, but
+// not a query that names an action or sends a secret: then the path alone
+// (the second review of PR #99).
+func TestPageReadQuery(t *testing.T) {
+	reads := []recordedRead{{path: "/w/1", header: http.Header{"Cookie": {"a"}}}}
+	for _, c := range []struct{ post, want string }{
+		{"/w/1?tab=notes", "/w/1?tab=notes"},
+		{"/w/1?action=delete", "/w/1"},
+		{"/w/2?tab=notes", ""},
+	} {
+		if got, _ := pageRead(Write{Method: "POST", Path: c.post, Action: "60aa"}, reads); got != c.want {
+			t.Errorf("%s: read %q, want %q", c.post, got, c.want)
+		}
+	}
+}

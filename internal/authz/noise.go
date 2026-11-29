@@ -28,12 +28,11 @@ func pageWords(b []byte) (rest []byte, ws [][]byte) {
 // marks the words that differed; it is nil when the reads were the same.
 // ok is false too when a value that differed moved rather than changed:
 // it differed at one place and is a differing value of the other read at
-// another (rows that come in another order, as a page whose parts stream
-// in at random; the independent review of PR #99), or it looks random and
-// is anywhere in the other read (rows made only of IDs; the owner's fifth
-// review). Such rows are data, not noise. A counter that goes from 5 to 6
-// still is noise when a 6 is elsewhere on the page: only differing values
-// are compared, unless they look random.
+// another. Rows that come in another order, of names or of IDs (the
+// owner's fifth review of PR #99, and a page whose parts stream in at
+// random: the independent review), are data, not noise. Only differing
+// values are compared: a counter or a timestamp that ticked forward to a
+// value shown elsewhere on the page is still noise (TestPageNoiseMoved).
 func pageNoise(before, again Answer) (noise []bool, ok bool) {
 	if before.Err != "" || again.Err != "" || before.Status != again.Status {
 		return nil, false
@@ -46,22 +45,15 @@ func pageNoise(before, again Answer) (noise []bool, ok bool) {
 	if !bytes.Equal(r1, r2) || len(w1) != len(w2) {
 		return nil, false
 	}
-	in1, in2 := map[string]bool{}, map[string]bool{}
 	diff1, diff2 := map[string]bool{}, map[string]bool{}
 	noise = make([]bool, len(w1))
 	for i := range w1 {
-		in1[string(w1[i])], in2[string(w2[i])] = true, true
 		if noise[i] = !bytes.Equal(w1[i], w2[i]); noise[i] {
 			diff1[string(w1[i])], diff2[string(w2[i])] = true, true
 		}
 	}
 	for v := range diff1 {
-		if diff2[v] || tokenLike(v) && in2[v] {
-			return nil, false
-		}
-	}
-	for v := range diff2 {
-		if tokenLike(v) && in1[v] {
+		if diff2[v] {
 			return nil, false
 		}
 	}

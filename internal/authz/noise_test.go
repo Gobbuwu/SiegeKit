@@ -45,3 +45,24 @@ func TestIsPage(t *testing.T) {
 		}
 	}
 }
+
+// TestPageNoiseMoved: values that moved between A's two reads are data
+// (rows in another order); a value that only ticked forward is noise, even
+// when it looks random and its new value is already elsewhere on the page
+// (a presigned URL's X-Amz-Date, the second review of PR #99).
+func TestPageNoiseMoved(t *testing.T) {
+	page := func(s string) Answer { return Answer{Status: 200, Body: []byte("<!DOCTYPE html>" + s)} }
+	for _, c := range []struct {
+		name, a, b string
+		ok         bool
+	}{
+		{"rows of names swapped", "<li>alpha 3</li><li>beta 5</li>", "<li>beta 5</li><li>alpha 3</li>", false},
+		{"rows of IDs swapped", "<li>0b6f2c1e-4a8d-4c3e</li><li>7c1d9e2f-3b4a-4d5c</li>", "<li>7c1d9e2f-3b4a-4d5c</li><li>0b6f2c1e-4a8d-4c3e</li>", false},
+		{"timestamp ticked", `<img src="a?X-Amz-Date=20261129T101530Z"><img src="b?X-Amz-Date=20261129T101531Z">`, `<img src="a?X-Amz-Date=20261129T101531Z"><img src="b?X-Amz-Date=20261129T101531Z">`, true},
+		{"counter with its new value elsewhere", "<p>views 5</p><p>likes 6</p>", "<p>views 6</p><p>likes 6</p>", true},
+	} {
+		if _, ok := pageNoise(page(c.a), page(c.b)); ok != c.ok {
+			t.Errorf("%s: ok %v, want %v", c.name, ok, c.ok)
+		}
+	}
+}
