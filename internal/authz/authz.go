@@ -660,7 +660,11 @@ func (r Replay) sameAsA(y Answer) bool {
 		return true
 	}
 	if pageM1() {
-		return r.noiseOK && ok2xx(r.A) && ok2xx(y) && r.A.Status == y.Status && !contentChanged(r.A, y, r.cnoise) && contentHasUnits(r.A, r.cnoise)
+		ok := r.noiseOK && ok2xx(r.A) && ok2xx(y) && r.A.Status == y.Status && !contentChanged(r.A, y, r.cnoise) && contentHasUnits(r.A, r.cnoise)
+		if ok && protoHidden != "" {
+			protoHiddenLog("read-same %s %s len=%d/%d hiddenDiff=[%s]", r.Method, r.Path, len(r.A.Body), len(y.Body), cut80(hiddenDiffer(r.A, r.Again, y)))
+		}
+		return ok
 	}
 	return r.noiseOK && r.noise != nil && ok2xx(r.A) && ok2xx(y) && r.A.Status == y.Status && !changedFrom(r.A, r.noise, y) && sameButNoise(r.A, y)
 }

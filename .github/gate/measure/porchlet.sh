@@ -13,7 +13,7 @@ for Q in M0 M1; do for X in 1 2 3; do
   echo "   recorded Server Actions with no answer body: $(jq '[.log.entries[] | select(any(.request.headers[]; (.name | ascii_downcase) == "next-action")) | select((.response.content.text // "") == "")] | length' "$O/private/a.har") of $(jq '[.log.entries[] | select(any(.request.headers[]; (.name | ascii_downcase) == "next-action"))] | length' "$O/private/a.har")"
   printf '#!/bin/bash\nexec %s scan --no-save --fail-on info --only access-control,access-control-write --har %s/private/a.har --har-user %s --replay-writes --report-dir %s/report http://127.0.0.1:3000/\n' "$SK" "$O" "$(jq -r .a "$O/private/accounts.json")" "$O" > "$O/scan.sh"
   chmod +x "$O/scan.sh"
-  printf 'test accounts\nchange test data\n' | SIEGEKIT_PROTO_LOG="$O/private/decisions.log" SIEGEKIT_PROTO_ACCEPT=$P SIEGEKIT_PROTO_PAGE=$Q SIEGEKIT_SESSION_B="$(cat "$O/private/session-b.txt")" SIEGEKIT_SESSION_C="$(cat "$O/private/session-c.txt")" script -qec "$O/scan.sh" "$O/scan.log" >/dev/null
+  printf 'test accounts\nchange test data\n' | SIEGEKIT_PROTO_HIDDEN="$O/private/hidden.log" SIEGEKIT_PROTO_LOG="$O/private/decisions.log" SIEGEKIT_PROTO_ACCEPT=$P SIEGEKIT_PROTO_PAGE=$Q SIEGEKIT_SESSION_B="$(cat "$O/private/session-b.txt")" SIEGEKIT_SESSION_C="$(cat "$O/private/session-c.txt")" script -qec "$O/scan.sh" "$O/scan.log" >/dev/null
   echo "== $P $Q repeat $X exit $?"
   jq -r '.plugins[] | "  \(.id): \(.status), \(.findings) finding(s), \(.requests) requests"' "$O/report/report.json"
   mkdir -p "$W/private-out/$Q-$X"; cp "$O/report/report.json" "$O/private/decisions.log" "$W/private-out/$Q-$X/" 2>/dev/null

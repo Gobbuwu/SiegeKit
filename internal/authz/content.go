@@ -2,10 +2,13 @@ package authz
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"html"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -374,4 +377,134 @@ func total(v map[string]int) (n int) {
 		n += c
 	}
 	return n
+}
+
+// PROTOTYPE (measurement only): what M1 leaves out of an HTML page, to
+// measure the coverage it gives up. SIEGEKIT_PROTO_HIDDEN names a log file.
+var protoHidden = os.Getenv("SIEGEKIT_PROTO_HIDDEN")
+
+var reNextF = regexp.MustCompile(`self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)`)
+
+// hiddenUnits: an HTML page's attributes (slot: tag.attribute), its
+// scripts' text, and the React flight rows that Next.js streams inside
+// self.__next_f.push scripts (slot: rsc: and the row's tag and key path).
+func hiddenUnits(b []byte) map[unit]int {
+	u := map[unit]int{}
+	t := bytes.TrimLeft(b, " \t\r\n")
+	if len(t) == 0 || t[0] == '{' || t[0] == '[' || reFlightRow.Match(t) {
+		return u
+	}
+	s := string(b)
+	var flight strings.Builder
+	for len(s) > 0 {
+		i := strings.IndexByte(s, '<')
+		if i < 0 {
+			break
+		}
+		s = s[i:]
+		if strings.HasPrefix(s, "<!--") {
+			end := strings.Index(s[4:], "-->")
+			if end < 0 {
+				break
+			}
+			s = s[4+end+3:]
+			continue
+		}
+		name, attrs, rest, ok := htmlTag(s)
+		if !ok {
+			s = s[1:]
+			continue
+		}
+		s = rest
+		for k, v := range attrs {
+			u[unit{"attr:" + name + "." + k, v}]++
+		}
+		if name == "script" {
+			end := strings.Index(strings.ToLower(s), "</script")
+			if end < 0 {
+				end = len(s)
+			}
+			body := s[:end]
+			if ms := reNextF.FindAllStringSubmatch(body, -1); ms != nil {
+				for _, m := range ms {
+					var str string
+					if json.Unmarshal([]byte(m[1]), &str) == nil {
+						flight.WriteString(str)
+					}
+				}
+			} else if tb := strings.TrimSpace(body); tb != "" {
+				u[unit{"script:" + reDigits.ReplaceAllString(tb, "#"), tb}]++
+			}
+			s = s[end:]
+		}
+	}
+	if flight.Len() > 0 {
+		f := map[unit]int{}
+		flightUnits([]byte(flight.String()), f)
+		for k, n := range f {
+			u[unit{"rsc:" + k.slot, k.value}] += n
+		}
+	}
+	return u
+}
+
+func hiddenSlotsOf(b []byte) map[string]map[string]int {
+	out := map[string]map[string]int{}
+	for k, n := range hiddenUnits(b) {
+		if out[k.slot] == nil {
+			out[k.slot] = map[string]int{}
+		}
+		out[k.slot][k.value] = n
+	}
+	return out
+}
+
+// hiddenChange: the hidden slots outside the hidden noise (Before vs Again)
+// that differ after and hold on the settle read.
+func hiddenChange(before, again, after, settle Answer) []string {
+	hb, ha, hf, hs := hiddenSlotsOf(before.Body), hiddenSlotsOf(again.Body), hiddenSlotsOf(after.Body), hiddenSlotsOf(settle.Body)
+	noise := differingSlots(hb, ha)
+	var out []string
+	for k := range differingSlots(hb, hf) {
+		if !noise[k] && sameValues(hf[k], hs[k]) {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// hiddenDiffer: hidden slots outside A's hidden noise that differ in y.
+func hiddenDiffer(a, again, y Answer) []string {
+	ha := hiddenSlotsOf(a.Body)
+	noise := differingSlots(ha, hiddenSlotsOf(again.Body))
+	var out []string
+	for k := range differingSlots(ha, hiddenSlotsOf(y.Body)) {
+		if !noise[k] {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func protoHiddenLog(format string, args ...any) {
+	if protoHidden == "" {
+		return
+	}
+	if fh, err := os.OpenFile(protoHidden, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil { // #nosec G304 G703 -- TEMPORARY: the measurement's own log path
+		fmt.Fprintf(fh, format+"\n", args...)
+		_ = fh.Close()
+	}
+}
+
+func cut80(xs []string) string {
+	for i, x := range xs {
+		if strings.HasPrefix(x, "script:") { // a script's text can hold a token: its hash only
+			xs[i] = fmt.Sprintf("script:%x", sha256.Sum256([]byte(x)))[:15]
+		} else if len(x) > 80 {
+			xs[i] = x[:80]
+		}
+	}
+	return strings.Join(xs, " | ")
 }

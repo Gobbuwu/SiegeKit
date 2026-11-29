@@ -14,9 +14,10 @@ for R in 1 2 3; do
     D=$O/$Q; mkdir -p $D; cp $O/a.har $D/a.har
     printf '#!/bin/bash\nexec %s scan --yes --authorized-host 127.0.0.1 --no-save --report-dir %s/report --only access-control,access-control-write --har %s/a.har --har-user gate-ws-a@siegekit.test --replay-writes http://127.0.0.1:3100/\n' "$SK" $D $D > $D/scan.sh
     chmod +x $D/scan.sh
-    printf 'test accounts\nchange test data\n' | SIEGEKIT_PROTO_LOG=$D/decisions.log SIEGEKIT_PROTO_ACCEPT=S2 SIEGEKIT_PROTO_PAGE=$Q SIEGEKIT_SESSION_B="$(cat $O/session-b)" SIEGEKIT_SESSION_C="$(cat $O/session-c)" script -qec $D/scan.sh $D/scan.log >/dev/null
+    printf 'test accounts\nchange test data\n' | SIEGEKIT_PROTO_HIDDEN=$D/hidden.log SIEGEKIT_PROTO_LOG=$D/decisions.log SIEGEKIT_PROTO_ACCEPT=S2 SIEGEKIT_PROTO_PAGE=$Q SIEGEKIT_SESSION_B="$(cat $O/session-b)" SIEGEKIT_SESSION_C="$(cat $O/session-c)" script -qec $D/scan.sh $D/scan.log >/dev/null
     echo "== recording $R page rule $Q exit $?"
     python3 -I $M/label.py $D
     python3 -I $M/reads.py $D
+    [ $Q = M1 ] && python3 -I $M/hidden.py $D/hidden.log
   done
 done

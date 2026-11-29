@@ -1216,6 +1216,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				// workspace page: two, at random, for GET and DELETE alike),
 				// so the sender reads it until one lines up, at most
 				// maxPageReads times, while the status stays the same.
+				var protoP2 Answer // PROTOTYPE (measurement only)
 				for rp.PageReads < maxPageReads && !rp.MethodIgnored {
 					if rp.Page, err = do(http.MethodGet, sw.Path, gh, nil); err != nil {
 						return res, err
@@ -1229,6 +1230,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 							return res, err
 						}
 						rp.PageReads++
+						protoP2 = p2
 						noise, ok := contentNoise(rp.Page, p2)
 						rp.MethodIgnored = ok && rp.Answer.Err == "" && rp.Answer.Status == rp.Page.Status && isPage(rp.Page.Body) &&
 							!contentChanged(rp.Answer, rp.Page, noise) && contentHasUnits(rp.Answer, noise)
@@ -1238,6 +1240,12 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 						break
 					}
 				}
+				if protoHidden != "" && rp.MethodIgnored {
+					protoHiddenLog("method-ignored %s %s who=%s hiddenDiff=[%s]", sw.Method, sw.Path, rp.Who, cut80(hiddenDiffer(rp.Page, protoP2, rp.Answer)))
+				}
+			}
+			if protoHidden != "" && rp.Read && rp.acceptedAny() {
+				protoHiddenLog("write %s %s action=%s who=%s reads=%d pageReads=%d accepted=%v visibleChanged=%v changedOnce=%v hidden=[%s]", sw.Method, sw.Path, rp.Action, rp.Who, rp.Reads, rp.PageReads, rp.Accepted(), rp.readChanged(), rp.changedOnce(), cut80(hiddenChange(rp.Before, rp.Again, rp.After, rp.Settle)))
 			}
 			// A deletes the copy it made, so A's create works again for the
 			// next replay on apps that refuse a second identical object
