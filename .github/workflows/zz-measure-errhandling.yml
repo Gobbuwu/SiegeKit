@@ -1,0 +1,242 @@
+name: Measure error handling (temporary)
+
+# Temporary, never merged. Error-handling audit 2026-11-29, step 0 and the
+# PR 1 timeout options (C-a, C-b, C-c; pull P1, P2), all through SiegeKit on
+# both engines and both chips. The prototype is .github/zz-measure/c-proto.patch,
+# applied here so the code tree of this branch stays main's. ZZ_OPT picks the
+# option; unset is main's behaviour.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/zz-measure-errhandling.yml
+      - .github/zz-measure/**
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.27.4"
+
+jobs:
+  timeouts:
+    name: ${{ matrix.part }} (${{ matrix.engine }}, ${{ matrix.os == 'ubuntu-24.04-arm' && 'arm64' || 'amd64' }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [registry, engine, pulls-base, pulls-p2, worstcase]
+        engine: [podman, docker]
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    env:
+      E: ${{ matrix.engine }}
+      SIEGEKIT_ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build the prototype
+        run: |
+          git apply .github/zz-measure/c-proto.patch
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
+          git checkout -- . && git clean -fdq internal cmd
+      - name: Environment
+        run: |
+          uname -m; $E --version; $E info --format '{{json .}}' 2>/dev/null | jq -c '{cgroup: (.host.cgroupVersion // .CgroupVersion), rootless: (.host.security.rootless // null), security: (.SecurityOptions // null)}' || true
+          go version
+      - name: Helpers
+        run: |
+          cat > "$RUNNER_TEMP/case.sh" <<'SH'
+          # case NAME LIMIT CMD...: runs CMD with stdin from /dev/null (no
+          # terminal), stopped by SIGTERM at LIMIT seconds (SIGKILL 15 s later).
+          name=$1 limit=$2; shift 2
+          start=$(date +%s.%N)
+          timeout -k 15 "$limit" "$@" > "$RUNNER_TEMP/$name.out" 2>&1 < /dev/null
+          code=$?
+          secs=$(awk "BEGIN{printf \"%.1f\", $(date +%s.%N) - $start}")
+          echo "RESULT $name exit=$code secs=$secs (124 = stopped by the ${limit}s cap)"
+          grep '^ZZ:' "$RUNNER_TEMP/$name.out" | tail -40 || true
+          grep -v '^ZZ:' "$RUNNER_TEMP/$name.out" | tail -12
+          echo "----"
+          SH
+          chmod +x "$RUNNER_TEMP/case.sh"
+          mkdir -p "$RUNNER_TEMP/target" && printf 'import subprocess\nsubprocess.call("ls", shell=True)\n' > "$RUNNER_TEMP/target/app.py"
+
+      # C1: registry stalls. HTTPS_PROXY reaches SiegeKit's own registry
+      # client (http.DefaultClient); engine commands get a minimal
+      # environment, so they are not affected.
+      - name: C1 registry stall, options base / ca / cb / cc
+        if: matrix.part == 'registry'
+        run: |
+          python3 .github/zz-measure/stub.py stall 18080 "$RUNNER_TEMP/stub.log" &
+          sleep 1
+          S="$RUNNER_TEMP/siegekit"
+          "$RUNNER_TEMP/case.sh" control-no-stall 600 env ZZ_OPT=base "$S" scan --no-save "$RUNNER_TEMP/target"
+          for o in base ca cb cc; do
+            "$RUNNER_TEMP/case.sh" registry-$o 420 env ZZ_OPT=$o HTTPS_PROXY=http://127.0.0.1:18080 "$S" scan --no-save "$RUNNER_TEMP/target"
+          done
+          echo "Stub log (connections the stub held):"; grep -c accept "$RUNNER_TEMP/stub.log" || true
+
+      # C2: the engine hangs. A wrapper named like the engine is first on
+      # PATH and stalls one command kind.
+      - name: Install the engine wrapper
+        if: matrix.part == 'engine'
+        run: |
+          mkdir -p "$RUNNER_TEMP/zzbin"
+          sed "s|^real=.*|real=$(command -v $E)|" .github/zz-measure/engine-wrap.sh > "$RUNNER_TEMP/zzbin/$E"
+          chmod +x "$RUNNER_TEMP/zzbin/$E"
+          : > /tmp/zz-stall
+          echo "$RUNNER_TEMP/zzbin" >> "$GITHUB_PATH"
+      - name: C2 image inspect stall, options base / ca / cb
+        if: matrix.part == 'engine'
+        run: |
+          command -v $E
+          S="$RUNNER_TEMP/siegekit"
+          echo inspect > /tmp/zz-stall
+          for o in base ca cb; do
+            "$RUNNER_TEMP/case.sh" inspect-$o 420 env ZZ_OPT=$o "$S" scan --no-save "$RUNNER_TEMP/target"
+          done
+          : > /tmp/zz-stall
+      - name: C2 pull stall, options base / P1 (120 s cap) / P2 (60 s without output)
+        if: matrix.part == 'engine'
+        run: |
+          S="$RUNNER_TEMP/siegekit"
+          echo pull > /tmp/zz-stall
+          "$RUNNER_TEMP/case.sh" pull-base 420 env ZZ_OPT=base "$S" scan --yes --no-save --only gitleaks "$RUNNER_TEMP/target"
+          "$RUNNER_TEMP/case.sh" pull-p1 420 env ZZ_PULL_CAP=120 "$S" scan --yes --no-save --only gitleaks "$RUNNER_TEMP/target"
+          "$RUNNER_TEMP/case.sh" pull-p2 420 env ZZ_PULL_IDLE=60 "$S" scan --yes --no-save --only gitleaks "$RUNNER_TEMP/target"
+          : > /tmp/zz-stall
+      - name: Real pull times and output gaps (cold, every pinned image)
+        if: matrix.part == 'pulls-base' || matrix.part == 'pulls-p2'
+        run: |
+          S="$RUNNER_TEMP/siegekit"
+          mkdir -p "$RUNNER_TEMP/site" && echo '<p>site</p>' > "$RUNNER_TEMP/site/index.html"
+          (cd "$RUNNER_TEMP/site" && python3 -m http.server 18090 --bind 127.0.0.1 > /dev/null 2>&1 &)
+          sleep 1
+          # pulls-base: main's quiet pull (durations). pulls-p2: P2 without a
+          # limit that can trigger (durations and the longest gap between
+          # output lines). Each image is pulled cold once per job.
+          if [ "${{ matrix.part }}" = pulls-base ]; then v="ZZ_OPT=base"; else v="ZZ_PULL_IDLE=3000"; fi
+          "$RUNNER_TEMP/case.sh" pulls-dir 2400 env $v "$S" scan --yes --no-save "$RUNNER_TEMP/target"
+          "$RUNNER_TEMP/case.sh" pulls-url 3000 env $v "$S" scan --yes --no-save --authorized-host 127.0.0.1 http://127.0.0.1:18090/
+          $E images --format '{{.Repository}} {{.Size}}' | sort
+      - name: Pull ffuf and start a small site for the relay stall
+        if: matrix.part == 'engine'
+        run: |
+          mkdir -p "$RUNNER_TEMP/site" && echo '<p>site</p>' > "$RUNNER_TEMP/site/index.html"
+          (cd "$RUNNER_TEMP/site" && python3 -m http.server 18090 --bind 127.0.0.1 > /dev/null 2>&1 &)
+          sleep 1
+          "$RUNNER_TEMP/case.sh" relay-control 900 env ZZ_OPT=base "$RUNNER_TEMP/siegekit" scan --yes --no-save --only ffuf --authorized-host 127.0.0.1 http://127.0.0.1:18090/
+      - name: C2 relay start stall, options base / ca / cb
+        if: matrix.part == 'engine'
+        run: |
+          S="$RUNNER_TEMP/siegekit"
+          echo relay > /tmp/zz-stall
+          for o in base ca cb; do
+            "$RUNNER_TEMP/case.sh" relay-$o 420 env ZZ_OPT=$o "$S" scan --no-save --only ffuf --authorized-host 127.0.0.1 http://127.0.0.1:18090/
+          done
+          : > /tmp/zz-stall
+          echo "Wrapper log (stalls):"; grep STALL /tmp/zz-engine.log | cut -c1-160 || true
+          echo "Leftover relay containers:"; /usr/bin/env PATH=/usr/bin:/bin $E ps -a --filter name=siegekit-relay --format '{{.Names}} {{.Status}}' || true
+
+      # E1: access-control against a target that answers its start page and
+      # stalls every other request. 20 recorded GETs, no B or C session: A is
+      # sent first, so each request waits for its own timeout.
+      - name: E1 access-control against a stalled target (20 requests)
+        if: matrix.part == 'worstcase'
+        run: |
+          python3 .github/zz-measure/stub.py target 18081 "$RUNNER_TEMP/stub.log" &
+          sleep 1
+          jq -n '{log: {entries: [range(1; 21) | {request: {method: "GET", url: "http://127.0.0.1:18081/api/items/\(.)", headers: [{name: "Cookie", value: "sid=zz-a-session-value"}]}}]}}' > "$RUNNER_TEMP/a.har"
+          cat > "$RUNNER_TEMP/e1.sh" <<SH
+          #!/bin/bash
+          exec "$RUNNER_TEMP/siegekit" scan --no-save --only access-control --authorized-host 127.0.0.1 --report-dir "$RUNNER_TEMP/report" --har "$RUNNER_TEMP/a.har" http://127.0.0.1:18081/
+          SH
+          chmod +x "$RUNNER_TEMP/e1.sh"
+          start=$(date +%s.%N)
+          set +e
+          printf 'test accounts\n' | timeout -k 15 1800 script -qec "$RUNNER_TEMP/e1.sh" "$RUNNER_TEMP/e1.log" > /dev/null
+          code=$?
+          set -e
+          echo "RESULT e1 exit=$code secs=$(awk "BEGIN{printf \"%.1f\", $(date +%s.%N) - $start}")"
+          tail -15 "$RUNNER_TEMP/e1.log"
+          jq '.plugins[] | select(.id == "access-control") | {status, reason, result, requests}' "$RUNNER_TEMP/report/report.json" || true
+          echo "Stub: $(grep -c '^.* stalled GET /api/items' "$RUNNER_TEMP/stub.log") stalled requests, $(grep -c 'request GET / ' "$RUNNER_TEMP/stub.log") start-page reads"
+          grep -E 'stalled GET /api/items' "$RUNNER_TEMP/stub.log" | awk 'NR>1{printf "gap %.1fs\n", $1-p} {p=$1}' | sort | uniq -c | sort -rn | head -5
+
+  zapcookie:
+    # F2: can account A's HAR session reach a report through ZAP's evidence?
+    # A's token is in the Authorization header and the token cookie, as a
+    # browser recording holds it, plus a marker cookie.
+    name: F2 zap-active and HAR cookies (${{ matrix.engine }}, ${{ matrix.os == 'ubuntu-24.04-arm' && 'arm64' || 'amd64' }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [podman, docker]
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    env:
+      SIEGEKIT_ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build (main, unchanged)
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
+      - name: Start Juice Shop
+        run: |
+          docker run -d --name juice-shop -p 127.0.0.1:3000:3000 \
+            docker.io/bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:3000/ && exit 0; sleep 2; done
+          exit 1
+      - name: Account A and its recording
+        run: |
+          set -euo pipefail
+          base=http://127.0.0.1:3000; pw='Gate-access-control-1'
+          curl -sf -o /dev/null -H 'Content-Type: application/json' \
+            -d "{\"email\":\"zz-a@siegekit.test\",\"password\":\"$pw\",\"passwordRepeat\":\"$pw\",\"securityQuestion\":{\"id\":1},\"securityAnswer\":\"x\"}" "$base/api/Users"
+          la=$(curl -sf -H 'Content-Type: application/json' -d "{\"email\":\"zz-a@siegekit.test\",\"password\":\"$pw\"}" "$base/rest/user/login")
+          ta=$(jq -r .authentication.token <<<"$la"); bid=$(jq -r .authentication.bid <<<"$la")
+          mark="ZZMARK$(openssl rand -hex 12)"
+          echo "::add-mask::$ta"
+          printf '%s\n' "$ta" > "$RUNNER_TEMP/token-a"; printf '%s\n' "$mark" > "$RUNNER_TEMP/marker"
+          jq -n --arg base "$base" --arg t "$ta" --arg bid "$bid" --arg m "$mark" --arg pw "$pw" '{log: {entries: (([
+            "/rest/basket/\($bid)", "/api/Users", "/api/Cards", "/rest/user/whoami", "/rest/products/search?q=apple"
+            ] | map({request: {method: "GET", url: ($base + .), headers: [{name: "Authorization", value: "Bearer \($t)"}, {name: "Cookie", value: "token=\($t); zzmark=\($m)"}]}}))
+            + [{request: {method: "POST", url: ($base + "/rest/user/login"), headers: [{name: "Content-Type", value: "application/json"}, {name: "Cookie", value: "zzmark=\($m)"}],
+                postData: {mimeType: "application/json", text: ({email: "zz-a@siegekit.test", password: $pw} | tojson)}}}])}}' > "$RUNNER_TEMP/a.har"
+      - name: zap-active with the recording
+        run: |
+          cat > "$RUNNER_TEMP/zap.sh" <<SH
+          #!/bin/bash
+          exec "$RUNNER_TEMP/siegekit" scan --yes --no-save --only zap-active --authorized-host 127.0.0.1 --report-dir "$RUNNER_TEMP/report" --har "$RUNNER_TEMP/a.har" --har-user zz-a@siegekit.test http://127.0.0.1:3000/
+          SH
+          chmod +x "$RUNNER_TEMP/zap.sh"
+          set +e
+          printf 'test accounts\n' | script -qec "$RUNNER_TEMP/zap.sh" "$RUNNER_TEMP/zap.log" > /dev/null
+          echo "RESULT zap exit=$?"
+          set -e
+          ls -la "$RUNNER_TEMP/report"
+          jq '.plugins[] | select(.id == "zap-active") | {status, reason, result, requests, findings}' "$RUNNER_TEMP/report/report.json"
+          jq -r '.findings[] | "\(.ruleId) \(.severity) \(.location.uri)"' "$RUNNER_TEMP/report/report.json" | sort | uniq -c
+      - name: Search every report file and the terminal output for A's token and the marker
+        run: |
+          ta=$(cat "$RUNNER_TEMP/token-a"); mark=$(cat "$RUNNER_TEMP/marker")
+          # The token is a JWT: its three parts are searched separately too, so
+          # a cut or re-encoded copy is still found.
+          for f in "$RUNNER_TEMP"/report/* "$RUNNER_TEMP/zap.log"; do
+            t=$(grep -c -F -- "$ta" "$f" || true); m=$(grep -c -F -- "$mark" "$f" || true)
+            p=0; for part in $(tr . ' ' <<<"$ta"); do [ ${#part} -ge 20 ] && p=$((p + $(grep -c -F -- "$part" "$f" || true))); done
+            echo "RESULT $(basename "$f"): token lines=$t, token-part lines=$p, marker lines=$m"
+          done
+          echo "Findings whose text holds 'token=' or 'zzmark':"
+          jq -r '.findings[] | select((.message + " " + (.snippet // "")) | test("token=|zzmark")) | "\(.ruleId) \(.location.uri)"' "$RUNNER_TEMP/report/report.json" | sort | uniq -c
