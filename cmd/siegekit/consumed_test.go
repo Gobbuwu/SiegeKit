@@ -41,6 +41,10 @@ func TestRunErrorsConsumed(t *testing.T) {
 			}
 		}
 	}
+	detailed := detailedSentinels(t, filepath.Join(root, "cmd"), filepath.Join(root, "internal"))
+	if !detailed["ErrTimeout"] {
+		t.Fatal("found no sentinel wrapped with detail: errkind.ErrTimeout is")
+	}
 	declared := map[string]bool{}
 	used := map[string]bool{}
 	for _, f := range files {
@@ -48,7 +52,7 @@ func TestRunErrorsConsumed(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, d := range droppedErrors(t, filepath.Base(f), src, runPath, declared) {
+		for _, d := range droppedErrors(t, filepath.Base(f), src, runPath, declared, detailed) {
 			if _, ok := allowed[d.key]; ok {
 				used[d.key] = true
 				continue
@@ -79,11 +83,14 @@ func f() error {
 	if werr != nil {
 		return werr
 	}
+	if errors.Is(err, sandbox.ErrNoEngine) {
+		return nil
+	}
 	return nil
 }
 `
-	if d := droppedErrors(t, "x.go", []byte(probe), runPath, map[string]bool{}); len(d) != 3 {
-		t.Errorf("found %d: %v, want 3", len(d), d)
+	if d := droppedErrors(t, "x.go", []byte(probe), runPath, map[string]bool{}, map[string]bool{"ErrNoEngine": true}); len(d) != 4 {
+		t.Errorf("found %d: %v, want 4", len(d), d)
 	}
 }
 
@@ -91,7 +98,7 @@ type dropped struct{ key, what string }
 
 // droppedErrors lists the dropped errors in src, and adds the functions it
 // declares to declared.
-func droppedErrors(t *testing.T, name string, src []byte, runPath []string, declared map[string]bool) []dropped {
+func droppedErrors(t *testing.T, name string, src []byte, runPath []string, declared, detailed map[string]bool) []dropped {
 	t.Helper()
 	fs := token.NewFileSet()
 	file, err := parser.ParseFile(fs, name, src, 0)
@@ -152,15 +159,36 @@ func droppedErrors(t *testing.T, name string, src []byte, runPath []string, decl
 			}
 			switch n := n.(type) {
 			case *ast.IfStmt:
-				b, ok := n.Cond.(*ast.BinaryExpr)
-				if !ok || b.Op != token.NEQ {
+				if b, ok := n.Cond.(*ast.BinaryExpr); ok && b.Op == token.NEQ {
+					v, ok := b.X.(*ast.Ident)
+					nilY, ok2 := b.Y.(*ast.Ident)
+					if ok && ok2 && nilY.Name == "nil" && strings.HasSuffix(strings.ToLower(v.Name), "err") && !uses(n.Body, v.Name) {
+						add(v.Name, v.Name+" is checked but not used")
+					}
+				}
+				// errors.Is(err, S) where S is wrapped with detail ("%w: ...")
+				// somewhere: the block must say err, or the detail is lost
+				// (fresh review round 5: an ErrNoEngine that carried
+				// "SIEGEKIT_ENGINE=docker, but docker is not installed").
+				ast.Inspect(n.Cond, func(x ast.Node) bool {
+					c, ok := x.(*ast.CallExpr)
+					if !ok || len(c.Args) != 2 {
+						return true
+					}
+					f, ok := c.Fun.(*ast.SelectorExpr)
+					if !ok {
+						return true
+					}
+					pkg, _ := f.X.(*ast.Ident)
+					if pkg == nil || pkg.Name != "errors" || f.Sel.Name != "Is" {
+						return true
+					}
+					v, ok := c.Args[0].(*ast.Ident)
+					if s := identName(c.Args[1]); ok && detailed[s] && !uses(n.Body, v.Name) {
+						add(v.Name, v.Name+" matched "+s+", which carries detail, but is not used")
+					}
 					return true
-				}
-				v, ok := b.X.(*ast.Ident)
-				nilY, ok2 := b.Y.(*ast.Ident)
-				if ok && ok2 && nilY.Name == "nil" && strings.HasSuffix(strings.ToLower(v.Name), "err") && !uses(n.Body, v.Name) {
-					add(v.Name, v.Name+" is checked but not used")
-				}
+				})
 			case *ast.AssignStmt:
 				if len(n.Rhs) == 1 {
 					if p := onPath(n.Rhs[0]); p != "" {
@@ -176,6 +204,65 @@ func droppedErrors(t *testing.T, name string, src []byte, runPath []string, decl
 			}
 			return true
 		})
+	}
+	return out
+}
+
+// identName is the name of an identifier or a selector's last part.
+func identName(e ast.Expr) string {
+	switch e := e.(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.SelectorExpr:
+		return e.Sel.Name
+	}
+	return ""
+}
+
+// detailedSentinels returns the errors that some fmt.Errorf under roots
+// wraps with more text ("%w: ..."), so a match on them can lose detail.
+func detailedSentinels(t *testing.T, roots ...string) map[string]bool {
+	t.Helper()
+	out := map[string]bool{}
+	for _, root := range roots {
+		err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
+				return err
+			}
+			src, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			f, err := parser.ParseFile(token.NewFileSet(), p, src, 0)
+			if err != nil {
+				return err
+			}
+			ast.Inspect(f, func(n ast.Node) bool {
+				c, ok := n.(*ast.CallExpr)
+				if !ok || len(c.Args) < 2 {
+					return true
+				}
+				fn, ok := c.Fun.(*ast.SelectorExpr)
+				if !ok {
+					return true
+				}
+				pkg, _ := fn.X.(*ast.Ident)
+				format, _ := c.Args[0].(*ast.BasicLit)
+				if pkg == nil || pkg.Name != "fmt" || fn.Sel.Name != "Errorf" || format == nil || !strings.Contains(format.Value, "%w") || format.Value == `"%w"` {
+					return true
+				}
+				for _, a := range c.Args[1:] {
+					if s := identName(a); strings.HasPrefix(s, "Err") {
+						out[s] = true
+					}
+				}
+				return true
+			})
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	return out
 }

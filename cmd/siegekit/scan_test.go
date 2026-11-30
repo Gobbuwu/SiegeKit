@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -184,7 +183,7 @@ func TestScanErrors(t *testing.T) {
 		{"not a dir", []string{file}, nil, nil, exitInvalid, "not a directory"},
 		{"unknown plugin", []string{"--only", "nmap", dir}, nil, nil, exitInvalid, `unknown plugin or family "nmap"`},
 		{"yes and no-install", []string{"--yes", "--no-install", dir}, nil, nil, exitUsage, "cannot be used together"},
-		{"no engine", []string{"--no-save", "--report-dir", filepath.Join(dir, "r0"), dir}, nil, fmt.Errorf("%w: install Docker or Podman", sandbox.ErrNoEngine), exitOK, "SiegeKit does not install one"},
+		{"no engine", []string{"--no-save", "--report-dir", filepath.Join(dir, "r0"), dir}, nil, sandbox.ErrNoEngine, exitOK, "SiegeKit does not install one"},
 		// An engine that is installed but does not answer is said as such,
 		// with its error, and its checks failed (fresh review round 4).
 		{"engine not answering", []string{"--no-save", "--report-dir", filepath.Join(dir, "r1"), dir}, nil, errors.New("podman --version: the engine did not answer within 30s: timed out"), 4, "The container engine is not working, so only built-in checks run: podman --version: the engine did not answer within 30s"},
@@ -389,5 +388,25 @@ func TestScanComparesWithLastRun(t *testing.T) {
 	out.Reset()
 	if code := run([]string{"scan", t.TempDir(), "--no-save", "--report-dir", reports}, &out, &errb); code != exitOK || strings.Contains(out.String(), "Since the last scan") {
 		t.Errorf("exit %d: %s", code, out.String())
+	}
+}
+
+// TestScanEngineSettingNamesMissingEngine runs the real engine detection:
+// SIEGEKIT_ENGINE naming an engine that is not installed, while the other
+// one is, is said as that setting, not as "no engine found, install one"
+// (fresh review round 5, PR #102).
+func TestScanEngineSettingNamesMissingEngine(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte("#!/bin/sh\necho 'podman version 5.7.0'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv(sandbox.EngineEnv, "docker")
+	var out, errb bytes.Buffer
+	code := run([]string{"scan", "--no-save", "--report-dir", filepath.Join(t.TempDir(), "r"), t.TempDir()}, &out, &errb)
+	got := out.String() + errb.String()
+	if code != 4 || !strings.Contains(got, "The container engine is not working, so only built-in checks run: SIEGEKIT_ENGINE=docker, but docker is not installed") || strings.Contains(got, "SiegeKit does not install one") {
+		t.Fatalf("exit %d\n%s", code, got)
 	}
 }

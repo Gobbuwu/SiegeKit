@@ -254,9 +254,11 @@ func Detect() (*Engine, error) {
 		}
 	}
 	if len(names) == 1 {
-		return nil, fmt.Errorf("%w: %s=%s, but %s is not installed", ErrNoEngine, EngineEnv, names[0], names[0])
+		// A setting that names a missing engine is said as itself, not
+		// as "none installed": the other one may be (fresh review round 5).
+		return nil, fmt.Errorf("%s=%s, but %s is not installed", EngineEnv, names[0], names[0])
 	}
-	return nil, fmt.Errorf("%w: install Docker or Podman (see README)", ErrNoEngine)
+	return nil, ErrNoEngine
 }
 
 // isPodman reports whether the engine CLI is Podman. "podman --version"
@@ -1013,9 +1015,11 @@ func (e *Engine) Left() error {
 	return errors.Join(e.left...)
 }
 
-// ErrNoEngine is returned by Detect when no engine is installed. Any other
-// error from Detect means an engine was found but does not work.
-var ErrNoEngine = errors.New("no container engine found")
+// ErrNoEngine is returned by Detect, as it is, when no engine is installed
+// and SIEGEKIT_ENGINE is not set. Any other error from Detect means an
+// engine cannot be used as set up (it does not answer, or the setting is
+// wrong), and is said with its own text.
+var ErrNoEngine = errors.New("no container engine (Docker or Podman) found")
 
 // listed reports whether the engine still lists the container name.
 func (e *Engine) listed(ctx context.Context, name string) (bool, error) {

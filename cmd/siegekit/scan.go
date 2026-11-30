@@ -629,9 +629,9 @@ func prepare(ctx context.Context, selected []*manifest.Manifest, roots deps.Root
 		return nil, un, nil, nil, nil
 	}
 	eng, err := newEngine()
-	if errors.Is(err, sandbox.ErrNoEngine) {
+	if errors.Is(err, sandbox.ErrNoEngine) { // Detect returns it bare: its text is the reason
 		fmt.Fprintln(out, deps.EngineHelp(runtime.GOOS))
-		return nil, deps.NoEngine(selected, "no container engine (Docker or Podman) found"), nil, nil, nil
+		return nil, deps.NoEngine(selected, err.Error()), nil, nil, nil
 	}
 	if err != nil {
 		return broken(err)

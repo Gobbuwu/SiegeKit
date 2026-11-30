@@ -922,7 +922,7 @@ func TestDetectEngineEnv(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 	t.Setenv(EngineEnv, "podman")
-	if _, err := Detect(); !errors.Is(err, ErrNoEngine) || !strings.Contains(err.Error(), "not installed") {
+	if _, err := Detect(); errors.Is(err, ErrNoEngine) || !strings.Contains(err.Error(), "SIEGEKIT_ENGINE=podman, but podman is not installed") {
 		t.Errorf("Detect with no podman: %v", err)
 	}
 	t.Setenv(EngineEnv, "")
