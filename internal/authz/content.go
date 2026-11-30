@@ -1124,6 +1124,7 @@ func posStayed(before, after, settle Answer, noisy map[string]bool) bool {
 		a, aok := pa[p]
 		s, sok := ps[p]
 		if (bok != aok || b.value != a.value) && aok == sok && a.value == s.value {
+			posDump(p, b.value, a.value, before, after, settle)
 			return true
 		}
 	}
@@ -1291,4 +1292,22 @@ func posTrace(pb, py map[string]punit, p string) {
 		k = p[:i]
 	}
 	fmt.Fprintf(os.Stderr, "PROTO-POSDIFF at %s base html %d stream %d, other html %d stream %d\n", k, bh, bs, yh, ys)
+}
+
+// posDump writes, only when SIEGEKIT_PROTO_DUMP names a folder, the place
+// and values POS read as "changed and stayed", with the three bodies, for
+// tracing its Porchlet findings privately (TEMPORARY).
+var posDumpN int
+
+func posDump(p, b, a string, before, after, settle Answer) {
+	d := os.Getenv("SIEGEKIT_PROTO_DUMP")
+	if d == "" {
+		return
+	}
+	posDumpN++
+	f := fmt.Sprintf("%s/stay-%d", d, posDumpN)
+	_ = os.WriteFile(f+".txt", []byte(fmt.Sprintf("place %s\nbefore %q\nafter %q\n", p, b, a)), 0o600)
+	_ = os.WriteFile(f+"-before.body", before.Body, 0o600)
+	_ = os.WriteFile(f+"-after.body", after.Body, 0o600)
+	_ = os.WriteFile(f+"-settle.body", settle.Body, 0o600)
 }
