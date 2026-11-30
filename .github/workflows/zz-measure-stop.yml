@@ -26,7 +26,7 @@ env:
 
 jobs:
   stop:
-    if: false # base vs cac7f1f measured in run of cac7f1f; the spec option job runs now
+    # Round 4 (2026-11-30): no change from a44450e, through SiegeKit.
     name: Stop ${{ matrix.engine }}, ${{ matrix.os == 'ubuntu-24.04-arm' && 'arm64' || 'amd64' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
@@ -46,10 +46,10 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
-      - name: Build base (2f441e5) and pr
+      - name: Build base (a44450e) and pr
         run: |
           git fetch -q --depth 30 origin claude/project-thread-ag5rol
-          git worktree add -q "$RUNNER_TEMP/basesrc" 2f441e5
+          git worktree add -q "$RUNNER_TEMP/basesrc" a44450e
           (cd "$RUNNER_TEMP/basesrc" && git log -1 --format='base %h %s' && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/base" ./cmd/siegekit)
           git log -1 --format='pr %h %s'
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/pr" ./cmd/siegekit
