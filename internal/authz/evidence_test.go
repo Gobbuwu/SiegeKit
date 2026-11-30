@@ -3,9 +3,13 @@ package authz
 import (
 	"context"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -18,13 +22,6 @@ import (
 // The evidence rule at every decision point (ADR 0074 card 8): the named
 // cases of fresh review round 4 of PR #99 (round4-probes in the project
 // record), each reproduced on 8a20dda before the fix.
-
-// withProtoE switches the prototype on for one test (TEMPORARY, PR #99).
-func withProtoE(t *testing.T) {
-	old := protoE
-	protoE = true
-	t.Cleanup(func() { protoE = old })
-}
 
 const voidAction = "0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:\"$undefined\"\n"
 
@@ -59,7 +56,6 @@ func replayAs(res WriteResult, who string, action bool) *WriteReplay {
 // note's, so the flaw (anyone may add a tag) is a high with the create
 // recorded as without it.
 func TestCopyReadsCopyPage(t *testing.T) {
-	withProtoE(t)
 	for _, withCreate := range []bool{false, true} {
 		var mu sync.Mutex
 		next, tags := 7, map[int]int{7: 0}
@@ -138,7 +134,6 @@ func page(s string) Answer { return Answer{Status: 200, Body: []byte("<!DOCTYPE 
 // Server Action whose note shows only there is undetermined, never
 // refused. In its own element it is a high.
 func TestNoisyValueInconclusive(t *testing.T) {
-	withProtoE(t)
 	for _, split := range []bool{true, false} {
 		var mu sync.Mutex
 		notes, renders := 0, 0
@@ -196,7 +191,6 @@ func TestNoisyValueInconclusive(t *testing.T) {
 // replay's own error refuses. A differing redirect, such as a create that
 // redirects to its new object's key (PROJ-124, note-13), goes to A's read.
 func TestRedirectGoesToRead(t *testing.T) {
-	withProtoE(t)
 	for _, c := range []struct {
 		rec, got string
 		after    string
@@ -232,7 +226,6 @@ func TestRedirectGoesToRead(t *testing.T) {
 // differs between A's two reads, a constant status flag (ok: true) is all
 // that matches: no finding.
 func TestReadLeakNeedsData(t *testing.T) {
-	withProtoE(t)
 	r := Replay{Request: Request{Method: "GET", Path: "/api/feed/latest", Header: http.Header{}}, CTested: true,
 		A:     Answer{Status: 200, Body: []byte(`{"ok":true,"entry":{"id":"a1b2c3d4e5f6","title":"alice: rent due"}}`)},
 		Again: Answer{Status: 200, Body: []byte(`{"ok":true,"entry":{"id":"a9b8c7d6e5f4","title":"alice: dentist"}}`)},
@@ -261,7 +254,6 @@ func TestReadLeakNeedsData(t *testing.T) {
 // took), and one that differs only where the page differs on every read
 // proves neither (undetermined).
 func TestMethodCheckBothWays(t *testing.T) {
-	withProtoE(t)
 	for _, c := range []struct {
 		name   string
 		answer func(n int) string
@@ -302,16 +294,13 @@ func TestMethodCheckBothWays(t *testing.T) {
 	}
 }
 
-// TestOptionH: a value is noise in a slot when A's two reads showed only
-// unstable values of its shape there (card 8 option H). A render time
-// that reaches a new minute by the replay is noise (option F missed it,
-// gate run 46328756511); a count beside the clock in the same text is
-// compared; a per-render key (Next.js 16 RSC answers) is noise.
-func TestOptionH(t *testing.T) {
-	withProtoE(t)
-	old := protoH
-	protoH = true
-	t.Cleanup(func() { protoH = old })
+// TestNoiseByShape: a value is noise in a slot when A's two reads showed
+// only unstable values of its shape there (ADR 0074 card 8, option H). A
+// render time that reaches a new minute by the replay is noise (option F,
+// numbers that moved between A's reads, missed it: gate run 46328756511);
+// a count beside the clock in the same text is compared; a per-render
+// key (Next.js 16 RSC answers) is noise.
+func TestNoiseByShape(t *testing.T) {
 	ft := func(s string) Answer { return page("<p>3 notes</p><footer>Rendered at " + s + "</footer>") }
 	n, _ := contentNoise(ft("2026-11-29T23:09:40.123Z"), ft("2026-11-29T23:09:40.456Z"))
 	for _, c := range []struct {
@@ -340,5 +329,85 @@ func TestOptionH(t *testing.T) {
 	n, ok := contentNoise(key("aK1EaeF_zUf9xqhxcOOzo"), key("N32whUphKZqa4yNBucEyk"))
 	if got := compare(key("aK1EaeF_zUf9xqhxcOOzo"), key("Qz81mmWpXcV2Lr0tTbHsa"), n); !ok || got != eSame {
 		t.Errorf("a per-render key: %v (noise %v), want same", got, ok)
+	}
+}
+
+// TestCoverageNoiseShapedChange: the coverage card 8 gives up (ADR 0074,
+// docs/coverage.md). A change whose only trace is a value of the same
+// shape as a slot's per-read noise, here an ETag-like token that A's own
+// two reads never repeated, is not seen: the answer reads as the same.
+func TestCoverageNoiseShapedChange(t *testing.T) {
+	j := func(tag, name string) Answer {
+		return Answer{Status: 200, Body: []byte(`{"etag":"` + tag + `","name":"` + name + `"}`)}
+	}
+	before := j("q7Lm2Xc9Vt4Bn8Rz1Kd0", "alpha")
+	n, ok := contentNoise(before, j("Wf3Hs6Jp0Ya5Ge9Tu2Mc", "alpha"))
+	if !ok {
+		t.Fatal("no noise")
+	}
+	if got := compare(before, j("Zr8Nk1Qd4Lx7Bv0Pe3Hy", "alpha"), n); got != eSame {
+		t.Errorf("a change only in a noise-shaped value: %v, want same (missed, coverage lost)", got)
+	}
+	if got := compare(before, j("Zr8Nk1Qd4Lx7Bv0Pe3Hy", "bravo"), n); got != eChanged {
+		t.Errorf("a change outside the noise: %v, want changed", got)
+	}
+}
+
+// TestCoverageTickingCounter: the other coverage card 8 gives up. A bare
+// counter that ticks between A's two reads keeps its digits in its shape,
+// so a value neither read showed leaves the slot inconclusive: no quiet
+// refusal and no read leak can rest on that answer.
+func TestCoverageTickingCounter(t *testing.T) {
+	p := func(views string) Answer { return page("<h1>Notes</h1><p>3 notes</p><p>Views</p><b>" + views + "</b>") }
+	n, _ := contentNoise(p("100"), p("101"))
+	if got := compare(p("100"), p("102"), n); got != eNone {
+		t.Errorf("a new counter value: %v, want none (inconclusive)", got)
+	}
+	if got := compare(p("100"), p("101"), n); got != eSame {
+		t.Errorf("a counter value A's reads showed: %v, want same", got)
+	}
+}
+
+// TestCompareOnly: every decision on page content goes through compare
+// (ADR 0074 card 8). No file of the package but content.go calls the slot
+// helpers, so a new decision point cannot compare part of the evidence.
+func TestCompareOnly(t *testing.T) {
+	helpers := map[string]bool{"slots": true, "differingSlots": true, "shape": true}
+	methods := map[string]bool{"diff": true, "noiseOnly": true}
+	fset := token.NewFileSet()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, name := range files {
+		if name == "content.go" || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checked++
+		ast.Inspect(f, func(x ast.Node) bool {
+			c, ok := x.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			switch fn := c.Fun.(type) {
+			case *ast.Ident:
+				if helpers[fn.Name] {
+					t.Errorf("%s calls %s: compare through compare (content.go)", fset.Position(c.Pos()), fn.Name)
+				}
+			case *ast.SelectorExpr:
+				if methods[fn.Sel.Name] {
+					t.Errorf("%s calls .%s: compare through compare (content.go)", fset.Position(c.Pos()), fn.Sel.Name)
+				}
+			}
+			return true
+		})
+	}
+	if checked < 3 {
+		t.Fatalf("checked %d files", checked)
 	}
 }

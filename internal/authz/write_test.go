@@ -1130,8 +1130,10 @@ func TestSameAnswerEachRun(t *testing.T) {
 // TestWriteCheckSettle: a page value that differs on only some answers (a
 // render time, as Gitea's footer shows) matches on A's two reads before
 // B's DELETE and differs after it, though the DELETE changed nothing. The
-// settle read after shows it is noise, so the replay is medium, not high,
-// and the state rule does not accept it (issue #95, measured on Gitea).
+// settle read shows the change did not stay, so the replay is medium, not
+// high, and the state rule does not accept it (issue #95, measured on
+// Gitea). It is not refused either: the settle read is not the page
+// before, compared exactly (ADR 0074 card 8).
 func TestWriteCheckSettle(t *testing.T) {
 	var mu sync.Mutex
 	// tick is the footer's render time: the same on every read until B's
@@ -1188,7 +1190,7 @@ func TestWriteCheckSettle(t *testing.T) {
 	if b == nil {
 		t.Fatalf("B not sent: %+v", res.Replays)
 	}
-	if b.afterRead() != readChanged || b.Settle.Status != 200 || b.read() != readUnchanged {
+	if b.afterRead() != readChanged || b.Settle.Status != 200 || b.read() != readInconclusive {
 		t.Errorf("after %v settle %d read %v", b.afterRead(), b.Settle.Status, b.read())
 	}
 	var got []string
@@ -1681,7 +1683,10 @@ func TestActionVerdict(t *testing.T) {
 		// and the value holds "$2": a reference, never compared (fresh
 		// review round 3 of PR #99).
 		{"placeholder-only match: a long text in its own row", act("", []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:{\"message\":\"$2\"}\n2:T400,"+strings.Repeat("saved ", 200)+"\n"), "", []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:{\"message\":\"$2\"}\n2:T400,"+strings.Repeat("owner only ", 110)+"\n")), false, true, findings.Medium},
-		{"another redirect", act("/ws/1?done=1;push", empty, "/login;replace", empty), false, false, 0},
+		// Only another status or the replay's own error refuses; another
+		// redirect, even to the login page, goes to A's read (ADR 0074
+		// card 8), and with no read it is undetermined.
+		{"another redirect", act("/ws/1?done=1;push", empty, "/login;replace", empty), false, true, findings.Medium},
 		{"no outcome, A's page changed and stayed", read(act("", empty, "", empty), page("2 notes"), page("3 notes"), page("3 notes")), true, false, findings.High},
 		{"no outcome, A's page the same", read(act("", empty, "", empty), page("2 notes"), page("2 notes"), Answer{}), false, false, 0},
 		{"no outcome, A's change did not stay", read(act("", empty, "", empty), page("2 notes"), page("3 notes"), page("2 notes")), false, false, 0},
@@ -2141,7 +2146,8 @@ func TestContentUnitsNDJSON(t *testing.T) {
 // a view counter, does not hide the other values of its slot (every bare
 // number shares the slot "text:#", every row of a JSON array its key
 // path): those are compared exactly (fresh review round 3 of PR #99; ADR
-// 0074 card 7).
+// 0074 card 7). A counter value neither of A's reads showed leaves the
+// answer inconclusive (card 8): it could hide a change.
 func TestNoisePerValue(t *testing.T) {
 	page := func(s string) Answer {
 		return Answer{Status: 200, Body: []byte("<!doctype html><html><body>" + s + "</body></html>")}
@@ -2156,12 +2162,19 @@ func TestNoisePerValue(t *testing.T) {
 		if r.Outsider() {
 			t.Errorf("%s: C's own balance counted as A's", name)
 		}
+		r.C = page("<h1>Balance</h1><b>4532</b><p>Online now</p><b>18</b>")
+		if name == "json" {
+			r.C = Answer{Status: 200, Body: []byte(`[{"k":"balance","v":4532},{"k":"online","v":18}]`)}
+		}
+		if !r.Outsider() {
+			t.Errorf("%s: A's balance answered to C not counted", name)
+		}
 		r.C = page("<h1>Balance</h1><b>4532</b><p>Online now</p><b>19</b>")
 		if name == "json" {
 			r.C = Answer{Status: 200, Body: []byte(`[{"k":"balance","v":4532},{"k":"online","v":19}]`)}
 		}
-		if !r.Outsider() {
-			t.Errorf("%s: A's balance answered to C not counted", name)
+		if r.Outsider() {
+			t.Errorf("%s: an answer with a counter value A's reads never showed counted as A's", name)
 		}
 	}
 	// Write check: a cart change next to a view counter is seen and stays.
@@ -2174,11 +2187,11 @@ func TestNoisePerValue(t *testing.T) {
 		t.Errorf("cart change next to a counter: %v %v, want accepted high", r.judge(), sev)
 	}
 	r.After, r.Settle = qc("3", "102"), qc("3", "103")
-	if r.judge() != vRefused {
-		t.Errorf("only the counter moved: %v, want refused", r.judge())
+	if r.judge() != vUndetermined {
+		t.Errorf("only the counter moved: %v, want undetermined", r.judge())
 	}
 	r.After, r.Settle = qc("5", "102"), qc("3", "103")
-	if r.read() != readUnchanged {
+	if r.read() != readInconclusive {
 		t.Errorf("a change that did not stay: %v", r.read())
 	}
 }
@@ -2195,7 +2208,7 @@ func TestUndeterminedText(t *testing.T) {
 		r    WriteReplay
 		want string
 	}{
-		{"value differs", act(ret(`{"ok":true}`), ret(`{"error":"Only the owner"}`)), "this one's return value differs from account A's recorded one"},
+		{"value differs", act(ret(`{"ok":true}`), ret(`{"error":"Only the owner"}`)), "this one's redirect or return value differs from account A's recorded one"},
 		{"placeholder only", act(ret(`{"id":40}`), ret(`{"id":41}`)), "only where SiegeKit could not compare it exactly"},
 		{"says nothing", act(ret(`"$undefined"`), ret(`"$undefined"`)), "says nothing about what it did"},
 		{"blocked", WriteReplay{Write: Write{Method: "PUT", Path: "/api/Products/1", RecordedStatus: 200}, Who: AsC, Blocked: true}, "replaced by the block page"},

@@ -5,9 +5,12 @@ package authz
 // as account A, as account B and with no login, on local targets only.
 // Before each replay it makes a fresh object of A's by sending A's
 // recorded create again, so the replay changes that copy and not the one
-// A recorded. A replay that answers 2xx is reported: high when it was a
-// PUT, PATCH or DELETE and A's own read of the same URL changed, medium
-// otherwise. It changes data in the app for real.
+// A recorded. Each replay is accepted (the app took it: ADR 0049 item 1,
+// and for a Server Action its outcome or A's read of its page, ADR 0074),
+// refused, or undetermined when the evidence is partial (ADR 0074 card
+// 8). An accepted replay is high when A's own read changed and medium
+// otherwise; an undetermined one is medium, to check by hand. It changes
+// data in the app for real.
 
 import (
 	"bytes"
@@ -23,7 +26,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -44,8 +46,8 @@ const (
 )
 
 // MaxWrites is how many recorded writes are replayed (ADR 0049 item 5).
-// With account B and no login, each replay is at most 4 requests (A's
-// create, A's read before, the write, A's read after): 400 at most.
+// Sent with no login, as C and as B, each replay is at most 13 requests
+// (ADR 0074 item 7).
 const MaxWrites = 50
 
 // writeMethods are the recorded methods this check replays.
@@ -860,22 +862,6 @@ func lockoutWord(s string) string {
 	return ""
 }
 
-// protoE (TEMPORARY, PR #99, removed before merge): the evidence rule at
-// every decision point (ADR 0074 card 8), switched on with
-// SIEGEKIT_PROTO_RULE=E so the gate and the Porchlet verify measure it
-// against the head on the same recording.
-// H adds that a value is noise in a slot when A's two reads showed only
-// unstable values of its shape there (card 8 option H; option F, numbers
-// that moved between A's reads, was measured and dropped: a clock moves
-// more digits by the replay). G adds on H that a replay's redirect to a
-// login page refuses (option G).
-var (
-	protoRule = os.Getenv("SIEGEKIT_PROTO_RULE")
-	protoE    = protoRule == "E" || protoRule == "H" || protoRule == "G"
-	protoH    = protoRule == "H" || protoRule == "G"
-	protoG    = protoRule == "G"
-)
-
 // Who replayed a write.
 const (
 	AsB       = "B"
@@ -996,11 +982,11 @@ func plainCreate(w Write, loginName string) bool {
 	return !found
 }
 
-// WriteCheck replays the writes as account C, with no login and as
-// account B (acc, each nil for none; without C, B goes before no login),
-// one request at a time, at most rate per second. C goes first, so nothing
-// B changes can make C's replay fail (ADR 0051). It changes data, so it runs only on local targets with a
-// configuration that allows writes (ADR 0049).
+// WriteCheck replays each write with no login, then as account C, then as
+// account B (acc, each nil for none), one request at a time, at most rate
+// per second (ADR 0074 item 5, amending ADR 0051). It changes data, so
+// it runs only on local targets with a configuration that allows writes
+// (ADR 0049).
 func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts, loginName string, rate float64, mode target.Mode) (WriteResult, error) {
 	if mode != target.Local {
 		return WriteResult{}, errors.New("the write replay runs only on local targets")
@@ -1118,7 +1104,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				readHeader = w.PageReadHeader.Clone()
 				readHeader.Del("Content-Type")
 			}
-			if protoE && rp.Read && rp.Recreated {
+			if rp.Read && rp.Recreated {
 				rp.ReadPath, rp.ReadNamesCopy = onCopy(w, copyID, rp.ReadPath)
 			}
 			if rp.Read && ActionReason(rp.ReadPath) != "" {
@@ -1226,18 +1212,14 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				}
 				rp.PageReads = 2
 				noise, ok := contentNoise(rp.Page, p2)
-				if protoE {
-					switch {
-					case !ok:
-						rp.MethodUnclear = true
-					case compare(rp.Page, rp.Answer, noise) == eSame:
-						rp.MethodIgnored = true
-					case compare(rp.Page, rp.Answer, noise) == eNone:
-						rp.MethodUnclear = true
-					}
+				// Compared both ways (compare): the same page means the
+				// method was ignored, another page means the write took,
+				// and anything partial is undetermined (ADR 0074 card 8).
+				e := eNone
+				if ok {
+					e = compare(rp.Page, rp.Answer, noise)
 				}
-				rp.MethodIgnored = rp.MethodIgnored || !protoE && ok && rp.Answer.Err == "" && rp.Answer.Status == rp.Page.Status && isPage(rp.Page.Body) &&
-					!contentChanged(rp.Answer, rp.Page, noise) && contentHasUnits(rp.Answer, noise)
+				rp.MethodIgnored, rp.MethodUnclear = e == eSame, e == eNone
 			}
 			// A deletes the copy it made, so A's create works again for the
 			// next replay on apps that refuse a second identical object
@@ -1377,14 +1359,10 @@ func (r WriteReplay) outcomeMatch() match {
 	switch {
 	case !rok || ro.empty() || !ok:
 		return mNone
-	case protoE && ro.status != po.status:
+	case ro.status != po.status:
 		return mOther
-	case protoG && ro.redirect != po.redirect && toLoginPage(r.Redirect) && !toLoginPage(r.RecordedRedirect):
-		return mOther // option G: sent to the login page, as A's was not
-	case protoE && (ro.redirect != po.redirect || ro.err != po.err):
-		return mValue // card 8: only another status or the replay's own error refuses
-	case ro.status != po.status || ro.redirect != po.redirect || ro.err != po.err:
-		return mOther
+	case ro.redirect != po.redirect || ro.err != po.err:
+		return mValue // only another status or the replay's own error refuses (ADR 0074 card 8)
 	case ro.value != po.value:
 		return mValue
 	case ro.raw != po.raw || ro.refs || po.refs:
@@ -1473,19 +1451,13 @@ func (r WriteReplay) afterRead() readResult {
 	if !r.Read || r.Noisy || !ok2xx(r.Before) || !aboutData(r.After) {
 		return readInconclusive
 	}
-	if protoE {
-		switch compare(r.Before, r.After, r.noise) {
-		case eChanged:
-			return readChanged
-		case eSame:
-			return r.unchanged()
-		}
-		return readInconclusive
+	switch compare(r.Before, r.After, r.noise) {
+	case eChanged:
+		return readChanged
+	case eSame:
+		return r.unchanged()
 	}
-	if !contentChanged(r.Before, r.After, r.noise) {
-		return readUnchanged
-	}
-	return readChanged
+	return readInconclusive
 }
 
 // read is A's read of the page: a change counts when the settle read is
@@ -1501,21 +1473,12 @@ func (r WriteReplay) read() readResult {
 	if contentChangeStayed(r.Before, r.After, r.Settle, r.noise) {
 		return readChanged
 	}
-	if protoE {
-		// The change did not stay: unchanged only when the settle read is
-		// the page before, compared exactly.
-		if compare(r.Before, r.Settle, r.noise) == eSame {
-			return r.unchanged()
-		}
-		return readInconclusive
+	// The change did not stay: unchanged only when the settle read is the
+	// page before, compared exactly.
+	if compare(r.Before, r.Settle, r.noise) == eSame {
+		return r.unchanged()
 	}
-	return readUnchanged
-}
-
-// toLoginPage: an x-action-redirect ("URL;type") to a login page.
-func toLoginPage(redirect string) bool {
-	u, _, _ := strings.Cut(redirect, ";")
-	return u != "" && webform.LoginPage(u)
+	return readInconclusive
 }
 
 // unchanged is an exact "no change", unless A's read is of a page that
@@ -1686,10 +1649,7 @@ func (r WriteReplay) undeterminedProof() string {
 	case mPartial:
 		what = "this one's answer matches account A's recorded answer only where SiegeKit could not compare it exactly (an ID, a number, a time or a reference to another part of the answer), so it may be the same success or a refusal"
 	case mValue:
-		what = "this one's return value differs from account A's recorded one, which may be the replay's own new value or a refusal"
-		if protoE {
-			what = "this one's redirect or return value differs from account A's recorded one, which may be the replay's own new object or value, or a refusal"
-		}
+		what = "this one's redirect or return value differs from account A's recorded one, which may be the replay's own new object or value, or a refusal"
 	default:
 		what = "this one's answer says nothing about what it did (no redirect and no value, as in account A's recorded answer)"
 	}

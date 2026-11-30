@@ -277,24 +277,8 @@ SH
   got=$(jq -c --slurpfile f "$W/a.har.forms.json" '[.findings[] | "\(.severity) \(.ruleId) \(.message | (capture("^(?<m>[A-Z]+) (?<p>[^ ]+)(?<a> \\(Server Action[^)]*\\))?") // {m: "UNPARSED", p: .[0:60]}) | "\(.m) \(.p)\(.a // "")" | gsub("[0-9a-f]{8}-[0-9a-f-]{27}"; "ID") | gsub("Server Action (?<x>[0-9a-f]{40,})"; "Server Action \($f[0][.x] // "UNKNOWN")"))"] | sort' "$W/report-ws/report.json")
   want='["high cross-account-read GET /ws/ID/notes","high cross-account-write POST /p/ID (Server Action feedback)","high cross-account-write POST /ws/ID (Server Action note)","high cross-account-write POST /y/ID (Server Action y1)","high cross-account-write POST /y/ID (Server Action y3)","high cross-account-write POST /y/ID (Server Action y4)","high cross-account-write POST /z/ID (Server Action z8)","high no-login-write POST /p/ID (Server Action feedback)","low b-only-read GET /y/ID","low b-only-read GET /z/ID","medium cross-account-read GET /latest?_rsc=…","medium cross-account-write POST /ws/ID (Server Action webhook)","medium cross-account-write POST /z/ID (Server Action z5)","medium cross-account-write POST /z/ID (Server Action z6)","medium cross-account-write POST /z/ID (Server Action z7)","medium cross-account-write POST /z/ID (Server Action z9)"]'
   echo "  findings: $got"
-  # TEMPORARY (PR #99, removed before merge): the gate's prototype rule
-  # (gate.yml) decides the known answers; the other rules scan the same
-  # recording after it, for the measurement.
-  local fmt='[.findings[] | "\(.severity) \(.ruleId) \(.message | (capture("^(?<m>[A-Z]+) (?<p>[^ ]+)(?<a> \\(Server Action[^)]*\\))?") // {m: "UNPARSED", p: .[0:60]}) | "\(.m) \(.p)\(.a // "")" | gsub("[0-9a-f]{8}-[0-9a-f-]{27}"; "ID") | gsub("Server Action (?<x>[0-9a-f]{40,})"; "Server Action \($f[0][.x] // "UNKNOWN")"))"] | sort'
-  echo "  PROTO-RULE ${SIEGEKIT_PROTO_RULE:-HEAD} requests $(jq '.plugins[] | select(.id == "access-control-write") | .requests' "$W/report-ws/report.json") findings: $got"
-  local known=0 pre=0 R
-  [ "$got" = "$want" ] || known=1
-  jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("; [0-9]+ Next.js router prefetch\\(es\\) \\(Next-Router-Prefetch: 1\\) not compared")))] | length == 1' "$W/report-ws/report.json" || pre=1
-  for R in HEAD E H G; do
-    [ "$R" = "${SIEGEKIT_PROTO_RULE:-HEAD}" ] && continue
-    set +e
-    printf 'test accounts\nchange test data\n' | SIEGEKIT_PROTO_RULE=${R#HEAD} SIEGEKIT_SESSION_B="$(cat "$W/session-b")" SIEGEKIT_SESSION_C="$(cat "$W/session-c")" \
-      script -qec "$W/ws-scan.sh" "$W/ws-scan-$R.log" >/dev/null
-    set -e
-    echo "  PROTO-RULE $R requests $(jq '.plugins[] | select(.id == "access-control-write") | .requests' "$W/report-ws/report.json") findings: $(jq -c --slurpfile f "$W/a.har.forms.json" "$fmt" "$W/report-ws/report.json")"
-  done
-  if [ "$known" -ne 0 ]; then echo "  FAIL: not the known answers"; return 1; fi
-  return "$pre"
+  if [ "$got" != "$want" ]; then echo "  FAIL: not the known answers"; return 1; fi
+  jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("; [0-9]+ Next.js router prefetch\\(es\\) \\(Next-Router-Prefetch: 1\\) not compared")))] | length == 1' "$W/report-ws/report.json"
 }
 
 case ${1:-} in

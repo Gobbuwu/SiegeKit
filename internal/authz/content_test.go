@@ -25,7 +25,7 @@ func TestContentRule(t *testing.T) {
 		{"status", Answer{Status: 200, Body: []byte("a")}, Answer{Status: 404, Body: []byte("a")}, false},
 		{"empty page", page(``), page(`<script>x</script>`), false}, // nothing shown: no proof
 	} {
-		got := !contentChanged(c.x, c.y, nil) && contentHasUnits(c.x, nil)
+		got := compare(c.x, c.y, nil) == eSame
 		if got != c.want {
 			t.Errorf("%s: same %v, want %v", c.name, got, c.want)
 		}
@@ -52,7 +52,7 @@ func TestContentRule(t *testing.T) {
 		{"deleted: 404 after", page("<p>a</p>"), page("<p>a</p>"), Answer{Status: 404, Body: []byte("gone")}, Answer{Status: 404, Body: []byte("gone")}, true},
 	} {
 		noise, ok := contentNoise(c.before, c.again)
-		got := ok && contentChanged(c.before, c.after, noise) && contentChangeStayed(c.before, c.after, c.settle, noise)
+		got := ok && compare(c.before, c.after, noise) == eChanged && contentChangeStayed(c.before, c.after, c.settle, noise)
 		if got != c.changed {
 			t.Errorf("%s: changed %v, want %v (noise %v)", c.name, got, c.changed, noise)
 		}
@@ -66,8 +66,8 @@ func TestContentFlight(t *testing.T) {
 	c := Answer{Status: 200, Body: []byte("2:\"$Sreact.fragment\"\n0:{\"b\":\"ezyVN37x\",\"h\":[\"$\",\"$Ld\",\"JvulLOsYqhAEeQpIwg\"]}\n8:[\"$\",\"p\",null,{\"children\":\"Gate workspace bravo\"}]\n")}
 	other := Answer{Status: 200, Body: []byte("2:\"$Sreact.fragment\"\n0:{\"b\":\"ezyVN37x\",\"h\":[\"$\",\"$Ld\",\"JvulLOsYqhAEeQpIwg\"]}\n8:[\"$\",\"p\",null,{\"children\":\"Gate workspace charlie\"}]\n")}
 	noise, ok := contentNoise(a, again)
-	if !ok || !sameShape(a, c) || contentChanged(a, c, noise) || !contentChanged(a, other, noise) {
-		t.Errorf("noise %v ok %v shape %v changed %v other %v", noise, ok, sameShape(a, c), contentChanged(a, c, noise), contentChanged(a, other, noise))
+	if !ok || !sameShape(a, c) || compare(a, c, noise) != eSame || compare(a, other, noise) != eChanged {
+		t.Errorf("noise %v ok %v shape %v c %v other %v", noise, ok, sameShape(a, c), compare(a, c, noise), compare(a, other, noise))
 	}
 }
 
@@ -95,7 +95,7 @@ func TestContentStreamedRows(t *testing.T) {
 		{"text row changed", page(`"5:[\"$\",\"$L6\",null,{\"count\":3}]\n"`, `"9:T5,hello"`), true},
 		{"stream end and imports differ", page(`"5:[\"$\",\"$L6\",null,{\"count\":3}]\n"`, `"7:C\"c3d4\"\n"`, `"8:I[\"chunk-2.js\"]\n"`), false},
 	} {
-		if got := contentChanged(before, c.after, nil); got != c.changed {
+		if got := compare(before, c.after, nil) == eChanged; got != c.changed {
 			t.Errorf("%s: changed %v, want %v", c.name, got, c.changed)
 		}
 	}
@@ -117,10 +117,10 @@ func TestContentStreamedLayouts(t *testing.T) {
 	one := page(`"5:[\"$\",\"$L6\",null,{\"count\":3}]\n19:2841\n"`)
 	two := page(`"5:[\"$\",\"$L6\",null,{\"count\":3}]\n19:2892\n"`,
 		`"3:[[\"$\",\"meta\",null,{\"name\":\"robots\",\"content\":\"noindex\"}],[\"$\",\"p\",null,{\"children\":\"Not found\"}]]\n"`)
-	if contentChanged(one, two, nil) {
+	if compare(one, two, nil) != eSame {
 		t.Error("two shapes of one page read as changed")
 	}
-	if !contentChanged(one, page(`"5:[\"$\",\"$L6\",null,{\"count\":4}]\n19:2841\n"`), nil) {
+	if compare(one, page(`"5:[\"$\",\"$L6\",null,{\"count\":4}]\n19:2841\n"`), nil) != eChanged {
 		t.Error("a prop the HTML doesn't show changed and read as the same")
 	}
 }

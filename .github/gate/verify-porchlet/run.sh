@@ -5,6 +5,7 @@
 # own findings are never printed in a public log; they go in a blob only
 # the thread's private key opens.
 set -uo pipefail
+: "${ENGINE:?podman or docker}"
 D=$REPO/.github/gate/verify-porchlet; mkdir -p "$W/private-out"; chmod 700 "$W/private-out"
 # Auth reads its email templates from Kong's port 8088. Its first fetch at
 # start is refused (Kong is not up yet), and until a reload succeeds a
@@ -29,18 +30,34 @@ mail_ready() {
   done
   echo "  mail not ready after $(( $(date +%s) - t0 ))s"; return 1
 }
+# keep_fail saves a failed repeat's log with the Auth and Kong logs of the
+# last 10 minutes and Mailpit's message count (private), and prints only
+# how many Auth log lines name mail, templates or errors.
+keep_fail() {
+  local f=$W/private-out/fail-$1
+  mkdir -p "$f"; cp "$2" "$f/"
+  $ENGINE logs --since 10m supabase_auth_porchlet > "$f/auth.log" 2>&1 || true
+  $ENGINE logs --since 10m supabase_kong_porchlet > "$f/kong.log" 2>&1 || true
+  curl -s --max-time 5 http://127.0.0.1:54324/api/v1/messages?limit=50 > "$f/mailpit.json" || true
+  echo "  auth log: $(grep -c -i -E 'mail|template|smtp' "$f/auth.log") mail or template lines, $(grep -c -i -E '"level":"(error|warning)"' "$f/auth.log") errors or warnings"
+}
 main() {
 for X in $(seq 1 20); do
   O=$W/p-$X; rm -rf "$O"; mkdir -p "$O/private"; chmod 700 "$O/private"
-  (cd "$PORCHLET" && scripts/e2e/make-admin.sh >/dev/null 2>&1) || { echo "repeat $X: make-admin failed"; continue; }
+  # The two Podman arm64 failures of run 46330336477 (repeat 1 make-admin,
+  # repeat 2 a sign-up email past 20 s) are traced here: make-admin's
+  # output, the Auth and Kong logs and Mailpit's count are kept (private).
+  if ! (cd "$PORCHLET" && scripts/e2e/make-admin.sh) > "$O/make-admin.log" 2>&1; then
+    echo "repeat $X: make-admin failed: $(grep -v -i -E 'key|secret|jwt|token|password|eyJ|@' "$O/make-admin.log" | tail -3 | tr '\n' ' ')"
+    keep_fail "$X" "$O/make-admin.log"; continue
+  fi
   mail_ready || continue
   (cd "$PORCHLET" && R2_OUT="$O/private" npx playwright test -c scripts/siegekit/playwright.config.ts > "$O/record.log" 2>&1) ||
-    { echo "repeat $X: recording failed at $(grep -o 'r2-record.spec.ts:[0-9]*' "$O/record.log" | head -1)"; mkdir -p "$W/private-out/fail-$X"; cp "$O/record.log" "$W/private-out/fail-$X/"; continue; }
+    { echo "repeat $X: recording failed at $(grep -o 'r2-record.spec.ts:[0-9]*:[0-9]*' "$O/record.log" | tail -1)"; keep_fail "$X" "$O/record.log"; continue; }
   printf '#!/bin/bash\nexec %s scan --no-save --fail-on info --only access-control,access-control-write --har %s/private/a.har --har-user %s --replay-writes --report-dir %s/report http://127.0.0.1:3000/\n' "$SK" "$O" "$(jq -r .a "$O/private/accounts.json")" "$O" > "$O/scan.sh"
   chmod +x "$O/scan.sh"
-  case $((X % 4)) in 0) order="HEAD E H G" ;; 1) order="E H G HEAD" ;; 2) order="H G HEAD E" ;; *) order="G HEAD E H" ;; esac  # each rule goes first a quarter of the time
-  for R in $order; do
-    printf 'test accounts\nchange test data\n' | SIEGEKIT_PROTO_RULE=${R#HEAD} SIEGEKIT_SESSION_B="$(cat "$O/private/session-b.txt")" SIEGEKIT_SESSION_C="$(cat "$O/private/session-c.txt")" script -qec "$O/scan.sh" "$O/scan.log" >/dev/null
+  for R in FINAL; do
+    printf 'test accounts\nchange test data\n' | SIEGEKIT_SESSION_B="$(cat "$O/private/session-b.txt")" SIEGEKIT_SESSION_C="$(cat "$O/private/session-c.txt")" script -qec "$O/scan.sh" "$O/scan.log" >/dev/null
     echo "== repeat $X rule $R exit $?"
     jq -r '.plugins[] | "  \(.id): \(.status), \(.findings) finding(s), \(.requests) requests"' "$O/report/report.json"
     mkdir -p "$W/private-out/$X-$R"; cp "$O/report/report.json" "$W/private-out/$X-$R/"
@@ -53,7 +70,7 @@ echo "PRIVATE-KEY-BLOB $(base64 -w0 "$W/k.enc")"
 echo "PRIVATE-DATA-BLOB $(base64 -w0 "$W/private-out.enc")"
 # The counts again after the blobs, so a short log tail shows them.
 echo "== SUMMARY"; cat "$W/summary.txt"
-for R in HEAD E H G; do
+for R in FINAL; do
   echo "RULE $R: $(grep -c "^== repeat [0-9]* rule $R " "$W/summary.txt") scans, $(awk -v r="$R" '/^== repeat/ {on = ($5 == r)} on && /access-control[a-z-]*: ran, [0-9]* finding/ {s += $3} END {print s + 0}' "$W/summary.txt") findings"
 done
 echo "TOTAL: $(grep -c '^== repeat' "$W/summary.txt") scans, $(grep -o 'access-control[a-z-]*: ran, [0-9]* finding' "$W/summary.txt" | awk '{s+=$3} END {print s+0}') findings, $(cat "$W"/private-out/diag-*/*.json 2>/dev/null | grep -c '"Kind"') diagnostics, $(grep -c 'recording failed\|make-admin failed' "$W/summary.txt") failed"

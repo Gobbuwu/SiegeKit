@@ -635,20 +635,16 @@ func (r Replay) needsAgain() bool {
 	return d(r.C) || d(r.B) || d(r.None)
 }
 
-// sameAsA reports whether y is A's answer: the same bytes, or the same
-// units outside the slots whose values differed between A's own two
-// answers (contentChanged). A value that A got the same both times, such
-// as the viewer's name, must match, rows that come in another order are
-// the same units, and an answer whose every slot is noise shows nothing
-// to compare (contentHasUnits).
+// sameAsA reports whether y is A's answer: the same bytes, or compare
+// finds it the same (eSame): every slot outside the noise matches, every
+// value in a noisy slot is one A's reads showed or noise by its shape,
+// and a data value (not a status field such as ok) matched outside the
+// noise (ADR 0074 card 8).
 func (r Replay) sameAsA(y Answer) bool {
 	if same(r.A, y) {
 		return true
 	}
-	if protoE {
-		return r.noiseOK && ok2xx(r.A) && ok2xx(y) && compare(r.A, y, r.noise) == eSame
-	}
-	return r.noiseOK && ok2xx(r.A) && ok2xx(y) && r.A.Status == y.Status && !contentChanged(r.A, y, r.noise) && contentHasUnits(r.A, r.noise)
+	return r.noiseOK && ok2xx(r.A) && ok2xx(y) && compare(r.A, y, r.noise) == eSame
 }
 
 // CrossAccount reports whether B got A's data (answer 4a): the same status

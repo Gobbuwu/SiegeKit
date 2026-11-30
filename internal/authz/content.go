@@ -430,7 +430,7 @@ func shape(v string) string {
 // noiseOnly reports whether v has a shape that A's two reads showed only
 // unstable values of in this slot (option H).
 func (n slotNoise) noiseOnly(v string) bool {
-	return protoH && n.shapes[shape(v)]
+	return n.shapes[shape(v)]
 }
 
 // diff says how z differs from A's reads in this noisy slot: the stable
@@ -494,21 +494,6 @@ func contentNoise(x, y Answer) (noise noiseSet, ok bool) {
 		noise[k] = sn
 	}
 	return noise, true
-}
-
-// contentChanged: y has another status, or shows other values than x in
-// a slot outside the noise, or in a noisy slot outside its noise.
-func contentChanged(x, y Answer, noise noiseSet) bool {
-	if x.Status != y.Status {
-		return true
-	}
-	sy := slots(y.Body)
-	for k := range differingSlots(slots(x.Body), sy) {
-		if n, noisy := noise[k]; !noisy || n.diff(sy[k]) != "" {
-			return true
-		}
-	}
-	return false
 }
 
 // evidence is what comparing an answer y with base, one of the two reads
@@ -601,17 +586,6 @@ func contentChangeStayed(before, after, settle Answer, noise noiseSet) bool {
 				return true
 			}
 		case n.diff(sa[k]) != "" && n.diff(sa[k]) == n.diff(ss[k]):
-			return true
-		}
-	}
-	return false
-}
-
-// contentHasUnits: a value outside the noise, so equal answers show the
-// same data rather than nothing that can be told apart.
-func contentHasUnits(x Answer, noise noiseSet) bool {
-	for k := range slots(x.Body) {
-		if n, noisy := noise[k]; !noisy || len(n.stable) > 0 {
 			return true
 		}
 	}
