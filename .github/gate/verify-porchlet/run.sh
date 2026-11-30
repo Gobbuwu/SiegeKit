@@ -56,12 +56,14 @@ for X in $(seq 1 "${REPEATS:-20}"); do
     { echo "repeat $X: recording failed at $(grep -o 'r2-record.spec.ts:[0-9]*:[0-9]*' "$O/record.log" | tail -1)"; keep_fail "$X" "$O/record.log"; continue; }
   printf '#!/bin/bash\nexec %s scan --no-save --fail-on info --only access-control,access-control-write --har %s/private/a.har --har-user %s --replay-writes --report-dir %s/report http://127.0.0.1:3000/\n' "$SK" "$O" "$(jq -r .a "$O/private/accounts.json")" "$O" > "$O/scan.sh"
   chmod +x "$O/scan.sh"
-  for R in HEAD E CTRL POS STRUCT; do
+  for R in HEAD E CTRL POS STRUCT EC; do
     t0=$SECONDS
     printf 'test accounts\nchange test data\n' | SIEGEKIT_PROTO_RULE=${R#HEAD} SIEGEKIT_SESSION_B="$(cat "$O/private/session-b.txt")" SIEGEKIT_SESSION_C="$(cat "$O/private/session-c.txt")" script -qec "$O/scan.sh" "$O/scan.log" >/dev/null
     echo "== repeat $X rule $R exit $? secs $((SECONDS - t0))"
     jq -r '.plugins[] | "  \(.id): \(.status), \(.findings) finding(s), \(.requests) requests"' "$O/report/report.json"
     mkdir -p "$W/private-out/$X-$R"; cp "$O/report/report.json" "$W/private-out/$X-$R/"
+    grep -a -o "PROTO-[A-Z]*.*" "$O/scan.log" | tr -d '\r' > "$W/private-out/$X-$R/proto.txt" || true
+    echo "  proto: $(grep -c PROTO-NOCTRL "$W/private-out/$X-$R/proto.txt") no-control, $(grep -c PROTO-POSDIFF "$W/private-out/$X-$R/proto.txt") position diffs"
   done
 done
 }
@@ -71,7 +73,7 @@ echo "PRIVATE-KEY-BLOB $(base64 -w0 "$W/k.enc")"
 echo "PRIVATE-DATA-BLOB $(base64 -w0 "$W/private-out.enc")"
 # The counts again after the blobs, so a short log tail shows them.
 echo "== SUMMARY"; cat "$W/summary.txt"
-for R in HEAD E CTRL POS STRUCT; do
+for R in HEAD E CTRL POS STRUCT EC; do
   echo "RULE $R: $(grep -c "^== repeat [0-9]* rule $R " "$W/summary.txt") scans, $(awk -v r="$R" '/^== repeat/ {on = ($5 == r)} on && /access-control[a-z-]*: ran, [0-9]* finding/ {s += $3} END {print s + 0}' "$W/summary.txt") findings"
 done
 echo "TOTAL: $(grep -c '^== repeat' "$W/summary.txt") scans, $(grep -o 'access-control[a-z-]*: ran, [0-9]* finding' "$W/summary.txt" | awk '{s+=$3} END {print s+0}') findings, $(cat "$W"/private-out/diag-*/*.json 2>/dev/null | grep -c '"Kind"') diagnostics, $(grep -c 'recording failed\|make-admin failed' "$W/summary.txt") failed"

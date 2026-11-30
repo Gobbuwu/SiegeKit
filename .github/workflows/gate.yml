@@ -21,7 +21,7 @@ on:
     inputs:
       proto_rule:
         description: SIEGEKIT_PROTO_RULE for every job
-        default: E
+        default: EC
   schedule:
     - cron: "17 4 * * 1" # Mondays 04:17 UTC
   # Also on every change to code the gate runs. A list of packages missed
@@ -43,14 +43,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: gate-${{ github.ref }}-${{ inputs.proto_rule || 'E' }}
+  group: gate-${{ github.ref }}-${{ inputs.proto_rule || 'EC' }}
   cancel-in-progress: true
 
 env:
   GO_VERSION: "1.27.4"
   # TEMPORARY (PR #103 design options, removed before merge): the rule on
   # every job; the pull_request run measures E, dispatches the others.
-  SIEGEKIT_PROTO_RULE: ${{ inputs.proto_rule || 'E' }}
+  SIEGEKIT_PROTO_RULE: ${{ inputs.proto_rule || 'EC' }}
 
 jobs:
   scan:
@@ -400,6 +400,15 @@ jobs:
       - name: Juice Shop log
         if: failure()
         run: docker logs juice-shop 2>&1 | tail -50
+      - name: TRACE (TEMPORARY, PR #103 design options)
+        if: always()
+        run: |
+          r="$RUNNER_TEMP/report/report.json"; [ -f "$r" ] || exit 0
+          echo "TRACE rule $SIEGEKIT_PROTO_RULE"
+          jq -r '.plugins[] | select(.id == "access-control") | "TRACE access-control \(.status) \(.stop // "-") requests=\(.requests) findings=\(.findings) \((.result // .reason // "")[0:400])"' "$r"
+          jq -r '[.findings[] | select(.ruleId | test("read|login")) | "\(.ruleId) \(.location.uri | ltrimstr("http://127.0.0.1:3000"))"] | sort | "TRACE reads: " + join(", ")' "$r"
+          echo "TRACE no-control: $(cat "$RUNNER_TEMP"/*.log 2>/dev/null | grep -a -o 'PROTO-NOCTRL.*' | tr -d '\r' | sort | uniq -c | tr '\n' ';')"
+          
 
   headers:
     # ADR 0070 (issue #87): the same scan as the web job, with Juice Shop
@@ -559,6 +568,15 @@ jobs:
         run: |
           docker logs juice-shop 2>&1 | tail -50
           tail -n 20 "$RUNNER_TEMP/login-gate.out" "$RUNNER_TEMP/gate-requests.log"
+      - name: TRACE (TEMPORARY, PR #103 design options)
+        if: always()
+        run: |
+          r="$RUNNER_TEMP/report/report.json"; [ -f "$r" ] || exit 0
+          echo "TRACE rule $SIEGEKIT_PROTO_RULE"
+          jq -r '.plugins[] | select(.id == "access-control") | "TRACE access-control \(.status) \(.stop // "-") requests=\(.requests) findings=\(.findings) \((.result // .reason // "")[0:400])"' "$r"
+          jq -r '[.findings[] | select(.ruleId | test("read|login")) | "\(.ruleId) \(.location.uri | ltrimstr("http://127.0.0.1:3000"))"] | sort | "TRACE reads: " + join(", ")' "$r"
+          echo "TRACE no-control: $(cat "$RUNNER_TEMP"/*.log 2>/dev/null | grep -a -o 'PROTO-NOCTRL.*' | tr -d '\r' | sort | uniq -c | tr '\n' ';')"
+          
 
   block:
     # ADR 0071 (issue #86): Juice Shop behind a stand-in for a host that
@@ -762,6 +780,15 @@ jobs:
         run: |
           docker logs juice-shop 2>&1 | tail -50
           tail -n 20 "$RUNNER_TEMP"/*.out "$RUNNER_TEMP"/*.log || true
+      - name: TRACE (TEMPORARY, PR #103 design options)
+        if: always()
+        run: |
+          r="$RUNNER_TEMP/c/report.json"; [ -f "$r" ] || exit 0
+          echo "TRACE rule $SIEGEKIT_PROTO_RULE"
+          jq -r '.plugins[] | select(.id == "access-control") | "TRACE access-control \(.status) \(.stop // "-") requests=\(.requests) findings=\(.findings) \((.result // .reason // "")[0:400])"' "$r"
+          jq -r '[.findings[] | select(.ruleId | test("read|login")) | "\(.ruleId) \(.location.uri | ltrimstr("http://127.0.0.1:3000"))"] | sort | "TRACE reads: " + join(", ")' "$r"
+          echo "TRACE no-control: $(cat "$RUNNER_TEMP"/*.log 2>/dev/null | grep -a -o 'PROTO-NOCTRL.*' | tr -d '\r' | sort | uniq -c | tr '\n' ';')"
+          echo "TRACE c blocked: $(grep -c 'page=no blocked=yes' "$RUNNER_TEMP/c.log" || true)"
 
   writes:
     # ADR 0054: access-control-write (ADR 0049) on real apps, from a real
@@ -966,6 +993,9 @@ jobs:
       - name: Logs
         if: failure()
         run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/logins" REPO="$GITHUB_WORKSPACE" .github/gate/logins/gate.sh logs
+      - name: TRACE (TEMPORARY, PR #103 design options)
+        if: always()
+        run: cat "$RUNNER_TEMP/logins/proto.txt" 2>/dev/null | cut -c1-6000 || true
 
   mail:
     # ADR 0056: reset-limit and signup-limit count the emails the app sends

@@ -285,12 +285,13 @@ SH
   local fmt='[.findings[] | "\(.severity) \(.ruleId) \(.message | (capture("^(?<m>[A-Z]+) (?<p>[^ ]+)(?<a> \\(Server Action[^)]*\\))?") // {m: "UNPARSED", p: .[0:60]}) | "\(.m) \(.p)\(.a // "")" | gsub("[0-9a-f]{8}-[0-9a-f-]{27}"; "ID") | gsub("Server Action (?<x>[0-9a-f]{40,})"; "Server Action \($f[0][.x] // "UNKNOWN")"))"] | sort'
   local reqs='[.plugins[] | select(.id | startswith("access-control")) | "\(.id)=\(.requests)"] | join(" ")'
   local undet='[.plugins[] | select(.id == "access-control-write") | .result // "" | capture("; (?<n>[0-9]+) got a success answer that SiegeKit could not tell").n // "0"] | join("")'
-  echo "  PROTO-RULE ${SIEGEKIT_PROTO_RULE:-HEAD} requests $(jq -r "$reqs" "$W/report-ws/report.json") secs ${WS_SECS:-?} undetermined $(jq -r "$undet" "$W/report-ws/report.json") findings: $got"
+  echo "  PROTO-RULE ${SIEGEKIT_PROTO_RULE:-HEAD} requests $(jq -r "$reqs" "$W/report-ws/report.json") secs ${WS_SECS:-?} undetermined $(jq -r "$undet" "$W/report-ws/report.json") findings: $got" | tee -a "$W/proto.txt"
+  grep -a -o "PROTO-[A-Z]*.*" "$W/ws-scan.log" | tr -d "\r" | sort | uniq -c | sed "s/^/  TRACE ${SIEGEKIT_PROTO_RULE:-HEAD} /" | tee -a "$W/proto.txt" || true
   local known=0 pre=0 R t0
   [ "$got" = "$want" ] || known=1
   jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("; [0-9]+ Next.js router prefetch\\(es\\) \\(Next-Router-Prefetch: 1\\) not compared")))] | length == 1' "$W/report-ws/report.json" || pre=1
   cp "$W/report-ws/report.json" "$W/report-${SIEGEKIT_PROTO_RULE:-HEAD}.json"
-  for R in HEAD E CTRL POS STRUCT; do
+  for R in HEAD E CTRL POS STRUCT EC; do
     [ "$R" = "${SIEGEKIT_PROTO_RULE:-HEAD}" ] && continue
     set +e
     t0=$SECONDS
@@ -298,7 +299,8 @@ SH
       script -qec "$W/ws-scan.sh" "$W/ws-scan-$R.log" >/dev/null
     set -e
     cp "$W/report-ws/report.json" "$W/report-$R.json"
-    echo "  PROTO-RULE $R requests $(jq -r "$reqs" "$W/report-ws/report.json") secs $((SECONDS - t0)) undetermined $(jq -r "$undet" "$W/report-ws/report.json") findings: $(jq -c --slurpfile f "$W/a.har.forms.json" "$fmt" "$W/report-ws/report.json")"
+    echo "  PROTO-RULE $R requests $(jq -r "$reqs" "$W/report-ws/report.json") secs $((SECONDS - t0)) undetermined $(jq -r "$undet" "$W/report-ws/report.json") findings: $(jq -c --slurpfile f "$W/a.har.forms.json" "$fmt" "$W/report-ws/report.json")" | tee -a "$W/proto.txt"
+    grep -a -o "PROTO-[A-Z]*.*" "$W/ws-scan-$R.log" | tr -d "\r" | sort | uniq -c | sed "s/^/  TRACE $R /" | tee -a "$W/proto.txt" || true
     jq -r '.plugins[] | select(.id | startswith("access-control")) | "    \(.id): \(.result // .reason)" | .[0:400]' "$W/report-ws/report.json"
   done
   if [ "$known" -ne 0 ]; then echo "  FAIL: not the known answers"; return 1; fi

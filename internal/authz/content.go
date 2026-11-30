@@ -492,7 +492,7 @@ func masked(sp []span, vary []bool) string {
 // reads showed only unstable values of its shape in this slot, and v is
 // one of them outside the marks that differed between the two reads.
 func (n slotNoise) noiseOnly(v string) bool {
-	if protoRule == "E" || protoRule == "STRUCT" { // TEMPORARY
+	if protoRule == "E" || protoRule == "STRUCT" || protoRule == "EC" { // TEMPORARY
 		return false
 	}
 	m, ok := n.masks[shape(v)]
@@ -569,6 +569,9 @@ func (n slotNoise) diff(z map[string]int) string {
 // another status).
 func contentNoise(x, y Answer) (noise noiseSet, ok bool) {
 	if x.Err != "" || y.Err != "" || x.Status != y.Status {
+		return nil, false
+	}
+	if protoRule == "EC" && (!ok2xx(x) || !ok2xx(y)) { // TEMPORARY fix 58: no inconclusive base
 		return nil, false
 	}
 	sx, sy := slots(x.Body), slots(y.Body)
@@ -666,8 +669,10 @@ func compare(base, y Answer, noise noiseSet) evidence {
 		return eNone
 	}
 	app := appValues(base.Body)
-	if protoRule == "CTRL" { // TEMPORARY
+	if ctrlOn() { // TEMPORARY
+		head := app
 		app = ctrlApp(noise)
+		defer func() { noCtrlTrace(noise, base, sb, head) }()
 	}
 	for k, vs := range sb {
 		n, noisy := noise[k]
@@ -1083,6 +1088,7 @@ func posCompare(base, y Answer, noisy map[string]bool) evidence {
 		}
 		v, ok := py[p]
 		if !ok || v.value != u.value {
+			posTrace(pb, py, p)
 			return eChanged
 		}
 		data = data || u.data
@@ -1178,7 +1184,7 @@ func ctrlPath(p string) string {
 
 // withCtrl stores the values of a control answer in a noiseSet; a missing
 // control (no ID, an error) stores none, so no value is data.
-func withCtrl(n noiseSet, k Answer, ok bool) noiseSet {
+func withCtrl(n noiseSet, k Answer, ok bool, where string) noiseSet {
 	if n == nil {
 		n = noiseSet{}
 	}
@@ -1190,7 +1196,7 @@ func withCtrl(n noiseSet, k Answer, ok bool) noiseSet {
 			}
 		}
 	}
-	n[keyCtrl] = slotNoise{seen: vals, lo: map[bool]int{true: 1}[ok && k.Err == ""]}
+	n[keyCtrl] = slotNoise{seen: vals, lo: map[bool]int{true: 1}[ok && k.Err == ""], stable: map[string]int{where: 1}}
 	return n
 }
 
@@ -1219,4 +1225,70 @@ func ctrlHasData(base Answer, n noiseSet) bool {
 		}
 	}
 	return false
+}
+
+func ctrlOn() bool { return protoRule == "CTRL" || protoRule == "EC" }
+
+// noCtrlTrace prints, on stderr, a comparison that had no control answer
+// (no ID in its path) and that the head's data model would have taken as
+// proof of A's data: the proof the control rule loses there.
+func noCtrlTrace(noise noiseSet, base Answer, sb map[string]map[string]int, head func(string, string) bool) {
+	c, ok := noise[keyCtrl]
+	if ok && c.lo == 1 {
+		return
+	}
+	where := "unknown"
+	for w := range c.stable {
+		where = w
+	}
+	for k, vs := range sb {
+		n, noisy := noise[k]
+		for v := range vs {
+			if (!noisy || n.stable[v] > 0) && head(k, v) {
+				fmt.Fprintf(os.Stderr, "PROTO-NOCTRL %s\n", where)
+				return
+			}
+		}
+	}
+}
+
+// noneUnseen: compare's eNone came from a value neither of A's reads
+// showed (true) or from no data value matching (false); fix 63.
+func noneUnseen(base, y Answer, noise noiseSet) bool {
+	sb, sy := slots(base.Body), slots(y.Body)
+	for k := range differingSlots(sb, sy) {
+		n, noisy := noise[k]
+		if !noisy {
+			continue
+		}
+		for v := range sy[k] {
+			if !n.seen[v] && !n.noiseOnly(v) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// posTrace prints where POS read a change (place kinds and counts only,
+// no values), for tracing its findings on Porchlet.
+func posTrace(pb, py map[string]punit, p string) {
+	kind := func(m map[string]punit) (h, s int) {
+		for q := range m {
+			switch {
+			case strings.HasPrefix(q, "h"):
+				h++
+			case strings.HasPrefix(q, "s"):
+				s++
+			}
+		}
+		return
+	}
+	bh, bs := kind(pb)
+	yh, ys := kind(py)
+	k := p
+	if i := strings.IndexAny(p, "#.[:"); i > 0 {
+		k = p[:i]
+	}
+	fmt.Fprintf(os.Stderr, "PROTO-POSDIFF at %s base html %d stream %d, other html %d stream %d\n", k, bh, bs, yh, ys)
 }

@@ -580,7 +580,7 @@ func Check(ctx context.Context, cfg egress.Config, reqs []Request, acc Accounts,
 				rp.noise = withPos(rp.noise, noisy)
 			}
 		}
-		if protoRule == "CTRL" && (rp.needsAgain() || same(rp.A, rp.C) || same(rp.A, rp.B) || same(rp.A, rp.None)) { // TEMPORARY: the control
+		if ctrlOn() && (rp.needsAgain() || same(rp.A, rp.C) || same(rp.A, rp.B) || same(rp.A, rp.None)) { // TEMPORARY: the control
 			var k Answer
 			cp := ctrlPath(r.Path)
 			if cp != "" {
@@ -593,7 +593,7 @@ func Check(ctx context.Context, cfg egress.Config, reqs []Request, acc Accounts,
 					return res, err
 				}
 			}
-			rp.noise = withCtrl(rp.noise, k, cp != "")
+			rp.noise = withCtrl(rp.noise, k, cp != "", "read "+r.Path)
 		}
 		res.Replays = append(res.Replays, rp)
 	}
@@ -672,7 +672,7 @@ func (r Replay) needsAgain() bool {
 // noise (ADR 0074 card 8).
 func (r Replay) sameAsA(y Answer) bool {
 	if same(r.A, y) {
-		if protoRule == "CTRL" { // TEMPORARY
+		if ctrlOn() { // TEMPORARY
 			return ctrlHasData(r.A, r.noise)
 		}
 		return true

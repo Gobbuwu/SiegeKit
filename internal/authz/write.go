@@ -1135,7 +1135,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 					noisy, ok3 := posNoise3(rp.Before, rp.Again, third)
 					rp.noise, rp.Noisy = withPos(rp.noise, noisy), !ok3
 				}
-				if protoRule == "CTRL" { // TEMPORARY: the control
+				if ctrlOn() { // TEMPORARY: the control
 					var k Answer
 					cp := ctrlPath(rp.ReadPath)
 					if cp != "" {
@@ -1143,7 +1143,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 							return res, err
 						}
 					}
-					rp.noise = withCtrl(rp.noise, k, cp != "")
+					rp.noise = withCtrl(rp.noise, k, cp != "", "write-read "+rp.ReadPath)
 				}
 			}
 			h := without(sw.Header, session)
@@ -1247,7 +1247,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 					noisy, ok = posNoise3(rp.Page, p2, p3)
 					noise = withPos(noise, noisy)
 				}
-				if protoRule == "CTRL" { // TEMPORARY: the control
+				if ctrlOn() { // TEMPORARY: the control
 					var k Answer
 					cp := ctrlPath(sw.Path)
 					if cp != "" {
@@ -1255,7 +1255,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 							return sent(err)
 						}
 					}
-					noise = withCtrl(noise, k, cp != "")
+					noise = withCtrl(noise, k, cp != "", "method-check "+sw.Path)
 				}
 				// Compared both ways (compare): the same page means the
 				// method was ignored, another page means the write took,
@@ -1735,6 +1735,8 @@ func (r WriteReplay) readNote() string {
 		return fmt.Sprintf("the two reads before the replay could not be compared (%s, then %s)", answerText(r.Before), answerText(r.Again))
 	case !aboutData(r.After):
 		return "the read after the replay got no answer about the data (" + answerText(r.After) + ")"
+	case compare(r.Before, r.After, r.noise) == eNone && protoRule == "EC" && !noneUnseen(r.Before, r.After, r.noise): // TEMPORARY fix 63
+		return "no value that shows account A's data (one the control answer does not show) matched outside what differs between account A's own reads, so the read proved nothing either way"
 	case compare(r.Before, r.After, r.noise) == eNone:
 		return "the read after the replay showed, in a part of the page that differs between account A's own reads, a value neither of them showed, so SiegeKit could not tell a change from that part's noise"
 	case r.Recreated && !r.ReadNamesCopy && (compare(r.Before, r.After, r.noise) == eSame || compare(r.Before, r.Settle, r.noise) == eSame):
