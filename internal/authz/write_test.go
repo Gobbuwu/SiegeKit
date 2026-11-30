@@ -1263,8 +1263,8 @@ func TestWriteCheckMethodIgnored(t *testing.T) {
 				continue
 			}
 			tried++
-			if !r.MethodIgnored || r.judge() == vAccepted || r.PageReads != 2 {
-				t.Errorf("k %d, %s: ignored %v accepted %v page reads %d", k, r.Label(), r.MethodIgnored, r.judge() == vAccepted, r.PageReads)
+			if r.MethodCheck != methodIgnored || r.judge() == vAccepted || r.PageReads != 2 {
+				t.Errorf("k %d, %s: ignored %v accepted %v page reads %d", k, r.Label(), r.MethodCheck == methodIgnored, r.judge() == vAccepted, r.PageReads)
 			}
 		}
 		if tried != 1 { // a DELETE: a PUT or PATCH is tried only on a JSON read
@@ -1613,8 +1613,8 @@ func TestWriteCheckJSONEcho(t *testing.T) {
 		t.Errorf("findings %q, want %q", got, want)
 	}
 	for _, rp := range res.Replays {
-		if rp.MethodIgnored || rp.PageReads != 0 {
-			t.Errorf("%s: method ignored %v after %d reads", whoName(rp.Who), rp.MethodIgnored, rp.PageReads)
+		if rp.MethodCheck != methodNotChecked || rp.PageReads != 0 {
+			t.Errorf("%s: method ignored %v after %d reads", whoName(rp.Who), rp.MethodCheck, rp.PageReads)
 		}
 	}
 }

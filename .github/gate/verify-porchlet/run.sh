@@ -42,7 +42,7 @@ keep_fail() {
   echo "  auth log: $(grep -c -i -E 'mail|template|smtp' "$f/auth.log") mail or template lines, $(grep -c -i -E '"level":"(error|warning)"' "$f/auth.log") errors or warnings"
 }
 main() {
-for X in $(seq 1 20); do
+for X in $(seq 1 "${REPEATS:-20}"); do
   O=$W/p-$X; rm -rf "$O"; mkdir -p "$O/private"; chmod 700 "$O/private"
   # The two Podman arm64 failures of run 46330336477 (repeat 1 make-admin,
   # repeat 2 a sign-up email past 20 s) are traced here: make-admin's

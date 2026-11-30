@@ -902,14 +902,10 @@ type WriteReplay struct {
 	SetCookie bool
 	// Reads counts A's reads of ReadPath for this replay.
 	Reads int
-	// MethodIgnored: the PUT, PATCH or DELETE got the page a GET of its URL
-	// gets as the same sender (Page, read twice to see its noise), so the
-	// app ignored the method (issue #95).
-	MethodIgnored bool
-	// MethodUnclear: the PUT, PATCH or DELETE got a page, and comparing it
-	// with the GET's page proved neither (compare: eNone), so whether the
-	// app ignored the method is not known: undetermined (card 8).
-	MethodUnclear bool
+	// MethodCheck: what comparing a PUT, PATCH or DELETE's HTML answer
+	// with the page a GET of its URL gets as the same sender (Page, read
+	// twice to see its noise) proved (issue #95, ADR 0074 card 8).
+	MethodCheck methodCheck
 	// ReadNamesCopy: the copy was made and A's read path names it (its ID
 	// put in the way the write's path gets it). A read of a page that does
 	// not name the copy shows nothing about it staying unchanged (card 8).
@@ -1219,7 +1215,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				if ok {
 					e = compare(rp.Page, rp.Answer, noise)
 				}
-				rp.MethodIgnored, rp.MethodUnclear = e == eSame, e == eNone
+				rp.MethodCheck = map[evidence]methodCheck{eSame: methodIgnored, eChanged: methodOther, eNone: methodUnclear}[e]
 			}
 			// A deletes the copy it made, so A's create works again for the
 			// next replay on apps that refuse a second identical object
@@ -1305,7 +1301,7 @@ func (r WriteReplay) judge() verdict {
 	if r.Blocked {
 		return vUndetermined // the write was sent and its answer was a block page
 	}
-	if r.MethodUnclear {
+	if r.MethodCheck == methodUnclear {
 		return vUndetermined
 	}
 	if !r.took() {
@@ -1531,11 +1527,24 @@ func aboutData(a Answer) bool {
 	return a.Status >= 200 && a.Status < 300
 }
 
+// methodCheck is what the method check proved: not run (another method
+// or answer, or A's read changed), the same page as a GET (the app
+// ignored the method: refused), another page (the write took), or neither
+// (undetermined).
+type methodCheck int
+
+const (
+	methodNotChecked methodCheck = iota
+	methodIgnored
+	methodOther
+	methodUnclear
+)
+
 // took reports whether the answer itself says the write was taken: a 2xx
 // answer that reports no refusal inside, or a redirect as A got, and not a
 // page that ignored the method.
 func (r WriteReplay) took() bool {
-	if r.MethodIgnored {
+	if r.MethodCheck == methodIgnored {
 		return false
 	}
 	if ok2xx(r.Answer) {
@@ -1641,7 +1650,7 @@ func (r WriteReplay) undeterminedProof() string {
 	if r.Blocked {
 		return "Its answer was replaced by the block page, so SiegeKit could not see what it did: it may have changed account A's data. Check it by hand."
 	}
-	if r.MethodUnclear {
+	if r.MethodCheck == methodUnclear {
 		return fmt.Sprintf("The %s got an HTML page, as a GET of its URL does, and SiegeKit could not compare the two exactly (a part of the page differs on every read), so the app may have ignored the method and refused nothing, or taken the write: check it by hand.", r.Method)
 	}
 	var what string
