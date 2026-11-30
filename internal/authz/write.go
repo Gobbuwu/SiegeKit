@@ -864,12 +864,15 @@ func lockoutWord(s string) string {
 // every decision point (ADR 0074 card 8), switched on with
 // SIEGEKIT_PROTO_RULE=E so the gate and the Porchlet verify measure it
 // against the head on the same recording.
-// F adds noise per number inside a single text (card 8 option F), G adds
-// on F that a replay's redirect to a login page refuses (option G).
+// H adds that a value is noise in a slot when A's two reads showed only
+// unstable values of its shape there (card 8 option H; option F, numbers
+// that moved between A's reads, was measured and dropped: a clock moves
+// more digits by the replay). G adds on H that a replay's redirect to a
+// login page refuses (option G).
 var (
 	protoRule = os.Getenv("SIEGEKIT_PROTO_RULE")
-	protoE    = protoRule == "E" || protoRule == "F" || protoRule == "G"
-	protoF    = protoRule == "F" || protoRule == "G"
+	protoE    = protoRule == "E" || protoRule == "H" || protoRule == "G"
+	protoH    = protoRule == "H" || protoRule == "G"
 	protoG    = protoRule == "G"
 )
 

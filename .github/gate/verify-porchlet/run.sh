@@ -38,7 +38,7 @@ for X in $(seq 1 20); do
     { echo "repeat $X: recording failed at $(grep -o 'r2-record.spec.ts:[0-9]*' "$O/record.log" | head -1)"; mkdir -p "$W/private-out/fail-$X"; cp "$O/record.log" "$W/private-out/fail-$X/"; continue; }
   printf '#!/bin/bash\nexec %s scan --no-save --fail-on info --only access-control,access-control-write --har %s/private/a.har --har-user %s --replay-writes --report-dir %s/report http://127.0.0.1:3000/\n' "$SK" "$O" "$(jq -r .a "$O/private/accounts.json")" "$O" > "$O/scan.sh"
   chmod +x "$O/scan.sh"
-  case $((X % 4)) in 0) order="HEAD E F G" ;; 1) order="E F G HEAD" ;; 2) order="F G HEAD E" ;; *) order="G HEAD E F" ;; esac  # each rule goes first a quarter of the time
+  case $((X % 4)) in 0) order="HEAD E H G" ;; 1) order="E H G HEAD" ;; 2) order="H G HEAD E" ;; *) order="G HEAD E H" ;; esac  # each rule goes first a quarter of the time
   for R in $order; do
     printf 'test accounts\nchange test data\n' | SIEGEKIT_PROTO_RULE=${R#HEAD} SIEGEKIT_SESSION_B="$(cat "$O/private/session-b.txt")" SIEGEKIT_SESSION_C="$(cat "$O/private/session-c.txt")" script -qec "$O/scan.sh" "$O/scan.log" >/dev/null
     echo "== repeat $X rule $R exit $?"
@@ -53,7 +53,7 @@ echo "PRIVATE-KEY-BLOB $(base64 -w0 "$W/k.enc")"
 echo "PRIVATE-DATA-BLOB $(base64 -w0 "$W/private-out.enc")"
 # The counts again after the blobs, so a short log tail shows them.
 echo "== SUMMARY"; cat "$W/summary.txt"
-for R in HEAD E F G; do
+for R in HEAD E H G; do
   echo "RULE $R: $(grep -c "^== repeat [0-9]* rule $R " "$W/summary.txt") scans, $(awk -v r="$R" '/^== repeat/ {on = ($5 == r)} on && /access-control[a-z-]*: ran, [0-9]* finding/ {s += $3} END {print s + 0}' "$W/summary.txt") findings"
 done
 echo "TOTAL: $(grep -c '^== repeat' "$W/summary.txt") scans, $(grep -o 'access-control[a-z-]*: ran, [0-9]* finding' "$W/summary.txt" | awk '{s+=$3} END {print s+0}') findings, $(cat "$W"/private-out/diag-*/*.json 2>/dev/null | grep -c '"Kind"') diagnostics, $(grep -c 'recording failed\|make-admin failed' "$W/summary.txt") failed"

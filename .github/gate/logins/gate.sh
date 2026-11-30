@@ -285,7 +285,7 @@ SH
   local known=0 pre=0 R
   [ "$got" = "$want" ] || known=1
   jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("; [0-9]+ Next.js router prefetch\\(es\\) \\(Next-Router-Prefetch: 1\\) not compared")))] | length == 1' "$W/report-ws/report.json" || pre=1
-  for R in HEAD E F G; do
+  for R in HEAD E H G; do
     [ "$R" = "${SIEGEKIT_PROTO_RULE:-HEAD}" ] && continue
     set +e
     printf 'test accounts\nchange test data\n' | SIEGEKIT_PROTO_RULE=${R#HEAD} SIEGEKIT_SESSION_B="$(cat "$W/session-b")" SIEGEKIT_SESSION_C="$(cat "$W/session-c")" \

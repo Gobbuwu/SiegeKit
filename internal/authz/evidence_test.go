@@ -302,35 +302,43 @@ func TestMethodCheckBothWays(t *testing.T) {
 	}
 }
 
-// TestOptionF: noise per number inside one text (card 8 option F). A
-// render time's ticking numbers are noise; a number that held still
-// between A's two reads and then moved proves nothing (a clock's minute
-// rolls over), and so does a count in the same text.
-func TestOptionF(t *testing.T) {
+// TestOptionH: a value is noise in a slot when A's two reads showed only
+// unstable values of its shape there (card 8 option H). A render time
+// that reaches a new minute by the replay is noise (option F missed it,
+// gate run 46328756511); a count beside the clock in the same text is
+// compared; a per-render key (Next.js 16 RSC answers) is noise.
+func TestOptionH(t *testing.T) {
 	withProtoE(t)
-	old := protoF
-	protoF = true
-	t.Cleanup(func() { protoF = old })
+	old := protoH
+	protoH = true
+	t.Cleanup(func() { protoH = old })
 	ft := func(s string) Answer { return page("<p>3 notes</p><footer>Rendered at " + s + "</footer>") }
-	n, _ := contentNoise(ft("2026-11-29T23:09:40.123Z"), ft("2026-11-29T23:09:41.456Z"))
+	n, _ := contentNoise(ft("2026-11-29T23:09:40.123Z"), ft("2026-11-29T23:09:40.456Z"))
 	for _, c := range []struct {
 		y    Answer
 		want evidence
 	}{
 		{ft("2026-11-29T23:09:42.789Z"), eSame},
-		{ft("2026-11-29T23:10:02.001Z"), eNone},
+		{ft("2026-11-29T23:10:02.001Z"), eSame},
 		{page("<p>4 notes</p><footer>Rendered at 2026-11-29T23:09:42.789Z</footer>"), eChanged},
 	} {
 		if got := compare(ft("2026-11-29T23:09:40.123Z"), c.y, n); got != c.want {
 			t.Errorf("%s: %v, want %v", c.y.Body, got, c.want)
 		}
 	}
-	one := func(s string) Answer { return page("<p>" + s + "</p>") }
+	one := func(s string) Answer { return page("<h1>Notes</h1><p>" + s + "</p>") }
 	n, _ = contentNoise(one("0 notes · rendered 10:00:01"), one("0 notes · rendered 10:00:02"))
 	if got := compare(one("0 notes · rendered 10:00:01"), one("1 notes · rendered 10:00:03"), n); got != eNone {
 		t.Errorf("a count beside the clock: %v, want none", got)
 	}
-	if got := compare(one("0 notes · rendered 10:00:01"), one("0 notes · rendered 10:00:03"), n); got != eNone {
-		t.Errorf("only the clock: %v, want none (no data value outside the noise)", got)
+	if got := compare(one("0 notes · rendered 10:00:01"), one("0 notes · rendered 10:01:03"), n); got != eSame {
+		t.Errorf("only the clock: %v, want same", got)
+	}
+	key := func(k string) Answer {
+		return Answer{Status: 200, Body: []byte(`0:{"b":"build","t":{"h":["$","$Ld","` + k + `v",{"children":"$Le"}]}}` + "\n" + `8:["$","main",null,{"children":"Newest workspace Alpha"}]` + "\n")}
+	}
+	n, ok := contentNoise(key("aK1EaeF_zUf9xqhxcOOzo"), key("N32whUphKZqa4yNBucEyk"))
+	if got := compare(key("aK1EaeF_zUf9xqhxcOOzo"), key("Qz81mmWpXcV2Lr0tTbHsa"), n); !ok || got != eSame {
+		t.Errorf("a per-render key: %v (noise %v), want same", got, ok)
 	}
 }

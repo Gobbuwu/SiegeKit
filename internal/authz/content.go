@@ -405,33 +405,32 @@ type slotNoise struct {
 	stable map[string]int  // values (with their counts) both reads showed
 	seen   map[string]bool // every value either read showed
 	lo, hi int             // how many values the slot held on the two reads
-	// ticks, option F (card 8): for each shape (a value with its numbers
-	// as #) that exactly one value outside stable had on each read, that
-	// first value and which of its numbers (in order) differed. Another
-	// value of that shape that differs from it only in those numbers is
-	// noise too: a render time or a counter, wherever it sits.
-	ticks map[string]tick
+	// shapes, option H (card 8): the shapes (shape) that both reads
+	// showed values of here, none of them stable. A slot's values of such
+	// a shape differ on every read of A with nothing done in between, such
+	// as a render time or a per-render key, so another value of that
+	// shape is noise too and says nothing about whose data the answer is.
+	shapes map[string]bool
 }
 
-type tick struct {
-	first string
-	moved []bool
+// Option H's shape of a value: its times as ⏱ (an ISO 8601 date and
+// time, a time of day, or "N minutes ago"), its tokens as ~ (a run of 16
+// or more letters, digits, _ or -, such as a per-render key or a UUID),
+// and every other number kept as it is, so a count beside a render time
+// is still compared.
+var (
+	reShapeTime = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?|\b\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\b|\b\d+ (?:second|minute|hour|day|week|month|year)s? ago\b`)
+	reToken     = regexp.MustCompile(`[A-Za-z0-9_-]{16,}`)
+)
+
+func shape(v string) string {
+	return reToken.ReplaceAllString(reShapeTime.ReplaceAllString(v, "⏱"), "~")
 }
 
-// noiseOnly reports whether v differs from the slot's one value only in
-// numbers that differed between A's two reads (option F).
+// noiseOnly reports whether v has a shape that A's two reads showed only
+// unstable values of in this slot (option H).
 func (n slotNoise) noiseOnly(v string) bool {
-	tk, ok := n.ticks[reDigits.ReplaceAllString(v, "#")]
-	if !protoF || !ok {
-		return false
-	}
-	a, b := reDigits.FindAllString(tk.first, -1), reDigits.FindAllString(v, -1)
-	for i := range a {
-		if a[i] != b[i] && !tk.moved[i] {
-			return false
-		}
-	}
-	return true
+	return protoH && n.shapes[shape(v)]
 }
 
 // diff says how z differs from A's reads in this noisy slot: the stable
@@ -472,27 +471,24 @@ func contentNoise(x, y Answer) (noise noiseSet, ok bool) {
 			seen[v] = true
 		}
 		a, b := total(sx[k]), total(sy[k])
-		sn := slotNoise{stable: st, seen: seen, lo: min(a, b), hi: max(a, b), ticks: map[string]tick{}}
-		// The values outside stable on each read, by shape.
-		rest := func(m map[string]int) map[string][]string {
-			out := map[string][]string{}
-			for v, c := range m {
-				for range c - st[v] {
-					sh := reDigits.ReplaceAllString(v, "#")
-					out[sh] = append(out[sh], v)
-				}
-			}
-			return out
+		sn := slotNoise{stable: st, seen: seen, lo: min(a, b), hi: max(a, b), shapes: map[string]bool{}}
+		fixed, inX, inY := map[string]bool{}, map[string]bool{}, map[string]bool{}
+		for v := range st {
+			fixed[shape(v)] = true
 		}
-		rx, ry := rest(sx[k]), rest(sy[k])
-		for sh, xs := range rx {
-			if ys := ry[sh]; len(xs) == 1 && len(ys) == 1 {
-				nx, ny := reDigits.FindAllString(xs[0], -1), reDigits.FindAllString(ys[0], -1)
-				t := tick{first: xs[0], moved: make([]bool, len(nx))}
-				for i := range nx {
-					t.moved[i] = nx[i] != ny[i]
-				}
-				sn.ticks[sh] = t
+		for v, c := range sx[k] {
+			if c > st[v] {
+				inX[shape(v)] = true
+			}
+		}
+		for v, c := range sy[k] {
+			if c > st[v] {
+				inY[shape(v)] = true
+			}
+		}
+		for sh := range inX {
+			if inY[sh] && !fixed[sh] {
+				sn.shapes[sh] = true
 			}
 		}
 		noise[k] = sn
