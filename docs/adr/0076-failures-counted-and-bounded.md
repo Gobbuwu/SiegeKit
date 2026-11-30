@@ -39,14 +39,14 @@ An error-handling audit of main (244d7b8) on 2026-11-29 against the twelve rules
 | Reset stub, nuclei, 3 runs per combo over two rounds | stopped in 3 of the 9 runs read (3 not read) | stopped in 3 of 12 | stopped in 0 of 12 |
 | Juice Shop, no faults, 4 combos | ffuf 20, nuclei 12 findings | the same findings; ffuf 11 and nuclei about 530 to 550 `serverErrors` counted | the same findings, except where Juice Shop crashed |
 
-A stopped stub run sent about 3,950 nuclei requests instead of about 10,220. S2's only gain is that a run against a target that resets some connections is not stopped, but S2 also keeps a scan sending to a target that is down, which is the stop's purpose (ADR 0005 item 3). On the 3 amd64 S2 runs where Juice Shop crashed by itself on the third scan in a row (round 1: both engines; round 2: Podman), S2 sent 1,088 to 2,867 refused requests before the after-check host-block watch caught it; the crash's cause was not chased and is not tied to S2 (it happened on the third app run of the job, unverified). For the reset stub, which of main's runs stopped varies between runs (unverified why; the stop needs 100 failures in a row).
+A stopped stub run sent about 3,950 nuclei requests instead of about 10,220. S2's only gain is that a run against a target that resets some connections is not stopped, but S2 also keeps a scan sending to a target that is down, which is the stop's purpose (ADR 0005 item 3). On 3 amd64 jobs (round 1: both engines; round 2: Podman) Juice Shop crashed by itself during the third scan of the job, which was the S2 one, and S2 sent 1,088 to 2,867 refused requests before the host-block watch after the check caught it. Its cause was not chased, since S2 was not chosen. Which reset-stub runs trip the stop varies between runs, on main as well (cause not chased; the stop needs 100 failures in a row).
 
-Not stopped by either: a target that accepts the request and never answers, when the tool gives up before the proxy's 60 s header timeout (ffuf and nuclei default to 10 s, unverified). The tool's give-up is not counted, so the stop never sees it. Recorded as a gap in M2.
+Not stopped by either: a target that accepts the request and never answers, when the tool gives up before the proxy's 60 s header timeout (ffuf and nuclei wait 10 s by default and SiegeKit sets neither's `-timeout`: ffuf v2.3.0 `pkg/ffuf/optionsparser.go` line 177 (`c.HTTP.Timeout = 10`), nuclei v3.11.1 `cmd/nuclei/main.go` line 436 (`-timeout` default 10); the proxy's is `egress.go` `ResponseHeaderTimeout: 60 * time.Second`). The tool's give-up is not counted, so the stop never sees it. This is the same on main, S1 and S2, so it is its own queued item (coordinator, 2026-11-30): count a give-up as a timeout once it has waited a set time upstream, measured with a paused target (`docker pause`).
 
 ## Consequences
 
 - `report.json` gains `failures` on a check whose requests failed (docs/agents.md). Old readers ignore it.
-- A metadata engine call slower than 30 s on a healthy engine now fails instead of waiting. On the runners none came near it (unverified on a loaded laptop).
+- A metadata engine call slower than 30 s on a healthy engine now fails instead of waiting. On the runners none came near it; a loaded laptop was not measured.
 - A scan whose spec probe hit a failing path now marks its spec-based checks failed instead of skipped.
 - Pulls remain unbounded until their own item lands.
 
