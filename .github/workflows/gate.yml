@@ -699,10 +699,11 @@ jobs:
         # values, and the control reads of A's basket and user record, ADR
         # 0074 card 9, both before it), so the 58th is its 46th:
         # /rest/memories/ as B. A's replays that get the block page are not
-        # sent as the other accounts, so 3 requests get it (measured
-        # locally; with -after 56 and the control reads the block moved to
-        # A's /rest/memories/, 2 block pages and no finding to drop, gate
-        # run 46426511250).
+        # sent as the other accounts, so 3 requests get it (gate run
+        # 46449426514, all 4 platforms: 48 requests, 3 block pages; with
+        # -after 56 and the control reads the block moved to A's
+        # /rest/memories/, 2 block pages and no finding to drop, gate run
+        # 46426511250).
         run: |
           set -euo pipefail
           nohup "$RUNNER_TEMP/block-gate" -addr 127.0.0.1:3000 -app http://127.0.0.1:3001 -ua '^SiegeKit/[^ ]+$' -after 58 -log "$RUNNER_TEMP/c.log" > "$RUNNER_TEMP/c.out" 2>&1 &
