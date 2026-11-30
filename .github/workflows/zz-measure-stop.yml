@@ -182,7 +182,9 @@ jobs:
               pw=$(grep -ciE 'type="?password' "$RUNNER_TEMP/b" || true)
               echo "  $p -> $code, $(wc -c < "$RUNNER_TEMP/b") bytes, password fields: $pw, $(head -c 80 "$RUNNER_TEMP/b" | tr -d '\n\r' | tr -c '[:print:]' ' ')" | tee -a "$RUNNER_TEMP/walls.txt"
             done
-            timeout -k 15 600 "$RUNNER_TEMP/pr" scan --yes --no-save --authorized-host 127.0.0.1 --only public-maps,schemathesis --report-dir "$RUNNER_TEMP/r-$name" "http://127.0.0.1:$port/" < /dev/null > "$RUNNER_TEMP/r-$name.out" 2>&1; echo "  siegekit exit $?" | tee -a "$RUNNER_TEMP/walls.txt"
+            timeout -k 15 600 "$RUNNER_TEMP/pr" scan --yes --no-save --authorized-host 127.0.0.1 --only public-maps,schemathesis --report-dir "$RUNNER_TEMP/r-$name" "http://127.0.0.1:$port/" < /dev/null > "$RUNNER_TEMP/r-$name.out" 2>&1 || rc=$?
+            echo "  siegekit exit ${rc:-0}" | tee -a "$RUNNER_TEMP/walls.txt"; unset rc
+            grep -iE 'spec|public-maps|schemathesis|not working|failed|gap' "$RUNNER_TEMP/r-$name.out" | head -15 | cut -c1-300 | sed 's/^/    /' | tee -a "$RUNNER_TEMP/walls.txt"
             jq -c '.plugins[] | {id, status, reason}' "$RUNNER_TEMP/r-$name/report.json" 2>/dev/null | cut -c1-400 | tee -a "$RUNNER_TEMP/walls.txt"
             docker rm -f $name > /dev/null
           }
