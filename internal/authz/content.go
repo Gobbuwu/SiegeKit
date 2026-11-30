@@ -405,23 +405,29 @@ type slotNoise struct {
 	stable map[string]int  // values (with their counts) both reads showed
 	seen   map[string]bool // every value either read showed
 	lo, hi int             // how many values the slot held on the two reads
-	// one: the slot held one value on each read, the same text with only
-	// numbers changed; ticks marks the numbers (in order) that differed.
-	// Option F (card 8): another value there that differs from the first
-	// read only in those numbers is noise too.
-	one   string
-	ticks []bool
+	// ticks, option F (card 8): for each shape (a value with its numbers
+	// as #) that exactly one value outside stable had on each read, that
+	// first value and which of its numbers (in order) differed. Another
+	// value of that shape that differs from it only in those numbers is
+	// noise too: a render time or a counter, wherever it sits.
+	ticks map[string]tick
+}
+
+type tick struct {
+	first string
+	moved []bool
 }
 
 // noiseOnly reports whether v differs from the slot's one value only in
 // numbers that differed between A's two reads (option F).
 func (n slotNoise) noiseOnly(v string) bool {
-	if !protoF || n.ticks == nil || reDigits.ReplaceAllString(v, "#") != reDigits.ReplaceAllString(n.one, "#") {
+	tk, ok := n.ticks[reDigits.ReplaceAllString(v, "#")]
+	if !protoF || !ok {
 		return false
 	}
-	a, b := reDigits.FindAllString(n.one, -1), reDigits.FindAllString(v, -1)
+	a, b := reDigits.FindAllString(tk.first, -1), reDigits.FindAllString(v, -1)
 	for i := range a {
-		if a[i] != b[i] && !n.ticks[i] {
+		if a[i] != b[i] && !tk.moved[i] {
 			return false
 		}
 	}
@@ -466,21 +472,27 @@ func contentNoise(x, y Answer) (noise noiseSet, ok bool) {
 			seen[v] = true
 		}
 		a, b := total(sx[k]), total(sy[k])
-		sn := slotNoise{stable: st, seen: seen, lo: min(a, b), hi: max(a, b)}
-		if a == 1 && b == 1 {
-			var vx, vy string
-			for v := range sx[k] {
-				vx = v
-			}
-			for v := range sy[k] {
-				vy = v
-			}
-			if reDigits.ReplaceAllString(vx, "#") == reDigits.ReplaceAllString(vy, "#") {
-				nx, ny := reDigits.FindAllString(vx, -1), reDigits.FindAllString(vy, -1)
-				sn.one, sn.ticks = vx, make([]bool, len(nx))
-				for i := range nx {
-					sn.ticks[i] = nx[i] != ny[i]
+		sn := slotNoise{stable: st, seen: seen, lo: min(a, b), hi: max(a, b), ticks: map[string]tick{}}
+		// The values outside stable on each read, by shape.
+		rest := func(m map[string]int) map[string][]string {
+			out := map[string][]string{}
+			for v, c := range m {
+				for range c - st[v] {
+					sh := reDigits.ReplaceAllString(v, "#")
+					out[sh] = append(out[sh], v)
 				}
+			}
+			return out
+		}
+		rx, ry := rest(sx[k]), rest(sy[k])
+		for sh, xs := range rx {
+			if ys := ry[sh]; len(xs) == 1 && len(ys) == 1 {
+				nx, ny := reDigits.FindAllString(xs[0], -1), reDigits.FindAllString(ys[0], -1)
+				t := tick{first: xs[0], moved: make([]bool, len(nx))}
+				for i := range nx {
+					t.moved[i] = nx[i] != ny[i]
+				}
+				sn.ticks[sh] = t
 			}
 		}
 		noise[k] = sn
