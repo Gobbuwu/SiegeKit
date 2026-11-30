@@ -74,6 +74,9 @@ func OutcomeOf(r Request) Outcome {
 			return Reset
 		}
 		return NoAnswer
+	case r.Status == 0:
+		// Neither an answer nor an error: nothing came back.
+		return NoAnswer
 	case r.Status >= 500:
 		return ServerError
 	case r.Status == http.StatusRequestTimeout, r.Status == http.StatusTooManyRequests:
@@ -81,6 +84,10 @@ func OutcomeOf(r Request) Outcome {
 	}
 	return Answered
 }
+
+// Answer reports whether the target sent an answer: what the proxy and
+// public-maps count as a request it answered.
+func (o Outcome) Answer() bool { return o != ToolGaveUp && !o.Unanswered() }
 
 // Unanswered reports whether the request got no answer from the target.
 func (o Outcome) Unanswered() bool { return o >= Timeout && o <= NoAnswer }

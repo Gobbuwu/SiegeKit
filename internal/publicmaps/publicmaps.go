@@ -171,13 +171,23 @@ func ProbeSpecs(ctx context.Context, get Getter, cfg egress.Config, rate float64
 		last = now()
 		p.Tried++
 		status, b, err := get(ctx, cfg, path, openapi.MaxSize)
-		if status != 0 {
+		// A block is SiegeKit's watch stopping the check, not how the
+		// request ended: an answer that came is decided as itself.
+		blocked := egress.IsBlocked(err)
+		facts := errkind.Request{Status: status, Err: err}
+		if blocked {
+			facts.Err = nil
+		}
+		// Decided once: the count and the path's answer read the same
+		// outcome (fresh review round 4, PR #102: an answer that broke off
+		// was counted as answered and as a timeout).
+		o := errkind.OutcomeOf(facts)
+		if o.Answer() {
 			p.Requests++
 		}
-		if egress.IsBlocked(err) {
+		if blocked {
 			return p, nil // the watch reports the block (ADR 0071)
 		}
-		o := errkind.OutcomeOf(errkind.Request{Status: status, Err: err})
 		a := SpecPathAnswer(o, status)
 		if a == PathUnknown {
 			p.Failed = append(p.Failed, Failed{Path: path, Status: status, Err: err, Outcome: o, Answer: a})

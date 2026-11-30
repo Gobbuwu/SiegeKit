@@ -74,9 +74,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		defer stop()
 		return relay.Main(ctx, args[1:], stdout, stderr)
 	case "scan":
-		return scan(args[1:], stdout, stderr)
+		return leftBehind(scan(args[1:], stdout, stderr), stderr)
 	case "update":
-		return update(args[1:], stdout, stderr)
+		return leftBehind(update(args[1:], stdout, stderr), stderr)
 	case "plugins":
 		if len(args) >= 3 && args[1] == "validate" {
 			return validate(args[2:], stdout, stderr)
@@ -87,6 +87,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprint(stderr, usage)
 	return exitUsage
+}
+
+// leftBehind is the one exit of the commands that run containers. It says
+// each container their engines could not remove, whatever path the command
+// left by: a report, an error or an interrupt (fresh review round 4, PR
+// #102, found an interrupt that dropped it; ADR 0076 item 7). The exit code
+// is the command's.
+func leftBehind(code int, stderr io.Writer) int {
+	for _, e := range opened {
+		if err := e.Left(); err != nil {
+			fmt.Fprintf(stderr, "siegekit: a container may still be running (remove it with your engine's rm --force): %v\n", err)
+		}
+	}
+	opened = nil
+	return code
 }
 
 func validate(files []string, stdout, stderr io.Writer) int {

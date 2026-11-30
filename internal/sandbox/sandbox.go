@@ -25,6 +25,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -224,6 +225,9 @@ func (r *Result) stopped(stop Stop, why string) {
 type Engine struct {
 	Bin    string // absolute path to docker or podman
 	Podman bool   // the CLI is Podman, even when it is installed as "docker"
+
+	mu   sync.Mutex
+	left []error // containers forceRemove could not remove (Left)
 }
 
 // EngineEnv names the environment variable that picks the engine when both
@@ -250,9 +254,9 @@ func Detect() (*Engine, error) {
 		}
 	}
 	if len(names) == 1 {
-		return nil, fmt.Errorf("%s=%s, but %s is not installed", EngineEnv, names[0], names[0])
+		return nil, fmt.Errorf("%w: %s=%s, but %s is not installed", ErrNoEngine, EngineEnv, names[0], names[0])
 	}
-	return nil, errors.New("no container engine found: install Docker or Podman (see README)")
+	return nil, fmt.Errorf("%w: install Docker or Podman (see README)", ErrNoEngine)
 }
 
 // isPodman reports whether the engine CLI is Podman. "podman --version"
@@ -988,11 +992,30 @@ func (e *Engine) forceRemove(name string) error {
 			if err == nil {
 				err = fmt.Errorf("still listed after %s: %w", MetaLimit, errkind.ErrTimeout)
 			}
-			return fmt.Errorf("SiegeKit could not remove container %s: %w", name, err)
+			err = fmt.Errorf("SiegeKit could not remove container %s: %w", name, err)
+			e.mu.Lock()
+			e.left = append(e.left, err)
+			e.mu.Unlock()
+			return err
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
 }
+
+// Left returns every container this engine could not remove (forceRemove,
+// the one place that removes them), joined, or nil. They may still run and
+// write to the folders mounted into them. The command reads it once, as it
+// exits, so every exit says them, an interrupt included (fresh review
+// round 4, PR #102; ADR 0076 item 7).
+func (e *Engine) Left() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return errors.Join(e.left...)
+}
+
+// ErrNoEngine is returned by Detect when no engine is installed. Any other
+// error from Detect means an engine was found but does not work.
+var ErrNoEngine = errors.New("no container engine found")
 
 // listed reports whether the engine still lists the container name.
 func (e *Engine) listed(ctx context.Context, name string) (bool, error) {

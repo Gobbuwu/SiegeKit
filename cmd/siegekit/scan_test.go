@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,6 +33,14 @@ type fakeEngine struct {
 	hasErr  error
 	pullErr error
 	pulled  []string
+	left    error // containers it could not remove
+}
+
+func (f *fakeEngine) Left() error {
+	if f == nil {
+		return nil
+	}
+	return f.left
 }
 
 func (f *fakeEngine) Run(ctx context.Context, s sandbox.Spec) (*sandbox.Result, error) {
@@ -175,7 +184,10 @@ func TestScanErrors(t *testing.T) {
 		{"not a dir", []string{file}, nil, nil, exitInvalid, "not a directory"},
 		{"unknown plugin", []string{"--only", "nmap", dir}, nil, nil, exitInvalid, `unknown plugin or family "nmap"`},
 		{"yes and no-install", []string{"--yes", "--no-install", dir}, nil, nil, exitUsage, "cannot be used together"},
-		{"no engine", []string{"--no-save", "--report-dir", filepath.Join(dir, "r0"), dir}, nil, errors.New("no container engine found"), exitOK, "SiegeKit does not install one"},
+		{"no engine", []string{"--no-save", "--report-dir", filepath.Join(dir, "r0"), dir}, nil, fmt.Errorf("%w: install Docker or Podman", sandbox.ErrNoEngine), exitOK, "SiegeKit does not install one"},
+		// An engine that is installed but does not answer is said as such,
+		// with its error, and its checks failed (fresh review round 4).
+		{"engine not answering", []string{"--no-save", "--report-dir", filepath.Join(dir, "r1"), dir}, nil, errors.New("podman --version: the engine did not answer within 30s: timed out"), 4, "The container engine is not working, so only built-in checks run: podman --version: the engine did not answer within 30s"},
 		{"incomplete", []string{"--no-save", "--report-dir", filepath.Join(dir, "r"), dir}, fakeExec(func(sandbox.Spec) (*sandbox.Result, error) {
 			return &sandbox.Result{Status: sandbox.TimedOut, Stop: sandbox.StopTimeLimit, StopReason: "stopped after 30 seconds, its time limit"}, nil
 		}), nil, 4, "incomplete"},

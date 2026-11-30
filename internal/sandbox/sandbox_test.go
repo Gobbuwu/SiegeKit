@@ -914,14 +914,20 @@ func TestSameOnEveryEngineArgs(t *testing.T) {
 
 func TestDetectEngineEnv(t *testing.T) {
 	t.Setenv(EngineEnv, "lxc")
-	if _, err := Detect(); err == nil || !strings.Contains(err.Error(), "must be") {
+	// Only a missing engine is ErrNoEngine: a wrong setting or an engine
+	// that does not answer (TestEngineCommandTimeout) is said as itself.
+	if _, err := Detect(); err == nil || !strings.Contains(err.Error(), "must be") || errors.Is(err, ErrNoEngine) {
 		t.Errorf("Detect with %s=lxc: %v", EngineEnv, err)
 	}
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 	t.Setenv(EngineEnv, "podman")
-	if _, err := Detect(); err == nil || !strings.Contains(err.Error(), "not installed") {
+	if _, err := Detect(); !errors.Is(err, ErrNoEngine) || !strings.Contains(err.Error(), "not installed") {
 		t.Errorf("Detect with no podman: %v", err)
+	}
+	t.Setenv(EngineEnv, "")
+	if _, err := Detect(); !errors.Is(err, ErrNoEngine) {
+		t.Errorf("Detect with no engine: %v", err)
 	}
 	if runtime.GOOS == "windows" {
 		return
@@ -1147,7 +1153,7 @@ func TestEngineCommandTimeout(t *testing.T) {
 	if err := os.Rename(bin, filepath.Join(filepath.Dir(bin), "podman")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Detect(); !errors.Is(err, errkind.ErrTimeout) {
+	if _, err := Detect(); !errors.Is(err, errkind.ErrTimeout) || errors.Is(err, ErrNoEngine) {
 		t.Errorf("Detect: err %v, want the engine's timeout", err)
 	}
 	if err := os.Rename(filepath.Join(filepath.Dir(bin), "podman"), bin); err != nil {
@@ -1159,5 +1165,60 @@ func TestEngineCommandTimeout(t *testing.T) {
 	MetaLimit = time.Minute
 	if _, err := e.HasImage(ctx, img); err == nil || errors.Is(err, errkind.ErrTimeout) {
 		t.Errorf("caller's deadline: err %v, want an error that is not the engine's timeout", err)
+	}
+}
+
+// TestLeftKeepsEveryFailedRemoval checks that the engine keeps every
+// container it could not remove (forceRemove, the only "rm" it sends), for
+// the command to say at its one exit, and nothing it removed (fresh review
+// round 4, PR #102; ADR 0076 item 7).
+func TestLeftKeepsEveryFailedRemoval(t *testing.T) {
+	dir := t.TempDir()
+	listed := filepath.Join(dir, "listed")
+	bin := filepath.Join(dir, "engine")
+	// "ps" lists the container while the file listed exists.
+	script := "#!/bin/sh\nif [ \"$1\" = ps ] && [ -e " + listed + " ]; then echo abc; fi\nexit 0\n"
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := MetaLimit
+	MetaLimit = 300 * time.Millisecond
+	t.Cleanup(func() { MetaLimit = old })
+	e := &Engine{Bin: bin}
+	if err := e.forceRemove("siegekit-" + strings.Repeat("a", 16)); err != nil || e.Left() != nil {
+		t.Fatalf("removed: err %v, left %v", err, e.Left())
+	}
+	if err := os.WriteFile(listed, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	relay := "siegekit-relay-" + strings.Repeat("b", 16)
+	errTool := e.forceRemove("siegekit-" + strings.Repeat("c", 16))
+	errRelay := e.StopRelay(relay)
+	left := e.Left()
+	if errTool == nil || errRelay == nil || !errors.Is(left, errTool) || !errors.Is(left, errRelay) || !strings.Contains(left.Error(), relay) {
+		t.Errorf("tool %v, relay %v, left %v", errTool, errRelay, left)
+	}
+
+	// forceRemove is the only place that removes a container, so Left
+	// sees every failed removal.
+	src, err := os.ReadFile("sandbox.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), "sandbox.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Name.Name == "forceRemove" {
+			continue
+		}
+		ast.Inspect(fd, func(n ast.Node) bool {
+			if l, ok := n.(*ast.BasicLit); ok && l.Kind == token.STRING && l.Value == `"rm"` {
+				t.Errorf("%s sends rm; only forceRemove may, so Left keeps its failure", fd.Name.Name)
+			}
+			return true
+		})
 	}
 }

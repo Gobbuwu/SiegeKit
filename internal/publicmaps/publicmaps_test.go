@@ -193,6 +193,7 @@ func TestProbeSpecsStopsWhenBlocked(t *testing.T) {
 func TestProbeSpecsFailed(t *testing.T) {
 	refused := fmt.Errorf("the target did not answer: %w", errkind.ErrRefused)
 	tooLarge := fmt.Errorf("%w %d bytes", egress.ErrTooLarge, openapi.MaxSize)
+	brokeOff := fmt.Errorf("read the answer: %w", errkind.ErrTimeout)
 	get := func(_ context.Context, _ egress.Config, path string, _ int64) (int, []byte, error) {
 		switch path {
 		case "/openapi.json":
@@ -209,6 +210,10 @@ func TestProbeSpecsFailed(t *testing.T) {
 			return 302, nil, nil
 		case "/api/swagger.json":
 			return 403, nil, nil
+		case openapi.SwaggerUIInitPath:
+			// The answer broke off: one outcome, not answered and timed
+			// out at once (fresh review round 4, PR #102).
+			return 200, nil, brokeOff
 		}
 		return 404, nil, nil
 	}
@@ -221,13 +226,14 @@ func TestProbeSpecsFailed(t *testing.T) {
 	}
 	want := []Failed{{Path: "/openapi.json", Err: refused, Outcome: errkind.Refused, Answer: PathUnknown}, {Path: "/swagger.json", Status: 503, Outcome: errkind.ServerError, Answer: PathUnknown},
 		{Path: "/v3/api-docs", Status: 200, Err: tooLarge, Outcome: errkind.TooLarge, Answer: PathUnknown}, {Path: "/v2/api-docs", Status: 429, Outcome: errkind.TryAgain, Answer: PathUnknown},
-		{Path: "/api-docs", Status: 401, Answer: PathUnknown}, {Path: "/api/openapi.json", Status: 302, Answer: PathUnknown}, {Path: "/api/swagger.json", Status: 403, Answer: PathUnknown}}
-	if !slices.Equal(p.Failed, want) || p.Requests != 10 {
+		{Path: "/api-docs", Status: 401, Answer: PathUnknown}, {Path: "/api/openapi.json", Status: 302, Answer: PathUnknown}, {Path: "/api/swagger.json", Status: 403, Answer: PathUnknown},
+		{Path: openapi.SwaggerUIInitPath, Status: 200, Err: brokeOff, Outcome: errkind.Timeout, Answer: PathUnknown}}
+	if !slices.Equal(p.Failed, want) || p.Requests != 9 {
 		t.Fatalf("probe %+v", p)
 	}
 	var r report.PluginResult
 	p.Note(&r)
-	if f := r.Failures; f == nil || f.ConnRefused != 1 || f.ServerErrors != 1 || f.Requests() != 2 {
+	if f := r.Failures; f == nil || f.ConnRefused != 1 || f.ServerErrors != 1 || f.Timeout != 1 || f.Requests() != 3 {
 		t.Errorf("failures %+v", r.Failures)
 	}
 	gaps := []report.Gap{
@@ -238,8 +244,9 @@ func TestProbeSpecsFailed(t *testing.T) {
 		{Cause: report.GapNoAnswer, Path: "/api-docs", Detail: "the target answered 401"},
 		{Cause: report.GapNoAnswer, Path: "/api/openapi.json", Detail: "the target answered 302"},
 		{Cause: report.GapNoAnswer, Path: "/api/swagger.json", Detail: "the target answered 403"},
+		{Cause: report.GapNoAnswer, Path: openapi.SwaggerUIInitPath, Detail: brokeOff.Error()},
 	}
-	if !slices.Equal(r.Gaps, gaps) || r.GapCount != 7 || !slices.Equal(p.Unknown(), []string{"/openapi.json", "/swagger.json", "/v3/api-docs", "/v2/api-docs", "/api-docs", "/api/openapi.json", "/api/swagger.json"}) {
+	if !slices.Equal(r.Gaps, gaps) || r.GapCount != 8 || !slices.Equal(p.Unknown(), []string{"/openapi.json", "/swagger.json", "/v3/api-docs", "/v2/api-docs", "/api-docs", "/api/openapi.json", "/api/swagger.json", openapi.SwaggerUIInitPath}) {
 		t.Errorf("gaps %+v", r.Gaps)
 	}
 	var none report.PluginResult

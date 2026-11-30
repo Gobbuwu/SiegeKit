@@ -1,6 +1,7 @@
 package egress
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -696,4 +697,163 @@ func TestRecordEveryOutcome(t *testing.T) {
 			t.Errorf("outcome %d: streak %d, stop %q", o, p.consecutive, p.StopReason())
 		}
 	}
+}
+
+// rawUpstream is a target that answers each connection with serve.
+func rawUpstream(t *testing.T, serve func(net.Conn)) *upstream {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				// The request's head, up to its blank line.
+				r := bufio.NewReader(c)
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil || line == "\r\n" {
+						break
+					}
+				}
+				serve(c)
+			}()
+		}
+	}()
+	return &upstream{srv: &httptest.Server{URL: "http://" + l.Addr().String()}}
+}
+
+// TestForwardDecidesOnce checks that the proxy decides each request once,
+// however it ends, through every hook of the reverse proxy (fresh review
+// round 4, PR #102: a failed upgrade was counted as answered and as
+// unanswered, and an answer that broke off as answered).
+func TestForwardDecidesOnce(t *testing.T) {
+	head := func(c net.Conn, s string) { fmt.Fprint(c, s) }
+	big := strings.Repeat("x", 8<<20)
+	for name, tc := range map[string]struct {
+		target   func(t *testing.T) *upstream
+		tool     func(t *testing.T, c *http.Client, origin string)
+		want     Stats // Requests, ServerErrors and Unreached only
+		gaveUp   bool  // the tool gave up: nothing counted
+		streakUp bool
+	}{
+		"answered": {target: func(t *testing.T) *upstream { return newUpstream(t, false, nil) }, want: Stats{Requests: 1}},
+		"5xx": {target: func(t *testing.T) *upstream {
+			return newUpstream(t, false, func() int { return 500 })
+		}, want: Stats{Requests: 1, ServerErrors: 1}, streakUp: true},
+		"429": {target: func(t *testing.T) *upstream {
+			return newUpstream(t, false, func() int { return 429 })
+		}, want: Stats{Requests: 1}},
+		"refused": {target: func(t *testing.T) *upstream {
+			u := newUpstream(t, false, nil)
+			u.srv.Close()
+			return u
+		}, want: Stats{Unreached: Unreached{Refused: 1}}, streakUp: true},
+		"closed before an answer": {target: func(t *testing.T) *upstream {
+			return rawUpstream(t, func(net.Conn) {})
+		}, want: Stats{Unreached: Unreached{Other: 1}}, streakUp: true},
+		"upgrade": {target: func(t *testing.T) *upstream {
+			return rawUpstream(t, func(c net.Conn) {
+				head(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+				io.Copy(c, c) // echo until the tool closes
+			})
+		}, tool: upgrade, want: Stats{Requests: 1}},
+		"failed upgrade": {target: func(t *testing.T) *upstream {
+			return rawUpstream(t, func(c net.Conn) {
+				head(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: foo\r\nConnection: Upgrade\r\n\r\n")
+			})
+		}, tool: upgrade, want: Stats{Unreached: Unreached{Other: 1}}, streakUp: true},
+		"answer broke off": {target: func(t *testing.T) *upstream {
+			return rawUpstream(t, func(c net.Conn) {
+				head(c, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly ten b")
+			})
+		}, want: Stats{Unreached: Unreached{Other: 1}}, streakUp: true},
+		"answer stalled, tool gave up": {target: func(t *testing.T) *upstream {
+			return rawUpstream(t, func(c net.Conn) {
+				head(c, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly ten b")
+				time.Sleep(5 * time.Second)
+			})
+		}, tool: impatient, want: Stats{Requests: 1}}, // the target answered; the tool left first (ADR 0076 gaps)
+		"tool gave up before an answer": {target: func(t *testing.T) *upstream {
+			return rawUpstream(t, func(c net.Conn) {
+				time.Sleep(2 * time.Second)
+				head(c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+			})
+		}, tool: impatient, gaveUp: true},
+		"tool stopped reading": {target: func(t *testing.T) *upstream {
+			return rawUpstream(t, func(c net.Conn) {
+				head(c, fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(big), big))
+			})
+		}, tool: func(t *testing.T, c *http.Client, origin string) {
+			resp, err := c.Get(origin + "/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			io.ReadFull(resp.Body, make([]byte, 10))
+			resp.Body.Close()
+		}, want: Stats{Requests: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, c, origin := start(t, tc.target(t), "http", "app.test", func(c *Config) { c.MaxServerErrors = 100 })
+			if tc.tool == nil {
+				get(t, c, origin+"/", nil)
+			} else {
+				tc.tool(t, c, origin)
+			}
+			counted := func(s Stats) int {
+				return s.Requests + s.Unreached.Timeout + s.Unreached.Refused + s.Unreached.Reset + s.Unreached.Other
+			}
+			deadline := time.Now().Add(3 * time.Second)
+			for counted(p.Stats()) == 0 && !tc.gaveUp && time.Now().Before(deadline) {
+				time.Sleep(10 * time.Millisecond)
+			}
+			time.Sleep(300 * time.Millisecond) // a second decision would land by now
+			s := p.Stats()
+			got := Stats{Requests: s.Requests, ServerErrors: s.ServerErrors, Unreached: s.Unreached}
+			if got.Requests != tc.want.Requests || got.ServerErrors != tc.want.ServerErrors || got.Unreached != tc.want.Unreached {
+				t.Errorf("counted %+v, want %+v", got, tc.want)
+			}
+			p.mu.Lock()
+			streak := p.consecutive
+			p.mu.Unlock()
+			if (streak == 1) != tc.streakUp || streak > 1 {
+				t.Errorf("streak %d, want up %v", streak, tc.streakUp)
+			}
+		})
+	}
+}
+
+// upgrade asks for a WebSocket upgrade, writes on the connection if it
+// gets one, and closes it.
+func upgrade(t *testing.T, c *http.Client, origin string) {
+	req, _ := http.NewRequest(http.MethodGet, origin+"/ws", nil)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	resp, err := c.Do(req)
+	if err != nil {
+		return
+	}
+	if rw, ok := resp.Body.(io.ReadWriteCloser); ok && resp.StatusCode == http.StatusSwitchingProtocols {
+		fmt.Fprint(rw, "ping")
+		io.ReadFull(rw, make([]byte, 4))
+	}
+	resp.Body.Close()
+}
+
+// impatient is a tool that gives up after 300 ms.
+func impatient(t *testing.T, c *http.Client, origin string) {
+	quick := *c
+	quick.Timeout = 300 * time.Millisecond
+	if resp, err := quick.Get(origin + "/"); err == nil {
+		io.ReadAll(resp.Body)
+		resp.Body.Close()
+	}
+	time.Sleep(500 * time.Millisecond) // the proxy sees the tool's side end
 }

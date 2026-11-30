@@ -36,6 +36,9 @@ func TestOutcomeOf(t *testing.T) {
 		{Request{Err: fmt.Errorf("dial: %w", syscall.ECONNREFUSED)}, Refused},
 		{Request{Err: fmt.Errorf("read: %w", syscall.ECONNRESET)}, Reset},
 		{Request{Err: errors.New("EOF")}, NoAnswer},
+		{Request{}, NoAnswer}, // nothing came back
+		// A status with the error that ended its body: no answer.
+		{Request{Status: 200, Err: fmt.Errorf("read: %w", syscall.ECONNRESET)}, Reset},
 		// A cancel is the tool's only when its side ended.
 		{Request{Err: context.Canceled}, NoAnswer},
 		{Request{Err: context.Canceled, ToolClosed: true}, ToolGaveUp},
@@ -56,8 +59,8 @@ func TestOutcomeOf(t *testing.T) {
 	for o := Outcome(0); o < NumOutcomes; o++ {
 		unanswered := o == Timeout || o == Refused || o == Reset || o == NoAnswer
 		if o.Unanswered() != unanswered || o.TargetFailed() != (unanswered || o == ServerError) ||
-			o.Inconclusive() != (o != Answered && o != ToolGaveUp) {
-			t.Errorf("outcome %d: unanswered %v, target failed %v, inconclusive %v", o, o.Unanswered(), o.TargetFailed(), o.Inconclusive())
+			o.Inconclusive() != (o != Answered && o != ToolGaveUp) || o.Answer() != (!unanswered && o != ToolGaveUp) {
+			t.Errorf("outcome %d: unanswered %v, target failed %v, inconclusive %v, answer %v", o, o.Unanswered(), o.TargetFailed(), o.Inconclusive(), o.Answer())
 		}
 	}
 }
@@ -74,6 +77,7 @@ func TestOutcomeOf(t *testing.T) {
 func TestOneOutcomeRule(t *testing.T) {
 	allowed := map[string]bool{
 		"publicmaps.go:SpecPathAnswer": true, // what an answer at a spec path shows (ADR 0076 item 5)
+		"watch.go:Matches":             true, // whether an answer is the block page's shape (ADR 0071), not how a request ended
 	}
 	root := filepath.Join("..", "..")
 	var files []string
@@ -112,13 +116,32 @@ func f(s int, e error, ne interface{ Timeout() bool }) bool {
 	switch s {
 	case 503:
 	}
+	_ = errkind.OutcomeOf(errkind.Request{Status: s})
+	_ = errkind.OutcomeOf(errkind.Request{Err: e})
+	_ = status != 0 || r.StatusCode == 0 || n != 0
 	return s >= 500 || s == http.StatusTooManyRequests || s >= http.StatusInternalServerError || s/100 == 5 || s == 503 || len(v) > 100 || s != http.StatusSwitchingProtocols
 }
 // 429 and >= 500 in a comment
 var v = "408 or 500"
 `
-	if d := outcomeDecisions(t, "x.go", []byte(probe), nil); len(d) != 10 {
-		t.Errorf("found %d: %v, want 10", len(d), d)
+	if d := outcomeDecisions(t, "x.go", []byte(probe), nil); len(d) != 13 {
+		t.Errorf("found %d: %v, want 13", len(d), d)
+	}
+	// The proxy records each request from one place (forward's deferred
+	// decision), so no hook can count it a second time.
+	var records int
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") || !strings.Contains(f, "egress") {
+			continue
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records += strings.Count(string(src), "p.record(")
+	}
+	if records != 1 {
+		t.Errorf("the proxy records requests from %d places, want 1 (forward)", records)
 	}
 }
 
@@ -146,6 +169,23 @@ func outcomeDecisions(t *testing.T, name string, src []byte, allowed map[string]
 		}
 		return false
 	}
+	// A status read by its name, such as status != 0 (fresh review round
+	// 4, PR #102: that counted an answer that broke off as answered).
+	isStatusName := func(e ast.Expr) bool {
+		var n string
+		switch e := e.(type) {
+		case *ast.Ident:
+			n = e.Name
+		case *ast.SelectorExpr:
+			n = e.Sel.Name
+		}
+		n = strings.ToLower(n)
+		return n == "status" || n == "statuscode"
+	}
+	isInt := func(e ast.Expr) bool {
+		l, ok := e.(*ast.BasicLit)
+		return ok && l.Kind == token.INT
+	}
 	isKind := func(e ast.Expr) bool {
 		s, ok := e.(*ast.SelectorExpr)
 		if !ok {
@@ -171,13 +211,15 @@ func outcomeDecisions(t *testing.T, name string, src []byte, allowed map[string]
 		if allowed[name+":"+fn] {
 			continue
 		}
+		decisions := 0
 		ast.Inspect(d, func(n ast.Node) bool {
 			add := func(what string) { out = append(out, fmt.Sprintf("%s: %s in %s", fs.Position(n.Pos()), what, fn)) }
 			switch n := n.(type) {
 			case *ast.BinaryExpr:
 				switch n.Op {
 				case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
-					if (isStatus(n.X) || isStatus(n.Y)) && !isLen(n.X) && !isLen(n.Y) {
+					if (isStatus(n.X) || isStatus(n.Y)) && !isLen(n.X) && !isLen(n.Y) ||
+						isStatusName(n.X) && isInt(n.Y) || isStatusName(n.Y) && isInt(n.X) {
 						add("a status comparison")
 					}
 				}
@@ -198,6 +240,12 @@ func outcomeDecisions(t *testing.T, name string, src []byte, allowed map[string]
 						add("an error kind")
 					case f.Sel.Name == "Timeout" && len(n.Args) == 0:
 						add("a Timeout method")
+					case x != nil && x.Name == "errkind" && f.Sel.Name == "OutcomeOf":
+						// One request is decided once: a second call in
+						// one function decides it again (round 4).
+						if decisions++; decisions > 1 {
+							add("a second errkind.OutcomeOf")
+						}
 					}
 				}
 			}

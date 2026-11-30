@@ -547,6 +547,19 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil && r.Body != http.NoBody {
 		body.ReadCloser, r.Body = r.Body, body
 	}
+	// The request is decided once, as it ends (fresh review round 4, PR
+	// #102: a failed upgrade was counted as answered, then as unanswered,
+	// and an answer that broke off as answered). The hooks below only add
+	// what they learn; TestForwardDecidesOnce covers every way it ends.
+	facts, what := errkind.Request{Err: errNoHook}, "the request ended with no answer"
+	var answer *targetBody
+	defer func() {
+		if err := answer.failure(); err != nil && facts.Err == nil {
+			facts.Err, what = err, "the target's answer broke off: "+err.Error()
+		}
+		facts.ToolClosed, facts.BodyFailed = r.Context().Err() != nil, body.failed()
+		p.record(errkind.OutcomeOf(facts), what)
+	}()
 	t := p.cfg.Target
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -564,10 +577,17 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 		},
 		Transport: p.transport,
 		ModifyResponse: func(resp *http.Response) error {
-			p.record(errkind.OutcomeOf(errkind.Request{Status: resp.StatusCode}), "the target answered "+resp.Status)
-			if p.cfg.Watch != nil && resp.StatusCode != http.StatusSwitchingProtocols {
+			facts, what = errkind.Request{Status: resp.StatusCode}, "the target answered "+resp.Status
+			if resp.StatusCode == http.StatusSwitchingProtocols {
+				// An upgraded connection's body is the connection: the
+				// proxy needs it as it is, and it has no answer to measure.
+				return nil
+			}
+			answer = &targetBody{ReadCloser: resp.Body, tool: r.Context()}
+			resp.Body = answer
+			if p.cfg.Watch != nil {
 				// The answer's shape is known once its body was copied to
-				// the tool (an upgraded connection has no answer to measure).
+				// the tool.
 				shape := Shape{Status: resp.StatusCode, Type: mediaType(resp.Header)}
 				resp.Body = &countingBody{ReadCloser: resp.Body, done: func(n int64, complete bool) {
 					shape.Len = n
@@ -582,7 +602,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			p.record(errkind.OutcomeOf(errkind.Request{Err: err, ToolClosed: r.Context().Err() != nil, BodyFailed: body.failed()}), "the target could not be reached: "+err.Error())
+			facts.Err, what = err, "the target could not be reached: "+err.Error()
 			http.Error(w, "SiegeKit egress proxy: the target could not be reached", http.StatusBadGateway)
 		},
 		ErrorLog: log.New(io.Discard, "", 0),
@@ -600,13 +620,14 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 func (p *Proxy) record(o errkind.Outcome, what string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	switch o {
-	case errkind.ToolGaveUp:
+	if o == errkind.ToolGaveUp {
 		return
-	case errkind.Answered, errkind.TryAgain, errkind.TooLarge:
+	}
+	if o.Answer() {
 		p.stats.Requests++
+	}
+	switch o {
 	case errkind.ServerError:
-		p.stats.Requests++
 		p.stats.ServerErrors++
 	case errkind.Timeout:
 		p.stats.Unreached.Timeout++
@@ -821,6 +842,45 @@ func (b *toolBody) Read(p []byte) (int, error) {
 	}
 	return n, err
 }
+
+// targetBody is the target's answer as the proxy copies it to the tool. It
+// keeps the first read that failed, so an answer that broke off is decided
+// as one (forward).
+type targetBody struct {
+	io.ReadCloser
+	tool context.Context // the tool's request
+	mu   sync.Mutex
+	err  error
+}
+
+func (b *targetBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	// A read that failed because the tool left (its request ended, or the
+	// proxy closed the body when the tool stopped reading) is not the
+	// target's failure: the target answered (tools stop reading long
+	// answers on purpose, such as Nuclei at its size limit).
+	if err != nil && err != io.EOF && !errors.Is(err, http.ErrBodyReadAfterClose) && b.tool.Err() == nil {
+		b.mu.Lock()
+		if b.err == nil {
+			b.err = err
+		}
+		b.mu.Unlock()
+	}
+	return n, err
+}
+
+// failure is the read that failed, or nil; nil for no answer.
+func (b *targetBody) failure() error {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.err
+}
+
+// errNoHook is a request that ended before the proxy learned how.
+var errNoHook = errors.New("no answer")
 
 // failed reports whether reading the body from the tool failed.
 func (b *toolBody) failed() bool {
