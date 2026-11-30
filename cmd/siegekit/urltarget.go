@@ -674,14 +674,10 @@ func findSpec(ctx context.Context, cfg egress.Config, src specSource, deployed b
 	if s := p.First(); s != nil {
 		return specResult{state: specFound, spec: s}
 	}
-	if len(p.Failed) > 0 {
+	if paths := p.Unknown(); len(paths) > 0 {
 		// A path with no usable answer may serve a spec: not knowing is a
 		// failure, not "none found" (error-handling audit 2026-11-29).
-		paths := make([]string, len(p.Failed))
-		for i, f := range p.Failed {
-			paths[i] = f.Path
-		}
-		return specResult{state: specUnknown, reason: fmt.Sprintf("no OpenAPI spec was given with --openapi, none was found, and %d of the %d spec paths got no usable answer, so one may be served there: %s", len(p.Failed), p.Tried, strings.Join(paths, ", "))}
+		return specResult{state: specUnknown, reason: fmt.Sprintf("no OpenAPI spec was given with --openapi, none was found, and %d of the %d spec paths got no usable answer, so one may be served there: %s", len(paths), p.Tried, strings.Join(paths, ", "))}
 	}
 	return specResult{state: specNone, reason: fmt.Sprintf("no OpenAPI spec was given with --openapi and none was found at %s", strings.Join(publicmaps.Paths(), ", "))}
 }
@@ -1349,7 +1345,10 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			spec, noSpec = specRes.Spec(), specRes.Missing(needSpec)
 			if reason := specRes.Failed(); reason != "" {
 				for _, m := range selected {
-					if runner.UsesOpenAPI(m) {
+					// Only checks that would run: one skipped for another
+					// reason (a profile) stays skipped (fresh review round
+					// 3, PR #102).
+					if runner.UsesOpenAPI(m) && slices.Contains(planned, m.ID) {
 						unavailable[m.ID] = runner.Fail("", reason)
 						if probeBlock != nil {
 							unavailable[m.ID] = runner.Unavailable{Status: report.Failed, Stop: report.StopHostBlocked, Reason: reason}

@@ -1067,7 +1067,7 @@ func TestTooManyPullsHint(t *testing.T) {
 }
 
 // TestEngineCommandsShareEnv: every engine command is built by
-// Engine.command (or isPodman, before there is an Engine), so all get
+// Engine.command, so all get
 // minimalEnv. When "rm" and "ps" alone saw the caller's XDG_DATA_HOME,
 // rootless Podman looked for a timed-out container in another store and
 // it kept running (measurement run 45347080293).
@@ -1079,7 +1079,7 @@ func TestEngineCommandsShareEnv(t *testing.T) {
 	}
 	for _, d := range f.Decls {
 		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Name.Name == "command" || fn.Name.Name == "isPodman" {
+		if !ok || fn.Name.Name == "command" {
 			continue
 		}
 		ast.Inspect(fn, func(n ast.Node) bool {
@@ -1135,6 +1135,23 @@ func TestEngineCommandTimeout(t *testing.T) {
 	}
 	if err := e.forceRemove("siegekit-" + strings.Repeat("a", 16)); !errors.Is(err, errkind.ErrTimeout) {
 		t.Errorf("forceRemove: err %v, want the engine's timeout", err)
+	}
+	// Detecting Podman is bounded too, and its failure is said (fresh
+	// review round 3, PR #102: no WaitDelay, and a failure read as Docker).
+	start = time.Now()
+	if _, err := e.isPodman(); !errors.Is(err, errkind.ErrTimeout) || time.Since(start) > MetaLimit+waitDelay+2*time.Second {
+		t.Errorf("isPodman: err %v after %s, want the engine's timeout", err, time.Since(start))
+	}
+	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv(EngineEnv, "")
+	if err := os.Rename(bin, filepath.Join(filepath.Dir(bin), "podman")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Detect(); !errors.Is(err, errkind.ErrTimeout) {
+		t.Errorf("Detect: err %v, want the engine's timeout", err)
+	}
+	if err := os.Rename(filepath.Join(filepath.Dir(bin), "podman"), bin); err != nil {
+		t.Fatal(err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)

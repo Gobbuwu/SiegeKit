@@ -1,0 +1,19 @@
+--- a/internal/publicmaps/publicmaps.go
++++ b/internal/publicmaps/publicmaps.go
+@@ -83,12 +83,11 @@
+ 		return PathUnknown
+ 	case status == 200:
+ 		return PathRead
+-	case status == 401, status == 403, status >= 300 && status < 400:
+-		// A login wall: listed, but not read as a spec that may be
+-		// served to SiegeKit (option b, being measured).
+-		return PathLogin
++	case status == 404, status == 410:
++		return PathNone
+ 	}
+-	return PathNone
++	// Option a: any other answer proves nothing.
++	return PathUnknown
+ }
+ 
+ // Unknown returns the paths whose answer proves nothing, so a spec may be

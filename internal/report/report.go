@@ -182,6 +182,7 @@ const (
 	GapNotParsed GapCause = "not-parsed" // the tool could not parse the file
 	GapOverLimit GapCause = "over-limit" // more items than the check takes
 	GapNoAnswer  GapCause = "no-answer"  // a request for it got no usable answer
+	GapLogin     GapCause = "login"      // a login wall answered for it (401, 403 or a redirect)
 )
 
 // Gap is one thing a check could not read.

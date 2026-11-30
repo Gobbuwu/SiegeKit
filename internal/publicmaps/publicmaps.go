@@ -47,20 +47,60 @@ type Probe struct {
 	Specs    []Found
 	Tried    int // paths tried
 	Requests int // GET requests the target answered
-	// Failed are the paths whose request got no usable answer, so whether
-	// a spec is served there is unknown (error-handling audit 2026-11-29,
-	// ADR 0076).
+	// Failed are the paths whose answer does not show that no spec is
+	// served there (PathUnknown, PathLogin), from SpecPathAnswer
+	// (error-handling audit 2026-11-29, ADR 0076).
 	Failed []Failed
 }
 
-// Failed is one path whose answer proves nothing about a spec there
-// (errkind.Outcome.Inconclusive): no answer, a 5xx, a 408 or 429, or an
-// answer too large to read.
+// Failed is one path whose answer does not show that no spec is there.
 type Failed struct {
 	Path    string
 	Status  int
 	Err     error
 	Outcome errkind.Outcome
+	Answer  PathAnswer
+}
+
+// PathAnswer is what one answer at a spec path shows.
+type PathAnswer int
+
+const (
+	PathRead    PathAnswer = iota // read the body: a spec, or none here
+	PathNone                      // the server's answer that no spec is here
+	PathUnknown                   // proves nothing: a spec may be served here
+	PathLogin                     // behind a login: a spec may be served to signed-in users
+	numPathAnswers
+)
+
+// SpecPathAnswer is the one table of what an answer at a spec path shows
+// (ADR 0076 item 5). Every consumer reads its result: ProbeSpecs, Note and
+// findSpec through Probe.Unknown.
+func SpecPathAnswer(o errkind.Outcome, status int) PathAnswer {
+	switch {
+	case o.Inconclusive():
+		// No answer, a 5xx, a 408 or 429, or too large to read.
+		return PathUnknown
+	case status == 200:
+		return PathRead
+	case status == 401, status == 403, status >= 300 && status < 400:
+		// A login wall: listed, but not read as a spec that may be
+		// served to SiegeKit (option b, being measured).
+		return PathLogin
+	}
+	return PathNone
+}
+
+// Unknown returns the paths whose answer proves nothing, so a spec may be
+// served there.
+func (p Probe) Unknown() []string {
+	var out []string
+	for _, f := range p.Failed {
+		if f.Answer == PathUnknown {
+			out = append(out, f.Path)
+		}
+	}
+	return out
 }
 
 // Note adds p's failed requests to r: each listed as a gap, and those that
@@ -78,8 +118,11 @@ func (p Probe) Note(r *report.PluginResult) {
 		if f.Err != nil {
 			g.Detail = f.Err.Error()
 		}
-		if f.Outcome == errkind.TooLarge {
+		switch {
+		case f.Outcome == errkind.TooLarge:
 			g.Cause = report.GapTooLarge
+		case f.Answer == PathLogin:
+			g.Cause = report.GapLogin
 		}
 		r.Failures.Add(f.Outcome)
 		r.AddGap(g)
@@ -137,10 +180,12 @@ func ProbeSpecs(ctx context.Context, get Getter, cfg egress.Config, rate float64
 		if egress.IsBlocked(err) {
 			return p, nil // the watch reports the block (ADR 0071)
 		}
-		if o := errkind.OutcomeOf(errkind.Request{Status: status, Err: err}); o.Inconclusive() {
-			p.Failed = append(p.Failed, Failed{Path: path, Status: status, Err: err, Outcome: o})
+		o := errkind.OutcomeOf(errkind.Request{Status: status, Err: err})
+		a := SpecPathAnswer(o, status)
+		if a == PathUnknown || a == PathLogin {
+			p.Failed = append(p.Failed, Failed{Path: path, Status: status, Err: err, Outcome: o, Answer: a})
 		}
-		if err != nil || status != 200 {
+		if a != PathRead {
 			continue
 		}
 		embedded := path == openapi.SwaggerUIInitPath

@@ -242,7 +242,11 @@ func Detect() (*Engine, error) {
 	}
 	for _, name := range names {
 		if p, err := exec.LookPath(name); err == nil {
-			return &Engine{Bin: p, Podman: isPodman(p)}, nil
+			e := &Engine{Bin: p}
+			if e.Podman, err = e.isPodman(); err != nil {
+				return nil, err
+			}
+			return e, nil
 		}
 	}
 	if len(names) == 1 {
@@ -251,15 +255,19 @@ func Detect() (*Engine, error) {
 	return nil, errors.New("no container engine found: install Docker or Podman (see README)")
 }
 
-// isPodman reports whether the engine CLI at bin is Podman. "podman
-// --version" prints "podman version X"; Docker prints "Docker version X".
-func isPodman(bin string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "--version") // #nosec G204 -- bin is the engine found on PATH; the argument is fixed
-	cmd.Env = minimalEnv()
+// isPodman reports whether the engine CLI is Podman. "podman --version"
+// prints "podman version X"; Docker prints "Docker version X". It is a
+// metadata call like the others (MetaLimit, ADR 0076), and a failure is
+// returned, not read as Docker: Podman's sandbox flags would be dropped
+// (fresh review round 3, PR #102).
+func (e *Engine) isPodman() (bool, error) {
+	cmd := e.command(context.Background(), MetaLimit, "--version")
+	defer cmd.cancel()
 	out, err := cmd.Output()
-	return err == nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(string(out))), "podman")
+	if err != nil {
+		return false, fmt.Errorf("%s --version: %w", e.Bin, cmd.failure(string(out), err))
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(string(out))), "podman"), nil
 }
 
 // sameOnEveryEngine adds the flags that make Podman's sandbox match
