@@ -7,6 +7,7 @@
 package egress
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -553,9 +554,10 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 	// The hooks add no facts. TestForwardDecidesOnce covers every way it
 	// ends.
 	way := &tried{rt: p.transport, tool: r.Context()}
+	sw := &switchWriter{ResponseWriter: w}
 	defer func() {
-		f, what := way.facts()
-		f.ToolClosed, f.BodyFailed = r.Context().Err() != nil, body.failed()
+		f, what := way.facts(sw)
+		f.ToolClosed, f.BodyFailed = r.Context().Err() != nil, body.failed() || sw.err != nil
 		p.record(errkind.OutcomeOf(f), what)
 	}()
 	t := p.cfg.Target
@@ -597,8 +599,34 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 		},
 		ErrorLog: log.New(io.Discard, "", 0),
 	}
-	rp.ServeHTTP(w, r)
+	rp.ServeHTTP(sw, r)
 }
+
+// switchWriter is the tool's side of one request. It records whether
+// ReverseProxy took the tool's connection over for a protocol switch,
+// which it does only once the target's 101 passed every one of its checks
+// (fresh review round 6, PR #102: a copy of those checks missed some). A
+// 101 with no switch is then the target's answer failing, and a takeover
+// that failed is the tool's side, not the target's.
+type switchWriter struct {
+	http.ResponseWriter
+	switched bool
+	err      error
+}
+
+func (w *switchWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	c, b, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err != nil {
+		w.err = err
+	} else {
+		w.switched = true
+	}
+	return c, b, err
+}
+
+// Unwrap gives http.NewResponseController the tool's ResponseWriter, so
+// flushing still reaches it.
+func (w *switchWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // record counts one upstream request by its outcome (errkind.OutcomeOf)
 // and moves the stop: MaxServerErrors requests in a row that the target
@@ -892,11 +920,6 @@ func (t *tried) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	t.answer = resp
 	if resp.StatusCode == http.StatusSwitchingProtocols {
-		// The target's switch must be the one asked for, as ReverseProxy
-		// checks: a wrong one is the target's answer failing.
-		if got, want := upgradeType(resp.Header), upgradeType(req.Header); !strings.EqualFold(got, want) {
-			t.err = fmt.Errorf("the target switched to protocol %q when %q was asked", got, want)
-		}
 		return resp, nil // the body is the connection: the proxy needs it as it is
 	}
 	t.body = &targetBody{ReadCloser: resp.Body, tool: t.tool}
@@ -906,31 +929,20 @@ func (t *tried) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // facts are what the request came to, for errkind.OutcomeOf, and the words
 // for the stop's reason.
-func (t *tried) facts() (errkind.Request, string) {
+func (t *tried) facts(sw *switchWriter) (errkind.Request, string) {
 	switch {
 	case !t.sent:
 		return errkind.Request{NotSent: true}, "the tool's request was not sent"
 	case t.answer == nil:
 		return errkind.Request{Err: t.err}, "the target could not be reached: " + t.err.Error()
-	case t.err != nil:
-		return errkind.Request{Status: t.answer.StatusCode, Err: t.err}, t.err.Error()
+	case t.answer.StatusCode == http.StatusSwitchingProtocols && !sw.switched && sw.err == nil:
+		err := errors.New("the target's switch to another protocol could not be used")
+		return errkind.Request{Status: t.answer.StatusCode, Err: err}, err.Error()
 	}
 	if err := t.body.failure(); err != nil {
 		return errkind.Request{Status: t.answer.StatusCode, Err: err}, "the target's answer broke off: " + err.Error()
 	}
 	return errkind.Request{Status: t.answer.StatusCode}, "the target answered " + t.answer.Status
-}
-
-// upgradeType is the protocol h asks to switch to, as ReverseProxy reads it.
-func upgradeType(h http.Header) string {
-	for _, v := range h.Values("Connection") {
-		for _, tok := range strings.Split(v, ",") {
-			if strings.EqualFold(strings.TrimSpace(tok), "upgrade") {
-				return h.Get("Upgrade")
-			}
-		}
-	}
-	return ""
 }
 
 // failed reports whether reading the body from the tool failed.

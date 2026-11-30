@@ -7,12 +7,21 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+
+	"golang.org/x/tools/go/callgraph"
+	"golang.org/x/tools/go/callgraph/cha"
+	"golang.org/x/tools/go/callgraph/vta"
+	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/ssa"
+	"golang.org/x/tools/go/ssa/ssautil"
 )
 
 // Every outcome is reached from the facts a request ends with.
@@ -79,22 +88,40 @@ func TestOneOutcomeRule(t *testing.T) {
 	// The rule reads what feeds the counts, wherever it is (option c, PR
 	// #102: round 5 found decisions in files a list left out): every
 	// function that writes a failure count, a gap, the proxy's stop or the
-	// spec result, and every function those call, in any package (a
-	// method by name, in its own package and in those it imports).
-	// allowed lists, by "dir/file.go:func", the functions in that reach
-	// that are the one place for their own decision, or that read a status
-	// for something else.
+	// spec result, and every function those can call (feedsCounts).
+	// allowed lists, by "dir/file.go:func: decision", the decisions in that
+	// reach that are the one place for their own rule, or that read a
+	// status for something else, such as what an answer shows once
+	// OutcomeOf decided it was answered.
 	allowed := map[string]string{
-		"publicmaps/publicmaps.go:SpecPathAnswer": "what an answer at a spec path shows (ADR 0076 item 5)",
-		"siegekit/urltarget.go:findSpec":          "a spec URL the person named must answer 200; anything else fails, as on main",
-		"ffuf/ffuf.go:ToFindings":                 "a tool's own report, read for findings",
-		"runner/gitleaks.go:readRepoConfig":       "a number that is not a status",
-		"egress/watch.go:Matches":                 "the host-block watch compares an answer with the block page (ADR 0071), not an outcome",
-		"sandbox/sandbox.go:Run":                  "container exit codes, not statuses",
-		"waiter/waiter.go:ParseStatus":            "an exit code's range, not a status",
+		"publicmaps/publicmaps.go:SpecPathAnswer: status == 200":            "what an answer at a spec path shows (ADR 0076 item 5)",
+		"publicmaps/publicmaps.go:SpecPathAnswer: status == 404":            "what an answer at a spec path shows (ADR 0076 item 5)",
+		"publicmaps/publicmaps.go:SpecPathAnswer: status == 410":            "what an answer at a spec path shows (ADR 0076 item 5)",
+		"siegekit/urltarget.go:findSpec: status != 200":                     "a spec URL the person named must answer 200; anything else fails, as on main",
+		"ffuf/ffuf.go:ToFindings: res.Status < 100":                         "a tool's own report, read for findings",
+		"ffuf/ffuf.go:ToFindings: res.Status > 599":                         "a tool's own report, read for findings",
+		"runner/gitleaks.go:readRepoConfig: errors.Is(err, syscall.ELOOP)":  "a file that is a link, not a request",
+		"egress/watch.go:Matches: b.Page.Status != 0":                       "the host-block watch compares an answer with the block page (ADR 0071), not an outcome",
+		"sandbox/sandbox.go:Run: res.ExitCode >= 125":                       "container exit codes, not statuses",
+		"sandbox/sandbox.go:Run: res.ExitCode <= 127":                       "container exit codes, not statuses",
+		"sandbox/sandbox.go:Run: res.ExitCode == 137":                       "container exit codes, not statuses",
+		"waiter/waiter.go:ParseStatus: st.Exit > 255":                       "an exit code's range, not a status",
+		"authz/write.go:answerIDs: status < 200":                            "IDs are read only from a 2xx answer: what an answer shows, after the check decided it",
+		"authz/write.go:answerIDs: status >= 300":                           "IDs are read only from a 2xx answer: what an answer shows, after the check decided it",
+		"backend/backend.go:Check: status == http.StatusOK":                 "a too-large 200 holds data (what an answer shows, after OutcomeOf)",
+		"backend/backend.go:Check: a.Status == http.StatusOK":               "what an answered request for a name shows, after OutcomeOf",
+		"backend/backend.go:Check: a.Status == http.StatusUnauthorized":     "what an answered request for a name shows, after OutcomeOf",
+		"backend/backend.go:Check: a.Status == http.StatusForbidden":        "what an answered request for a name shows, after OutcomeOf",
+		"backend/backend.go:Check: a.Status == http.StatusNotFound":         "what an answered request for a name shows, after OutcomeOf",
+		"manifest/manifest.go:Validate: c > 125":                            "an exit code's range, not a status",
+		"verify/verify.go:checkWellKnown: resp.StatusCode != http.StatusOK": "the ownership proof must answer 200; anything else fails it",
+		"relay/relay.go:Serve: errors.Is(err, net.ErrClosed)":               "the relay's own listener closing, not a request",
 	}
+
 	root := filepath.Join("..", "..")
-	scope, files := feedsCounts(t, root)
+	sinks, files := countSinks(t, root)
+	scope := feedsCounts(t, root, sinks)
+	consts := statusConsts(t, files)
 	used := map[string]bool{}
 	checked := 0
 	for _, f := range files {
@@ -103,14 +130,16 @@ func TestOneOutcomeRule(t *testing.T) {
 			t.Fatal(err)
 		}
 		checked++
-		key := filepath.Base(filepath.Dir(f)) + "/" + filepath.Base(f)
-		for _, d := range outcomeDecisions(t, filepath.Base(f), src, nil) {
-			fn := d[strings.LastIndex(d, " in ")+4:]
-			if !scope[filepath.Base(filepath.Dir(f))+":"+fn] {
+		dir := filepath.Base(filepath.Dir(f))
+		for _, d := range outcomeDecisions(t, filepath.Base(f), src, consts[filepath.Dir(f)]) {
+			if !scope[dir+":"+d.fn] {
 				continue
 			}
-			if _, ok := allowed[key+":"+fn]; ok {
-				used[key+":"+fn] = true
+			// A decision is allowed, not its function: a second one in
+			// the same function is checked (fresh review round 6, PR
+			// #102: R2-1 could come back inside findSpec).
+			if k := dir + "/" + filepath.Base(f) + ":" + d.fn + ": " + d.text; allowed[k] != "" {
+				used[k] = true
 				continue
 			}
 			t.Errorf("%s: %s decides a request outcome; use errkind.OutcomeOf", f, d)
@@ -143,13 +172,14 @@ func f(s int, e error, ne interface{ Timeout() bool }) bool {
 	_ = errkind.OutcomeOf(errkind.Request{Status: s})
 	_ = errkind.OutcomeOf(errkind.Request{Err: e})
 	_ = status != 0 || r.StatusCode == 0 || n != 0
+	_ = errors.Is(e, context.DeadlineExceeded) || os.IsTimeout(e) || status == tooMany || a.Status != gone || n == tooMany
 	return s >= 500 || s == http.StatusTooManyRequests || s >= http.StatusInternalServerError || s/100 == 5 || s == 503 || len(v) > 100 || s != http.StatusSwitchingProtocols
 }
 // 429 and >= 500 in a comment
 var v = "408 or 500"
 `
-	if d := outcomeDecisions(t, "x.go", []byte(probe), nil); len(d) != 13 {
-		t.Errorf("found %d: %v, want 13", len(d), d)
+	if d := outcomeDecisions(t, "x.go", []byte(probe), map[string]bool{"tooMany": true, "gone": true}); len(d) != 17 {
+		t.Errorf("found %d: %v, want 17", len(d), d)
 	}
 	// The proxy records each request from one place (forward's deferred
 	// decision), so no hook can count it a second time.
@@ -169,9 +199,62 @@ var v = "408 or 500"
 	}
 }
 
-// outcomeDecisions lists the outcome decisions in Go source outside the
-// allowed functions ("file:func").
-func outcomeDecisions(t *testing.T, name string, src []byte, allowed map[string]bool) []string {
+// decision is one outcome decision: where, what kind, the function it is
+// in and its source text.
+type decision struct{ pos, what, fn, text string }
+
+func (d decision) String() string {
+	return fmt.Sprintf("%s: %s in %s (%s)", d.pos, d.what, d.fn, d.text)
+}
+
+// statusConsts returns, by folder, the names of the constants declared
+// there with a value from 100 to 599 (fresh review round 6, PR #102: a
+// status compared with a named constant, such as status == tooMany).
+func statusConsts(t *testing.T, files []string) map[string]map[string]bool {
+	t.Helper()
+	out := map[string]map[string]bool{}
+	for _, f := range files {
+		file, err := parser.ParseFile(token.NewFileSet(), f, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range file.Decls {
+			g, ok := d.(*ast.GenDecl)
+			if !ok || g.Tok != token.CONST {
+				continue
+			}
+			for _, sp := range g.Specs {
+				v := sp.(*ast.ValueSpec)
+				for i, name := range v.Names {
+					if i >= len(v.Values) {
+						continue
+					}
+					switch e := v.Values[i].(type) {
+					case *ast.BasicLit:
+						if n, err := strconv.Atoi(e.Value); err != nil || e.Kind != token.INT || n < 100 || n > 599 {
+							continue
+						}
+					case *ast.SelectorExpr:
+						if x, ok := e.X.(*ast.Ident); !ok || x.Name != "http" || !strings.HasPrefix(e.Sel.Name, "Status") {
+							continue
+						}
+					default:
+						continue
+					}
+					if out[filepath.Dir(f)] == nil {
+						out[filepath.Dir(f)] = map[string]bool{}
+					}
+					out[filepath.Dir(f)][name.Name] = true
+				}
+			}
+		}
+	}
+	return out
+}
+
+// outcomeDecisions lists the outcome decisions in Go source. consts are
+// the names of its package's status constants.
+func outcomeDecisions(t *testing.T, name string, src []byte, consts map[string]bool) []decision {
 	t.Helper()
 	fs := token.NewFileSet()
 	file, err := parser.ParseFile(fs, name, src, 0)
@@ -210,13 +293,29 @@ func outcomeDecisions(t *testing.T, name string, src []byte, allowed map[string]
 		l, ok := e.(*ast.BasicLit)
 		return ok && l.Kind == token.INT
 	}
+	isConst := func(e ast.Expr) bool {
+		id, ok := e.(*ast.Ident)
+		return ok && consts[id.Name]
+	}
 	isKind := func(e ast.Expr) bool {
 		s, ok := e.(*ast.SelectorExpr)
 		if !ok {
 			return false
 		}
 		x, ok := s.X.(*ast.Ident)
-		return ok && (x.Name == "errkind" && strings.HasPrefix(s.Sel.Name, "Err") || x.Name == "syscall")
+		if !ok {
+			return false
+		}
+		switch x.Name {
+		case "errkind":
+			return strings.HasPrefix(s.Sel.Name, "Err")
+		case "syscall", "net":
+			return true
+		case "context", "os":
+			// A deadline; a cancel is how a run ends, not a request.
+			return strings.HasSuffix(s.Sel.Name, "DeadlineExceeded")
+		}
+		return false
 	}
 	isLen := func(e ast.Expr) bool { // a length, such as len(host) > 100
 		c, ok := e.(*ast.CallExpr)
@@ -226,24 +325,23 @@ func outcomeDecisions(t *testing.T, name string, src []byte, allowed map[string]
 		id, ok := c.Fun.(*ast.Ident)
 		return ok && id.Name == "len"
 	}
-	var out []string
+	var out []decision
 	for _, d := range file.Decls {
 		fn := "(top level)"
 		if fd, ok := d.(*ast.FuncDecl); ok {
 			fn = fd.Name.Name
 		}
-		if allowed[name+":"+fn] {
-			continue
-		}
 		decisions := 0
 		ast.Inspect(d, func(n ast.Node) bool {
-			add := func(what string) { out = append(out, fmt.Sprintf("%s: %s in %s", fs.Position(n.Pos()), what, fn)) }
+			add := func(what string) {
+				out = append(out, decision{fs.Position(n.Pos()).String(), what, fn, string(src[fs.Position(n.Pos()).Offset:fs.Position(n.End()).Offset])})
+			}
 			switch n := n.(type) {
 			case *ast.BinaryExpr:
 				switch n.Op {
 				case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
 					if (isStatus(n.X) || isStatus(n.Y)) && !isLen(n.X) && !isLen(n.Y) ||
-						isStatusName(n.X) && isInt(n.Y) || isStatusName(n.Y) && isInt(n.X) {
+						isStatusName(n.X) && (isInt(n.Y) || isConst(n.Y)) || isStatusName(n.Y) && (isInt(n.X) || isConst(n.X)) {
 						add("a status comparison")
 					}
 				}
@@ -262,6 +360,8 @@ func outcomeDecisions(t *testing.T, name string, src []byte, allowed map[string]
 						add("errkind.Of")
 					case x != nil && x.Name == "errors" && (f.Sel.Name == "Is" || f.Sel.Name == "As") && len(n.Args) == 2 && isKind(n.Args[1]):
 						add("an error kind")
+					case x != nil && x.Name == "os" && f.Sel.Name == "IsTimeout":
+						add("an error kind")
 					case f.Sel.Name == "Timeout" && len(n.Args) == 0:
 						add("a Timeout method")
 					case x != nil && x.Name == "errkind" && f.Sel.Name == "OutcomeOf":
@@ -279,16 +379,12 @@ func outcomeDecisions(t *testing.T, name string, src []byte, allowed map[string]
 	return out
 }
 
-// feedsCounts returns, as "pkg:func", every function under root's cmd and
+// countSinks returns, as "pkg:func", every function under root's cmd and
 // internal folders (errkind aside) that writes what failures are counted
-// into (report.Failures, a Gap, public-maps' Failed, the proxy's stats and
-// stop, the spec result), and every function those call: in their own
-// package by name, and in another package through its import name. A
-// method called on a value of another package is not followed. It also
-// returns the files it read.
-func feedsCounts(t *testing.T, root string) (map[string]bool, []string) {
+// into: report.Failures, a Gap, public-maps' Failed, the proxy's stats and
+// stop, or the spec result. It also returns the files it read.
+func countSinks(t *testing.T, root string) (map[string]bool, []string) {
 	t.Helper()
-	calls := map[string]map[string]bool{}
 	sinks := map[string]bool{}
 	var files []string
 	for _, dir := range []string{"cmd", "internal"} {
@@ -302,36 +398,14 @@ func feedsCounts(t *testing.T, root string) (map[string]bool, []string) {
 				return err
 			}
 			pkg := filepath.Base(filepath.Dir(p))
-			imported := map[string]bool{}
-			for _, im := range f.Imports {
-				path := strings.Trim(im.Path.Value, `"`)
-				imported[path[strings.LastIndex(path, "/")+1:]] = true
-			}
 			for _, d := range f.Decls {
 				fd, ok := d.(*ast.FuncDecl)
 				if !ok || fd.Body == nil {
 					continue
 				}
 				me := pkg + ":" + fd.Name.Name
-				cs := map[string]bool{}
 				ast.Inspect(fd.Body, func(n ast.Node) bool {
 					switch n := n.(type) {
-					case *ast.CallExpr:
-						switch fun := n.Fun.(type) {
-						case *ast.Ident:
-							cs[pkg+":"+fun.Name] = true
-						case *ast.SelectorExpr:
-							if x, ok := fun.X.(*ast.Ident); ok && imported[x.Name] {
-								cs[x.Name+":"+fun.Sel.Name] = true
-							} else {
-								// A method, of a value whose type is this
-								// package's or one it imports.
-								cs[pkg+":"+fun.Sel.Name] = true
-								for q := range imported {
-									cs[q+":"+fun.Sel.Name] = true
-								}
-							}
-						}
 					case *ast.SelectorExpr:
 						switch n.Sel.Name {
 						case "Failures", "AddGap", "Unreached", "ServerErrors", "record", "consecutive":
@@ -352,12 +426,6 @@ func feedsCounts(t *testing.T, root string) (map[string]bool, []string) {
 					}
 					return true
 				})
-				for c := range cs {
-					if calls[me] == nil {
-						calls[me] = map[string]bool{}
-					}
-					calls[me][c] = true
-				}
 			}
 			return nil
 		})
@@ -365,19 +433,66 @@ func feedsCounts(t *testing.T, root string) (map[string]bool, []string) {
 			t.Fatal(err)
 		}
 	}
-	in := map[string]bool{}
-	var walk func(string)
-	walk = func(n string) {
-		if in[n] {
-			return
+	return sinks, files
+}
+
+// feedsCounts returns, as "pkg:func", the sinks and every function they
+// call, by a typed call graph of the whole program, the standard library
+// too (VTA, golang.org/x/tools): a call through an interface or a function
+// value is followed to the functions it can reach, so a method net/http
+// calls (a body's Read) or a function passed as a value (RunTargetOnly) is
+// in the reach (fresh review round 6, PR #102: a reach by name missed
+// both). A closure counts as the function it is written in.
+func feedsCounts(t *testing.T, root string, sinks map[string]bool) map[string]bool {
+	t.Helper()
+	cfg := &packages.Config{Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedDeps | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes, Dir: root}
+	pkgs, err := packages.Load(cfg, "./cmd/...", "./internal/...")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if packages.PrintErrors(pkgs) > 0 {
+		t.Fatal("packages did not load")
+	}
+	prog, _ := ssautil.AllPackages(pkgs, ssa.InstantiateGenerics)
+	prog.Build()
+	cg := vta.CallGraph(ssautil.AllFunctions(prog), cha.CallGraph(prog))
+	key := func(f *ssa.Function) string {
+		for f.Parent() != nil {
+			f = f.Parent()
 		}
-		in[n] = true
-		for c := range calls[n] {
-			walk(c)
+		if o := f.Origin(); o != nil {
+			f = o
+		}
+		if f.Pkg == nil || !strings.HasPrefix(f.Pkg.Pkg.Path(), "github.com/Gobbuwu/SiegeKit/") {
+			return ""
+		}
+		n := f.Name()
+		if i := strings.IndexAny(n, "$["); i >= 0 {
+			n = n[:i]
+		}
+		return path.Base(f.Pkg.Pkg.Path()) + ":" + n
+	}
+	in := maps.Clone(sinks)
+	seen := map[*callgraph.Node]bool{}
+	var stack []*callgraph.Node
+	for f, n := range cg.Nodes {
+		if f != nil && sinks[key(f)] {
+			stack = append(stack, n)
 		}
 	}
-	for s := range sinks {
-		walk(s)
+	for len(stack) > 0 {
+		n := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if seen[n] {
+			continue
+		}
+		seen[n] = true
+		if k := key(n.Func); k != "" {
+			in[k] = true
+		}
+		for _, e := range n.Out {
+			stack = append(stack, e.Callee)
+		}
 	}
-	return in, files
+	return in
 }

@@ -4,16 +4,20 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 )
 
 // jwt builds a token at run time, so this file holds no string that
@@ -170,9 +174,10 @@ func TestCheckSupabase(t *testing.T) {
 		"/rest/v1/secrets?select=*&limit=1":  {401, `{"code":"42501"}`, nil},
 		"/rest/v1/weird?select=*&limit=1":    {500, `oops`, nil},
 		"/rest/v1/big?select=*&limit=1":      {200, `[`, egress.ErrTooLarge},
+		"/rest/v1/odd?select=*&limit=1":      {400, `{}`, nil},
 	})
-	r, err := Check(context.Background(), config(b), b, Supabase, key, []string{"big", "missing", "orders", "profiles", "secrets", "weird"}, 3)
-	if err != nil || r.Tested != 6 || r.Requests != 6 || len(r.Readable) != 2 || r.Empty != 1 || r.Denied != 1 || r.Missing != 1 || r.Errors != 1 {
+	r, err := Check(context.Background(), config(b), b, Supabase, key, []string{"big", "missing", "odd", "orders", "profiles", "secrets", "weird"}, 3)
+	if err != nil || r.Tested != 7 || r.Requests != 7 || len(r.Readable) != 2 || r.Empty != 1 || r.Denied != 1 || r.Missing != 1 || r.Errors != 1 || len(r.Failed) != 1 || r.Failed[0].Name != "weird" || r.Failed[0].Outcome != errkind.ServerError {
 		t.Fatalf("%+v %v", r, err)
 	}
 	if !slices.Equal(r.Readable[1].Columns, []string{"email", "full_name", "id"}) || r.Readable[0].Name != "big" || r.Readable[0].Columns != nil {
@@ -181,7 +186,7 @@ func TestCheckSupabase(t *testing.T) {
 	if (*got)[0] != "/rest/v1/big?select=*&limit=1 "+key+" Bearer "+key {
 		t.Errorf("request %q", (*got)[0])
 	}
-	if s := r.Summary(); s != "6 tables tested: 2 readable, 1 empty or protected by row-level security, 1 refused (401 or 403), 1 not found (404), 1 other answers, 3 over the 200-name limit, not tested" {
+	if s := r.Summary(); s != "7 tables tested: 2 readable, 1 empty or protected by row-level security, 1 refused (401 or 403), 1 not found (404), 1 other answers, 1 not tested (no usable answer), 3 over the 200-name limit, not tested" {
 		t.Errorf("summary %q", s)
 	}
 	fs := Findings(b, r, "002-main.js")
@@ -220,7 +225,7 @@ func TestCheckFirebase(t *testing.T) {
 		"/ignored2.json?shallow=true&ns=demo": {200, `[]`, nil},
 	})
 	r, err := Check(context.Background(), config(b), b, Firebase, "", []string{"public", "users", "empty", "count", "a b/c", "missing", "offline", "notjson", "weird"}, 0)
-	if err != nil || r.Tested != 10 || r.RootOpen || len(r.Readable) != 3 || r.Denied != 2 || r.Empty != 1 || r.Missing != 1 || r.Errors != 3 {
+	if err != nil || r.Tested != 10 || r.RootOpen || len(r.Readable) != 3 || r.Denied != 2 || r.Empty != 1 || r.Missing != 1 || r.Errors != 2 || len(r.Failed) != 1 || r.Failed[0].Name != "offline" {
 		t.Fatalf("%+v %v", r, err)
 	}
 	if (*got)[0] != "/.json?shallow=true&ns=demo  " {
@@ -268,6 +273,45 @@ func TestCheckFails(t *testing.T) {
 	sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 	if _, err := Check(ctx, cfg, b, Supabase, "k", []string{"a", "b"}, 0); !errors.Is(err, context.Canceled) {
 		t.Errorf("canceled: %v", err)
+	}
+}
+
+// A name whose request got no usable answer was not tested: it is listed
+// as a gap, never read as an answer about the table (fresh review round 6,
+// PR #102: a 429 or 5xx was counted as "other answers", and a 200 that
+// broke off as readable).
+func TestCheckNoUsableAnswer(t *testing.T) {
+	b, _ := Parse("https://abcdefghijklmnop.supabase.co")
+	useSend(t, map[string]fakeAnswer{
+		"/rest/v1/open?select=*&limit=1":    {200, `[{"id":1}]`, nil},
+		"/rest/v1/limited?select=*&limit=1": {429, ``, nil},
+		"/rest/v1/busy?select=*&limit=1":    {408, ``, nil},
+		"/rest/v1/down?select=*&limit=1":    {503, ``, nil},
+		"/rest/v1/broke?select=*&limit=1":   {200, `[{"id"`, fmt.Errorf("read: %w", syscall.ECONNRESET)},
+		"/rest/v1/slow?select=*&limit=1":    {0, ``, fmt.Errorf("the target did not answer: %w", errkind.ErrTimeout)},
+		"/rest/v1/huge?select=*&limit=1":    {500, `x`, egress.ErrTooLarge},
+	})
+	names := []string{"broke", "busy", "down", "huge", "limited", "open", "slow"}
+	r, err := Check(context.Background(), config(b), b, Supabase, "k", names, 0)
+	if err != nil || r.Tested != 7 || r.Requests != 5 || len(r.Readable) != 1 || r.Errors != 0 || len(r.Failed) != 6 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	var pr report.PluginResult
+	r.Note(&pr)
+	want := report.Failures{ServerErrors: 1, Timeout: 1, Reset: 1}
+	if pr.Failures == nil || *pr.Failures != want {
+		t.Errorf("failures %+v, want %+v", pr.Failures, want)
+	}
+	var gaps []string
+	for _, g := range pr.Gaps {
+		gaps = append(gaps, string(g.Cause)+" "+g.Path)
+	}
+	if w := []string{"no-answer /rest/v1/broke", "no-answer /rest/v1/busy", "no-answer /rest/v1/down", "too-large /rest/v1/huge", "no-answer /rest/v1/limited", "no-answer /rest/v1/slow"}; !slices.Equal(gaps, w) {
+		t.Errorf("gaps %q, want %q", gaps, w)
+	}
+	// Every name without a usable answer: the check fails.
+	if _, err := Check(context.Background(), config(b), b, Supabase, "k", []string{"limited", "down"}, 0); err == nil || !strings.Contains(err.Error(), "no answer this check can read") {
+		t.Errorf("all failed: %v", err)
 	}
 }
 

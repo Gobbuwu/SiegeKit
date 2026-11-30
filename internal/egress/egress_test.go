@@ -770,6 +770,23 @@ func TestForwardDecidesOnce(t *testing.T) {
 				head(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: foo\r\nConnection: Upgrade\r\n\r\n")
 			})
 		}, tool: upgrade, want: Stats{Unreached: Unreached{Other: 1}}, streakUp: true},
+		// ReverseProxy refuses these 101s with a 502 (fresh review round
+		// 6, PR #102): the target's answer failing, not an answer.
+		"101 to a plain GET": {target: func(t *testing.T) *upstream {
+			return rawUpstream(t, func(c net.Conn) {
+				head(c, "HTTP/1.1 101 Switching Protocols\r\n\r\n")
+			})
+		}, want: Stats{Unreached: Unreached{Other: 1}}, streakUp: true},
+		"upgrade to a protocol not ASCII": {target: func(t *testing.T) *upstream {
+			return rawUpstream(t, func(c net.Conn) {
+				head(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: web\u017fsocket\r\nConnection: Upgrade\r\n\r\n")
+			})
+		}, tool: upgrade, want: Stats{Unreached: Unreached{Other: 1}}, streakUp: true},
+		"upgrade token not ASCII": {target: func(t *testing.T) *upstream {
+			return rawUpstream(t, func(c net.Conn) {
+				head(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\u00a0\r\n\r\n")
+			})
+		}, tool: upgrade, want: Stats{Unreached: Unreached{Other: 1}}, streakUp: true},
 		"answer broke off": {target: func(t *testing.T) *upstream {
 			return rawUpstream(t, func(c net.Conn) {
 				head(c, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly ten b")

@@ -214,6 +214,7 @@ func runBackend(ctx context.Context, p *backendPlan, c *collected, src *checks.S
 	}
 	fs := backend.Findings(p.b, res, key.from)
 	pr.Status, pr.Result, pr.Findings = report.Ran, res.Summary(), len(fs)
+	res.Note(&pr)
 	return pr, fs
 }
 

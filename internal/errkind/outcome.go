@@ -53,8 +53,10 @@ type Request struct {
 	// ToolClosed is set when the tool's side of the request ended (its
 	// context is done); a cancel then is the tool's, not the target's.
 	ToolClosed bool
-	// BodyFailed is set when reading the request body from the tool
-	// failed (other than at its end or after the transport closed it).
+	// BodyFailed is set when the tool's side of the exchange failed:
+	// reading the request body from the tool (other than at its end or
+	// after the transport closed it), or taking over the tool's connection
+	// for a protocol switch the target agreed to.
 	BodyFailed bool
 	// NotSent is set when the request never reached the target's transport
 	// (the proxy refused the tool's request first): the tool's, not the
