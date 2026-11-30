@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -54,7 +55,8 @@ type Probe struct {
 }
 
 // Failed is one path whose request failed: with no answer (Err), with a
-// 5xx answer (Status), or with an answer too large to read (both).
+// 5xx answer or an answer that asks to try again (Status), or with an
+// answer too large to read (both).
 type Failed struct {
 	Path   string
 	Status int
@@ -78,6 +80,9 @@ func (p Probe) Note(r *report.PluginResult) {
 		case f.Err != nil:
 			r.Failures.Add(f.Err)
 			g.Detail = f.Err.Error()
+		case tryAgain(f.Status):
+			// An answer, not a failed request: a gap only.
+			g.Detail = fmt.Sprintf("the target answered %d", f.Status)
 		default:
 			r.Failures.ServerErrors++
 			g.Detail = fmt.Sprintf("the target answered %d", f.Status)
@@ -87,6 +92,17 @@ func (p Probe) Note(r *report.PluginResult) {
 	if r.Failures.Empty() {
 		r.Failures = nil
 	}
+}
+
+// tryAgain reports whether status says the request was not handled and
+// may be sent again, so it proves nothing about the path: 408 Request
+// Timeout (RFC 9110 section 15.5.9: the server "did not receive a complete
+// request message within the time that it was prepared to wait") and 429
+// Too Many Requests (RFC 6585 section 4). Every other answer below 500 is
+// the server's answer for that path (fresh review, PR #102: a 429 at
+// /openapi.json read as "none was found").
+func tryAgain(status int) bool {
+	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests
 }
 
 // Getter sends one GET and returns the status and body, as egress.Get.
@@ -137,7 +153,7 @@ func ProbeSpecs(ctx context.Context, get Getter, cfg egress.Config, rate float64
 		if egress.IsBlocked(err) {
 			return p, nil // the watch reports the block (ADR 0071)
 		}
-		if err != nil || status >= 500 {
+		if err != nil || status >= 500 || tryAgain(status) {
 			p.Failed = append(p.Failed, Failed{Path: path, Status: status, Err: err})
 		}
 		if err != nil || status != 200 {

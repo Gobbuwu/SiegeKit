@@ -371,7 +371,7 @@ func TestRunURLRecordsFailures(t *testing.T) {
 		if !strings.Contains(p.Reason, "cleanup failed, a container may still be running: rm: engine did not answer") {
 			t.Errorf("%s: reason %q", name, p.Reason)
 		}
-		if h := r.Headline(); !strings.Contains(h, "6 request(s) failed in 1 check(s)") {
+		if h := r.Headline(); !strings.Contains(h, "4 request(s) got no answer in 1 check(s), so those checks tested less than they tried. The target answered 2 request(s) in 1 check(s) with a server error (5xx).") {
 			t.Errorf("%s: headline %q", name, h)
 		}
 	}

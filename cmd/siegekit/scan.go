@@ -544,6 +544,9 @@ func finish(run *report.Run, reportDir string, noSave bool, name string, thresho
 		if p.Stop != "" {
 			line += " (cut short: " + string(p.Stop) + ")"
 		}
+		if !p.Failures.Empty() {
+			line += " (failures: " + p.Failures.String() + ")"
+		}
 		if n := p.GapNote(); n != "" {
 			line += " (gaps: " + n + ")"
 		}

@@ -201,6 +201,8 @@ func TestProbeSpecsFailed(t *testing.T) {
 			return 503, []byte("busy"), nil
 		case "/v3/api-docs":
 			return 200, nil, tooLarge
+		case "/v2/api-docs":
+			return 429, []byte("slow down"), nil
 		}
 		return 404, nil, nil
 	}
@@ -211,7 +213,7 @@ func TestProbeSpecsFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Failed{{Path: "/openapi.json", Err: refused}, {Path: "/swagger.json", Status: 503}, {Path: "/v3/api-docs", Status: 200, Err: tooLarge}}
+	want := []Failed{{Path: "/openapi.json", Err: refused}, {Path: "/swagger.json", Status: 503}, {Path: "/v3/api-docs", Status: 200, Err: tooLarge}, {Path: "/v2/api-docs", Status: 429}}
 	if !slices.Equal(p.Failed, want) || p.Requests != 10 {
 		t.Fatalf("probe %+v", p)
 	}
@@ -224,8 +226,9 @@ func TestProbeSpecsFailed(t *testing.T) {
 		{Cause: report.GapNoAnswer, Path: "/openapi.json", Detail: refused.Error()},
 		{Cause: report.GapNoAnswer, Path: "/swagger.json", Detail: "the target answered 503"},
 		{Cause: report.GapTooLarge, Path: "/v3/api-docs", Detail: tooLarge.Error()},
+		{Cause: report.GapNoAnswer, Path: "/v2/api-docs", Detail: "the target answered 429"},
 	}
-	if !slices.Equal(r.Gaps, gaps) || r.GapCount != 3 {
+	if !slices.Equal(r.Gaps, gaps) || r.GapCount != 4 {
 		t.Errorf("gaps %+v", r.Gaps)
 	}
 	var none report.PluginResult

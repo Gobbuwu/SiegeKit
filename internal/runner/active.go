@@ -119,6 +119,8 @@ func RunTargetOnly(ctx context.Context, e *sandbox.Engine, s sandbox.Spec, cfg e
 	out = &ActiveResult{Result: res, Stats: p.Stats(), Stopped: p.StopReason(), Block: p.Block()}
 	select {
 	case serr := <-serveErr:
+		// The canceled run's container may not have been removed either.
+		out.CleanupErr = errors.Join(out.CleanupErr, withoutCanceled(err))
 		return out, fmt.Errorf("SiegeKit's egress proxy stopped serving, so the tool could not reach the target: %v", serr)
 	default:
 	}

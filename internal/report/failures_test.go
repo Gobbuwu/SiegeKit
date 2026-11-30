@@ -1,0 +1,33 @@
+package report
+
+import (
+	"strings"
+	"testing"
+)
+
+// A 5xx is an answer: a run whose only failures are 5xx answers does not
+// say its checks tested less (fresh review, PR #102: every Juice Shop scan
+// said so), and requests with no answer do.
+func TestFailureSentence(t *testing.T) {
+	for name, c := range map[string]struct {
+		f          []*Failures
+		want, none string
+	}{
+		"only 5xx":  {[]*Failures{{ServerErrors: 550}, nil}, "The target answered 550 request(s) in 1 check(s) with a server error (5xx).", "tested less"},
+		"no answer": {[]*Failures{{Timeout: 2, Reset: 1}, {ConnRefused: 4}}, "7 request(s) got no answer in 2 check(s), so those checks tested less than they tried.", "5xx"},
+		"both":      {[]*Failures{{ServerErrors: 3, Other: 1}}, "1 request(s) got no answer in 1 check(s), so those checks tested less than they tried. The target answered 3 request(s) in 1 check(s) with a server error (5xx).", ""},
+		"none":      {[]*Failures{nil, {}}, "", "request(s)"},
+	} {
+		r := &Run{}
+		for _, f := range c.f {
+			r.Plugins = append(r.Plugins, PluginResult{Status: Ran, Failures: f})
+		}
+		got := r.failureSentence()
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+		if c.none != "" && strings.Contains(r.Headline(), c.none) {
+			t.Errorf("%s: headline %q has %q", name, r.Headline(), c.none)
+		}
+	}
+}

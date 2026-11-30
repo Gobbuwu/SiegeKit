@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/target"
@@ -656,5 +657,19 @@ func TestToolBodyAbortIsNotCounted(t *testing.T) {
 	// The proxy still serves the next request.
 	if code, _, _ := get(t, c, origin+"/", nil); code != http.StatusOK {
 		t.Errorf("after the aborted bodies: %d", code)
+	}
+}
+
+// toolBody records only a failed read from the tool, not a read after the
+// transport closed the body on its own failure.
+func TestToolBodyReadAfterClose(t *testing.T) {
+	closed := &toolBody{ReadCloser: io.NopCloser(iotest.ErrReader(http.ErrBodyReadAfterClose))}
+	broken := &toolBody{ReadCloser: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))}
+	done := &toolBody{ReadCloser: io.NopCloser(strings.NewReader("x"))}
+	for _, b := range []*toolBody{closed, broken, done} {
+		_, _ = io.ReadAll(b)
+	}
+	if closed.failed() || !broken.failed() || done.failed() || (&toolBody{}).failed() {
+		t.Errorf("failed: after close %v, broken %v, complete %v", closed.failed(), broken.failed(), done.failed())
 	}
 }

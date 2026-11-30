@@ -821,7 +821,10 @@ type toolBody struct {
 
 func (b *toolBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if err != nil && err != io.EOF {
+	// A read after the transport closed the body on its own failure
+	// (net/http transfer.go body.Read then returns ErrBodyReadAfterClose)
+	// is not the tool giving up.
+	if err != nil && err != io.EOF && !errors.Is(err, http.ErrBodyReadAfterClose) {
 		b.mu.Lock()
 		b.err = err
 		b.mu.Unlock()

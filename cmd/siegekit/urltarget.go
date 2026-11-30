@@ -866,6 +866,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	var planned []string
 	var spec *openapi.Spec
 	noSpec := ""
+	specUnknown := "" // why a spec may be served but was not read
 	fmt.Fprintf(stdout, "\nPlan: %s, %s mode, addresses %s.\n", u, mode, joinList(addrs))
 	if o.extraHeaders != nil {
 		fmt.Fprintf(stdout, "Every request to %s carries %s from %s (values hidden here and in the reports).\n", u.Origin(), strings.Join(headerNames(o.extraHeaders), ", "), egress.ExtraHeadersEnv)
@@ -1269,6 +1270,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 				spec = s
 				fmt.Fprintf(stdout, "OpenAPI spec: %s.\n", s.Source)
 			case failed:
+				specUnknown = reason
 				fmt.Fprintf(stdout, "OpenAPI spec: %s.\n", reason)
 				for _, m := range selected {
 					if runner.UsesOpenAPI(m) {
@@ -1590,6 +1592,10 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			}
 			if n := o.harRequests.FromSweep - o.harRequests.FromCodeSweep; n > 0 {
 				pr.Input += fmt.Sprintf("; %d route(s) swept from the OpenAPI spec %s with IDs from the HAR file", n, spec.Source)
+			}
+			if specUnknown != "" {
+				// The spec's routes would have been added (fresh review, PR #102).
+				pr.Input += "; no routes from an OpenAPI spec: " + specUnknown
 			}
 			pr.Input += o.codeInput(inSpec)
 			pr.Input += o.accountsInput()

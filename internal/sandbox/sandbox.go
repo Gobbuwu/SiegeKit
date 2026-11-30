@@ -958,7 +958,7 @@ func lastLine(s string, err error) string {
 	return l
 }
 
-// forceRemove removes a container and waits, up to 30 seconds, until the
+// forceRemove removes a container and waits, up to MetaLimit, until the
 // engine no longer lists it. "rm --force" can return while the container is
 // still listed, for example when the engine's own --rm cleanup is removing
 // it at the same moment, so removal is confirmed rather than assumed. A
@@ -978,7 +978,7 @@ func (e *Engine) forceRemove(name string) error {
 		select {
 		case <-ctx.Done():
 			if err == nil {
-				err = errors.New("still listed after 30 seconds")
+				err = fmt.Errorf("still listed after %s: %w", MetaLimit, errkind.ErrTimeout)
 			}
 			return fmt.Errorf("SiegeKit could not remove container %s: %w", name, err)
 		case <-time.After(200 * time.Millisecond):
@@ -1234,12 +1234,16 @@ func (e *Engine) StartRelay(ctx context.Context, dir, bin string) (string, error
 	// The wait for the relay ends after 15 s, its "logs" calls included.
 	waitCtx, cancelWait := context.WithTimeout(ctx, 15*time.Second)
 	defer cancelWait()
+	var logsErr error // the last failed "logs" call, said if the wait ends
 	for waitCtx.Err() == nil {
 		logs := e.command(waitCtx, MetaLimit, "logs", name)
 		out, err := logs.CombinedOutput()
 		logs.cancel()
 		if err == nil && strings.Contains(string(out), "listening on") {
 			return name, nil
+		}
+		if err != nil && waitCtx.Err() == nil {
+			logsErr = logs.failure(string(out), err)
 		}
 		if ctx.Err() != nil {
 			break
@@ -1252,7 +1256,10 @@ func (e *Engine) StartRelay(ctx context.Context, dir, bin string) (string, error
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	return "", errors.New("the relay container did not start listening")
+	if logsErr != nil {
+		return "", fmt.Errorf("the relay container did not start listening within 15s; reading its log failed: %w", logsErr)
+	}
+	return "", errors.New("the relay container did not start listening within 15s")
 }
 
 // checkMountFile checks a file that is bind-mounted into the container: an

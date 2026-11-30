@@ -964,7 +964,10 @@ func TestPublicMapsFailedPath(t *testing.T) {
 		p.GapCount != 1 || p.Gaps[0] != (report.Gap{Cause: report.GapNoAnswer, Path: "/swagger.json", Detail: "the target answered 503"}) {
 		t.Errorf("plugin %+v failures %+v", p, p.Failures)
 	}
-	if h := r.Headline(); !strings.Contains(h, "1 request(s) failed in 1 check(s)") {
+	if h := r.Headline(); !strings.Contains(h, "The target answered 1 request(s) in 1 check(s) with a server error (5xx).") || strings.Contains(h, "got no answer") {
 		t.Errorf("headline %q", h)
+	}
+	if !strings.Contains(out.String(), " (failures: requests: 1 answered with a server error (5xx)) (gaps: ") {
+		t.Errorf("the terminal row does not name the failures:\n%s", out.String())
 	}
 }

@@ -42,6 +42,14 @@ func (f *Failures) Requests() int {
 	return f.ServerErrors + f.Timeout + f.ConnRefused + f.Reset + f.Other
 }
 
+// Unanswered is the number of requests that got no answer at all.
+func (f *Failures) Unanswered() int {
+	if f == nil {
+		return 0
+	}
+	return f.Timeout + f.ConnRefused + f.Reset + f.Other
+}
+
 // Empty reports whether nothing failed.
 func (f *Failures) Empty() bool { return f.Requests() == 0 }
 
@@ -71,17 +79,28 @@ func (f *Failures) String() string {
 	return strings.Join(p, "; ")
 }
 
-// failureSentence is the headline's sentence on failures, or "".
+// failureSentence is the headline's sentence on failures, or "". A
+// request that got no answer is work the check did not do; a 5xx answer is
+// an answer (scanners provoke them on purpose: about 540 per nuclei run on
+// Juice Shop, ADR 0076), so it is named apart, not read as lost coverage.
 func (r *Run) failureSentence() string {
-	n, checks := 0, 0
+	var lost, lostChecks, five, fiveChecks int
 	for _, p := range r.Plugins {
-		if k := p.Failures.Requests(); k > 0 {
-			n += k
-			checks++
+		if k := p.Failures.Unanswered(); k > 0 {
+			lost += k
+			lostChecks++
+		}
+		if p.Failures != nil && p.Failures.ServerErrors > 0 {
+			five += p.Failures.ServerErrors
+			fiveChecks++
 		}
 	}
-	if checks == 0 {
-		return ""
+	var s []string
+	if lost > 0 {
+		s = append(s, fmt.Sprintf("%d request(s) got no answer in %d check(s), so those checks tested less than they tried.", lost, lostChecks))
 	}
-	return fmt.Sprintf("%d request(s) failed in %d check(s), so those checks tested less than they tried.", n, checks)
+	if five > 0 {
+		s = append(s, fmt.Sprintf("The target answered %d request(s) in %d check(s) with a server error (5xx).", five, fiveChecks))
+	}
+	return strings.Join(s, " ")
 }
