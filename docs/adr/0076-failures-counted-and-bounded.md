@@ -32,7 +32,16 @@ An error-handling audit of main (244d7b8) on 2026-11-29 against the twelve rules
 
 ## Spec paths: a or b
 
-To be filled from the measurement through SiegeKit on the gate's apps (Juice Shop, Gitea), Juice Shop behind the preview-login stand-in (302 everywhere) and behind nginx basic auth (401 everywhere): exit codes and findings for each option.
+Measured through `siegekit scan --only public-maps,schemathesis` on GitHub `ubuntu-latest` and `ubuntu-24.04-arm`, rootless Podman and Docker, Go 1.27.4, 2026-11-30, run 46358420928 (head a44450e; a = b plus `.github/zz-measure/spec-a.patch`). The results were the same on all four combos:
+
+| Target (answers at the 11 paths) | b: exit, findings | a: exit, findings | Difference |
+|---|---|---|---|
+| Juice Shop (8 × 200, `/api-docs` 301, `/api/openapi.json` and `/api/swagger.json` 500) | 0; public-maps 1, schemathesis 1 | 0; the same | gaps: b lists `/api-docs` as `login` (it is a trailing-slash redirect), a as `no-answer` |
+| Gitea 1.24.6 (11 × 404) | 0; public-maps 1, schemathesis skipped | 0; the same | none |
+| Juice Shop behind the preview-login stand-in (11 × 302) | 4; public-maps failed (start page 302), schemathesis skipped | 4; schemathesis failed ("11 of the 11 spec paths got no usable answer") | the status of the spec checks; `login` gaps vs `no-answer` gaps |
+| Juice Shop behind nginx 1.27.3 basic auth (11 × 401) | 4; as above, start page 401 | 4; as above | as above |
+
+Not measured: a Spring app whose `/v3/api-docs` alone answers 401 behind an open start page (none is in the gate). Decision: pending (coordinator).
 
 ## Stop: S1 or S2
 
