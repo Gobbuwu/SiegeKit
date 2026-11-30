@@ -33,6 +33,7 @@ env:
 
 jobs:
   stop:
+    if: false # measured in run 46375627138 (attempts 1 and 2)
     # Round 4 (2026-11-30): no change from a44450e, through SiegeKit.
     name: Stop ${{ matrix.engine }}, ${{ matrix.os == 'ubuntu-24.04-arm' && 'arm64' || 'amd64' }}
     runs-on: ${{ matrix.os }}
@@ -154,6 +155,7 @@ jobs:
         run: cat "$RUNNER_TEMP/summary.txt" 2>/dev/null || true
 
   walls:
+    if: false # measured in run 46375627138
     name: Login walls at spec paths (docker, amd64)
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -203,6 +205,69 @@ jobs:
       - name: Summary
         if: always()
         run: cat "$RUNNER_TEMP/walls.txt" 2>/dev/null || true
+
+  jsdeath:
+    # Why Juice Shop stopped answering on docker arm64 in run 46375627138
+    # (attempt 1 during option a's nuclei scan, attempt 2 during option b's
+    # ffuf scan, both after 2 or 3 earlier scans of the same container).
+    # The same 4 scans twice in a row, with the container's state, memory and
+    # logs after each, on docker arm64 and docker amd64 as a control.
+    name: Juice Shop stops (docker, ${{ matrix.os == 'ubuntu-24.04-arm' && 'arm64' || 'amd64' }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-latest]
+    env:
+      SIEGEKIT_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build base, pr, a and b
+        run: |
+          git fetch -q --depth 30 origin claude/project-thread-ag5rol
+          git worktree add -q "$RUNNER_TEMP/basesrc" a44450e
+          (cd "$RUNNER_TEMP/basesrc" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/base" ./cmd/siegekit)
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/pr" ./cmd/siegekit
+          for o in a b; do
+            git worktree add -q --detach "$RUNNER_TEMP/src-$o" HEAD
+            (cd "$RUNNER_TEMP/src-$o" && git apply "$GITHUB_WORKSPACE/.github/zz-measure/opt-$o.patch" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/$o" ./cmd/siegekit)
+          done
+      - name: Environment
+        run: uname -srm; nproc; free -m; docker version --format '{{.Server.Version}}'; docker info --format 'cgroup={{.CgroupVersion}} mem={{.MemTotal}}'
+      - name: Eight Juice Shop scans on one container
+        run: |
+          docker run -d --name juice-shop -p 127.0.0.1:3000:3000 \
+            docker.io/bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:3000/ && break; sleep 2; done
+          (docker events --filter container=juice-shop --format '{{.Time}} {{.Status}} {{json .Actor.Attributes}}' > "$RUNNER_TEMP/events.txt" &)
+          (while sleep 5; do echo "$(date +%s) $(docker stats --no-stream --format '{{.MemUsage}} {{.CPUPerc}}' juice-shop 2>/dev/null) host: $(free -m | awk '/Mem:/{print $3"/"$2" used, "$7" avail"}')"; done > "$RUNNER_TEMP/mem.txt" &)
+          n=0
+          for r in 1 2; do for b in base pr a b; do
+            n=$((n+1)); start=$(date +%s)
+            timeout -k 15 1200 "$RUNNER_TEMP/$b" scan --yes --no-save --authorized-host 127.0.0.1 --only ffuf,nuclei,public-maps --report-dir "$RUNNER_TEMP/js-$b-$r" http://127.0.0.1:3000/ < /dev/null > "$RUNNER_TEMP/js-$b-$r.out" 2>&1 || true
+            st=$(docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} error={{.State.Error}} finished={{.State.FinishedAt}}' juice-shop)
+            echo "SCAN $n $b-$r secs=$(( $(date +%s) - start )) findings=$(jq -c '[.plugins[] | select(.status != "skipped") | {(.id): [.status, .findings, .stop]}] | add' "$RUNNER_TEMP/js-$b-$r/report.json" 2>/dev/null) container: $st" | tee -a "$RUNNER_TEMP/death.txt"
+            case "$st" in running*) ;; *)
+              echo "  last memory samples:"; tail -6 "$RUNNER_TEMP/mem.txt" | sed 's/^/    /'
+              echo "  container log tail:"; docker logs --tail 40 juice-shop 2>&1 | cut -c1-300 | sed 's/^/    /'
+              echo "  kernel:"; sudo dmesg 2>/dev/null | grep -iE 'oom|killed process|out of memory' | tail -5 | sed 's/^/    /'
+              docker start juice-shop > /dev/null
+              for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:3000/ && break; sleep 2; done;;
+            esac 2>&1 | tee -a "$RUNNER_TEMP/death.txt"
+          done; done
+      - name: Summary
+        if: always()
+        run: |
+          cat "$RUNNER_TEMP/death.txt" 2>/dev/null || true
+          echo "== container events"; cat "$RUNNER_TEMP/events.txt" 2>/dev/null | cut -c1-300 | grep -vE ' (exec_|top)' | head -40 || true
+          echo "== peak memory"; sort -t' ' -k2 -h "$RUNNER_TEMP/mem.txt" 2>/dev/null | tail -3 || true
 
   spec:
     if: false # measured in runs 46358420928 and 46363826527
@@ -294,7 +359,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        src: [pr] # main measured in run 46351922542
+        src: [a, b, c] # main measured in run 46351922542, pr in 46375627138
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -321,6 +386,7 @@ jobs:
           if [ "${{ matrix.src }}" = main ]; then
             git fetch -q --depth 1 origin main && git checkout -q FETCH_HEAD && git log -1 --format='main %h'
           fi
+          case "${{ matrix.src }}" in a|b|c) git apply ".github/zz-measure/opt-${{ matrix.src }}.patch" && echo "option ${{ matrix.src }} applied";; esac
           pkgs=""; for d in errkind egress sandbox registry deps report publicmaps coderoutes checks runner; do [ -d internal/$d ] && pkgs="$pkgs ./internal/$d"; done
           TMPDIR="$HOME/zztmp" go test -count=1 -timeout 120m $pkgs ./cmd/siegekit 2>&1 | tee "$RUNNER_TEMP/t.log"
           echo "FAILED TESTS (${{ matrix.src }}):"; grep -E '^--- FAIL' "$RUNNER_TEMP/t.log" | sed -E 's/ \([0-9.]+s\)//' | sort
