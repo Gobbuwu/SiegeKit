@@ -44,8 +44,9 @@ func TestAuthzOutsiderFindsPlantedIssues(t *testing.T) {
 	res, err := authz.Check(context.Background(), cfg, h.Requests, acc, 100)
 	// 32, A's /api/my/orders again (issue #95), and the control of
 	// /api/orders/7, /api/teams/3 and /api/teams/3/deleted, the paths with
-	// an ID whose answers match A's (ADR 0074 card 9).
-	if err != nil || res.Requests != 36 || !res.CWorks() {
+	// an ID whose answers match A's (ADR 0074 card 9), each with A read
+	// again after it (fresh review round 1 of PR #105).
+	if err != nil || res.Requests != 39 || !res.CWorks() {
 		t.Fatalf("%+v %v", res, err)
 	}
 	checkPlanted(t, srv.URL, authz.Findings(srv.URL, res, "alice@shop.test"), vulnAppOutsiderIssues[authz.ID])

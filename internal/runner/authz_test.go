@@ -61,8 +61,9 @@ func TestAuthzFindsPlantedIssues(t *testing.T) {
 	// 21, and A's /api/my/orders again: B's answer has A's shape (the same
 	// slots, as many values each: another owner), so A's is read twice
 	// (ADR 0074 item 3); and the control of /api/orders/7 and /item?id=1,
-	// the paths with an ID whose answers match A's (card 9).
-	if err != nil || res.Requests != 24 {
+	// the paths with an ID whose answers match A's (card 9), each with A read
+	// again after it (fresh review round 1 of PR #105).
+	if err != nil || res.Requests != 26 {
 		t.Fatalf("%+v %v", res, err)
 	}
 	found := map[string]bool{}

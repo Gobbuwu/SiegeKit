@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"regexp"
 	"sort"
@@ -560,18 +561,15 @@ func Check(ctx context.Context, cfg egress.Config, reqs []Request, acc Accounts,
 		if rp.None, err = do(r, none); err != nil {
 			return res, err
 		}
-		if rp.needsAgain() {
-			if rp.Again, err = do(r, r.Header); err != nil {
-				if egress.IsBlocked(err) { // A, C, B and no login were all sent: keep their answers
-					res.Replays = append(res.Replays, rp)
-				}
-				return res, err
-			}
-			rp.noise, rp.noiseOK = contentNoise(rp.A, rp.Again)
-		}
 		// The control: read only when an answer will be compared with A's,
-		// on a path with an ID (ADR 0074 card 9).
-		if cp := controlPath(r.Path); cp != "" && (rp.needsAgain() || same(rp.A, rp.C) || same(rp.A, rp.B) || same(rp.A, rp.None)) {
+		// on a path with an ID (ADR 0074 card 9). A's request is then sent
+		// again after it, so the noise of A's two reads spans the moment
+		// the control was read: a clock that moves before the control read
+		// is noise, not a value the control lacks (fresh review round 1 of
+		// PR #105, M4).
+		cp := controlPath(r.Path)
+		withControl := cp != "" && (rp.needsAgain() || same(rp.A, rp.C) || same(rp.A, rp.B) || same(rp.A, rp.None))
+		if withControl {
 			kr := r
 			kr.Path = cp
 			k, err := do(kr, r.Header)
@@ -582,6 +580,15 @@ func Check(ctx context.Context, cfg egress.Config, reqs []Request, acc Accounts,
 				return res, err
 			}
 			rp.Control = k
+		}
+		if withControl || rp.needsAgain() {
+			if rp.Again, err = do(r, r.Header); err != nil {
+				if egress.IsBlocked(err) { // every other answer was read: keep them
+					res.Replays = append(res.Replays, rp)
+				}
+				return res, err
+			}
+			rp.noise, rp.noiseOK = contentNoise(rp.A, rp.Again)
 		}
 		res.Replays = append(res.Replays, rp)
 	}
@@ -653,25 +660,95 @@ func (r Replay) needsAgain() bool {
 	return d(r.C) || d(r.B) || d(r.None)
 }
 
-// sameAsA reports whether y is A's answer: the same bytes with a value
-// that shows A's data (basis.holdsData), or compare finds it the same
-// (eSame): every slot outside the noise matches, every value in a noisy
-// slot is one A's reads showed, and a data value matched outside the
-// noise (ADR 0074 cards 8 and 9).
-func (r Replay) sameAsA(y Answer) bool {
-	if same(r.A, y) {
-		return r.basis().holdsData(r.A)
+// vs is what y proves about being A's answer, as one typed value (ADR
+// 0074 cards 8 and 9; fresh review round 1 of PR #105, M3):
+//   - eChanged: y is clearly not A's: a clear answer with another status
+//     or shape, or a slot outside the noise that differs;
+//   - eSame: the same bytes with a value that shows A's data
+//     (basis.holdsData), or compare finds it the same;
+//   - eNone: nothing proved either way: no clear answer, A's read after the
+//     control failed, a value none of A's reads showed, or no data value
+//     matched.
+func (r Replay) vs(y Answer) evidence {
+	switch {
+	case !clearAnswer(y):
+		return eNone
+	case !ok2xx(r.A) || !ok2xx(y) || r.A.Status != y.Status:
+		return eChanged
 	}
-	return r.noiseOK && ok2xx(r.A) && ok2xx(y) && compare(r.A, y, r.basis()) == eSame
+	b := r.basis()
+	if same(r.A, y) {
+		switch {
+		case !b.noID && !r.noiseOK && !same(r.A, r.Again):
+			return eNone // no read of A's after the control
+		case b.holdsData(r.A):
+			return eSame
+		}
+		return eNone
+	}
+	switch {
+	case !sameShape(r.A, y):
+		return eChanged
+	case !r.noiseOK:
+		return eNone
+	}
+	return compare(r.A, y, b)
 }
 
-func (r Replay) basis() basis { return basisFor(r.Path, r.noise, controlValues(r.Control)) }
+// sameAsA reports whether y is A's answer (vs).
+func (r Replay) sameAsA(y Answer) bool { return r.vs(y) == eSame }
 
-// olderRule: a finding of another account reading A's data rests on the
-// older data rule (basis), the only rule on a path with no ID (ADR 0074
-// card 9).
-func (r Replay) olderRule() bool {
-	return !hasID(r.Path) && (r.Outsider() || r.CrossAccount())
+// controlRead reports whether the control was read (whatever it got).
+func (r Replay) controlRead() bool { return r.Control.Status != 0 || r.Control.Err != "" }
+
+// controlUsable reports whether the control tells A's data apart: it got a
+// clear answer and does not show every value of A's outside the noise. A
+// control that shows A's own answer means the swapped value selects
+// nothing, such as a cache-buster in the query (fresh review round 1 of PR
+// #105, M1); one with no clear answer says nothing (M2).
+func (r Replay) controlUsable() bool {
+	return clearAnswer(r.Control) && basisFor(r.Path, r.noise, controlValues(r.Control)).holdsData(r.A)
+}
+
+// zzOlderOnNoControl: temporary switch for measuring option (a) of fresh
+// review round 1's class 1 against option (b); removed before merge.
+var zzOlderOnNoControl = false
+
+func (r Replay) basis() basis {
+	b := basisFor(r.Path, r.noise, controlValues(r.Control))
+	if zzOlderOnNoControl && !b.noID && r.controlRead() && !r.controlUsable() {
+		b.noID = true
+	}
+	return b
+}
+
+// undetermined reports why the comparison of y with A's answer proved
+// nothing where it could have mattered, or "" (fresh review round 1 of PR
+// #105, M2 and M3): y got A's status with A's bytes or shape, and vs found
+// nothing either way.
+func (r Replay) undetermined(y Answer) string {
+	if !ok2xx(r.A) || !ok2xx(y) || r.A.Status != y.Status || (!same(r.A, y) && !sameShape(r.A, y)) || r.vs(y) != eNone {
+		return ""
+	}
+	b := r.basis()
+	switch {
+	case !b.noID && r.controlRead() && !clearAnswer(r.Control):
+		return "control not clear"
+	case !b.noID && r.controlRead() && !r.controlUsable():
+		return "control shows A's answer"
+	case !r.noiseOK && !same(r.A, r.Again):
+		return "no second read of A's"
+	case !same(r.A, y) && unseen(r.A, y, r.noise):
+		return "a value none of A's reads showed"
+	}
+	return ""
+}
+
+// olderRule: a finding of another account or of no login reading A's data
+// rests on the older data rule (basis), the only rule on a path with no
+// ID (ADR 0074 card 9).
+func (r Replay) olderRule(loginName string) bool {
+	return r.basis().noID && (r.Outsider() || r.CrossAccount() || r.NoLogin(loginName))
 }
 
 // CrossAccount reports whether B got A's data (answer 4a): the same status
@@ -707,7 +784,7 @@ func (r Result) cSent() bool {
 // works (CWorks), got a clear answer that was not A's (ADR 0051 item 3).
 // Such a finding is low: B may be a member of a space A shares.
 func (r Replay) BOnly(cWorks bool) bool {
-	return cWorks && r.CrossAccount() && !r.Outsider() && clearAnswer(r.C)
+	return cWorks && r.CrossAccount() && r.vs(r.C) == eChanged
 }
 
 // CWorks reports whether C's session was seen to work: on at least one
@@ -861,14 +938,23 @@ func (r Result) Summary(h *HAR, loginName string, c Counts) string {
 	if skeletons > 0 {
 		notes = append(notes, fmt.Sprintf("%d Next.js router prefetch(es) (Next-Router-Prefetch: 1) not compared: every account gets the route's layout, and the page's own request is compared (issue #96)", skeletons))
 	}
-	var older []string
+	var older, unsure []string
 	for _, rp := range r.Replays {
-		if rp.olderRule() {
+		if rp.olderRule(loginName) {
 			older = appendOnce(older, rp.Method+" "+pathOf(rp.Path))
+		}
+		if rp.unsure(loginName) != "" {
+			unsure = appendOnce(unsure, rp.Method+" "+pathOf(rp.Path))
 		}
 	}
 	if len(older) > 0 {
 		notes = append(notes, olderRuleNote("the findings", older))
+	}
+	if len(unsure) > 0 {
+		notes = append(notes, fmt.Sprintf("%d read(s) proved nothing either way, so no finding was made there (an answer showed a value none of account A's reads did, account A's read after the control failed, or the control read, account A's request for an ID that does not exist, got no clear answer or showed account A's own answer); check them by hand: %s", len(unsure), strings.Join(unsure, ", ")))
+	}
+	if os.Getenv("SIEGEKIT_ZZ_MEASURE") != "" {
+		notes = append(notes, zzMeasure(r, loginName)...)
 	}
 	if h != nil {
 		for _, x := range []struct {
@@ -892,6 +978,76 @@ func (r Result) Summary(h *HAR, loginName string, c Counts) string {
 		s += "; " + strings.Join(notes, "; ")
 	}
 	return s
+}
+
+// unsure is why a replay that could have shown another account or no login
+// reading A's data proved nothing either way (undetermined), or "": B's or
+// C's read with no login refused and data in A's answer, or the read with
+// no login with A's login name in it.
+func (r Replay) unsure(loginName string) string {
+	if !r.holds() || r.Outsider() || r.CrossAccount() || r.NoLogin(loginName) {
+		return ""
+	}
+	if refused(r.None) {
+		if r.CTested {
+			if why := r.undetermined(r.C); why != "" {
+				return why
+			}
+		}
+		if r.BTested {
+			if why := r.undetermined(r.B); why != "" {
+				return why
+			}
+		}
+	}
+	if namesA(r.A.Body, loginName) {
+		return r.undetermined(r.None)
+	}
+	return ""
+}
+
+// zzMeasure: temporary, removed before merge. For fresh review round 1's
+// class 1 it names each replay whose control was read but not usable, with
+// why, and the findings option (a) (the older rule decides there) gives
+// that option (b) (undetermined) does not, and the reverse.
+func zzMeasure(r Result, loginName string) []string {
+	var ctl []string
+	for _, rp := range r.Replays {
+		if rp.controlRead() && !rp.controlUsable() {
+			why := "shows A's answer"
+			if !clearAnswer(rp.Control) {
+				why = answerText(rp.Control)
+			}
+			ctl = append(ctl, rp.Method+" "+pathOf(rp.Path)+" ("+why+")")
+		}
+	}
+	keys := func() map[string]bool {
+		m := map[string]bool{}
+		for _, f := range Findings("", r, loginName) {
+			m[fmt.Sprint(f.Severity)+" "+f.RuleID+" "+f.Location.URI] = true
+		}
+		return m
+	}
+	was := zzOlderOnNoControl
+	zzOlderOnNoControl = false
+	b := keys()
+	zzOlderOnNoControl = true
+	a := keys()
+	zzOlderOnNoControl = was
+	var onlyA, onlyB []string
+	for k := range a {
+		if !b[k] {
+			onlyA = append(onlyA, k)
+		}
+	}
+	for k := range b {
+		if !a[k] {
+			onlyB = append(onlyB, k)
+		}
+	}
+	sort.Strings(onlyA)
+	sort.Strings(onlyB)
+	return []string{fmt.Sprintf("zz-measure: %d control(s) not usable: [%s]; option a only: [%s]; option b only: [%s]", len(ctl), strings.Join(ctl, ", "), strings.Join(onlyA, ", "), strings.Join(onlyB, ", "))}
 }
 
 // olderRuleNote names the routes with no ID where the older data rule
@@ -924,13 +1080,11 @@ func hasID(p string) bool {
 			return true
 		}
 	}
-	if q, err := url.ParseQuery(query); err == nil {
-		for _, vs := range q {
-			for _, v := range vs {
-				if reID.MatchString(v) {
-					return true
-				}
-			}
+	// Every pair, as queryPairs reads them: a pair that does not decode
+	// does not hide the others (fresh review round 1 of PR #105, m1).
+	for _, kv := range queryPairs(query) {
+		if reID.MatchString(kv[1]) {
+			return true
 		}
 	}
 	return false
@@ -995,7 +1149,7 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 			out = append(out, findings.Finding{
 				RuleID:   "cross-account-read",
 				Title:    "Another account can read this data",
-				Message:  fmt.Sprintf("%s %s answered account C (%s, an account outside every space account A shares) exactly as it answered account A (status %d, %d bytes), while a request with no login was refused (status %d). Any logged-in account can likely read account A's data here: broken access control (OWASP API1 and API5).%s This is a heuristic, not proof: compare both answers yourself.%s", r.Method, shown, SessionEnvC, r.A.Status, len(r.A.Body), r.None.Status, also, note),
+				Message:  fmt.Sprintf("%s %s answered account C (%s, an account outside every space account A shares) %s, while a request with no login was refused (status %d). Any logged-in account can likely read account A's data here: broken access control (OWASP API1 and API5).%s This is a heuristic, not proof: compare both answers yourself.%s", r.Method, shown, SessionEnvC, r.likeA(r.C), r.None.Status, also, note),
 				Severity: sev,
 				CWEs:     []string{cwe},
 				Location: loc,
@@ -1006,7 +1160,7 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 			out = append(out, findings.Finding{
 				RuleID:   "b-only-read",
 				Title:    "Only account B can read this data",
-				Message:  fmt.Sprintf("%s %s answered account B exactly as it answered account A (status %d, %d bytes), while account C (%s, an account outside every space account A shares) did not get it (status %d, %d bytes) and a request with no login was refused (status %d). B has access C lacks: expected if B is a member of a space A shares with it, such as a group, team, project or conversation; a flaw if B should not have it, such as a role or group the app trusts wrongly. Check it by hand.", r.Method, shown, r.A.Status, len(r.A.Body), SessionEnvC, r.C.Status, len(r.C.Body), r.None.Status),
+				Message:  fmt.Sprintf("%s %s answered account B %s, while account C (%s, an account outside every space account A shares) did not get it (status %d, %d bytes) and a request with no login was refused (status %d). B has access C lacks: expected if B is a member of a space A shares with it, such as a group, team, project or conversation; a flaw if B should not have it, such as a role or group the app trusts wrongly. Check it by hand.", r.Method, shown, r.likeA(r.B), SessionEnvC, r.C.Status, len(r.C.Body), r.None.Status),
 				Severity: findings.Low,
 				CWEs:     []string{cwe},
 				Location: loc,
@@ -1020,12 +1174,14 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 					note += " Account C was not compared: its session got the same status as a request with no login on every request, so it may have expired (check " + SessionEnvC + ")."
 				case !clearAnswer(r.C):
 					note += fmt.Sprintf(" Account C was not compared: its replay got no clear answer (%s).", answerText(r.C))
+				case r.vs(r.C) == eNone:
+					note += " Account C's answer proved nothing either way (it showed A's status, but a value none of account A's reads showed, or no value that shows A's data), so this finding was not lowered: check C by hand."
 				}
 			}
 			out = append(out, findings.Finding{
 				RuleID:   "cross-account-read",
 				Title:    "Another account can read this data",
-				Message:  fmt.Sprintf("%s %s answered account B exactly as it answered account A (status %d, %d bytes), while a request with no login was refused (status %d). Account B can likely read account A's data here: broken access control (OWASP API1 and API5). This is a heuristic, not proof: compare both answers yourself.%s", r.Method, shown, r.A.Status, len(r.A.Body), r.None.Status, note),
+				Message:  fmt.Sprintf("%s %s answered account B %s, while a request with no login was refused (status %d). Account B can likely read account A's data here: broken access control (OWASP API1 and API5). This is a heuristic, not proof: compare both answers yourself.%s", r.Method, shown, r.likeA(r.B), r.None.Status, note),
 				Severity: sev,
 				CWEs:     []string{cwe},
 				Location: loc,
@@ -1036,7 +1192,7 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 			out = append(out, findings.Finding{
 				RuleID:   "no-login-read",
 				Title:    "Account data is readable with no login",
-				Message:  fmt.Sprintf("%s %s answered a request with no login exactly as it answered account A (status %d, %d bytes), and the answer holds A's login name. Anyone may be able to read this account's data: missing authentication (OWASP API2). Public pages such as profiles or commit lists also name their author by design, so check it by hand.", r.Method, shown, r.A.Status, len(r.A.Body)),
+				Message:  fmt.Sprintf("%s %s answered a request with no login %s, and the answer holds A's login name. Anyone may be able to read this account's data: missing authentication (OWASP API2). Public pages such as profiles or commit lists also name their author by design, so check it by hand.", r.Method, shown, r.likeA(r.None)),
 				Severity: findings.Medium,
 				CWEs:     []string{"CWE-306"},
 				Location: loc,
@@ -1062,6 +1218,15 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 		out[i].ComputeFingerprint()
 	}
 	return out
+}
+
+// likeA says how y matched A's answer, for messages: byte for byte, or
+// outside the values that differ between A's own reads (compare).
+func (r Replay) likeA(y Answer) string {
+	if bytes.Equal(r.A.Body, y.Body) {
+		return fmt.Sprintf("exactly as it answered account A (status %d, %d bytes)", r.A.Status, len(r.A.Body))
+	}
+	return fmt.Sprintf("as it answered account A outside the values that differ between A's own reads (status %d, %d bytes; A's answer %d bytes)", y.Status, len(y.Body), len(r.A.Body))
 }
 
 // answered lists the answers a finding was read from, for SiegeKit to drop

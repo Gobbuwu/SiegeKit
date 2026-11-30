@@ -526,7 +526,7 @@ func TestHostBlockedAccessControl(t *testing.T) {
 	ok := authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)}
 	res := authz.Result{BTested: true, CTested: true, Replays: []authz.Replay{
 		{Request: authz.Request{Method: "GET", Path: "/rest/basket/6"}, A: ok, B: ok, C: ok, None: authz.Answer{Status: 401, Body: []byte("no")}, BTested: true, CTested: true,
-			Control: authz.Answer{Status: 404, Body: []byte(`{"error":"not found"}`)}}, // ADR 0074 card 9
+			Control: authz.Answer{Status: 404, Body: []byte(`{"error":"not found"}`)}, Again: ok}, // ADR 0074 card 9
 		{Request: authz.Request{Method: "GET", Path: "/rest/memories/"}, A: ok, B: ok, C: ok, None: authz.Answer{Status: 403, Body: page[:24990-7]}, BTested: true, CTested: true},
 	}}
 	fs := authz.Findings("http://app.test", res, "")

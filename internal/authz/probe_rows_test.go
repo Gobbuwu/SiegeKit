@@ -311,8 +311,8 @@ func TestGapNoIDDataModel(t *testing.T) {
 	r59.noise, r59.noiseOK = contentNoise(r59.A, r59.Again)
 	r60 := Replay{Request: Request{Method: "GET", Path: "/api/me/flags", Header: http.Header{}}, CTested: true, A: row60, C: row60, None: Answer{Status: 401}}
 	for name, r := range map[string]Replay{"59d": r59, "60": r60} {
-		if !r.Outsider() || !r.olderRule() {
-			t.Errorf("%s: outsider %v, older rule %v; the gap is closed: update docs/coverage.md and this test", name, r.Outsider(), r.olderRule())
+		if !r.Outsider() || !r.olderRule("") {
+			t.Errorf("%s: outsider %v, older rule %v; the gap is closed: update docs/coverage.md and this test", name, r.Outsider(), r.olderRule(""))
 		}
 	}
 	res := Result{Replays: []Replay{r59, r60}, ATried: 2, CTested: true}

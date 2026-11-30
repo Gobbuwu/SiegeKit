@@ -43,6 +43,9 @@ concurrency:
 
 env:
   GO_VERSION: "1.27.4"
+  # TEMPORARY (fresh review round 1 of PR #105, class 1 a/b measurement):
+  # access-control adds a zz-measure line to its summary. Removed before merge.
+  SIEGEKIT_ZZ_MEASURE: "1"
 
 jobs:
   scan:
@@ -362,7 +365,7 @@ jobs:
           jq -e '[.plugins[] | select(.id == "login-throttle" and .requests == 21 and .result == "no limit seen in 20 attempts, all answered 401; the right password answered 200")] | length == 1' "$r"
           jq -e '[.plugins[] | select(.id == "served-secrets" and .requests >= 9 and (.result | startswith("scanned ")) and (.result | contains("tried <file>.map for 8 file(s) naming no source map, 8 not one")))] | length == 1' "$r"
           jq -e '[.findings[] | select(.ruleId == "login-not-limited" and .location.uri == "http://127.0.0.1:3000/rest/user/login")] | length == 1' "$r"
-          jq -e '[.plugins[] | select(.id == "access-control" and .requests == 51 and (.result | contains(": 4 readable by account C or B, 0 only by account B (low),")))] | length == 1' "$r"
+          jq -e '[.plugins[] | select(.id == "access-control" and .requests == 53 and (.result | contains(": 4 readable by account C or B, 0 only by account B (low),")))] | length == 1' "$r"
           jq -e '[.plugins[] | select(.id == "zap-active" and .input == "13 recorded request(s) from a.har")] | length == 1' "$r"
           for u in /rest/products/search /rest/user/login; do
             jq -e --arg u "http://127.0.0.1:3000$u" '[.findings[] | select(.ruleId == "40018" and .severity == "high" and (.location.uri | startswith($u)))] | length > 0' "$r" > /dev/null || { echo "zap-active: no 40018 on $u"; exit 1; }
@@ -508,7 +511,7 @@ jobs:
           jq '.plugins[] | {id, status, cause, reason, input, result, requests, refused, findings}' "$r"
           jq -e '[.plugins[] | select(.status == "ran" and .requests > 0) | .id] | sort == ["access-control", "ffuf", "login-throttle", "nuclei", "nuclei-default-login", "nuclei-intrusive", "public-maps", "rate-limit", "schemathesis", "served-secrets", "zap", "zap-active"]' "$r"
           jq -e '[.plugins[] | select(.id == "login-throttle" and .requests == 21 and .result == "no limit seen in 20 attempts, all answered 401; the right password answered 200")] | length == 1' "$r"
-          jq -e '[.plugins[] | select(.id == "access-control" and .requests == 51 and (.result | contains(": 4 readable by account C or B, 0 only by account B (low),")))] | length == 1' "$r"
+          jq -e '[.plugins[] | select(.id == "access-control" and .requests == 53 and (.result | contains(": 4 readable by account C or B, 0 only by account B (low),")))] | length == 1' "$r"
           jq -e '[.plugins[] | select(.id == "zap-active" and .input == "13 recorded request(s) from a.har")] | length == 1' "$r"
       - name: Every request carried the header
         # Each check's requests, the reachability GET and the spec probes
@@ -694,19 +697,20 @@ jobs:
       - name: C. Block in access-control's last 6 requests
         # SiegeKit's own requests are counted (User-Agent "SiegeKit/<version>"
         # alone): the reachability GET, the 11 spec paths, then
-        # access-control's 51 (4 per replay, plus A's second read of
+        # access-control's 53 (4 per replay, plus A's second read of
         # /rest/user/whoami, whose answer to B and C shows A's with other
         # values, and the control reads of A's basket and user record, ADR
-        # 0074 card 9, both before it), so the 58th is its 46th:
-        # /rest/memories/ as B. A's replays that get the block page are not
-        # sent as the other accounts, so 3 requests get it (gate run
-        # 46449426514, all 4 platforms: 48 requests, 3 block pages; with
+        # 0074 card 9, each followed by A's second read, all before it), so
+        # the 60th is its 48th: /rest/memories/ as B. A's replays that get
+        # the block page are not sent as the other accounts, so 3 requests
+        # get it (before A's read after each control, -after 58: gate run
+        # 46449426514, all 4 platforms, 48 requests, 3 block pages; with
         # -after 56 and the control reads the block moved to A's
         # /rest/memories/, 2 block pages and no finding to drop, gate run
         # 46426511250).
         run: |
           set -euo pipefail
-          nohup "$RUNNER_TEMP/block-gate" -addr 127.0.0.1:3000 -app http://127.0.0.1:3001 -ua '^SiegeKit/[^ ]+$' -after 58 -log "$RUNNER_TEMP/c.log" > "$RUNNER_TEMP/c.out" 2>&1 &
+          nohup "$RUNNER_TEMP/block-gate" -addr 127.0.0.1:3000 -app http://127.0.0.1:3001 -ua '^SiegeKit/[^ ]+$' -after 60 -log "$RUNNER_TEMP/c.log" > "$RUNNER_TEMP/c.out" 2>&1 &
           echo $! > "$RUNNER_TEMP/gate.pid"
           sleep 1
           cat > "$RUNNER_TEMP/gate-scan.sh" <<'SH'
@@ -730,7 +734,7 @@ jobs:
           blocked=$(grep -c 'page=no blocked=yes' "$RUNNER_TEMP/c.log" || true)
           echo "block pages answered to the check: $blocked"
           test "$blocked" -eq 3
-          jq -e '[.plugins[] | select(.id == "access-control" and .status == "failed" and .stop == "host-blocked" and .requests == 48 and .findings == 4 and (.reason | contains("during this check: after it, the start page answered 403")) and (.reason | contains("; 1 finding(s) read from answers like the block page dropped; the 4 finding(s) reported before the stop are kept")))] | length == 1' "$r"
+          jq -e '[.plugins[] | select(.id == "access-control" and .status == "failed" and .stop == "host-blocked" and .requests == 50 and .findings == 4 and (.reason | contains("during this check: after it, the start page answered 403")) and (.reason | contains("; 1 finding(s) read from answers like the block page dropped; the 4 finding(s) reported before the stop are kept")))] | length == 1' "$r"
           jq -e --arg b "/rest/basket/$A_BASKET" --arg u "/api/Users/$A_USER" '[.findings[] | .ruleId + " " + (.location.uri | ltrimstr("http://127.0.0.1:3000"))] | sort == (["cross-account-read " + $b, "cross-account-read " + $u, "cross-account-read /api/Users", "cross-account-read /api/Complaints"] | sort)' "$r"
       - name: D. Block from ffuf's 1,000th request, on a host that gzips
         run: |

@@ -500,15 +500,20 @@ func (b basis) data(base []byte) func(slot, v string) bool {
 }
 
 // holdsData: a byte-identical answer proves it is A's when the route has
-// no ID (the older rule), or when a value of A's is data by the control.
+// no ID (the older rule), or when a value of A's is data by the control
+// outside the noise, as in compare: a value only one of A's reads showed
+// in a noisy slot (a clock that moved between them) is not data, as the
+// control, read between those reads, may have shown that slot at another
+// moment (fresh review round 1 of PR #105, M4).
 func (b basis) holdsData(a Answer) bool {
 	if b.noID {
 		return true
 	}
 	data := b.data(a.Body)
 	for k, vs := range slots(a.Body) {
+		n, noisy := b.noise[k]
 		for v := range vs {
-			if data(k, v) {
+			if (!noisy || n.stable[v] > 0) && data(k, v) {
 				return true
 			}
 		}
@@ -558,15 +563,29 @@ func controlPath(p string) string {
 	}
 	out := strings.Join(segs, "/")
 	if hasQ {
-		kvs := strings.Split(query, "&")
-		for i, kv := range kvs {
+		// Pairs split at & and ;, as queryPairs (and hasID) read them.
+		var b strings.Builder
+		start := 0
+		for i := 0; i <= len(query); i++ {
+			if i < len(query) && query[i] != '&' && query[i] != ';' {
+				continue
+			}
+			kv := query[start:i]
 			if k, v, ok := strings.Cut(kv, "="); ok {
-				if u, err := url.QueryUnescape(v); err == nil && reID.MatchString(u) {
-					kvs[i] = k + "=" + swap(u)
+				if u, err := url.QueryUnescape(v); err == nil {
+					v = u
+				}
+				if reID.MatchString(v) {
+					kv = k + "=" + swap(v)
 				}
 			}
+			b.WriteString(kv)
+			if i < len(query) {
+				b.WriteByte(query[i])
+			}
+			start = i + 1
 		}
-		out += "?" + strings.Join(kvs, "&")
+		out += "?" + b.String()
 	}
 	return out
 }

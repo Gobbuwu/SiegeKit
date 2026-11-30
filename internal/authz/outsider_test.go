@@ -117,32 +117,38 @@ func TestCheckWithC(t *testing.T) {
 	// the control of the 3 project paths, whose answers match A's for B
 	// or C (an ID that does not exist, ADR 0074 card 9).
 	res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: sessB, C: sessC}, 10)
-	if err != nil || !res.CTested || !res.CWorks() || res.Requests != 20 {
+	if err != nil || !res.CTested || !res.CWorks() || res.Requests != 23 {
 		t.Fatalf("%+v %v", res, err)
 	}
+	// Each control read is followed by A's second read of the same request
+	// (fresh review round 1 of PR #105, M4).
 	var controls []string
-	*seen = slices.DeleteFunc(*seen, func(s string) bool {
+	for i, s := range *seen {
 		if strings.Contains(s, "/987654321") {
 			controls = append(controls, s)
-			return true
+			if i+1 >= len(*seen) || (*seen)[i+1] != strings.Replace(s, "987654321", "5", 1) {
+				t.Errorf("control %q not followed by A's read: %v", s, (*seen)[i:])
+			}
 		}
-		return false
-	})
+	}
+	*seen = slices.DeleteFunc(*seen, func(s string) bool { return strings.Contains(s, "/987654321") })
 	if want := []string{"GET /api/projects/987654321 alice", "GET /api/projects/987654321/deleted alice", "GET /api/projects/987654321/busy alice"}; !slices.Equal(controls, want) {
 		t.Errorf("controls %q, want %q", controls, want)
 	}
-	// C is sent before B, for every request: A, C, B, no login, and for
-	// /api/me A again (the first request).
-	for i := 0; i < len(*seen); i += 4 {
+	// C is sent before B, for every request: A, C, B, no login, then A
+	// again where one is sent (/api/me, and every request with a control).
+	again := 0
+	for i := 0; i+3 < len(*seen); i += 4 {
 		if who := []string{(*seen)[i+1], (*seen)[i+2]}; !strings.HasSuffix(who[0], " carol") || !strings.HasSuffix(who[1], " bob") {
 			t.Errorf("order %v", (*seen)[i:i+4])
 		}
-		if i == 0 {
-			if (*seen)[4] != "GET /api/me alice" {
-				t.Errorf("A's second read %v", (*seen)[:5])
-			}
+		if i+4 < len(*seen) && (*seen)[i+4] == (*seen)[i] {
+			again++
 			i++
 		}
+	}
+	if again != 4 {
+		t.Errorf("A's second reads %d, want 4: %v", again, *seen)
 	}
 	fs := Findings(srv.URL, res, "alice")
 	// The member's read of the shared project is low; the deleted list any
@@ -188,7 +194,7 @@ func TestCheckOnlyC(t *testing.T) {
 	// name A got both times differs from C's, so it is not reported. And
 	// the control of /api/projects/5/deleted, the one answer C shares.
 	res, err := Check(context.Background(), cfg, h.Requests, Accounts{C: sessC}, 10)
-	if err != nil || res.BTested || res.Requests != 14 {
+	if err != nil || res.BTested || res.Requests != 15 {
 		t.Fatalf("%+v %v", res, err)
 	}
 	fs := Findings(srv.URL, res, "alice")

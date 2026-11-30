@@ -94,6 +94,7 @@ func TestScanURLAccessControl(t *testing.T) {
 		B:       authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},
 		None:    authz.Answer{Status: 401}, BTested: true,
 		Control: authz.Answer{Status: 404, Body: []byte(`{"error":"not found"}`)}, // ADR 0074 card 9
+		Again:   authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},     // A's read after the control
 	}}}
 
 	// Mistakes are refused before any request or audit entry.
