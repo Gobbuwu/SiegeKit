@@ -405,13 +405,27 @@ type slotNoise struct {
 	stable map[string]int  // values (with their counts) both reads showed
 	seen   map[string]bool // every value either read showed
 	lo, hi int             // how many values the slot held on the two reads
-	// shapes, option H (card 8): the shapes (shape) that both reads
-	// showed values of here, none of them stable. A slot's values of such
-	// a shape differ on every read of A with nothing done in between, such
-	// as a render time or a per-render key, so another value of that
-	// shape is noise too and says nothing about whose data the answer is.
-	shapes map[string]bool
+	// masks, option H (card 8), by shape (shape): the shapes that both
+	// reads showed values of here, none of them stable, with the marks
+	// (times and tokens) that differed between the two reads at the same
+	// place. Such a mark differs on every read of A with nothing done in
+	// between, such as a render time or a per-render key, so another value
+	// there is noise too; every other part of the value, a date or an ID
+	// beside the clock included, is compared exactly (fresh review round 1
+	// of PR #103).
+	masks map[string]mask
 }
+
+// mask: which of a shape's spans differed between A's two reads (vary),
+// and the values both reads showed with those spans masked (keys).
+type mask struct {
+	vary []bool
+	keys map[string]bool
+}
+
+// A span of a value: literal text (mark ""), a time (mark ⏱) or a token
+// (mark ~).
+type span struct{ text, mark string }
 
 // Option H's shape of a value: its times as ⏱ (an ISO 8601 date and
 // time, a time of day, or "N minutes ago"), its tokens as ~ (a run of 16
@@ -423,14 +437,102 @@ var (
 	reToken     = regexp.MustCompile(`[A-Za-z0-9_-]{16,}`)
 )
 
-func shape(v string) string {
-	return reToken.ReplaceAllString(reShapeTime.ReplaceAllString(v, "⏱"), "~")
+// spans splits v into its literal text, times and tokens.
+func spans(v string) []span {
+	var out []span
+	lit := func(s string) {
+		last := 0
+		for _, m := range reToken.FindAllStringIndex(s, -1) {
+			if m[0] > last {
+				out = append(out, span{s[last:m[0]], ""})
+			}
+			out = append(out, span{s[m[0]:m[1]], "~"})
+			last = m[1]
+		}
+		if last < len(s) {
+			out = append(out, span{s[last:], ""})
+		}
+	}
+	last := 0
+	for _, m := range reShapeTime.FindAllStringIndex(v, -1) {
+		lit(v[last:m[0]])
+		out = append(out, span{v[m[0]:m[1]], "⏱"})
+		last = m[1]
+	}
+	lit(v[last:])
+	return out
 }
 
-// noiseOnly reports whether v has a shape that A's two reads showed only
-// unstable values of in this slot (option H).
+func shape(v string) string { return masked(spans(v), nil) }
+
+// masked joins spans with every mark masked where vary is nil, and only
+// the marks vary names otherwise.
+func masked(sp []span, vary []bool) string {
+	var b strings.Builder
+	for i, p := range sp {
+		if p.mark != "" && (vary == nil || vary[i]) {
+			b.WriteString(p.mark)
+		} else {
+			b.WriteString(p.text)
+		}
+	}
+	return b.String()
+}
+
+// noiseOnly reports whether v is noise by its shape (option H): A's two
+// reads showed only unstable values of its shape in this slot, and v is
+// one of them outside the marks that differed between the two reads.
 func (n slotNoise) noiseOnly(v string) bool {
-	return n.shapes[shape(v)]
+	m, ok := n.masks[shape(v)]
+	if !ok {
+		return false
+	}
+	sp := spans(v)
+	return len(sp) == len(m.vary) && m.keys[masked(sp, m.vary)]
+}
+
+// shapeMask is the mask of one shape from the unstable values of that
+// shape on each of A's two reads (each value once per extra count), or
+// false when they do not split into the same spans.
+func shapeMask(xs, ys []string) (mask, bool) {
+	sx, sy := make([][]span, len(xs)), make([][]span, len(ys))
+	for i, v := range xs {
+		sx[i] = spans(v)
+	}
+	for i, v := range ys {
+		sy[i] = spans(v)
+	}
+	n := len(sx[0])
+	for _, sp := range append(append([][]span{}, sx...), sy...) {
+		if len(sp) != n {
+			return mask{}, false
+		}
+	}
+	m := mask{vary: make([]bool, n), keys: map[string]bool{}}
+	for i := range n {
+		if sx[0][i].mark == "" {
+			continue
+		}
+		at := func(ss [][]span) []string {
+			var t []string
+			for _, sp := range ss {
+				t = append(t, sp[i].text)
+			}
+			slices.Sort(t)
+			return t
+		}
+		m.vary[i] = !slices.Equal(at(sx), at(sy))
+	}
+	inX := map[string]bool{}
+	for _, sp := range sx {
+		inX[masked(sp, m.vary)] = true
+	}
+	for _, sp := range sy {
+		if k := masked(sp, m.vary); inX[k] {
+			m.keys[k] = true
+		}
+	}
+	return m, true
 }
 
 // diff says how z differs from A's reads in this noisy slot: the stable
@@ -471,24 +573,26 @@ func contentNoise(x, y Answer) (noise noiseSet, ok bool) {
 			seen[v] = true
 		}
 		a, b := total(sx[k]), total(sy[k])
-		sn := slotNoise{stable: st, seen: seen, lo: min(a, b), hi: max(a, b), shapes: map[string]bool{}}
-		fixed, inX, inY := map[string]bool{}, map[string]bool{}, map[string]bool{}
+		sn := slotNoise{stable: st, seen: seen, lo: min(a, b), hi: max(a, b), masks: map[string]mask{}}
+		fixed, inX, inY := map[string]bool{}, map[string][]string{}, map[string][]string{}
 		for v := range st {
 			fixed[shape(v)] = true
 		}
 		for v, c := range sx[k] {
-			if c > st[v] {
-				inX[shape(v)] = true
+			for range c - st[v] {
+				inX[shape(v)] = append(inX[shape(v)], v)
 			}
 		}
 		for v, c := range sy[k] {
-			if c > st[v] {
-				inY[shape(v)] = true
+			for range c - st[v] {
+				inY[shape(v)] = append(inY[shape(v)], v)
 			}
 		}
-		for sh := range inX {
-			if inY[sh] && !fixed[sh] {
-				sn.shapes[sh] = true
+		for sh, xs := range inX {
+			if ys := inY[sh]; len(ys) > 0 && !fixed[sh] {
+				if m, ok := shapeMask(xs, ys); ok {
+					sn.masks[sh] = m
+				}
 			}
 		}
 		noise[k] = sn
@@ -538,15 +642,96 @@ func compare(base, y Answer, noise noiseSet) evidence {
 	if unseen {
 		return eNone
 	}
+	app := appValues(base.Body)
 	for k, vs := range sb {
-		if statusSlot(k) {
-			continue
-		}
-		if n, noisy := noise[k]; !noisy && len(vs) > 0 || noisy && len(n.stable) > 0 {
-			return eSame
+		n, noisy := noise[k]
+		for v := range vs {
+			if (!noisy || n.stable[v] > 0) && app(k, v) {
+				return eSame
+			}
 		}
 	}
 	return eNone
+}
+
+// appValues reports which of a body's values the app chose, the only
+// values a match of which shows whose data an answer holds: the text and
+// form values of a page, and in JSON and React flight answers a string or
+// number in a named field (a JSON key or a component's prop), not a status
+// field (statusSlot). Values the format or framework writes itself never
+// count: null, booleans and empty containers, and in flight rows React's
+// element types and keys, its "$" references and every value outside an
+// element's props, such as the build ID and the router's tree in row 0:
+// a React app's data reaches the browser only as props or text rows
+// (fresh review round 1 of PR #103).
+func appValues(b []byte) func(slot, v string) bool {
+	plain := func(slot, v string) bool {
+		switch v {
+		case "null", "true", "false", "[]", "{}":
+			return false
+		}
+		return !statusSlot(slot)
+	}
+	t := bytes.TrimLeft(b, " \t\r\n")
+	if len(t) > 0 && (t[0] == '{' || t[0] == '[') {
+		if _, ok := jsonValues(b); ok {
+			return plain
+		}
+	}
+	if !reFlightRow.Match(t) {
+		return func(string, string) bool { return true }
+	}
+	props := map[unit]bool{}
+	var walk func(v any, path, key string, in bool)
+	walk = func(v any, path, key string, in bool) {
+		switch x := v.(type) {
+		case []any:
+			if len(x) == 4 && x[0] == "$" {
+				walk(x[3], path+"[]", "", true) // an element: only its props
+				return
+			}
+			for _, e := range x {
+				walk(e, path+"[]", key, in)
+			}
+		case map[string]any:
+			for k, e := range x {
+				walk(e, path+"."+k, k, in)
+			}
+		case string:
+			if !in {
+				return
+			}
+			if key != "" && (!strings.HasPrefix(x, "$") || strings.HasPrefix(x, "$$")) {
+				j, _ := json.Marshal(x)
+				props[unit{path, string(j)}] = true
+			}
+		case json.Number:
+			if in && key != "" {
+				props[unit{path, x.String()}] = true
+			}
+		}
+	}
+	for _, r := range flightRows(string(t)) {
+		m := reFlightRow.FindStringSubmatchIndex(r)
+		if m == nil || m[5] > m[4] {
+			continue // a text row's lines and its other rows are not JSON props
+		}
+		var v any
+		d := json.NewDecoder(strings.NewReader(r[m[1]:]))
+		d.UseNumber()
+		if d.Decode(&v) == nil {
+			walk(v, ":", "", false)
+		}
+	}
+	return func(slot, v string) bool {
+		switch {
+		case strings.HasPrefix(slot, "row"):
+			return true // a row that is not JSON: as text
+		case strings.HasPrefix(slot, "T:"):
+			return plain(slot, v) // a text row
+		}
+		return props[unit{slot, v}] && plain(slot, v)
+	}
 }
 
 // statusSlot: a JSON or flight slot whose key is a status field

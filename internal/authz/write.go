@@ -1199,6 +1199,10 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				ActionReason(sw.Path) == "" && rp.read() != readChanged {
 				gh := h.Clone()
 				gh.Del("Content-Type")
+				// Undetermined until compare proves either: a stop on these
+				// reads keeps the replay unclear, not accepted (fresh review
+				// round 1 of PR #103).
+				rp.MethodCheck = methodUnclear
 				if rp.Page, err = do(http.MethodGet, sw.Path, gh, nil); err != nil {
 					return sent(err)
 				}
@@ -1651,7 +1655,11 @@ func (r WriteReplay) undeterminedProof() string {
 		return "Its answer was replaced by the block page, so SiegeKit could not see what it did: it may have changed account A's data. Check it by hand."
 	}
 	if r.MethodCheck == methodUnclear {
-		return fmt.Sprintf("The %s got an HTML page, as a GET of its URL does, and SiegeKit could not compare the two exactly (a part of the page differs on every read), so the app may have ignored the method and refused nothing, or taken the write: check it by hand.", r.Method)
+		why := "SiegeKit could not compare the two exactly (a part of the page differs on every read)"
+		if r.PageReads < 2 {
+			why = "the GETs that compare it with that page were stopped"
+		}
+		return fmt.Sprintf("The %s got an HTML page, as a GET of its URL does, and %s, so the app may have ignored the method and refused nothing, or taken the write: check it by hand.", r.Method, why)
 	}
 	var what string
 	switch r.outcomeMatch() {
@@ -1682,6 +1690,10 @@ func (r WriteReplay) readNote() string {
 		return fmt.Sprintf("the two reads before the replay could not be compared (%s, then %s)", answerText(r.Before), answerText(r.Again))
 	case !aboutData(r.After):
 		return "the read after the replay got no answer about the data (" + answerText(r.After) + ")"
+	case compare(r.Before, r.After, r.noise) == eNone:
+		return "the read after the replay showed, in a part of the page that differs between account A's own reads, a value neither of them showed, so SiegeKit could not tell a change from that part's noise"
+	case r.Recreated && !r.ReadNamesCopy && (compare(r.Before, r.After, r.noise) == eSame || compare(r.Before, r.Settle, r.noise) == eSame):
+		return "account A's read is of a page that does not name the copy the replay went to, so no change there says nothing about the copy"
 	default:
 		return fmt.Sprintf("the read after the replay changed, and the next read got another answer (%s, then %s)", answerText(r.After), answerText(r.Settle))
 	}

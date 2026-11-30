@@ -372,7 +372,7 @@ func TestCoverageTickingCounter(t *testing.T) {
 // (ADR 0074 card 8). No file of the package but content.go calls the slot
 // helpers, so a new decision point cannot compare part of the evidence.
 func TestCompareOnly(t *testing.T) {
-	helpers := map[string]bool{"slots": true, "differingSlots": true, "shape": true}
+	helpers := map[string]bool{"slots": true, "differingSlots": true, "shape": true, "spans": true, "masked": true, "shapeMask": true, "appValues": true}
 	methods := map[string]bool{"diff": true, "noiseOnly": true}
 	fset := token.NewFileSet()
 	files, err := filepath.Glob("*.go")
@@ -409,5 +409,141 @@ func TestCompareOnly(t *testing.T) {
 	}
 	if checked < 3 {
 		t.Fatalf("checked %d files", checked)
+	}
+}
+
+// Fresh review round 1 of PR #103: the named cases of its four findings,
+// each reproduced on 07cda80 before the fix (fresh-review-07cda80 in the
+// project record).
+
+// TestNoiseBySpan (#1): a value is noise only in the marks that differed
+// between A's two reads at the same place. A date, a time or an ID beside
+// a ticking clock in the same text is compared: when it moves, the answer
+// is not the same (a quiet refusal and a read leak cannot rest on it).
+func TestNoiseBySpan(t *testing.T) {
+	appt := func(when, now string) Answer {
+		return page("<h1>Bookings</h1><p>Your appointment: " + when + " · updated " + now + "</p>")
+	}
+	n, _ := contentNoise(appt("2026-12-01 10:30", "09:00:01"), appt("2026-12-01 10:30", "09:00:02"))
+	for _, c := range []struct {
+		name string
+		y    Answer
+		want evidence
+	}{
+		{"only the clock", appt("2026-12-01 10:30", "09:00:07"), eSame},
+		{"the appointment moved", appt("2027-03-15 14:45", "09:00:07"), eNone},
+	} {
+		if got := compare(appt("2026-12-01 10:30", "09:00:01"), c.y, n); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	iban := func(acct, now string) Answer {
+		return page("<h1>Account</h1><p>Payout IBAN DE" + acct + " · as of " + now + "</p>")
+	}
+	n, _ = contentNoise(iban("89370400440532013000", "09:00:01"), iban("89370400440532013000", "09:00:02"))
+	if got := compare(iban("89370400440532013000", "09:00:01"), iban("12500105170648489890", "09:00:04"), n); got == eSame {
+		t.Error("another account's IBAN beside the clock read as the same")
+	}
+	// The write: a void Server Action that moves A's appointment is not
+	// refused; the read: C's own booking page is not A's.
+	w := WriteReplay{Write: Write{Method: "POST", Path: "/bookings", Action: "move", RecordedStatus: 200, RecordedBody: []byte(voidAction)},
+		Answer: Answer{Status: 200, Body: []byte(voidAction)}, Read: true,
+		Before: appt("2026-12-01 10:30", "09:00:01"), Again: appt("2026-12-01 10:30", "09:00:02"), After: appt("2027-03-15 14:45", "09:00:07")}
+	w.noise, _ = contentNoise(w.Before, w.Again)
+	if w.judge() == vRefused {
+		t.Error("a moved appointment beside the clock: refused")
+	}
+	r := Replay{Request: Request{Method: "GET", Path: "/bookings", Header: http.Header{}}, CTested: true,
+		A: appt("2026-12-01 10:30", "09:00:01"), Again: appt("2026-12-01 10:30", "09:00:02"),
+		C: appt("2027-03-15 14:45", "09:00:05"), None: Answer{Status: 401}}
+	r.noise, r.noiseOK = contentNoise(r.A, r.Again)
+	if r.Outsider() || len(Findings("http://x", Result{Replays: []Replay{r}, CTested: true}, "alice")) != 0 {
+		t.Error("C's own booking page read as A's")
+	}
+}
+
+// TestFrameworkValuesNotData (#2): only values the app chose count as a
+// matched data value. In a raw RSC answer React's own values (the "$"
+// marker, element types and keys, "$" references, a row of the build ID)
+// do not, as JSON's null, booleans and empty containers do not: an answer
+// whose app data all differs between A's reads proves no read leak.
+func TestFrameworkValuesNotData(t *testing.T) {
+	rsc := func(id string) Answer {
+		return Answer{Status: 200, Body: []byte(`0:{"b":"build1","f":"$L1"}` + "\n" + `1:["$","p",null,{"children":"` + id + `"}]` + "\n")}
+	}
+	js := func(id string) Answer {
+		return Answer{Status: 200, Body: []byte(`{"hasMore":false,"next":null,"tags":[],"entry":{"id":"` + id + `"}}`)}
+	}
+	for name, mk := range map[string]func(string) Answer{"rsc": rsc, "json": js} {
+		r := Replay{Request: Request{Method: "GET", Path: "/feed/latest", Header: http.Header{"Rsc": {"1"}}}, CTested: true,
+			A: mk("aK1EaeF_zUf9xqhxcOOzoQ"), Again: mk("N32whUphKZqa4yNBucEykQ"), C: mk("Qz81mmWpXcV2Lr0tTbHsaQ"), None: Answer{Status: 401}}
+		r.noise, r.noiseOK = contentNoise(r.A, r.Again)
+		if got := compare(r.A, r.C, r.noise); got == eSame || r.Outsider() {
+			t.Errorf("%s: framework values read as A's data (%v)", name, got)
+		}
+	}
+	// A prop the app chose is data: the gate's /latest?_rsc leak stays.
+	latest := func(k string) Answer {
+		return Answer{Status: 200, Body: []byte(`0:{"b":"build1","t":["$","$Ld","` + k + `",{"children":"$Le"}]}` + "\n" + `8:["$","main",null,{"children":"Newest workspace Alpha"}]` + "\n")}
+	}
+	n, _ := contentNoise(latest("aK1EaeF_zUf9xqhxcOOzov"), latest("N32whUphKZqa4yNBucEykv"))
+	if got := compare(latest("aK1EaeF_zUf9xqhxcOOzov"), latest("Qz81mmWpXcV2Lr0tTbHsav"), n); got != eSame {
+		t.Errorf("a prop's text: %v, want same", got)
+	}
+}
+
+// TestMethodCheckStopped (#3): a stop on the method check's GETs leaves the
+// replay undetermined, not accepted, and its text says why.
+func TestMethodCheckStopped(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			http.Error(w, "log in", http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, "<!DOCTYPE html><h1>Item</h1><td>100</td>")
+	}))
+	defer srv.Close()
+	noSleep(t)
+	u := srv.URL
+	tu := mustTarget(t, u+"/")
+	ws, err := ParseWrites(writeHAR(t, []writeEntry{
+		{method: "PUT", url: u + "/items/1", headers: map[string]string{"Authorization": "Bearer A"}, mime: "application/json", body: `{"price":5}`, status: 200, answer: "<!DOCTYPE html>"},
+	}), tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := send
+	send = func(ctx context.Context, cfg egress.Config, method, path string, h http.Header, body []byte, max int64) (*egress.Answer, error) {
+		if method == http.MethodGet && h.Get("Authorization") == "Bearer C" {
+			return nil, &egress.BlockedError{Block: &egress.Block{Reason: "test block"}}
+		}
+		return old(ctx, cfg, method, path, h, body, max)
+	}
+	t.Cleanup(func() { send = old })
+	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	res, _ := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+	rp := replayAs(res, AsC, false)
+	if rp == nil || rp.MethodCheck != methodUnclear || rp.judge() != vUndetermined || !strings.Contains(rp.undeterminedProof(), "were stopped") {
+		t.Fatalf("a stopped method check: %+v", rp)
+	}
+}
+
+// TestReadNoteCause (#4): the undetermined text names the real cause of
+// the two inconclusive reads card 8 added.
+func TestReadNoteCause(t *testing.T) {
+	q := func(n, v string) Answer { return page("<p>" + n + " notes · rendered 10:00:" + v + "</p>") }
+	r := WriteReplay{Write: Write{Method: "POST", Path: "/w", Action: "a", RecordedStatus: 200, RecordedBody: []byte(voidAction)},
+		Answer: Answer{Status: 200, Body: []byte(voidAction)}, Read: true, Before: q("0", "01"), Again: q("0", "02"), After: q("1", "03")}
+	r.noise, _ = contentNoise(r.Before, r.Again)
+	c := WriteReplay{Write: Write{Method: "POST", Path: "/ws", Action: "a", RecordedStatus: 200, RecordedBody: []byte(voidAction)}, Answer: Answer{Status: 200, Body: []byte(voidAction)},
+		Recreated: true, Read: true, Before: page("<p>3 notes</p>"), Again: page("<p>3 notes</p>"), After: page("<p>3 notes</p>")}
+	c.noise, _ = contentNoise(c.Before, c.Again)
+	for name, x := range map[string]struct {
+		r    WriteReplay
+		want string
+	}{"a new noisy value": {r, "a value neither of them showed"}, "the copy not named": {c, "does not name the copy"}} {
+		if x.r.judge() != vUndetermined || !strings.Contains(x.r.undeterminedProof(), x.want) {
+			t.Errorf("%s: %v %q", name, x.r.judge(), x.r.undeterminedProof())
+		}
 	}
 }
