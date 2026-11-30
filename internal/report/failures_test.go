@@ -3,6 +3,8 @@ package report
 import (
 	"strings"
 	"testing"
+
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 )
 
 // A 5xx is an answer: a run whose only failures are 5xx answers does not
@@ -28,6 +30,18 @@ func TestFailureSentence(t *testing.T) {
 		}
 		if c.none != "" && strings.Contains(r.Headline(), c.none) {
 			t.Errorf("%s: headline %q has %q", name, r.Headline(), c.none)
+		}
+	}
+}
+
+// Every outcome is counted as the outcome says: the target's failures by
+// kind, nothing else.
+func TestFailuresAddEveryOutcome(t *testing.T) {
+	for o := errkind.Outcome(0); o < errkind.NumOutcomes; o++ {
+		var f Failures
+		f.Add(o)
+		if (f.Requests() == 1) != o.TargetFailed() || (f.Unanswered() == 1) != o.Unanswered() || f.Requests() > 1 {
+			t.Errorf("outcome %d: %+v", o, f)
 		}
 	}
 }

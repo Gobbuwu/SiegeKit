@@ -1,5 +1,8 @@
 name: Measure the proxy stop, S1 vs S2 (temporary)
 
+# Round 3 (2026-11-30): no change from 2f441e5 (before the class rebuild,
+# ADR 0076 item 9) to this head: the same stop, findings and counts.
+
 # Temporary, removed before merge. Error-handling PR 1 (ADR 0076): what the
 # egress proxy's MaxServerErrors stop counts. main counts 5xx answers,
 # unreached requests and requests the tool gave up on; S1 (this PR) counts
@@ -23,7 +26,6 @@ env:
 
 jobs:
   stop:
-    if: false # measured in run 46318321358; only the Mac comparison runs now
     name: Stop ${{ matrix.engine }}, ${{ matrix.os == 'ubuntu-24.04-arm' && 'arm64' || 'amd64' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
@@ -43,15 +45,13 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
-      - name: Build main, S1 and S2
+      - name: Build base (2f441e5) and pr
         run: |
-          git fetch -q --depth 1 origin main
-          git worktree add -q "$RUNNER_TEMP/mainsrc" FETCH_HEAD
-          (cd "$RUNNER_TEMP/mainsrc" && git log -1 --format='main %h %s' && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/main" ./cmd/siegekit)
-          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/s1" ./cmd/siegekit
-          git apply .github/zz-measure/s2.patch
-          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/s2" ./cmd/siegekit
-          git checkout -- internal
+          git fetch -q --depth 30 origin claude/project-thread-ag5rol
+          git worktree add -q "$RUNNER_TEMP/basesrc" 2f441e5
+          (cd "$RUNNER_TEMP/basesrc" && git log -1 --format='base %h %s' && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/base" ./cmd/siegekit)
+          git log -1 --format='pr %h %s'
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/pr" ./cmd/siegekit
       - name: Environment
         run: |
           uname -srm; $E --version; $E info --format '{{json .}}' 2>/dev/null | jq -c '{cgroup: (.host.cgroupVersion // .CgroupVersion), rootless: (.host.security.rootless // (.SecurityOptions | tostring | contains("rootless")))}' || true
@@ -82,7 +82,7 @@ jobs:
           openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
             -keyout "$RUNNER_TEMP/k.pem" -out "$RUNNER_TEMP/c.pem" -days 2 2> /dev/null
           # Two rounds: whether the stop fires on this stub varies from run to run.
-          for r in 1 2; do for b in main s1 s2; do
+          for r in 1 2; do for b in base pr; do
             python3 .github/zz-measure/stub.py mixed 18082 "$RUNNER_TEMP/stub-$b-$r.log" "$RUNNER_TEMP/c.pem" "$RUNNER_TEMP/k.pem" &
             pid=$!; sleep 1
             "$RUNNER_TEMP/run.sh" stub-$b-$r $b --only ffuf,nuclei https://127.0.0.1:18082/
@@ -99,12 +99,12 @@ jobs:
           exit 1
       - name: Juice Shop with no faults
         run: |
-          for b in main s1 s2; do "$RUNNER_TEMP/run.sh" js-$b $b --only ffuf,nuclei http://127.0.0.1:3000/; done
-          for b in main s1 s2; do echo "$b findings per check: $(jq -c '[.plugins[] | select(.status != "skipped") | {(.id): .findings}] | add' "$RUNNER_TEMP/js-$b/report.json")"; done | tee -a "$RUNNER_TEMP/summary.txt"
+          for b in base pr; do "$RUNNER_TEMP/run.sh" js-$b $b --only ffuf,nuclei,public-maps http://127.0.0.1:3000/; done
+          for b in base pr; do echo "$b findings per check: $(jq -c '[.plugins[] | select(.status != "skipped") | {(.id): .findings}] | add' "$RUNNER_TEMP/js-$b/report.json")"; done | tee -a "$RUNNER_TEMP/summary.txt"
       - name: Juice Shop stopped 60 s into a nuclei scan
         if: always()
         run: |
-          for b in main s1 s2; do
+          for b in base pr; do
             docker start juice-shop > /dev/null
             for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:3000/ && break; sleep 2; done
             # The scan's terminal log is written only at the end, so the stop
@@ -115,7 +115,7 @@ jobs:
           done
 
       - name: Engine time limit through SiegeKit (S1)
-        if: always()
+        if: false # measured in run 46318321358
         run: |
           mkdir -p "$RUNNER_TEMP/zzbin" "$RUNNER_TEMP/target"
           printf 'import subprocess\nsubprocess.call("ls", shell=True)\n' > "$RUNNER_TEMP/target/app.py"
@@ -151,7 +151,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        src: [main, pr]
+        src: [pr] # main measured in run 46351922542
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

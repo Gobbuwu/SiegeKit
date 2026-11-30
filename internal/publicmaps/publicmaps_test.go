@@ -213,7 +213,8 @@ func TestProbeSpecsFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []Failed{{Path: "/openapi.json", Err: refused}, {Path: "/swagger.json", Status: 503}, {Path: "/v3/api-docs", Status: 200, Err: tooLarge}, {Path: "/v2/api-docs", Status: 429}}
+	want := []Failed{{Path: "/openapi.json", Err: refused, Outcome: errkind.Refused}, {Path: "/swagger.json", Status: 503, Outcome: errkind.ServerError},
+		{Path: "/v3/api-docs", Status: 200, Err: tooLarge, Outcome: errkind.TooLarge}, {Path: "/v2/api-docs", Status: 429, Outcome: errkind.TryAgain}}
 	if !slices.Equal(p.Failed, want) || p.Requests != 10 {
 		t.Fatalf("probe %+v", p)
 	}
@@ -235,5 +236,24 @@ func TestProbeSpecsFailed(t *testing.T) {
 	(Probe{}).Note(&none)
 	if none.Failures != nil || none.GapCount != 0 {
 		t.Errorf("nothing failed, got %+v", none)
+	}
+}
+
+// Every inconclusive outcome at a spec path is listed as a gap, and only
+// the target's failures are counted (ADR 0076).
+func TestNoteEveryOutcome(t *testing.T) {
+	for o := errkind.Outcome(0); o < errkind.NumOutcomes; o++ {
+		if !o.Inconclusive() {
+			continue
+		}
+		var r report.PluginResult
+		Probe{Failed: []Failed{{Path: "/openapi.json", Status: 503, Outcome: o}}}.Note(&r)
+		want := report.GapNoAnswer
+		if o == errkind.TooLarge {
+			want = report.GapTooLarge
+		}
+		if r.GapCount != 1 || r.Gaps[0].Cause != want || (r.Failures.Requests() == 1) != o.TargetFailed() {
+			t.Errorf("outcome %d: gaps %+v, failures %+v", o, r.Gaps, r.Failures)
+		}
 	}
 }

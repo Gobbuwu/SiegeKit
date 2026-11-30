@@ -116,23 +116,31 @@ func RunTargetOnly(ctx context.Context, e *sandbox.Engine, s sandbox.Spec, cfg e
 		}
 	}()
 	res, err := e.Run(runCtx, s)
-	out = &ActiveResult{Result: res, Stats: p.Stats(), Stopped: p.StopReason(), Block: p.Block()}
+	var serr error
 	select {
-	case serr := <-serveErr:
-		// The canceled run's container may not have been removed either.
-		out.CleanupErr = errors.Join(out.CleanupErr, withoutCanceled(err))
-		return out, fmt.Errorf("SiegeKit's egress proxy stopped serving, so the tool could not reach the target: %v", serr)
+	case serr = <-serveErr:
 	default:
 	}
-	if out.Stopped != "" && errors.Is(err, context.Canceled) && ctx.Err() == nil {
-		// The proxy stopped the run: report it as a result, not an error.
-		// Removing the tool's container may have failed too (sandbox.Run
-		// joins it to the cancel).
+	return finish(&ActiveResult{Result: res, Stats: p.Stats(), Stopped: p.StopReason(), Block: p.Block()}, err, serr, ctx.Err() != nil)
+}
+
+// finish is RunTargetOnly's one exit once the tool's run ended, so every
+// path keeps the same things (fresh reviews of PR #102 found a path that
+// dropped them, twice): the proxy's counts in out, and a tool container
+// that could not be removed in CleanupErr (sandbox.Run joins that error to
+// the cancel). runErr is the run's error, serveErr the proxy's failure to
+// serve, and callerDone whether the caller's own context ended.
+func finish(out *ActiveResult, runErr, serveErr error, callerDone bool) (*ActiveResult, error) {
+	out.CleanupErr = errors.Join(out.CleanupErr, withoutCanceled(runErr))
+	switch {
+	case serveErr != nil:
+		return out, fmt.Errorf("SiegeKit's egress proxy stopped serving, so the tool could not reach the target: %v", serveErr)
+	case out.Stopped != "" && errors.Is(runErr, context.Canceled) && !callerDone:
+		// The proxy stopped the run: a result, not an error.
 		out.Result = &sandbox.Result{Status: sandbox.Failed, ExitCode: -1}
-		out.CleanupErr = withoutCanceled(err)
 		return out, nil
 	}
-	return out, err
+	return out, runErr
 }
 
 // withoutCanceled returns the errors joined in err other than

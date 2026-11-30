@@ -20,16 +20,19 @@ type Failures struct {
 	Other        int `json:"other,omitempty"` // closed without an answer, or another error
 }
 
-// Add counts one request that got no answer, by the kind of err.
-func (f *Failures) Add(err error) {
-	switch errkind.Of(err) {
-	case errkind.ErrTimeout:
+// Add counts one request by its outcome: a 5xx answer or no answer, by
+// kind. Other outcomes are answers, or the tool's own, and are not counted.
+func (f *Failures) Add(o errkind.Outcome) {
+	switch o {
+	case errkind.ServerError:
+		f.ServerErrors++
+	case errkind.Timeout:
 		f.Timeout++
-	case errkind.ErrRefused:
+	case errkind.Refused:
 		f.ConnRefused++
-	case errkind.ErrReset:
+	case errkind.Reset:
 		f.Reset++
-	default:
+	case errkind.NoAnswer:
 		f.Other++
 	}
 }

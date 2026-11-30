@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/target"
+
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 )
 
 type upstream struct {
@@ -671,5 +673,27 @@ func TestToolBodyReadAfterClose(t *testing.T) {
 	}
 	if closed.failed() || !broken.failed() || done.failed() || (&toolBody{}).failed() {
 		t.Errorf("failed: after close %v, broken %v, complete %v", closed.failed(), broken.failed(), done.failed())
+	}
+}
+
+// The proxy counts every outcome in exactly one place, and only the
+// target's failures move the stop (ADR 0076).
+func TestRecordEveryOutcome(t *testing.T) {
+	for o := errkind.Outcome(0); o < errkind.NumOutcomes; o++ {
+		p := &Proxy{cfg: Config{MaxServerErrors: 2}, stop: make(chan struct{})}
+		p.consecutive = 1
+		p.record(o, "x")
+		s := p.stats
+		counted := s.Requests + s.Unreached.Timeout + s.Unreached.Refused + s.Unreached.Reset + s.Unreached.Other
+		switch {
+		case o == errkind.ToolGaveUp:
+			if counted != 0 || p.consecutive != 1 {
+				t.Errorf("tool gave up: counted %+v, streak %d", s, p.consecutive)
+			}
+		case counted != 1 || (s.ServerErrors == 1) != (o == errkind.ServerError) || (s.Requests == 1) == o.Unanswered():
+			t.Errorf("outcome %d: counted %+v", o, s)
+		case o.TargetFailed() && (p.consecutive != 2 || p.StopReason() == ""), !o.TargetFailed() && p.consecutive != 0:
+			t.Errorf("outcome %d: streak %d, stop %q", o, p.consecutive, p.StopReason())
+		}
 	}
 }

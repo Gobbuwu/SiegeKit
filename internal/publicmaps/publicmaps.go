@@ -8,14 +8,13 @@ package publicmaps
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/openapi"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
@@ -54,17 +53,19 @@ type Probe struct {
 	Failed []Failed
 }
 
-// Failed is one path whose request failed: with no answer (Err), with a
-// 5xx answer or an answer that asks to try again (Status), or with an
-// answer too large to read (both).
+// Failed is one path whose answer proves nothing about a spec there
+// (errkind.Outcome.Inconclusive): no answer, a 5xx, a 408 or 429, or an
+// answer too large to read.
 type Failed struct {
-	Path   string
-	Status int
-	Err    error
+	Path    string
+	Status  int
+	Err     error
+	Outcome errkind.Outcome
 }
 
-// Note adds p's failed requests to r: each one counted by kind in
-// r.Failures and listed as a gap.
+// Note adds p's failed requests to r: each listed as a gap, and those that
+// failed (errkind.Outcome.TargetFailed) counted by kind in r.Failures, so
+// the row and the headline show them (ADR 0076).
 func (p Probe) Note(r *report.PluginResult) {
 	if len(p.Failed) == 0 {
 		return
@@ -73,36 +74,19 @@ func (p Probe) Note(r *report.PluginResult) {
 		r.Failures = &report.Failures{}
 	}
 	for _, f := range p.Failed {
-		g := report.Gap{Cause: report.GapNoAnswer, Path: f.Path}
-		switch {
-		case errors.Is(f.Err, egress.ErrTooLarge):
-			g.Cause, g.Detail = report.GapTooLarge, f.Err.Error()
-		case f.Err != nil:
-			r.Failures.Add(f.Err)
+		g := report.Gap{Cause: report.GapNoAnswer, Path: f.Path, Detail: fmt.Sprintf("the target answered %d", f.Status)}
+		if f.Err != nil {
 			g.Detail = f.Err.Error()
-		case tryAgain(f.Status):
-			// An answer, not a failed request: a gap only.
-			g.Detail = fmt.Sprintf("the target answered %d", f.Status)
-		default:
-			r.Failures.ServerErrors++
-			g.Detail = fmt.Sprintf("the target answered %d", f.Status)
 		}
+		if f.Outcome == errkind.TooLarge {
+			g.Cause = report.GapTooLarge
+		}
+		r.Failures.Add(f.Outcome)
 		r.AddGap(g)
 	}
 	if r.Failures.Empty() {
 		r.Failures = nil
 	}
-}
-
-// tryAgain reports whether status says the request was not handled and
-// may be sent again, so it proves nothing about the path: 408 Request
-// Timeout (RFC 9110 section 15.5.9: the server "did not receive a complete
-// request message within the time that it was prepared to wait") and 429
-// Too Many Requests (RFC 6585 section 4). Every other answer below 500 is
-// the server's answer for that path (fresh review, PR #102: a 429 at
-// /openapi.json read as "none was found").
-func tryAgain(status int) bool {
-	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests
 }
 
 // Getter sends one GET and returns the status and body, as egress.Get.
@@ -153,8 +137,8 @@ func ProbeSpecs(ctx context.Context, get Getter, cfg egress.Config, rate float64
 		if egress.IsBlocked(err) {
 			return p, nil // the watch reports the block (ADR 0071)
 		}
-		if err != nil || status >= 500 || tryAgain(status) {
-			p.Failed = append(p.Failed, Failed{Path: path, Status: status, Err: err})
+		if o := errkind.OutcomeOf(errkind.Request{Status: status, Err: err}); o.Inconclusive() {
+			p.Failed = append(p.Failed, Failed{Path: path, Status: status, Err: err, Outcome: o})
 		}
 		if err != nil || status != 200 {
 			continue

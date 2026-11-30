@@ -260,7 +260,7 @@ func Get(ctx context.Context, cfg Config, path string, max int64) (int, []byte, 
 }
 
 // ErrTooLarge is returned by Send when an answer is larger than its limit.
-var ErrTooLarge = errors.New("answer larger than")
+var ErrTooLarge = errkind.ErrTooLarge
 
 // Answer is the target's answer to one request sent by Send.
 type Answer struct {
@@ -564,15 +564,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 		},
 		Transport: p.transport,
 		ModifyResponse: func(resp *http.Response) error {
-			// Count only requests the target answered (an unreachable
-			// target counts none, so the plugin is reported as failed).
-			p.mu.Lock()
-			p.stats.Requests++
-			if resp.StatusCode >= 500 {
-				p.stats.ServerErrors++
-			}
-			p.mu.Unlock()
-			p.result(resp.StatusCode >= 500, "the target answered "+resp.Status)
+			p.record(errkind.OutcomeOf(errkind.Request{Status: resp.StatusCode}), "the target answered "+resp.Status)
 			if p.cfg.Watch != nil && resp.StatusCode != http.StatusSwitchingProtocols {
 				// The answer's shape is known once its body was copied to
 				// the tool (an upgraded connection has no answer to measure).
@@ -590,7 +582,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			p.unreached(r, err, body.failed())
+			p.record(errkind.OutcomeOf(errkind.Request{Err: err, ToolClosed: r.Context().Err() != nil, BodyFailed: body.failed()}), "the target could not be reached: "+err.Error())
 			http.Error(w, "SiegeKit egress proxy: the target could not be reached", http.StatusBadGateway)
 		},
 		ErrorLog: log.New(io.Discard, "", 0),
@@ -598,36 +590,34 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 	rp.ServeHTTP(w, r)
 }
 
-// unreached records a request the target did not answer. One the tool
-// gave up on first, by closing its connection or by not sending the whole
-// body (toolGaveUp), is not the target's failure: it is not counted and
-// does not move the stop below, either way.
-func (p *Proxy) unreached(r *http.Request, err error, toolGaveUp bool) {
-	if toolGaveUp || r.Context().Err() != nil && errors.Is(err, context.Canceled) {
-		return
-	}
-	p.mu.Lock()
-	switch errkind.Of(err) {
-	case errkind.ErrTimeout:
-		p.stats.Unreached.Timeout++
-	case errkind.ErrRefused:
-		p.stats.Unreached.Refused++
-	case errkind.ErrReset:
-		p.stats.Unreached.Reset++
-	default:
-		p.stats.Unreached.Other++
-	}
-	p.mu.Unlock()
-	p.result(true, "the target could not be reached: "+err.Error())
-}
-
-// result records one upstream outcome and stops the proxy after
-// MaxServerErrors failures in a row: 5xx answers and requests the target
-// did not answer (ADR 0076).
-func (p *Proxy) result(failed bool, what string) {
+// record counts one upstream request by its outcome (errkind.OutcomeOf)
+// and moves the stop: MaxServerErrors requests in a row that the target
+// failed (5xx answers and requests it did not answer, ADR 0076) stop the
+// proxy. Requests counts only answers (an unreachable target counts none,
+// so the plugin is reported as failed). A request the tool gave up on
+// first is not the target's failure: not counted, and the stop does not
+// move either way.
+func (p *Proxy) record(o errkind.Outcome, what string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !failed {
+	switch o {
+	case errkind.ToolGaveUp:
+		return
+	case errkind.Answered, errkind.TryAgain, errkind.TooLarge:
+		p.stats.Requests++
+	case errkind.ServerError:
+		p.stats.Requests++
+		p.stats.ServerErrors++
+	case errkind.Timeout:
+		p.stats.Unreached.Timeout++
+	case errkind.Refused:
+		p.stats.Unreached.Refused++
+	case errkind.Reset:
+		p.stats.Unreached.Reset++
+	case errkind.NoAnswer:
+		p.stats.Unreached.Other++
+	}
+	if !o.TargetFailed() {
 		p.consecutive = 0
 		return
 	}

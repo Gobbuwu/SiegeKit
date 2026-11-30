@@ -408,3 +408,47 @@ func TestRunURLKeepsCountsOnError(t *testing.T) {
 		t.Errorf("withoutCanceled(Canceled): %v", got)
 	}
 }
+
+// Every exit of RunTargetOnly after the tool ran keeps the proxy's counts
+// and a tool container that could not be removed (fresh reviews of PR
+// #102, rounds 1 and 2).
+func TestFinishEveryExit(t *testing.T) {
+	rm := errors.New("SiegeKit could not remove container siegekit-x")
+	relay := errors.New("relay")
+	ran := &sandbox.Result{Status: sandbox.Completed}
+	for name, c := range map[string]struct {
+		stopped           string
+		runErr, serveErr  error
+		callerDone        bool
+		wantErr, wantStop bool
+		wantCleanup       []error
+	}{
+		"ran":                    {wantCleanup: nil},
+		"proxy failed to serve":  {runErr: errors.Join(context.Canceled, rm), serveErr: errors.New("accept: closed"), wantErr: true, wantCleanup: []error{relay, rm}},
+		"proxy stopped the run":  {stopped: "3 failed requests in a row", runErr: errors.Join(context.Canceled, rm), wantStop: true, wantCleanup: []error{relay, rm}},
+		"proxy stopped, removed": {stopped: "3 failed requests in a row", runErr: errors.Join(context.Canceled, nil), wantStop: true, wantCleanup: []error{relay}},
+		"caller interrupted":     {stopped: "x", runErr: errors.Join(context.Canceled, rm), callerDone: true, wantErr: true, wantCleanup: []error{relay, rm}},
+		"run failed":             {runErr: errors.New("create stderr file: denied"), wantErr: true, wantCleanup: []error{relay}},
+	} {
+		in := &ActiveResult{Result: ran, Stats: egress.Stats{Requests: 5, ServerErrors: 1}, Stopped: c.stopped}
+		if c.wantCleanup != nil {
+			in.CleanupErr = relay
+		}
+		out, err := finish(in, c.runErr, c.serveErr, c.callerDone)
+		if (err != nil) != c.wantErr || out == nil || out.Stats.Requests != 5 || out.Stats.ServerErrors != 1 {
+			t.Errorf("%s: %+v, %v", name, out, err)
+			continue
+		}
+		if c.wantStop != (out.Result.Status == sandbox.Failed && out.Result.ExitCode == -1) {
+			t.Errorf("%s: result %+v", name, out.Result)
+		}
+		for _, w := range c.wantCleanup {
+			if !errors.Is(out.CleanupErr, w) {
+				t.Errorf("%s: cleanup %v, want %v in it", name, out.CleanupErr, w)
+			}
+		}
+		if errors.Is(out.CleanupErr, context.Canceled) || (c.wantCleanup == nil) != (out.CleanupErr == nil) {
+			t.Errorf("%s: cleanup %v", name, out.CleanupErr)
+		}
+	}
+}
