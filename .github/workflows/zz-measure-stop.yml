@@ -296,10 +296,13 @@ jobs:
           if ! docker info > /dev/null 2>&1; then colima delete -f; colima start --vm-type qemu --cpu 3 --memory 8 --disk 60 2>&1 | tail -3; fi
           colima list
           docker info --format 'server={{.ServerVersion}} cgroup={{.CgroupVersion}} os={{.OperatingSystem}} arch={{.Architecture}}'
-      - name: Build option c with gosec's log printed
+      - name: Build main and option c with gosec's log printed
         run: |
+          git fetch -q --depth 1 origin main
+          git worktree add -q --detach "$RUNNER_TEMP/mainsrc" FETCH_HEAD
+          (cd "$RUNNER_TEMP/mainsrc" && git log -1 --format='main %h' && git apply "$GITHUB_WORKSPACE/.github/zz-measure/gosec-debug.patch" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/main" ./cmd/siegekit)
           git apply .github/zz-measure/opt-c.patch .github/zz-measure/gosec-debug.patch
-          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/sk" ./cmd/siegekit
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/c" ./cmd/siegekit
       - name: gosec on the planted module
         env:
           SIEGEKIT_ENGINE: docker
@@ -309,16 +312,18 @@ jobs:
           mk() { d="$HOME/zzplant/$1"; mkdir -p "$d"
             printf 'module example.test/app\n\ngo 1.22\n' > "$d/go.mod"
             printf 'package main\n\nimport (\n\t"crypto/md5"\n\t"fmt"\n\t"os"\n)\n\nfunc main() {\n\tfmt.Printf("%%x\\n", md5.Sum([]byte(os.Args[1])))\n}\n' > "$d/main.go"; echo "$d"; }
-          one() { # name
+          one() { # name bin
             d=$(mk "$1"); start=$(date +%s)
-            "$RUNNER_TEMP/sk" scan --yes --no-save --only gosec --report-dir "$RUNNER_TEMP/r-$1" "$d" < /dev/null > "$RUNNER_TEMP/$1.out" 2>&1 || true
+            "$RUNNER_TEMP/$2" scan --yes --no-save --only gosec --report-dir "$RUNNER_TEMP/r-$1" "$d" < /dev/null > "$RUNNER_TEMP/$1.out" 2>&1 || true
             echo "RUN $1 secs=$(( $(date +%s) - start )) $(jq -c '.plugins[] | select(.id=="gosec") | {status, findings, reason}' "$RUNNER_TEMP/r-$1/report.json" 2>/dev/null | cut -c1-300)"
             grep ZZGOSEC "$RUNNER_TEMP/$1.out" | cut -c1-700 | sed 's/^/    /'
           }
-          one warm | tee -a "$RUNNER_TEMP/gosec.txt"
-          for i in 1 2 3 4 5 6 7 8; do one seq$i; done | tee -a "$RUNNER_TEMP/gosec.txt"
-          for r in 1 2 3 4; do
-            for k in 1 2 3; do one par$r-$k > "$RUNNER_TEMP/par$r-$k.txt" & done; wait
+          one warm c | tee -a "$RUNNER_TEMP/gosec.txt"
+          # Run 46410822071: 4 of 21 skipped SSA ("package main has type
+          # errors"), 3 of them with 3 at once. Now main and c side by side.
+          for r in 1 2 3 4 5 6 7 8; do
+            if [ $((r % 2)) = 1 ]; then set -- main-1 c-1 main-2; else set -- c-1 main-1 c-2; fi
+            for k in "$@"; do one par$r-$k ${k%-*} > "$RUNNER_TEMP/par$r-$k.txt" & done; wait
             cat "$RUNNER_TEMP"/par$r-*.txt | tee -a "$RUNNER_TEMP/gosec.txt"
           done
       - name: Summary
