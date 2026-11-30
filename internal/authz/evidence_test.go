@@ -181,7 +181,7 @@ func TestNoisyValueInconclusive(t *testing.T) {
 		y    Answer
 		want evidence
 	}{{q("3", "101"), eSame}, {q("3", "102"), eNone}, {q("5", "101"), eChanged}, {q("5", "102"), eChanged}} {
-		if got := compare(q("3", "100"), c.y, n); got != c.want {
+		if got := compare(q("3", "100"), c.y, headBasis(n)); got != c.want {
 			t.Errorf("compare with %s: %v, want %v", c.y.Body, got, c.want)
 		}
 	}
@@ -262,6 +262,10 @@ func TestMethodCheckBothWays(t *testing.T) {
 		{"same page", func(int) string { return "<h1>Item</h1><td>100</td><td>4</td>" }, vRefused},
 		{"other values", func(int) string { return "<h1>Item</h1><td>999</td><td>7</td><span>3</span>" }, vAccepted},
 		{"ticking part only", func(n int) string { return fmt.Sprintf("<h1>Item</h1><td>100</td><td>4</td><span>%d</span>", n) }, vUndetermined},
+		// The control (an ID that does not exist, ADR 0074 card 9) gets the
+		// same page: no value shows whose item it is, so the same page
+		// proves nothing.
+		{"same page for every ID", func(int) string { return "<h1>Item</h1><td>100</td><td>4</td>" }, vUndetermined},
 	} {
 		var mu sync.Mutex
 		n := 0
@@ -273,8 +277,12 @@ func TestMethodCheckBothWays(t *testing.T) {
 				return
 			}
 			n++
+			if strings.Contains(r.URL.Path, "/987654321") && c.name != "same page for every ID" {
+				http.Error(w, "<!DOCTYPE html><h1>Not found</h1>", http.StatusNotFound)
+				return
+			}
 			body := "<h1>Item</h1><td>100</td><td>4</td>"
-			if c.name != "same page" {
+			if !strings.HasPrefix(c.name, "same page") {
 				body += fmt.Sprintf("<span>%d</span>", n)
 			}
 			if r.Method == "PUT" && r.Header.Get("Authorization") == "Bearer C" {
@@ -294,49 +302,43 @@ func TestMethodCheckBothWays(t *testing.T) {
 	}
 }
 
-// TestNoiseByShape: a value is noise in a slot when A's two reads showed
-// only unstable values of its shape there (ADR 0074 card 8, option H). A
-// render time that reaches a new minute by the replay is noise (option F,
-// numbers that moved between A's reads, missed it: gate run 46328756511);
-// a count beside the clock in the same text is compared; a per-render
-// key (Next.js 16 RSC answers) is noise.
-func TestNoiseByShape(t *testing.T) {
+// TestNoNoiseByShape: a value neither of A's reads showed is never
+// noise, whatever its shape (ADR 0074 card 9; card 8's option H read
+// times and tokens as noise by shape, and each round of review found
+// another value that shape let through). A render time or a per-render
+// key A's reads never showed leaves the answer inconclusive: no quiet
+// refusal and no read leak rests on it. That is coverage given up on
+// pages that render a clock or a key (docs/coverage.md).
+func TestNoNoiseByShape(t *testing.T) {
 	ft := func(s string) Answer { return page("<p>3 notes</p><footer>Rendered at " + s + "</footer>") }
 	n, _ := contentNoise(ft("2026-11-29T23:09:40.123Z"), ft("2026-11-29T23:09:40.456Z"))
 	for _, c := range []struct {
 		y    Answer
 		want evidence
 	}{
-		{ft("2026-11-29T23:09:42.789Z"), eSame},
-		{ft("2026-11-29T23:10:02.001Z"), eSame},
+		{ft("2026-11-29T23:09:40.456Z"), eSame},
+		{ft("2026-11-29T23:09:42.789Z"), eNone},
+		{ft("2026-11-29T23:10:02.001Z"), eNone},
 		{page("<p>4 notes</p><footer>Rendered at 2026-11-29T23:09:42.789Z</footer>"), eChanged},
 	} {
-		if got := compare(ft("2026-11-29T23:09:40.123Z"), c.y, n); got != c.want {
+		if got := compare(ft("2026-11-29T23:09:40.123Z"), c.y, headBasis(n)); got != c.want {
 			t.Errorf("%s: %v, want %v", c.y.Body, got, c.want)
 		}
-	}
-	one := func(s string) Answer { return page("<h1>Notes</h1><p>" + s + "</p>") }
-	n, _ = contentNoise(one("0 notes · rendered 10:00:01"), one("0 notes · rendered 10:00:02"))
-	if got := compare(one("0 notes · rendered 10:00:01"), one("1 notes · rendered 10:00:03"), n); got != eNone {
-		t.Errorf("a count beside the clock: %v, want none", got)
-	}
-	if got := compare(one("0 notes · rendered 10:00:01"), one("0 notes · rendered 10:01:03"), n); got != eSame {
-		t.Errorf("only the clock: %v, want same", got)
 	}
 	key := func(k string) Answer {
 		return Answer{Status: 200, Body: []byte(`0:{"b":"build","t":{"h":["$","$Ld","` + k + `v",{"children":"$Le"}]}}` + "\n" + `8:["$","main",null,{"children":"Newest workspace Alpha"}]` + "\n")}
 	}
 	n, ok := contentNoise(key("aK1EaeF_zUf9xqhxcOOzo"), key("N32whUphKZqa4yNBucEyk"))
-	if got := compare(key("aK1EaeF_zUf9xqhxcOOzo"), key("Qz81mmWpXcV2Lr0tTbHsa"), n); !ok || got != eSame {
-		t.Errorf("a per-render key: %v (noise %v), want same", got, ok)
+	if got := compare(key("aK1EaeF_zUf9xqhxcOOzo"), key("Qz81mmWpXcV2Lr0tTbHsa"), headBasis(n)); !ok || got != eNone {
+		t.Errorf("a per-render key A's reads never showed: %v (noise %v), want none", got, ok)
 	}
 }
 
-// TestCoverageNoiseShapedChange: the coverage card 8 gives up (ADR 0074,
-// docs/coverage.md). A change whose only trace is a value of the same
-// shape as a slot's per-read noise, here an ETag-like token that A's own
-// two reads never repeated, is not seen: the answer reads as the same.
-func TestCoverageNoiseShapedChange(t *testing.T) {
+// TestNoiseShapedChangeSeen: card 8 missed a change whose only trace was
+// a value of the same shape as a slot's per-read noise, here an ETag-like
+// token A's own two reads never repeated, and read the answer as the
+// same. With no noise by shape (card 9) it proves nothing either way.
+func TestNoiseShapedChangeSeen(t *testing.T) {
 	j := func(tag, name string) Answer {
 		return Answer{Status: 200, Body: []byte(`{"etag":"` + tag + `","name":"` + name + `"}`)}
 	}
@@ -345,25 +347,24 @@ func TestCoverageNoiseShapedChange(t *testing.T) {
 	if !ok {
 		t.Fatal("no noise")
 	}
-	if got := compare(before, j("Zr8Nk1Qd4Lx7Bv0Pe3Hy", "alpha"), n); got != eSame {
-		t.Errorf("a change only in a noise-shaped value: %v, want same (missed, coverage lost)", got)
+	if got := compare(before, j("Zr8Nk1Qd4Lx7Bv0Pe3Hy", "alpha"), headBasis(n)); got != eNone {
+		t.Errorf("a change only in a noise-shaped value: %v, want none", got)
 	}
-	if got := compare(before, j("Zr8Nk1Qd4Lx7Bv0Pe3Hy", "bravo"), n); got != eChanged {
+	if got := compare(before, j("Zr8Nk1Qd4Lx7Bv0Pe3Hy", "bravo"), headBasis(n)); got != eChanged {
 		t.Errorf("a change outside the noise: %v, want changed", got)
 	}
 }
 
-// TestCoverageTickingCounter: the other coverage card 8 gives up. A bare
-// counter that ticks between A's two reads keeps its digits in its shape,
-// so a value neither read showed leaves the slot inconclusive: no quiet
-// refusal and no read leak can rest on that answer.
+// TestCoverageTickingCounter: a bare counter that ticks between A's two
+// reads leaves the slot inconclusive on a value neither read showed: no
+// quiet refusal and no read leak can rest on that answer.
 func TestCoverageTickingCounter(t *testing.T) {
 	p := func(views string) Answer { return page("<h1>Notes</h1><p>3 notes</p><p>Views</p><b>" + views + "</b>") }
 	n, _ := contentNoise(p("100"), p("101"))
-	if got := compare(p("100"), p("102"), n); got != eNone {
+	if got := compare(p("100"), p("102"), headBasis(n)); got != eNone {
 		t.Errorf("a new counter value: %v, want none (inconclusive)", got)
 	}
-	if got := compare(p("100"), p("101"), n); got != eSame {
+	if got := compare(p("100"), p("101"), headBasis(n)); got != eSame {
 		t.Errorf("a counter value A's reads showed: %v, want same", got)
 	}
 }
@@ -372,8 +373,8 @@ func TestCoverageTickingCounter(t *testing.T) {
 // (ADR 0074 card 8). No file of the package but content.go calls the slot
 // helpers, so a new decision point cannot compare part of the evidence.
 func TestCompareOnly(t *testing.T) {
-	helpers := map[string]bool{"slots": true, "differingSlots": true, "shape": true, "spans": true, "masked": true, "shapeMask": true, "appValues": true}
-	methods := map[string]bool{"diff": true, "noiseOnly": true}
+	helpers := map[string]bool{"slots": true, "differingSlots": true, "unseenValue": true, "appValues": true}
+	methods := map[string]bool{"diff": true}
 	fset := token.NewFileSet()
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -430,10 +431,11 @@ func TestNoiseBySpan(t *testing.T) {
 		y    Answer
 		want evidence
 	}{
-		{"only the clock", appt("2026-12-01 10:30", "09:00:07"), eSame},
+		{"the clock A's reads showed", appt("2026-12-01 10:30", "09:00:02"), eSame},
+		{"a clock A's reads never showed", appt("2026-12-01 10:30", "09:00:07"), eNone},
 		{"the appointment moved", appt("2027-03-15 14:45", "09:00:07"), eNone},
 	} {
-		if got := compare(appt("2026-12-01 10:30", "09:00:01"), c.y, n); got != c.want {
+		if got := compare(appt("2026-12-01 10:30", "09:00:01"), c.y, headBasis(n)); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
@@ -441,7 +443,7 @@ func TestNoiseBySpan(t *testing.T) {
 		return page("<h1>Account</h1><p>Payout IBAN DE" + acct + " · as of " + now + "</p>")
 	}
 	n, _ = contentNoise(iban("89370400440532013000", "09:00:01"), iban("89370400440532013000", "09:00:02"))
-	if got := compare(iban("89370400440532013000", "09:00:01"), iban("12500105170648489890", "09:00:04"), n); got == eSame {
+	if got := compare(iban("89370400440532013000", "09:00:01"), iban("12500105170648489890", "09:00:04"), headBasis(n)); got == eSame {
 		t.Error("another account's IBAN beside the clock read as the same")
 	}
 	// The write: a void Server Action that moves A's appointment is not
@@ -478,17 +480,23 @@ func TestFrameworkValuesNotData(t *testing.T) {
 		r := Replay{Request: Request{Method: "GET", Path: "/feed/latest", Header: http.Header{"Rsc": {"1"}}}, CTested: true,
 			A: mk("aK1EaeF_zUf9xqhxcOOzoQ"), Again: mk("N32whUphKZqa4yNBucEykQ"), C: mk("Qz81mmWpXcV2Lr0tTbHsaQ"), None: Answer{Status: 401}}
 		r.noise, r.noiseOK = contentNoise(r.A, r.Again)
-		if got := compare(r.A, r.C, r.noise); got == eSame || r.Outsider() {
+		if got := compare(r.A, r.C, r.basis()); got == eSame || r.Outsider() {
 			t.Errorf("%s: framework values read as A's data (%v)", name, got)
 		}
 	}
-	// A prop the app chose is data: the gate's /latest?_rsc leak stays.
+	// A prop the app chose is data on a path with no ID (the older data
+	// rule, card 9). The gate's /latest?_rsc leak is lost: its answer
+	// carries a per-render key A's reads never showed, which is no longer
+	// noise by shape (one of the 2 Next.js known answers card 9 drops).
 	latest := func(k string) Answer {
 		return Answer{Status: 200, Body: []byte(`0:{"b":"build1","t":["$","$Ld","` + k + `",{"children":"$Le"}]}` + "\n" + `8:["$","main",null,{"children":"Newest workspace Alpha"}]` + "\n")}
 	}
 	n, _ := contentNoise(latest("aK1EaeF_zUf9xqhxcOOzov"), latest("N32whUphKZqa4yNBucEykv"))
-	if got := compare(latest("aK1EaeF_zUf9xqhxcOOzov"), latest("Qz81mmWpXcV2Lr0tTbHsav"), n); got != eSame {
-		t.Errorf("a prop's text: %v, want same", got)
+	if got := compare(latest("aK1EaeF_zUf9xqhxcOOzov"), latest("N32whUphKZqa4yNBucEykv"), headBasis(n)); got != eSame {
+		t.Errorf("a prop's text with a key A's reads showed: %v, want same", got)
+	}
+	if got := compare(latest("aK1EaeF_zUf9xqhxcOOzov"), latest("Qz81mmWpXcV2Lr0tTbHsav"), headBasis(n)); got != eNone {
+		t.Errorf("a prop's text with a new key: %v, want none", got)
 	}
 }
 

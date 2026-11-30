@@ -113,10 +113,23 @@ func TestCheckWithC(t *testing.T) {
 	noSleep(t)
 	cfg := egress.Config{Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	h := spaceReads(t, srv)
-	// 16, and A's /api/me again (C's and B's answers line up with A's).
+	// 16, A's /api/me again (C's and B's answers line up with A's), and
+	// the control of the 3 project paths, whose answers match A's for B
+	// or C (an ID that does not exist, ADR 0074 card 9).
 	res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: sessB, C: sessC}, 10)
-	if err != nil || !res.CTested || !res.CWorks() || res.Requests != 17 {
+	if err != nil || !res.CTested || !res.CWorks() || res.Requests != 20 {
 		t.Fatalf("%+v %v", res, err)
+	}
+	var controls []string
+	*seen = slices.DeleteFunc(*seen, func(s string) bool {
+		if strings.Contains(s, "/987654321") {
+			controls = append(controls, s)
+			return true
+		}
+		return false
+	})
+	if want := []string{"GET /api/projects/987654321 alice", "GET /api/projects/987654321/deleted alice", "GET /api/projects/987654321/busy alice"}; !slices.Equal(controls, want) {
+		t.Errorf("controls %q, want %q", controls, want)
 	}
 	// C is sent before B, for every request: A, C, B, no login, and for
 	// /api/me A again (the first request).
@@ -172,9 +185,10 @@ func TestCheckOnlyC(t *testing.T) {
 	h := spaceReads(t, srv)
 	// 12, and A's /api/me again: C's answer lines up with A's word by
 	// word, so A's is read twice to tell noise from data (issue #95); the
-	// name A got both times differs from C's, so it is not reported.
+	// name A got both times differs from C's, so it is not reported. And
+	// the control of /api/projects/5/deleted, the one answer C shares.
 	res, err := Check(context.Background(), cfg, h.Requests, Accounts{C: sessC}, 10)
-	if err != nil || res.BTested || res.Requests != 13 {
+	if err != nil || res.BTested || res.Requests != 14 {
 		t.Fatalf("%+v %v", res, err)
 	}
 	fs := Findings(srv.URL, res, "alice")

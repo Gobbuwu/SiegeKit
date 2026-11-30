@@ -258,7 +258,7 @@ SH
   jq -r '.findings[] | "  \(.severity) \(.ruleId) \(.message[0:220])"' "$W/report-ws/report.json"
   # The known answers (ADR 0074, measured on all 4 platforms): C adds a
   # note, sets the webhook and sends feedback, which anyone may send with no
-  # login too; C reads the notes page and /latest's RSC answer. The
+  # login too; C reads the notes page. The
   # prefetches of /ws, /ws/id, /ws/id/notes and /latest are layout skeletons
   # every account gets, and C's refused Server Actions (rename, archive,
   # topic, add member) answer 200 with the form's state: none of them is a
@@ -270,12 +270,18 @@ SH
   # A's read shows no change. High where A's page shows the change (note,
   # feedback, y1, y3, y4, z8); medium
   # where it does not (webhook, z6, z7, z9). B is a member of the workspace,
-  # so B's reads of /y and /z are low (b-only-read).
+  # so B's read of /z is low (b-only-read).
+  # Card 9 (ADR 0074, the owner's pick of 2026-11-30, measured on all 4
+  # platforms in gate run 46426511250): a value neither of A's reads showed
+  # is never noise, so the /y page's per-render values leave its reads
+  # undetermined: B's read of /y and C's read of /latest's RSC answer are
+  # no longer found, and y2, y5 (as C), y1 to y5 (with no login) and B's
+  # DELETE of /y are undetermined mediums (low for B) to check by hand.
   local got want
   # Server Actions are named by their form (the recorder's map): a clean
   # build gives them new IDs.
   got=$(jq -c --slurpfile f "$W/a.har.forms.json" '[.findings[] | "\(.severity) \(.ruleId) \(.message | (capture("^(?<m>[A-Z]+) (?<p>[^ ]+)(?<a> \\(Server Action[^)]*\\))?") // {m: "UNPARSED", p: .[0:60]}) | "\(.m) \(.p)\(.a // "")" | gsub("[0-9a-f]{8}-[0-9a-f-]{27}"; "ID") | gsub("Server Action (?<x>[0-9a-f]{40,})"; "Server Action \($f[0][.x] // "UNKNOWN")"))"] | sort' "$W/report-ws/report.json")
-  want='["high cross-account-read GET /ws/ID/notes","high cross-account-write POST /p/ID (Server Action feedback)","high cross-account-write POST /ws/ID (Server Action note)","high cross-account-write POST /y/ID (Server Action y1)","high cross-account-write POST /y/ID (Server Action y3)","high cross-account-write POST /y/ID (Server Action y4)","high cross-account-write POST /z/ID (Server Action z8)","high no-login-write POST /p/ID (Server Action feedback)","low b-only-read GET /y/ID","low b-only-read GET /z/ID","medium cross-account-read GET /latest?_rsc=…","medium cross-account-write POST /ws/ID (Server Action webhook)","medium cross-account-write POST /z/ID (Server Action z5)","medium cross-account-write POST /z/ID (Server Action z6)","medium cross-account-write POST /z/ID (Server Action z7)","medium cross-account-write POST /z/ID (Server Action z9)"]'
+  want='["high cross-account-read GET /ws/ID/notes","high cross-account-write POST /p/ID (Server Action feedback)","high cross-account-write POST /ws/ID (Server Action note)","high cross-account-write POST /y/ID (Server Action y1)","high cross-account-write POST /y/ID (Server Action y3)","high cross-account-write POST /y/ID (Server Action y4)","high cross-account-write POST /z/ID (Server Action z8)","high no-login-write POST /p/ID (Server Action feedback)","low b-only-read GET /z/ID","low b-only-write DELETE /y/ID,","medium cross-account-write POST /ws/ID (Server Action webhook)","medium cross-account-write POST /y/ID (Server Action y2)","medium cross-account-write POST /y/ID (Server Action y5)","medium cross-account-write POST /z/ID (Server Action z5)","medium cross-account-write POST /z/ID (Server Action z6)","medium cross-account-write POST /z/ID (Server Action z7)","medium cross-account-write POST /z/ID (Server Action z9)","medium no-login-write POST /y/ID (Server Action y1)","medium no-login-write POST /y/ID (Server Action y2)","medium no-login-write POST /y/ID (Server Action y3)","medium no-login-write POST /y/ID (Server Action y4)","medium no-login-write POST /y/ID (Server Action y5)"]'
   echo "  findings: $got"
   if [ "$got" != "$want" ]; then echo "  FAIL: not the known answers"; return 1; fi
   jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("; [0-9]+ Next.js router prefetch\\(es\\) \\(Next-Router-Prefetch: 1\\) not compared")))] | length == 1' "$W/report-ws/report.json"

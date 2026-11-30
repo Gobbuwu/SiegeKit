@@ -427,10 +427,14 @@ type Answer struct {
 // time, and are left out of the comparison (noise, issue #95, ADR 0074).
 type Replay struct {
 	Request
-	A, B, C, None    Answer
-	Again            Answer
-	noise            noiseSet
-	noiseOK          bool
+	A, B, C, None Answer
+	Again         Answer
+	noise         noiseSet
+	noiseOK       bool
+	// Control is the answer to A's request with every ID swapped for one
+	// that does not exist (controlPath), read when an answer will be
+	// compared with A's on a path with an ID (ADR 0074 card 9).
+	Control          Answer
 	BTested, CTested bool
 }
 
@@ -565,6 +569,20 @@ func Check(ctx context.Context, cfg egress.Config, reqs []Request, acc Accounts,
 			}
 			rp.noise, rp.noiseOK = contentNoise(rp.A, rp.Again)
 		}
+		// The control: read only when an answer will be compared with A's,
+		// on a path with an ID (ADR 0074 card 9).
+		if cp := controlPath(r.Path); cp != "" && (rp.needsAgain() || same(rp.A, rp.C) || same(rp.A, rp.B) || same(rp.A, rp.None)) {
+			kr := r
+			kr.Path = cp
+			k, err := do(kr, r.Header)
+			if err != nil {
+				if egress.IsBlocked(err) { // every other answer was read: keep them
+					res.Replays = append(res.Replays, rp)
+				}
+				return res, err
+			}
+			rp.Control = k
+		}
 		res.Replays = append(res.Replays, rp)
 	}
 	return res, nil
@@ -635,16 +653,25 @@ func (r Replay) needsAgain() bool {
 	return d(r.C) || d(r.B) || d(r.None)
 }
 
-// sameAsA reports whether y is A's answer: the same bytes, or compare
-// finds it the same (eSame): every slot outside the noise matches, every
-// value in a noisy slot is one A's reads showed or noise by its shape,
-// and a data value (not a status field such as ok) matched outside the
-// noise (ADR 0074 card 8).
+// sameAsA reports whether y is A's answer: the same bytes with a value
+// that shows A's data (basis.holdsData), or compare finds it the same
+// (eSame): every slot outside the noise matches, every value in a noisy
+// slot is one A's reads showed, and a data value matched outside the
+// noise (ADR 0074 cards 8 and 9).
 func (r Replay) sameAsA(y Answer) bool {
 	if same(r.A, y) {
-		return true
+		return r.basis().holdsData(r.A)
 	}
-	return r.noiseOK && ok2xx(r.A) && ok2xx(y) && compare(r.A, y, r.noise) == eSame
+	return r.noiseOK && ok2xx(r.A) && ok2xx(y) && compare(r.A, y, r.basis()) == eSame
+}
+
+func (r Replay) basis() basis { return basisFor(r.Path, r.noise, controlValues(r.Control)) }
+
+// olderRule: a finding of another account reading A's data rests on the
+// older data rule (basis), the only rule on a path with no ID (ADR 0074
+// card 9).
+func (r Replay) olderRule() bool {
+	return !hasID(r.Path) && (r.Outsider() || r.CrossAccount())
 }
 
 // CrossAccount reports whether B got A's data (answer 4a): the same status
@@ -834,6 +861,15 @@ func (r Result) Summary(h *HAR, loginName string, c Counts) string {
 	if skeletons > 0 {
 		notes = append(notes, fmt.Sprintf("%d Next.js router prefetch(es) (Next-Router-Prefetch: 1) not compared: every account gets the route's layout, and the page's own request is compared (issue #96)", skeletons))
 	}
+	var older []string
+	for _, rp := range r.Replays {
+		if rp.olderRule() {
+			older = appendOnce(older, rp.Method+" "+pathOf(rp.Path))
+		}
+	}
+	if len(older) > 0 {
+		notes = append(notes, olderRuleNote("the findings", older))
+	}
 	if h != nil {
 		for _, x := range []struct {
 			n    int
@@ -856,6 +892,13 @@ func (r Result) Summary(h *HAR, loginName string, c Counts) string {
 		s += "; " + strings.Join(notes, "; ")
 	}
 	return s
+}
+
+// olderRuleNote names the routes with no ID where the older data rule
+// decided (basis, ADR 0074 card 9), for the summaries.
+// what says what the rule decided there.
+func olderRuleNote(what string, routes []string) string {
+	return fmt.Sprintf("%s on %d route(s) with no ID in the URL rest on the older data rule (values the app chose, as there is no control answer for an ID that does not exist), which can take values the framework writes for account A's data; check them by hand: %s", what, len(routes), strings.Join(routes, ", "))
 }
 
 // actionList names the first skipped action paths, for the summary.

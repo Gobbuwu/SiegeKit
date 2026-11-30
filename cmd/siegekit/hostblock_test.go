@@ -164,6 +164,7 @@ func TestScanURLHostBlocked(t *testing.T) {
 		A:       authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},
 		B:       authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},
 		None:    authz.Answer{Status: 401}, BTested: true,
+		Control: authz.Answer{Status: 404, Body: []byte(`{"error":"not found"}`)}, // ADR 0074 card 9
 	}}}, nil)
 	stub := authzCheck
 	authzCheck = func(ctx context.Context, cfg egress.Config, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
@@ -201,6 +202,7 @@ func TestScanURLHostBlockedDuringReplay(t *testing.T) {
 		A:       authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},
 		B:       authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},
 		None:    authz.Answer{Status: 401}, BTested: true,
+		Control: authz.Answer{Status: 404, Body: []byte(`{"error":"not found"}`)}, // ADR 0074 card 9
 	}}}, nil)
 	stub := authzCheck
 	authzCheck = func(ctx context.Context, cfg egress.Config, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {

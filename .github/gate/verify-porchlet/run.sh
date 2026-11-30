@@ -60,6 +60,8 @@ for X in $(seq 1 "${REPEATS:-20}"); do
     printf 'test accounts\nchange test data\n' | SIEGEKIT_SESSION_B="$(cat "$O/private/session-b.txt")" SIEGEKIT_SESSION_C="$(cat "$O/private/session-c.txt")" script -qec "$O/scan.sh" "$O/scan.log" >/dev/null
     echo "== repeat $X rule $R exit $?"
     jq -r '.plugins[] | "  \(.id): \(.status), \(.findings) finding(s), \(.requests) requests"' "$O/report/report.json"
+    # Card 9: how many routes the older data rule decided (counts only).
+    jq -r '.plugins[] | select(.id | startswith("access-control")) | "  \(.id) older rule: \((.result // "") | (capture("on (?<n>[0-9]+) route\\(s\\) with no ID") // {n: "0"}) | .n) route(s)"' "$O/report/report.json"
     mkdir -p "$W/private-out/$X-$R"; cp "$O/report/report.json" "$W/private-out/$X-$R/"
   done
 done

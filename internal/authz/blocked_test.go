@@ -137,12 +137,13 @@ func TestCheckBlockedOnAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Request 1 as A, B and with no login, then A again: the 4th request,
-	// the first block page. Request 2 gets it as A and goes no further.
+	// the first block page; then the control (ADR 0074 card 9), the 5th.
+	// Request 2 gets it as A and goes no further.
 	res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sent() != 5 || len(res.Replays) != 2 || res.Replays[0].Again.Status != http.StatusForbidden || res.Replays[0].noiseOK {
+	if sent() != 6 || len(res.Replays) != 2 || res.Replays[0].Again.Status != http.StatusForbidden || res.Replays[0].noiseOK {
 		t.Fatalf("sent %d, %d replays, again %d, noise %v", sent(), len(res.Replays), res.Replays[0].Again.Status, res.Replays[0].noiseOK)
 	}
 	if fs := Findings(srv.URL, res, ""); len(fs) != 0 {

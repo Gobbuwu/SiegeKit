@@ -60,8 +60,9 @@ func TestAuthzFindsPlantedIssues(t *testing.T) {
 	res, err := authz.Check(context.Background(), cfg, h.Requests, authz.Accounts{B: http.Header{"Authorization": {"Bearer token-b"}}}, 100)
 	// 21, and A's /api/my/orders again: B's answer has A's shape (the same
 	// slots, as many values each: another owner), so A's is read twice
-	// (ADR 0074 item 3).
-	if err != nil || res.Requests != 22 {
+	// (ADR 0074 item 3); and the control of /api/orders/7 and /item?id=1,
+	// the paths with an ID whose answers match A's (card 9).
+	if err != nil || res.Requests != 24 {
 		t.Fatalf("%+v %v", res, err)
 	}
 	found := map[string]bool{}

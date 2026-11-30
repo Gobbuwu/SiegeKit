@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -398,141 +399,14 @@ func differingSlots(x, y map[string]map[string]int) map[string]bool {
 // with nothing done in between. Only the values that differed are left
 // out: the values both reads showed (stable) are compared exactly, so one
 // ticking number does not hide the other numbers of its slot (fresh review
-// round 3 of PR #99; ADR 0074 card 7).
+// round 3 of PR #99; ADR 0074 card 7). A value neither read showed is
+// never noise, whatever it looks like (card 9: no noise by shape).
 type noiseSet map[string]slotNoise
 
 type slotNoise struct {
 	stable map[string]int  // values (with their counts) both reads showed
 	seen   map[string]bool // every value either read showed
 	lo, hi int             // how many values the slot held on the two reads
-	// masks, option H (card 8), by shape (shape): the shapes that both
-	// reads showed values of here, none of them stable, with the marks
-	// (times and tokens) that differed between the two reads at the same
-	// place. Such a mark differs on every read of A with nothing done in
-	// between, such as a render time or a per-render key, so another value
-	// there is noise too; every other part of the value, a date or an ID
-	// beside the clock included, is compared exactly (fresh review round 1
-	// of PR #103).
-	masks map[string]mask
-}
-
-// mask: which of a shape's spans differed between A's two reads (vary),
-// and the values both reads showed with those spans masked (keys).
-type mask struct {
-	vary []bool
-	keys map[string]bool
-}
-
-// A span of a value: literal text (mark ""), a time (mark ⏱) or a token
-// (mark ~).
-type span struct{ text, mark string }
-
-// Option H's shape of a value: its times as ⏱ (an ISO 8601 date and
-// time, a time of day, or "N minutes ago"), its tokens as ~ (a run of 16
-// or more letters, digits, _ or -, such as a per-render key or a UUID),
-// and every other number kept as it is, so a count beside a render time
-// is still compared.
-var (
-	reShapeTime = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?|\b\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\b|\b\d+ (?:second|minute|hour|day|week|month|year)s? ago\b`)
-	reToken     = regexp.MustCompile(`[A-Za-z0-9_-]{16,}`)
-)
-
-// spans splits v into its literal text, times and tokens.
-func spans(v string) []span {
-	var out []span
-	lit := func(s string) {
-		last := 0
-		for _, m := range reToken.FindAllStringIndex(s, -1) {
-			if m[0] > last {
-				out = append(out, span{s[last:m[0]], ""})
-			}
-			out = append(out, span{s[m[0]:m[1]], "~"})
-			last = m[1]
-		}
-		if last < len(s) {
-			out = append(out, span{s[last:], ""})
-		}
-	}
-	last := 0
-	for _, m := range reShapeTime.FindAllStringIndex(v, -1) {
-		lit(v[last:m[0]])
-		out = append(out, span{v[m[0]:m[1]], "⏱"})
-		last = m[1]
-	}
-	lit(v[last:])
-	return out
-}
-
-func shape(v string) string { return masked(spans(v), nil) }
-
-// masked joins spans with every mark masked where vary is nil, and only
-// the marks vary names otherwise.
-func masked(sp []span, vary []bool) string {
-	var b strings.Builder
-	for i, p := range sp {
-		if p.mark != "" && (vary == nil || vary[i]) {
-			b.WriteString(p.mark)
-		} else {
-			b.WriteString(p.text)
-		}
-	}
-	return b.String()
-}
-
-// noiseOnly reports whether v is noise by its shape (option H): A's two
-// reads showed only unstable values of its shape in this slot, and v is
-// one of them outside the marks that differed between the two reads.
-func (n slotNoise) noiseOnly(v string) bool {
-	m, ok := n.masks[shape(v)]
-	if !ok {
-		return false
-	}
-	sp := spans(v)
-	return len(sp) == len(m.vary) && m.keys[masked(sp, m.vary)]
-}
-
-// shapeMask is the mask of one shape from the unstable values of that
-// shape on each of A's two reads (each value once per extra count), or
-// false when they do not split into the same spans.
-func shapeMask(xs, ys []string) (mask, bool) {
-	sx, sy := make([][]span, len(xs)), make([][]span, len(ys))
-	for i, v := range xs {
-		sx[i] = spans(v)
-	}
-	for i, v := range ys {
-		sy[i] = spans(v)
-	}
-	n := len(sx[0])
-	for _, sp := range append(append([][]span{}, sx...), sy...) {
-		if len(sp) != n {
-			return mask{}, false
-		}
-	}
-	m := mask{vary: make([]bool, n), keys: map[string]bool{}}
-	for i := range n {
-		if sx[0][i].mark == "" {
-			continue
-		}
-		at := func(ss [][]span) []string {
-			var t []string
-			for _, sp := range ss {
-				t = append(t, sp[i].text)
-			}
-			slices.Sort(t)
-			return t
-		}
-		m.vary[i] = !slices.Equal(at(sx), at(sy))
-	}
-	inX := map[string]bool{}
-	for _, sp := range sx {
-		inX[masked(sp, m.vary)] = true
-	}
-	for _, sp := range sy {
-		if k := masked(sp, m.vary); inX[k] {
-			m.keys[k] = true
-		}
-	}
-	return m, true
 }
 
 // diff says how z differs from A's reads in this noisy slot: the stable
@@ -553,10 +427,11 @@ func (n slotNoise) diff(z map[string]int) string {
 }
 
 // contentNoise is the noise between two reads with nothing done in
-// between. ok is false when the reads cannot be compared (an error or
-// another status).
+// between. ok is false when the reads cannot be compared: an error,
+// another status, or an answer that is not 2xx, which says nothing about
+// the data and so is no base to compare with (card 9).
 func contentNoise(x, y Answer) (noise noiseSet, ok bool) {
-	if x.Err != "" || y.Err != "" || x.Status != y.Status {
+	if !ok2xx(x) || !ok2xx(y) || x.Status != y.Status {
 		return nil, false
 	}
 	sx, sy := slots(x.Body), slots(y.Body)
@@ -573,36 +448,148 @@ func contentNoise(x, y Answer) (noise noiseSet, ok bool) {
 			seen[v] = true
 		}
 		a, b := total(sx[k]), total(sy[k])
-		sn := slotNoise{stable: st, seen: seen, lo: min(a, b), hi: max(a, b), masks: map[string]mask{}}
-		fixed, inX, inY := map[string]bool{}, map[string][]string{}, map[string][]string{}
-		for v := range st {
-			fixed[shape(v)] = true
-		}
-		for v, c := range sx[k] {
-			for range c - st[v] {
-				inX[shape(v)] = append(inX[shape(v)], v)
-			}
-		}
-		for v, c := range sy[k] {
-			for range c - st[v] {
-				inY[shape(v)] = append(inY[shape(v)], v)
-			}
-		}
-		for sh, xs := range inX {
-			if ys := inY[sh]; len(ys) > 0 && !fixed[sh] {
-				if m, ok := shapeMask(xs, ys); ok {
-					sn.masks[sh] = m
-				}
-			}
-		}
-		noise[k] = sn
+		noise[k] = slotNoise{stable: st, seen: seen, lo: min(a, b), hi: max(a, b)}
 	}
 	return noise, true
 }
 
+// basis is what a comparison with A's read rests on (ADR 0074 card 9):
+// the noise between A's two reads, and which of A's values show whose
+// data the answer holds.
+//
+// On a path that names an ID (hasID), that is decided by a control
+// answer: A's request with every ID swapped for one that does not exist
+// (controlPath). A value of A's the control does not show is about the
+// object the ID names; a value it shows too (a layout, the framework's
+// props, the user's own name in a header) is the same for any object and
+// proves nothing. With no control answer (its read failed or was not
+// clear), nothing proves A's data.
+//
+// A path with no ID has no control: there the older data model decides
+// (appValues), and a byte-identical answer counts as A's. That model can
+// take values the framework writes for data (fresh review round 2 of PR
+// #103), so every route it decided is named in the check's summary.
+type basis struct {
+	noise noiseSet
+	noID  bool
+	// control is every value the control answer showed, nil when there is
+	// none.
+	control map[string]bool
+}
+
+// basisFor is the basis of a comparison on path p.
+func basisFor(p string, noise noiseSet, control map[string]bool) basis {
+	return basis{noise: noise, noID: !hasID(p), control: control}
+}
+
+// data reports which of base's values show whose data it holds.
+func (b basis) data(base []byte) func(slot, v string) bool {
+	switch {
+	case b.noID:
+		return appValues(base)
+	case b.control == nil:
+		return func(string, string) bool { return false }
+	}
+	return func(_, v string) bool {
+		switch v {
+		case "null", "true", "false", "[]", "{}":
+			return false // the format's own values, as appValues
+		}
+		return !b.control[v]
+	}
+}
+
+// holdsData: a byte-identical answer proves it is A's when the route has
+// no ID (the older rule), or when a value of A's is data by the control.
+func (b basis) holdsData(a Answer) bool {
+	if b.noID {
+		return true
+	}
+	data := b.data(a.Body)
+	for k, vs := range slots(a.Body) {
+		for v := range vs {
+			if data(k, v) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// noDataText says why a comparison that found no difference proved
+// nothing, for messages.
+func (b basis) noDataText() string {
+	switch {
+	case b.noID:
+		return "no value the app chose (not a status field or one the framework writes) matched outside what differs between account A's own reads"
+	case b.control == nil:
+		return "the control read (account A's request for an ID that does not exist) got no clear answer, so no value could show account A's data"
+	}
+	return "no value that shows account A's data (one the control answer, for an ID that does not exist, does not show) matched outside what differs between account A's own reads"
+}
+
+// controlPath is p with every ID in its path and query (reID) swapped for
+// one of the same kind that does not exist, or "" when p names no ID.
+func controlPath(p string) string {
+	if !hasID(p) {
+		return ""
+	}
+	swap := func(s string) string {
+		var t string
+		switch {
+		case len(s) == 36 && strings.Count(s, "-") == 4:
+			t = "00000000-0000-4000-8000-0000000d0e5d"
+		case strings.Trim(s, "0123456789") == "":
+			t = "987654321"
+		default:
+			t = strings.Repeat("f", len(s)-1) + "e"
+		}
+		if strings.EqualFold(t, s) { // never the ID itself
+			t = t[:len(t)-1] + "0"
+		}
+		return t
+	}
+	pathPart, query, hasQ := strings.Cut(p, "?")
+	segs := strings.Split(pathPart, "/")
+	for i, s := range segs {
+		if reID.MatchString(s) {
+			segs[i] = swap(s)
+		}
+	}
+	out := strings.Join(segs, "/")
+	if hasQ {
+		kvs := strings.Split(query, "&")
+		for i, kv := range kvs {
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				if u, err := url.QueryUnescape(v); err == nil && reID.MatchString(u) {
+					kvs[i] = k + "=" + swap(u)
+				}
+			}
+		}
+		out += "?" + strings.Join(kvs, "&")
+	}
+	return out
+}
+
+// controlValues is every value of a control answer, or nil when it is not
+// a clear answer (clearAnswer): an error, a 429 or a 5xx says nothing about
+// what an object's page shows.
+func controlValues(k Answer) map[string]bool {
+	if !clearAnswer(k) {
+		return nil
+	}
+	vals := map[string]bool{}
+	for _, vs := range slots(k.Body) {
+		for v := range vs {
+			vals[v] = true
+		}
+	}
+	return vals
+}
+
 // evidence is what comparing an answer y with base, one of the two reads
 // with nothing done in between that noise came from, proves (ADR 0074
-// card 8). It is the one place every access-control decision that
+// cards 8 and 9). It is the one place every access-control decision that
 // compares content reads: A's read unchanged or changed, the method
 // check, and the read check's "same as A".
 type evidence int
@@ -610,11 +597,11 @@ type evidence int
 const (
 	// eNone: nothing proved either way. y shows, in a noisy slot, a value
 	// neither of the two reads showed, which may be noise or may hide a
-	// change, or no data value outside the noise was compared.
+	// change, or no data value (basis.data) matched outside the noise.
 	eNone evidence = iota
 	// eSame: no difference, every value of y in a noisy slot is one the
-	// two reads showed, and at least one data value (not a status field
-	// such as ok or message) matched outside the noise.
+	// two reads showed, and at least one data value matched outside the
+	// noise.
 	eSame
 	// eChanged: an exact difference: another status, a slot outside the
 	// noise with other values, or a noisy slot without a value both reads
@@ -622,36 +609,50 @@ const (
 	eChanged
 )
 
-func compare(base, y Answer, noise noiseSet) evidence {
+func compare(base, y Answer, b basis) evidence {
 	if base.Status != y.Status {
 		return eChanged
 	}
 	sb, sy := slots(base.Body), slots(y.Body)
-	unseen := false
 	for k := range differingSlots(sb, sy) {
-		n, noisy := noise[k]
-		if !noisy || n.diff(sy[k]) != "" {
+		if n, noisy := b.noise[k]; !noisy || n.diff(sy[k]) != "" {
 			return eChanged
 		}
-		for v := range sy[k] {
-			if !n.seen[v] && !n.noiseOnly(v) {
-				unseen = true
-			}
-		}
 	}
-	if unseen {
+	if unseenValue(sb, sy, b.noise) {
 		return eNone
 	}
-	app := appValues(base.Body)
+	data := b.data(base.Body)
 	for k, vs := range sb {
-		n, noisy := noise[k]
+		n, noisy := b.noise[k]
 		for v := range vs {
-			if (!noisy || n.stable[v] > 0) && app(k, v) {
+			if (!noisy || n.stable[v] > 0) && data(k, v) {
 				return eSame
 			}
 		}
 	}
 	return eNone
+}
+
+// unseen reports whether compare's eNone came from a value neither of A's
+// reads showed (true) or from no data value matching (false), for
+// messages.
+func unseen(base, y Answer, noise noiseSet) bool {
+	return unseenValue(slots(base.Body), slots(y.Body), noise)
+}
+
+// unseenValue: y shows, in a slot that differs from base, a value neither
+// of A's reads showed in that noisy slot.
+func unseenValue(sb, sy map[string]map[string]int, noise noiseSet) bool {
+	for k := range differingSlots(sb, sy) {
+		n := noise[k]
+		for v := range sy[k] {
+			if !n.seen[v] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // appValues reports which of a body's values the app chose, the only

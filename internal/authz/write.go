@@ -46,8 +46,8 @@ const (
 )
 
 // MaxWrites is how many recorded writes are replayed (ADR 0049 item 5).
-// Sent with no login, as C and as B, each replay is at most 13 requests
-// (ADR 0074 item 7).
+// Sent with no login, as C and as B, each replay is at most 15 requests
+// (ADR 0074 item 7 and card 9).
 const MaxWrites = 50
 
 // writeMethods are the recorded methods this check replays.
@@ -889,6 +889,9 @@ type WriteReplay struct {
 	ReadPath                     string
 	Before, Again, Answer, After Answer
 	noise                        noiseSet
+	// Control is the control answer to ReadPath, read on a path with an
+	// ID (basis, ADR 0074 card 9).
+	Control Answer
 	// Settle: when After differs from Before, A reads ReadPath once more,
 	// and only a change that Settle shows too counts: a value that differs
 	// only on some answers (a render time, a "seconds ago") can match on
@@ -918,6 +921,10 @@ type WriteReplay struct {
 	Blocked   bool
 	Page      Answer
 	PageReads int
+	// pageBasis is what the method check's comparison rested on, and
+	// pageCompared whether its two GETs could be compared at all.
+	pageBasis    basis
+	pageCompared bool
 	// StepsSent counts A's earlier writes sent again before this replay.
 	StepsSent int
 	// NotSent says why this identity was not sent, or "".
@@ -1123,6 +1130,11 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				var ok bool
 				rp.noise, ok = contentNoise(rp.Before, rp.Again)
 				rp.Noisy = !ok
+				if cp := controlPath(rp.ReadPath); cp != "" {
+					if rp.Control, err = do(http.MethodGet, cp, readHeader, nil); err != nil {
+						return res, err
+					}
+				}
 			}
 			h := without(sw.Header, session)
 			for k, vs := range sessionOf[who] {
@@ -1212,12 +1224,22 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				}
 				rp.PageReads = 2
 				noise, ok := contentNoise(rp.Page, p2)
+				var control map[string]bool
+				if cp := controlPath(sw.Path); cp != "" {
+					k, err := do(http.MethodGet, cp, gh, nil)
+					if err != nil {
+						return sent(err)
+					}
+					control = controlValues(k)
+				}
 				// Compared both ways (compare): the same page means the
 				// method was ignored, another page means the write took,
-				// and anything partial is undetermined (ADR 0074 card 8).
+				// and anything partial is undetermined (ADR 0074 cards 8
+				// and 9).
 				e := eNone
+				rp.pageBasis, rp.pageCompared = basisFor(sw.Path, noise, control), ok
 				if ok {
-					e = compare(rp.Page, rp.Answer, noise)
+					e = compare(rp.Page, rp.Answer, rp.pageBasis)
 				}
 				rp.MethodCheck = map[evidence]methodCheck{eSame: methodIgnored, eChanged: methodOther, eNone: methodUnclear}[e]
 			}
@@ -1451,7 +1473,7 @@ func (r WriteReplay) afterRead() readResult {
 	if !r.Read || r.Noisy || !ok2xx(r.Before) || !aboutData(r.After) {
 		return readInconclusive
 	}
-	switch compare(r.Before, r.After, r.noise) {
+	switch compare(r.Before, r.After, r.basis()) {
 	case eChanged:
 		return readChanged
 	case eSame:
@@ -1475,7 +1497,7 @@ func (r WriteReplay) read() readResult {
 	}
 	// The change did not stay: unchanged only when the settle read is the
 	// page before, compared exactly.
-	if compare(r.Before, r.Settle, r.noise) == eSame {
+	if compare(r.Before, r.Settle, r.basis()) == eSame {
 		return r.unchanged()
 	}
 	return readInconclusive
@@ -1655,9 +1677,16 @@ func (r WriteReplay) undeterminedProof() string {
 		return "Its answer was replaced by the block page, so SiegeKit could not see what it did: it may have changed account A's data. Check it by hand."
 	}
 	if r.MethodCheck == methodUnclear {
-		why := "SiegeKit could not compare the two exactly (a part of the page differs on every read)"
-		if r.PageReads < 2 {
+		var why string
+		switch {
+		case r.PageReads < 2:
 			why = "the GETs that compare it with that page were stopped"
+		case !r.pageCompared:
+			why = fmt.Sprintf("the two GETs of that page did not both get the same 2xx answer status (the first got %s)", answerText(r.Page))
+		case unseen(r.Page, r.Answer, r.pageBasis.noise):
+			why = "SiegeKit could not compare the two exactly (a part of the page differs on every read)"
+		default:
+			why = "nothing proved either way: " + r.pageBasis.noDataText()
 		}
 		return fmt.Sprintf("The %s got an HTML page, as a GET of its URL does, and %s, so the app may have ignored the method and refused nothing, or taken the write: check it by hand.", r.Method, why)
 	}
@@ -1677,6 +1706,22 @@ func (r WriteReplay) undeterminedProof() string {
 	return "A Next.js Server Action answers a refusal with 200 too, and " + what + ", and account A's read of its page " + seen + ": it may have been refused. Check it by hand."
 }
 
+func (r WriteReplay) basis() basis { return basisFor(r.ReadPath, r.noise, controlValues(r.Control)) }
+
+// olderRule is the reads, on paths with no ID, that the older data rule
+// (basis) decided for this replay: A's read showing no change, and the
+// method check finding the page the same (ADR 0074 card 9).
+func (r WriteReplay) olderRule() []string {
+	var out []string
+	if r.Read && !hasID(r.ReadPath) && r.read() == readUnchanged {
+		out = append(out, "GET "+pathOf(r.ReadPath))
+	}
+	if r.MethodCheck == methodIgnored && r.pageBasis.noID {
+		out = append(out, "GET "+pathOf(r.Sent))
+	}
+	return out
+}
+
 // readNote says why A's read of the page proved nothing (readInconclusive).
 func (r WriteReplay) readNote() string {
 	switch {
@@ -1690,9 +1735,11 @@ func (r WriteReplay) readNote() string {
 		return fmt.Sprintf("the two reads before the replay could not be compared (%s, then %s)", answerText(r.Before), answerText(r.Again))
 	case !aboutData(r.After):
 		return "the read after the replay got no answer about the data (" + answerText(r.After) + ")"
-	case compare(r.Before, r.After, r.noise) == eNone:
+	case compare(r.Before, r.After, r.basis()) == eNone && !unseen(r.Before, r.After, r.noise):
+		return r.basis().noDataText() + ", so the read proved nothing either way"
+	case compare(r.Before, r.After, r.basis()) == eNone:
 		return "the read after the replay showed, in a part of the page that differs between account A's own reads, a value neither of them showed, so SiegeKit could not tell a change from that part's noise"
-	case r.Recreated && !r.ReadNamesCopy && (compare(r.Before, r.After, r.noise) == eSame || compare(r.Before, r.Settle, r.noise) == eSame):
+	case r.Recreated && !r.ReadNamesCopy && (compare(r.Before, r.After, r.basis()) == eSame || compare(r.Before, r.Settle, r.basis()) == eSame):
 		return "account A's read is of a page that does not name the copy the replay went to, so no change there says nothing about the copy"
 	default:
 		return fmt.Sprintf("the read after the replay changed, and the next read got another answer (%s, then %s)", answerText(r.After), answerText(r.Settle))
@@ -1981,6 +2028,17 @@ func (r WriteResult) WriteSummary(w *Writes) string {
 		s += fmt.Sprintf("; %d of account A's earlier recorded writes sent again first, to prepare the object of a later one", r.StepsSent)
 	}
 	var notes []string
+	var older []string
+	for _, rp := range r.Replays {
+		if rp.NotSent == "" {
+			for _, p := range rp.olderRule() {
+				older = appendOnce(older, p)
+			}
+		}
+	}
+	if len(older) > 0 {
+		notes = append(notes, olderRuleNote("the reads that showed no change after a write", older))
+	}
 	if len(recreateFailed) > 0 {
 		notes = append(notes, "A's create gave no new ID for "+strings.Join(recreateFailed, ", ")+", so A's recorded object was used")
 	}

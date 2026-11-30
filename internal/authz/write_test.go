@@ -2159,6 +2159,7 @@ func TestNoisePerValue(t *testing.T) {
 	} {
 		r := Replay{Request: Request{Method: "GET", Path: "/accounts/42/summary"}, A: ans[0], Again: ans[1], C: ans[2], None: Answer{Status: 401}, CTested: true}
 		r.noise, r.noiseOK = contentNoise(r.A, r.Again)
+		r.Control = (Answer{Status: 404, Body: []byte(`{"error":"no such account"}`)}) // ADR 0074 card 9
 		if r.Outsider() {
 			t.Errorf("%s: C's own balance counted as A's", name)
 		}

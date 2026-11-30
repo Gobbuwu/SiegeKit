@@ -1,6 +1,9 @@
 package authz
 
-import "testing"
+import (
+	"maps"
+	"testing"
+)
 
 // TestContentRule: what an answer shows, compared outside the slots that
 // differ between A's own reads (ADR 0074): the page-noise cases of the
@@ -25,7 +28,7 @@ func TestContentRule(t *testing.T) {
 		{"status", Answer{Status: 200, Body: []byte("a")}, Answer{Status: 404, Body: []byte("a")}, false},
 		{"empty page", page(``), page(`<script>x</script>`), false}, // nothing shown: no proof
 	} {
-		got := compare(c.x, c.y, nil) == eSame
+		got := compare(c.x, c.y, headBasis(nil)) == eSame
 		if got != c.want {
 			t.Errorf("%s: same %v, want %v", c.name, got, c.want)
 		}
@@ -52,7 +55,7 @@ func TestContentRule(t *testing.T) {
 		{"deleted: 404 after", page("<p>a</p>"), page("<p>a</p>"), Answer{Status: 404, Body: []byte("gone")}, Answer{Status: 404, Body: []byte("gone")}, true},
 	} {
 		noise, ok := contentNoise(c.before, c.again)
-		got := ok && compare(c.before, c.after, noise) == eChanged && contentChangeStayed(c.before, c.after, c.settle, noise)
+		got := ok && compare(c.before, c.after, headBasis(noise)) == eChanged && contentChangeStayed(c.before, c.after, c.settle, noise)
 		if got != c.changed {
 			t.Errorf("%s: changed %v, want %v (noise %v)", c.name, got, c.changed, noise)
 		}
@@ -60,14 +63,17 @@ func TestContentRule(t *testing.T) {
 }
 
 // TestContentFlight: an RSC answer's rows, with React's per-request IDs.
+// A per-request ID neither of A's reads showed is never noise (ADR 0074
+// card 9), so such an answer proves nothing either way; one A's reads
+// showed matches.
 func TestContentFlight(t *testing.T) {
 	a := Answer{Status: 200, Body: []byte("2:\"$Sreact.fragment\"\n0:{\"b\":\"ezyVN37x\",\"h\":[\"$\",\"$Ld\",\"6HdWcyd39-bKtwMW3MkNNv\"]}\n8:[\"$\",\"p\",null,{\"children\":\"Gate workspace bravo\"}]\n")}
 	again := Answer{Status: 200, Body: []byte("2:\"$Sreact.fragment\"\n0:{\"b\":\"ezyVN37x\",\"h\":[\"$\",\"$Ld\",\"qTrFdTZMZolUZS5fVy\"]}\n8:[\"$\",\"p\",null,{\"children\":\"Gate workspace bravo\"}]\n")}
 	c := Answer{Status: 200, Body: []byte("2:\"$Sreact.fragment\"\n0:{\"b\":\"ezyVN37x\",\"h\":[\"$\",\"$Ld\",\"JvulLOsYqhAEeQpIwg\"]}\n8:[\"$\",\"p\",null,{\"children\":\"Gate workspace bravo\"}]\n")}
 	other := Answer{Status: 200, Body: []byte("2:\"$Sreact.fragment\"\n0:{\"b\":\"ezyVN37x\",\"h\":[\"$\",\"$Ld\",\"JvulLOsYqhAEeQpIwg\"]}\n8:[\"$\",\"p\",null,{\"children\":\"Gate workspace charlie\"}]\n")}
 	noise, ok := contentNoise(a, again)
-	if !ok || !sameShape(a, c) || compare(a, c, noise) != eSame || compare(a, other, noise) != eChanged {
-		t.Errorf("noise %v ok %v shape %v c %v other %v", noise, ok, sameShape(a, c), compare(a, c, noise), compare(a, other, noise))
+	if !ok || !sameShape(a, c) || compare(a, c, headBasis(noise)) != eNone || compare(a, again, headBasis(noise)) != eSame || compare(a, other, headBasis(noise)) != eChanged {
+		t.Errorf("noise %v ok %v shape %v c %v again %v other %v", noise, ok, sameShape(a, c), compare(a, c, headBasis(noise)), compare(a, again, headBasis(noise)), compare(a, other, headBasis(noise)))
 	}
 }
 
@@ -95,7 +101,7 @@ func TestContentStreamedRows(t *testing.T) {
 		{"text row changed", page(`"5:[\"$\",\"$L6\",null,{\"count\":3}]\n"`, `"9:T5,hello"`), true},
 		{"stream end and imports differ", page(`"5:[\"$\",\"$L6\",null,{\"count\":3}]\n"`, `"7:C\"c3d4\"\n"`, `"8:I[\"chunk-2.js\"]\n"`), false},
 	} {
-		if got := compare(before, c.after, nil) == eChanged; got != c.changed {
+		if got := compare(before, c.after, headBasis(nil)) == eChanged; got != c.changed {
 			t.Errorf("%s: changed %v, want %v", c.name, got, c.changed)
 		}
 	}
@@ -117,10 +123,62 @@ func TestContentStreamedLayouts(t *testing.T) {
 	one := page(`"5:[\"$\",\"$L6\",null,{\"count\":3}]\n19:2841\n"`)
 	two := page(`"5:[\"$\",\"$L6\",null,{\"count\":3}]\n19:2892\n"`,
 		`"3:[[\"$\",\"meta\",null,{\"name\":\"robots\",\"content\":\"noindex\"}],[\"$\",\"p\",null,{\"children\":\"Not found\"}]]\n"`)
-	if compare(one, two, nil) != eSame {
+	if compare(one, two, headBasis(nil)) != eSame {
 		t.Error("two shapes of one page read as changed")
 	}
-	if compare(one, page(`"5:[\"$\",\"$L6\",null,{\"count\":4}]\n19:2841\n"`), nil) != eChanged {
+	if compare(one, page(`"5:[\"$\",\"$L6\",null,{\"count\":4}]\n19:2841\n"`), headBasis(nil)) != eChanged {
 		t.Error("a prop the HTML doesn't show changed and read as the same")
+	}
+}
+
+// headBasis is the basis of a comparison on a path with no ID: the older
+// data model decides (ADR 0074 card 9).
+func headBasis(n noiseSet) basis { return basis{noise: n, noID: true} }
+
+// TestControlPath: every ID in the path and query (reID) is swapped for
+// one of its kind that does not exist, never for the ID itself, and a
+// path with no ID has no control (ADR 0074 card 9).
+func TestControlPath(t *testing.T) {
+	for p, want := range map[string]string{
+		"/api/Users":             "",
+		"/rest/basket/1":         "/rest/basket/987654321",
+		"/rest/basket/987654321": "/rest/basket/987654320",
+		"/w/3fa85f64-5717-4562-b3fc-2c963f66afa6/notes": "/w/00000000-0000-4000-8000-0000000d0e5d/notes",
+		"/o/0123456789abcdef0123":                       "/o/fffffffffffffffffffe",
+		"/o/fffffffffffffffffffe":                       "/o/fffffffffffffffffff0",
+		"/a?id=7&tab=x":                                 "/a?id=987654321&tab=x",
+		"/a?id=%37&flag":                                "/a?id=987654321&flag",
+		"/a/2/b/3":                                      "/a/987654321/b/987654321",
+	} {
+		if got := controlPath(p); got != want {
+			t.Errorf("%s: %q, want %q", p, got, want)
+		}
+	}
+}
+
+// TestControlValues: only a clear answer is a control; its values are
+// what any object's answer shows, so they are not A's data.
+func TestControlValues(t *testing.T) {
+	for _, k := range []Answer{{Status: 429}, {Status: 500, Body: []byte("x")}, {Err: "reset"}, {Status: 200, Err: "too large"}} {
+		if controlValues(k) != nil {
+			t.Errorf("%+v is a control", k)
+		}
+	}
+	b := basisFor("/n/42", nil, controlValues(Answer{Status: 404, Body: []byte(`{"title":"Notes","error":"not found"}`)}))
+	a := []byte(`{"title":"Notes","body":"alpha","ok":true}`)
+	data, got := b.data(a), map[string]bool{}
+	for k, vs := range slots(a) {
+		for v := range vs {
+			got[v] = data(k, v)
+		}
+	}
+	if want := map[string]bool{`"Notes"`: false, `"alpha"`: true, "true": false}; !maps.Equal(got, want) {
+		t.Errorf("data %v, want %v", got, want)
+	}
+	if basisFor("/n/42", nil, nil).holdsData(Answer{Status: 200, Body: []byte(`{"body":"alpha"}`)}) {
+		t.Error("no control, yet A's data")
+	}
+	if !basisFor("/n", nil, nil).holdsData(Answer{Status: 200, Body: []byte(`{"body":"alpha"}`)}) {
+		t.Error("no ID: the older rule takes a byte-identical answer as A's")
 	}
 }

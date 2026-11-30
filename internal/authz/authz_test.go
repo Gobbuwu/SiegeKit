@@ -258,11 +258,16 @@ func TestCheck(t *testing.T) {
 	}
 	// 10 requests answered A with 2xx and were sent three times; /down once;
 	// /rest/user/whoami once more as A, because B's answer lines up with
-	// A's word by word (Replay.Again, issue #95).
-	if res.ATried != 11 || res.AFailed != 1 || res.Requests != 32 || len(*seen) != 32 || res.BRefused != 0 || !res.BTested {
+	// A's word by word (Replay.Again, issue #95); and the control of
+	// /rest/basket/1 (an ID swapped for one that does not exist), the one
+	// path with an ID whose answers are compared (ADR 0074 card 9).
+	if res.ATried != 11 || res.AFailed != 1 || res.Requests != 33 || len(*seen) != 33 || res.BRefused != 0 || !res.BTested {
 		t.Errorf("%+v", res)
 	}
-	if len(*waits) != 31 || (*waits)[0] != 100*time.Millisecond {
+	if !slices.Contains(*seen, "GET /rest/basket/987654321 alice@x.test kept") {
+		t.Errorf("no control read: %q", *seen)
+	}
+	if len(*waits) != 32 || (*waits)[0] != 100*time.Millisecond {
 		t.Errorf("waits %v", *waits)
 	}
 	// A's own headers stay for B and no login; only the session changes.
@@ -288,7 +293,7 @@ func TestCheck(t *testing.T) {
 	if c := Count(res, "alice@x.test"); c != (Counts{Cross: 3, NoLogin: 1, Secrets: 1}) {
 		t.Errorf("count %+v", c)
 	}
-	if s := res.Summary(h, "alice@x.test", Count(res, "alice@x.test")); s != "replayed 11 request(s) from the HAR file: 3 readable by account B; account C not tested (SIEGEKIT_SESSION_C not set), 1 readable with no login, 1 with secret fields for no login; 1 did not answer account A with 2xx and were not sent further" {
+	if s := res.Summary(h, "alice@x.test", Count(res, "alice@x.test")); s != "replayed 11 request(s) from the HAR file: 3 readable by account B; account C not tested (SIEGEKIT_SESSION_C not set), 1 readable with no login, 1 with secret fields for no login; 1 did not answer account A with 2xx and were not sent further; the findings on 2 route(s) with no ID in the URL rest on the older data rule (values the app chose, as there is no control answer for an ID that does not exist), which can take values the framework writes for account A's data; check them by hand: GET /api/Users, GET /api/me/settings" {
 		t.Errorf("summary %q", s)
 	}
 	// Without --har-user, no-login reads are not reported.
