@@ -291,7 +291,7 @@ SH
   [ "$got" = "$want" ] || known=1
   jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("; [0-9]+ Next.js router prefetch\\(es\\) \\(Next-Router-Prefetch: 1\\) not compared")))] | length == 1' "$W/report-ws/report.json" || pre=1
   cp "$W/report-ws/report.json" "$W/report-${SIEGEKIT_PROTO_RULE:-HEAD}.json"
-  for R in HEAD E CTRL POS STRUCT EC; do
+  for R in HEAD E CTRL POS STRUCT EC HYB; do
     [ "$R" = "${SIEGEKIT_PROTO_RULE:-HEAD}" ] && continue
     set +e
     t0=$SECONDS

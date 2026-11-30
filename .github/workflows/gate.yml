@@ -21,7 +21,7 @@ on:
     inputs:
       proto_rule:
         description: SIEGEKIT_PROTO_RULE for every job
-        default: EC
+        default: HYB
   schedule:
     - cron: "17 4 * * 1" # Mondays 04:17 UTC
   # Also on every change to code the gate runs. A list of packages missed
@@ -43,14 +43,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: gate-${{ github.ref }}-${{ inputs.proto_rule || 'EC' }}
+  group: gate-${{ github.ref }}-${{ inputs.proto_rule || 'HYB' }}
   cancel-in-progress: true
 
 env:
   GO_VERSION: "1.27.4"
   # TEMPORARY (PR #103 design options, removed before merge): the rule on
   # every job; the pull_request run measures E, dispatches the others.
-  SIEGEKIT_PROTO_RULE: ${{ inputs.proto_rule || 'EC' }}
+  SIEGEKIT_PROTO_RULE: ${{ inputs.proto_rule || 'HYB' }}
 
 jobs:
   scan:

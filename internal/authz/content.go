@@ -492,7 +492,7 @@ func masked(sp []span, vary []bool) string {
 // reads showed only unstable values of its shape in this slot, and v is
 // one of them outside the marks that differed between the two reads.
 func (n slotNoise) noiseOnly(v string) bool {
-	if protoRule == "E" || protoRule == "STRUCT" || protoRule == "EC" { // TEMPORARY
+	if protoRule == "E" || protoRule == "STRUCT" || ecLike() { // TEMPORARY
 		return false
 	}
 	m, ok := n.masks[shape(v)]
@@ -571,7 +571,7 @@ func contentNoise(x, y Answer) (noise noiseSet, ok bool) {
 	if x.Err != "" || y.Err != "" || x.Status != y.Status {
 		return nil, false
 	}
-	if protoRule == "EC" && (!ok2xx(x) || !ok2xx(y)) { // TEMPORARY fix 58: no inconclusive base
+	if ecLike() && (!ok2xx(x) || !ok2xx(y)) { // TEMPORARY fix 58: no inconclusive base
 		return nil, false
 	}
 	sx, sy := slots(x.Body), slots(y.Body)
@@ -671,7 +671,9 @@ func compare(base, y Answer, noise noiseSet) evidence {
 	app := appValues(base.Body)
 	if ctrlOn() { // TEMPORARY
 		head := app
-		app = ctrlApp(noise)
+		if !hybHead(noise) {
+			app = ctrlApp(noise)
+		}
 		defer func() { noCtrlTrace(noise, base, sb, head) }()
 	}
 	for k, vs := range sb {
@@ -1217,6 +1219,9 @@ func ctrlApp(n noiseSet) func(slot, v string) bool {
 // ctrlHasData: a byte-identical answer proves A's data only when a value
 // of base is data by the control.
 func ctrlHasData(base Answer, n noiseSet) bool {
+	if hybHead(n) { // the head: same bytes are A's answer
+		return true
+	}
 	app := ctrlApp(n)
 	for k, vs := range slots(base.Body) {
 		for v := range vs {
@@ -1228,7 +1233,18 @@ func ctrlHasData(base Answer, n noiseSet) bool {
 	return false
 }
 
-func ctrlOn() bool { return protoRule == "CTRL" || protoRule == "EC" }
+func ctrlOn() bool { return protoRule == "CTRL" || ecLike() }
+
+// ecLike: EC, or HYB (EC, but on a comparison with no control answer, a
+// route with no ID, the head's data model decides what is data).
+func ecLike() bool { return protoRule == "EC" || protoRule == "HYB" }
+
+// hybHead: under HYB, this comparison had no control answer, so the
+// head's data model (appValues) decides.
+func hybHead(n noiseSet) bool {
+	c, ok := n[keyCtrl]
+	return protoRule == "HYB" && !(ok && c.lo == 1)
+}
 
 // noCtrlTrace prints, on stderr, a comparison that had no control answer
 // (no ID in its path) and that the head's data model would have taken as

@@ -1735,7 +1735,7 @@ func (r WriteReplay) readNote() string {
 		return fmt.Sprintf("the two reads before the replay could not be compared (%s, then %s)", answerText(r.Before), answerText(r.Again))
 	case !aboutData(r.After):
 		return "the read after the replay got no answer about the data (" + answerText(r.After) + ")"
-	case compare(r.Before, r.After, r.noise) == eNone && protoRule == "EC" && !noneUnseen(r.Before, r.After, r.noise): // TEMPORARY fix 63
+	case compare(r.Before, r.After, r.noise) == eNone && ecLike() && !noneUnseen(r.Before, r.After, r.noise): // TEMPORARY fix 63
 		return "no value that shows account A's data (one the control answer does not show) matched outside what differs between account A's own reads, so the read proved nothing either way"
 	case compare(r.Before, r.After, r.noise) == eNone:
 		return "the read after the replay showed, in a part of the page that differs between account A's own reads, a value neither of them showed, so SiegeKit could not tell a change from that part's noise"
