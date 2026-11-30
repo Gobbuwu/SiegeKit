@@ -1,0 +1,998 @@
+diff --git a/cmd/siegekit/scan.go b/cmd/siegekit/scan.go
+index 8e3c83e..d77e01e 100644
+--- a/cmd/siegekit/scan.go
++++ b/cmd/siegekit/scan.go
+@@ -550,9 +550,6 @@ func finish(run *report.Run, reportDir string, noSave bool, name string, thresho
+ 		if p.Stop != "" {
+ 			line += " (cut short: " + string(p.Stop) + ")"
+ 		}
+-		if !p.Failures.Empty() {
+-			line += " (failures: " + p.Failures.String() + ")"
+-		}
+ 		if n := p.GapNote(); n != "" {
+ 			line += " (gaps: " + n + ")"
+ 		}
+diff --git a/cmd/siegekit/urltarget_test.go b/cmd/siegekit/urltarget_test.go
+index 47c2d3b..9aef0d3 100644
+--- a/cmd/siegekit/urltarget_test.go
++++ b/cmd/siegekit/urltarget_test.go
+@@ -960,14 +960,8 @@ func TestPublicMapsFailedPath(t *testing.T) {
+ 		t.Fatalf("exit %d, report %+v %v\n%s%s", code, r, err, out.String(), errb.String())
+ 	}
+ 	p := r.Plugins[0]
+-	if p.Status != report.Ran || p.Failures == nil || p.Failures.ServerErrors != 1 || p.Failures.Requests() != 1 ||
++	if p.Status != report.Ran ||
+ 		p.GapCount != 1 || p.Gaps[0] != (report.Gap{Cause: report.GapNoAnswer, Path: "/swagger.json", Detail: "the target answered 503"}) {
+-		t.Errorf("plugin %+v failures %+v", p, p.Failures)
+-	}
+-	if h := r.Headline(); !strings.Contains(h, "The target answered 1 request(s) in 1 check(s) with a server error (5xx).") || strings.Contains(h, "got no answer") {
+-		t.Errorf("headline %q", h)
+-	}
+-	if !strings.Contains(out.String(), " (failures: requests: 1 answered with a server error (5xx)) (gaps: ") {
+-		t.Errorf("the terminal row does not name the failures:\n%s", out.String())
++		t.Errorf("plugin %+v", p)
+ 	}
+ }
+diff --git a/internal/egress/egress.go b/internal/egress/egress.go
+index 57576fb..24541d1 100644
+--- a/internal/egress/egress.go
++++ b/internal/egress/egress.go
+@@ -74,25 +74,13 @@ type Config struct {
+ type Stats struct {
+ 	Requests     int // answered by the target
+ 	Refused      int // refused requests and connections
+-	ServerErrors int // answers with a 5xx status
+-	// Unreached counts requests the target did not answer, by kind. A
+-	// request the tool gave up on first (it closed the connection or its
+-	// own time limit ended) is not counted: the target did not fail it
+-	// (error-handling audit 2026-11-29, ADR 0076).
+-	Unreached Unreached
++	ServerErrors int // 5xx answers and failed upstream connections
+ 	// RefusedTo lists what was refused, such as "CONNECT other.test:443"
+ 	// or "POST app.test:8080 (only GET and HEAD)", each once, at most
+ 	// MaxRefusedTo entries.
+ 	RefusedTo []string
+ }
+ 
+-// Unreached counts requests the target did not answer, by kind
+-// (errkind): it took too long, refused the connection, reset it, or closed
+-// it without an answer (Other).
+-type Unreached struct {
+-	Timeout, Refused, Reset, Other int
+-}
+-
+ // MaxRefusedTo caps Stats.RefusedTo.
+ const MaxRefusedTo = 20
+ 
+@@ -541,25 +529,6 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
+ 	if err := p.bucket.wait(r.Context()); err != nil {
+ 		return
+ 	}
+-	// A request body the tool stops sending is the tool giving up, not the
+-	// target failing (fresh review, PR #102).
+-	body := &toolBody{}
+-	if r.Body != nil && r.Body != http.NoBody {
+-		body.ReadCloser, r.Body = r.Body, body
+-	}
+-	// The request is decided once, as it ends (fresh review round 4, PR
+-	// #102: a failed upgrade was counted as answered, then as unanswered,
+-	// and an answer that broke off as answered). The hooks below only add
+-	// what they learn; TestForwardDecidesOnce covers every way it ends.
+-	facts, what := errkind.Request{Err: errNoHook}, "the request ended with no answer"
+-	var answer *targetBody
+-	defer func() {
+-		if err := answer.failure(); err != nil && facts.Err == nil {
+-			facts.Err, what = err, "the target's answer broke off: "+err.Error()
+-		}
+-		facts.ToolClosed, facts.BodyFailed = r.Context().Err() != nil, body.failed()
+-		p.record(errkind.OutcomeOf(facts), what)
+-	}()
+ 	t := p.cfg.Target
+ 	rp := &httputil.ReverseProxy{
+ 		Rewrite: func(pr *httputil.ProxyRequest) {
+@@ -577,17 +546,15 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
+ 		},
+ 		Transport: p.transport,
+ 		ModifyResponse: func(resp *http.Response) error {
+-			facts, what = errkind.Request{Status: resp.StatusCode}, "the target answered "+resp.Status
+-			if resp.StatusCode == http.StatusSwitchingProtocols {
+-				// An upgraded connection's body is the connection: the
+-				// proxy needs it as it is, and it has no answer to measure.
+-				return nil
+-			}
+-			answer = &targetBody{ReadCloser: resp.Body, tool: r.Context()}
+-			resp.Body = answer
+-			if p.cfg.Watch != nil {
++			// Count only requests the target answered (an unreachable
++			// target counts none, so the plugin is reported as failed).
++			p.mu.Lock()
++			p.stats.Requests++
++			p.mu.Unlock()
++			p.result(resp.StatusCode >= 500, fmt.Sprintf("the target answered %s", resp.Status))
++			if p.cfg.Watch != nil && resp.StatusCode != http.StatusSwitchingProtocols {
+ 				// The answer's shape is known once its body was copied to
+-				// the tool.
++				// the tool (an upgraded connection has no answer to measure).
+ 				shape := Shape{Status: resp.StatusCode, Type: mediaType(resp.Header)}
+ 				resp.Body = &countingBody{ReadCloser: resp.Body, done: func(n int64, complete bool) {
+ 					shape.Len = n
+@@ -601,8 +568,8 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
+ 			}
+ 			return nil
+ 		},
+-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+-			facts.Err, what = err, "the target could not be reached: "+err.Error()
++		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
++			p.result(true, "the target could not be reached: "+err.Error())
+ 			http.Error(w, "SiegeKit egress proxy: the target could not be reached", http.StatusBadGateway)
+ 		},
+ 		ErrorLog: log.New(io.Discard, "", 0),
+@@ -610,41 +577,19 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
+ 	rp.ServeHTTP(w, r)
+ }
+ 
+-// record counts one upstream request by its outcome (errkind.OutcomeOf)
+-// and moves the stop: MaxServerErrors requests in a row that the target
+-// failed (5xx answers and requests it did not answer, ADR 0076) stop the
+-// proxy. Requests counts only answers (an unreachable target counts none,
+-// so the plugin is reported as failed). A request the tool gave up on
+-// first is not the target's failure: not counted, and the stop does not
+-// move either way.
+-func (p *Proxy) record(o errkind.Outcome, what string) {
++// result records one upstream outcome and stops the proxy after
++// MaxServerErrors failures in a row.
++func (p *Proxy) result(failed bool, what string) {
+ 	p.mu.Lock()
+ 	defer p.mu.Unlock()
+-	if o == errkind.ToolGaveUp {
+-		return
+-	}
+-	if o.Answer() {
+-		p.stats.Requests++
+-	}
+-	switch o {
+-	case errkind.ServerError:
+-		p.stats.ServerErrors++
+-	case errkind.Timeout:
+-		p.stats.Unreached.Timeout++
+-	case errkind.Refused:
+-		p.stats.Unreached.Refused++
+-	case errkind.Reset:
+-		p.stats.Unreached.Reset++
+-	case errkind.NoAnswer:
+-		p.stats.Unreached.Other++
+-	}
+-	if !o.TargetFailed() {
++	if !failed {
+ 		p.consecutive = 0
+ 		return
+ 	}
++	p.stats.ServerErrors++
+ 	p.consecutive++
+ 	if p.consecutive >= p.cfg.MaxServerErrors && p.stopReason == "" {
+-		p.stopReason = fmt.Sprintf("%d failed requests in a row (last: %s)", p.consecutive, what)
++		p.stopReason = fmt.Sprintf("%d server errors in a row (last: %s)", p.consecutive, what)
+ 		close(p.stop)
+ 	}
+ }
+@@ -821,73 +766,3 @@ func (b *bucket) wait(ctx context.Context) error {
+ 		}
+ 	}
+ }
+-
+-// toolBody is a request body that remembers whether reading it from the
+-// tool failed.
+-type toolBody struct {
+-	io.ReadCloser
+-	mu  sync.Mutex
+-	err error
+-}
+-
+-func (b *toolBody) Read(p []byte) (int, error) {
+-	n, err := b.ReadCloser.Read(p)
+-	// A read after the transport closed the body on its own failure
+-	// (net/http transfer.go body.Read then returns ErrBodyReadAfterClose)
+-	// is not the tool giving up.
+-	if err != nil && err != io.EOF && !errors.Is(err, http.ErrBodyReadAfterClose) {
+-		b.mu.Lock()
+-		b.err = err
+-		b.mu.Unlock()
+-	}
+-	return n, err
+-}
+-
+-// targetBody is the target's answer as the proxy copies it to the tool. It
+-// keeps the first read that failed, so an answer that broke off is decided
+-// as one (forward).
+-type targetBody struct {
+-	io.ReadCloser
+-	tool context.Context // the tool's request
+-	mu   sync.Mutex
+-	err  error
+-}
+-
+-func (b *targetBody) Read(p []byte) (int, error) {
+-	n, err := b.ReadCloser.Read(p)
+-	// A read that failed because the tool left (its request ended, or the
+-	// proxy closed the body when the tool stopped reading) is not the
+-	// target's failure: the target answered (tools stop reading long
+-	// answers on purpose, such as Nuclei at its size limit).
+-	if err != nil && err != io.EOF && !errors.Is(err, http.ErrBodyReadAfterClose) && b.tool.Err() == nil {
+-		b.mu.Lock()
+-		if b.err == nil {
+-			b.err = err
+-		}
+-		b.mu.Unlock()
+-	}
+-	return n, err
+-}
+-
+-// failure is the read that failed, or nil; nil for no answer.
+-func (b *targetBody) failure() error {
+-	if b == nil {
+-		return nil
+-	}
+-	b.mu.Lock()
+-	defer b.mu.Unlock()
+-	return b.err
+-}
+-
+-// errNoHook is a request that ended before the proxy learned how.
+-var errNoHook = errors.New("no answer")
+-
+-// failed reports whether reading the body from the tool failed.
+-func (b *toolBody) failed() bool {
+-	if b.ReadCloser == nil {
+-		return false
+-	}
+-	b.mu.Lock()
+-	defer b.mu.Unlock()
+-	return b.err != nil
+-}
+diff --git a/internal/egress/egress_test.go b/internal/egress/egress_test.go
+index 67228eb..dc5c6ed 100644
+--- a/internal/egress/egress_test.go
++++ b/internal/egress/egress_test.go
+@@ -1,7 +1,6 @@
+ package egress
+ 
+ import (
+-	"bufio"
+ 	"context"
+ 	"crypto/tls"
+ 	"crypto/x509"
+@@ -18,12 +17,9 @@ import (
+ 	"sync"
+ 	"sync/atomic"
+ 	"testing"
+-	"testing/iotest"
+ 	"time"
+ 
+ 	"github.com/Gobbuwu/SiegeKit/internal/target"
+-
+-	"github.com/Gobbuwu/SiegeKit/internal/errkind"
+ )
+ 
+ type upstream struct {
+@@ -183,8 +179,7 @@ func TestUnreachableTargetCountsNoRequest(t *testing.T) {
+ 	if code, _, err := get(t, c, origin+"/", nil); err != nil || code != http.StatusBadGateway {
+ 		t.Errorf("answered %d %v, want 502", code, err)
+ 	}
+-	// A closed port is a refused connection, not a 5xx answer.
+-	if s := p.Stats(); s.Requests != 0 || s.ServerErrors != 0 || s.Unreached != (Unreached{Refused: 1}) {
++	if s := p.Stats(); s.Requests != 0 || s.ServerErrors != 1 {
+ 		t.Errorf("stats %+v", s)
+ 	}
+ }
+@@ -239,8 +234,8 @@ func TestUpstreamCertificate(t *testing.T) {
+ 	if code, _, err := get(t, c, origin+"/", nil); err != nil || code != http.StatusBadGateway {
+ 		t.Errorf("untrusted target certificate: %d %v", code, err)
+ 	}
+-	if s := p.Stats(); s.ServerErrors != 0 || s.Unreached != (Unreached{Other: 1}) {
+-		t.Errorf("stats %+v", s)
++	if p.Stats().ServerErrors != 1 {
++		t.Errorf("stats %+v", p.Stats())
+ 	}
+ 	// Local mode accepts it (self-signed development servers).
+ 	_, c, origin = start(t, u, "https", "example.com", func(c *Config) { c.RootCAs = x509.NewCertPool(); c.VerifyTLS = false })
+@@ -302,7 +297,7 @@ func TestStopsAfterServerErrors(t *testing.T) {
+ 		t.Fatalf("not stopped; stats %+v", p.Stats())
+ 	}
+ 	before := u.hits.Load()
+-	if code, body, _ := get(t, c, origin+"/", nil); code != http.StatusServiceUnavailable || !strings.Contains(body, "3 failed requests in a row") {
++	if code, body, _ := get(t, c, origin+"/", nil); code != http.StatusServiceUnavailable || !strings.Contains(body, "3 server errors in a row") {
+ 		t.Errorf("after stop: %d %q", code, body)
+ 	}
+ 	if u.hits.Load() != before {
+@@ -313,58 +308,6 @@ func TestStopsAfterServerErrors(t *testing.T) {
+ 	}
+ }
+ 
+-// TestToolGaveUpIsNotCounted checks that a request the tool abandons
+-// before the target answers is neither a failure nor a reason to stop: on
+-// Juice Shop, Nuclei gave up on one request per run, and the proxy counted
+-// it as a server error (error-handling audit 2026-11-29, ADR 0076).
+-func TestToolGaveUpIsNotCounted(t *testing.T) {
+-	release := make(chan struct{})
+-	u := newUpstream(t, false, func() int { <-release; return 200 })
+-	defer close(release)
+-	p, c, origin := start(t, u, "http", "app.test", func(c *Config) { c.MaxServerErrors = 1 })
+-	impatient := *c
+-	impatient.Timeout = 200 * time.Millisecond
+-	for range 3 {
+-		if _, _, err := get(t, &impatient, origin+"/", nil); err == nil {
+-			t.Fatal("the slow target answered within the tool's time limit")
+-		}
+-	}
+-	// The proxy sees the tool's request end shortly after the tool does.
+-	deadline := time.Now().Add(2 * time.Second)
+-	for u.hits.Load() < 3 && time.Now().Before(deadline) {
+-		time.Sleep(10 * time.Millisecond)
+-	}
+-	time.Sleep(100 * time.Millisecond)
+-	select {
+-	case <-p.Stopped():
+-		t.Fatalf("stopped after requests the tool gave up on: %s", p.StopReason())
+-	default:
+-	}
+-	if s := p.Stats(); s.ServerErrors != 0 || s.Unreached != (Unreached{}) {
+-		t.Errorf("stats %+v, want no failures", s)
+-	}
+-}
+-
+-// TestUnreachedStops checks that a target that stops answering still
+-// stops the tool: requests it does not answer count toward
+-// MaxServerErrors like 5xx answers (option S1, ADR 0076).
+-func TestUnreachedStops(t *testing.T) {
+-	u := newUpstream(t, false, nil)
+-	p, c, origin := start(t, u, "http", "app.test", func(c *Config) { c.MaxServerErrors = 3 })
+-	u.srv.Close()
+-	for range 3 {
+-		get(t, c, origin+"/", nil)
+-	}
+-	select {
+-	case <-p.Stopped():
+-	default:
+-		t.Fatalf("not stopped; stats %+v", p.Stats())
+-	}
+-	if s := p.Stats(); s.Unreached.Refused != 3 || s.ServerErrors != 0 {
+-		t.Errorf("stats %+v", s)
+-	}
+-}
+-
+ func TestRateCap(t *testing.T) {
+ 	u := newUpstream(t, false, nil)
+ 	_, c, origin := start(t, u, "http", "app.test", func(c *Config) { c.Rate, c.Burst = 20, 1 })
+@@ -628,232 +571,3 @@ func TestSend(t *testing.T) {
+ 		t.Errorf("GET on a read-only target: %v, server saw %q", err, got.method)
+ 	}
+ }
+-
+-// A tool that stops sending a request body partway (it gave up while
+-// sending) is not the target failing: not counted, no stop (fresh review,
+-// PR #102: the proxy counted it and stopped the run).
+-func TestToolBodyAbortIsNotCounted(t *testing.T) {
+-	u := newUpstream(t, false, nil)
+-	p, c, origin := start(t, u, "http", "app.test", func(c *Config) { c.MaxServerErrors = 2 })
+-	pu, err := c.Transport.(*http.Transport).Proxy(&http.Request{URL: &url.URL{Scheme: "http", Host: "x"}})
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	for range 3 {
+-		conn, err := net.Dial("tcp", pu.Host)
+-		if err != nil {
+-			t.Fatal(err)
+-		}
+-		fmt.Fprintf(conn, "POST %s/x HTTP/1.1\r\nHost: %s\r\nContent-Length: 1000\r\n\r\nabc", origin, strings.TrimPrefix(origin, "http://"))
+-		time.Sleep(200 * time.Millisecond)
+-		conn.Close()
+-		time.Sleep(200 * time.Millisecond)
+-	}
+-	select {
+-	case <-p.Stopped():
+-		t.Fatalf("stopped: %s", p.StopReason())
+-	default:
+-	}
+-	if s := p.Stats(); s.Unreached != (Unreached{}) || s.ServerErrors != 0 {
+-		t.Errorf("counted %+v", s)
+-	}
+-	// The proxy still serves the next request.
+-	if code, _, _ := get(t, c, origin+"/", nil); code != http.StatusOK {
+-		t.Errorf("after the aborted bodies: %d", code)
+-	}
+-}
+-
+-// toolBody records only a failed read from the tool, not a read after the
+-// transport closed the body on its own failure.
+-func TestToolBodyReadAfterClose(t *testing.T) {
+-	closed := &toolBody{ReadCloser: io.NopCloser(iotest.ErrReader(http.ErrBodyReadAfterClose))}
+-	broken := &toolBody{ReadCloser: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))}
+-	done := &toolBody{ReadCloser: io.NopCloser(strings.NewReader("x"))}
+-	for _, b := range []*toolBody{closed, broken, done} {
+-		_, _ = io.ReadAll(b)
+-	}
+-	if closed.failed() || !broken.failed() || done.failed() || (&toolBody{}).failed() {
+-		t.Errorf("failed: after close %v, broken %v, complete %v", closed.failed(), broken.failed(), done.failed())
+-	}
+-}
+-
+-// The proxy counts every outcome in exactly one place, and only the
+-// target's failures move the stop (ADR 0076).
+-func TestRecordEveryOutcome(t *testing.T) {
+-	for o := errkind.Outcome(0); o < errkind.NumOutcomes; o++ {
+-		p := &Proxy{cfg: Config{MaxServerErrors: 2}, stop: make(chan struct{})}
+-		p.consecutive = 1
+-		p.record(o, "x")
+-		s := p.stats
+-		counted := s.Requests + s.Unreached.Timeout + s.Unreached.Refused + s.Unreached.Reset + s.Unreached.Other
+-		switch {
+-		case o == errkind.ToolGaveUp:
+-			if counted != 0 || p.consecutive != 1 {
+-				t.Errorf("tool gave up: counted %+v, streak %d", s, p.consecutive)
+-			}
+-		case counted != 1 || (s.ServerErrors == 1) != (o == errkind.ServerError) || (s.Requests == 1) == o.Unanswered():
+-			t.Errorf("outcome %d: counted %+v", o, s)
+-		case o.TargetFailed() && (p.consecutive != 2 || p.StopReason() == ""), !o.TargetFailed() && p.consecutive != 0:
+-			t.Errorf("outcome %d: streak %d, stop %q", o, p.consecutive, p.StopReason())
+-		}
+-	}
+-}
+-
+-// rawUpstream is a target that answers each connection with serve.
+-func rawUpstream(t *testing.T, serve func(net.Conn)) *upstream {
+-	t.Helper()
+-	l, err := net.Listen("tcp", "127.0.0.1:0")
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	t.Cleanup(func() { l.Close() })
+-	go func() {
+-		for {
+-			c, err := l.Accept()
+-			if err != nil {
+-				return
+-			}
+-			go func() {
+-				defer c.Close()
+-				// The request's head, up to its blank line.
+-				r := bufio.NewReader(c)
+-				for {
+-					line, err := r.ReadString('\n')
+-					if err != nil || line == "\r\n" {
+-						break
+-					}
+-				}
+-				serve(c)
+-			}()
+-		}
+-	}()
+-	return &upstream{srv: &httptest.Server{URL: "http://" + l.Addr().String()}}
+-}
+-
+-// TestForwardDecidesOnce checks that the proxy decides each request once,
+-// however it ends, through every hook of the reverse proxy (fresh review
+-// round 4, PR #102: a failed upgrade was counted as answered and as
+-// unanswered, and an answer that broke off as answered).
+-func TestForwardDecidesOnce(t *testing.T) {
+-	head := func(c net.Conn, s string) { fmt.Fprint(c, s) }
+-	big := strings.Repeat("x", 8<<20)
+-	for name, tc := range map[string]struct {
+-		target   func(t *testing.T) *upstream
+-		tool     func(t *testing.T, c *http.Client, origin string)
+-		want     Stats // Requests, ServerErrors and Unreached only
+-		gaveUp   bool  // the tool gave up: nothing counted
+-		streakUp bool
+-	}{
+-		"answered": {target: func(t *testing.T) *upstream { return newUpstream(t, false, nil) }, want: Stats{Requests: 1}},
+-		"5xx": {target: func(t *testing.T) *upstream {
+-			return newUpstream(t, false, func() int { return 500 })
+-		}, want: Stats{Requests: 1, ServerErrors: 1}, streakUp: true},
+-		"429": {target: func(t *testing.T) *upstream {
+-			return newUpstream(t, false, func() int { return 429 })
+-		}, want: Stats{Requests: 1}},
+-		"refused": {target: func(t *testing.T) *upstream {
+-			u := newUpstream(t, false, nil)
+-			u.srv.Close()
+-			return u
+-		}, want: Stats{Unreached: Unreached{Refused: 1}}, streakUp: true},
+-		"closed before an answer": {target: func(t *testing.T) *upstream {
+-			return rawUpstream(t, func(net.Conn) {})
+-		}, want: Stats{Unreached: Unreached{Other: 1}}, streakUp: true},
+-		"upgrade": {target: func(t *testing.T) *upstream {
+-			return rawUpstream(t, func(c net.Conn) {
+-				head(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+-				io.Copy(c, c) // echo until the tool closes
+-			})
+-		}, tool: upgrade, want: Stats{Requests: 1}},
+-		"failed upgrade": {target: func(t *testing.T) *upstream {
+-			return rawUpstream(t, func(c net.Conn) {
+-				head(c, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: foo\r\nConnection: Upgrade\r\n\r\n")
+-			})
+-		}, tool: upgrade, want: Stats{Unreached: Unreached{Other: 1}}, streakUp: true},
+-		"answer broke off": {target: func(t *testing.T) *upstream {
+-			return rawUpstream(t, func(c net.Conn) {
+-				head(c, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly ten b")
+-			})
+-		}, want: Stats{Unreached: Unreached{Other: 1}}, streakUp: true},
+-		"answer stalled, tool gave up": {target: func(t *testing.T) *upstream {
+-			return rawUpstream(t, func(c net.Conn) {
+-				head(c, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly ten b")
+-				time.Sleep(5 * time.Second)
+-			})
+-		}, tool: impatient, want: Stats{Requests: 1}}, // the target answered; the tool left first (ADR 0076 gaps)
+-		"tool gave up before an answer": {target: func(t *testing.T) *upstream {
+-			return rawUpstream(t, func(c net.Conn) {
+-				time.Sleep(2 * time.Second)
+-				head(c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+-			})
+-		}, tool: impatient, gaveUp: true},
+-		"tool stopped reading": {target: func(t *testing.T) *upstream {
+-			return rawUpstream(t, func(c net.Conn) {
+-				head(c, fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(big), big))
+-			})
+-		}, tool: func(t *testing.T, c *http.Client, origin string) {
+-			resp, err := c.Get(origin + "/")
+-			if err != nil {
+-				t.Fatal(err)
+-			}
+-			io.ReadFull(resp.Body, make([]byte, 10))
+-			resp.Body.Close()
+-		}, want: Stats{Requests: 1}},
+-	} {
+-		t.Run(name, func(t *testing.T) {
+-			p, c, origin := start(t, tc.target(t), "http", "app.test", func(c *Config) { c.MaxServerErrors = 100 })
+-			if tc.tool == nil {
+-				get(t, c, origin+"/", nil)
+-			} else {
+-				tc.tool(t, c, origin)
+-			}
+-			counted := func(s Stats) int {
+-				return s.Requests + s.Unreached.Timeout + s.Unreached.Refused + s.Unreached.Reset + s.Unreached.Other
+-			}
+-			deadline := time.Now().Add(3 * time.Second)
+-			for counted(p.Stats()) == 0 && !tc.gaveUp && time.Now().Before(deadline) {
+-				time.Sleep(10 * time.Millisecond)
+-			}
+-			time.Sleep(300 * time.Millisecond) // a second decision would land by now
+-			s := p.Stats()
+-			got := Stats{Requests: s.Requests, ServerErrors: s.ServerErrors, Unreached: s.Unreached}
+-			if got.Requests != tc.want.Requests || got.ServerErrors != tc.want.ServerErrors || got.Unreached != tc.want.Unreached {
+-				t.Errorf("counted %+v, want %+v", got, tc.want)
+-			}
+-			p.mu.Lock()
+-			streak := p.consecutive
+-			p.mu.Unlock()
+-			if (streak == 1) != tc.streakUp || streak > 1 {
+-				t.Errorf("streak %d, want up %v", streak, tc.streakUp)
+-			}
+-		})
+-	}
+-}
+-
+-// upgrade asks for a WebSocket upgrade, writes on the connection if it
+-// gets one, and closes it.
+-func upgrade(t *testing.T, c *http.Client, origin string) {
+-	req, _ := http.NewRequest(http.MethodGet, origin+"/ws", nil)
+-	req.Header.Set("Connection", "Upgrade")
+-	req.Header.Set("Upgrade", "websocket")
+-	resp, err := c.Do(req)
+-	if err != nil {
+-		return
+-	}
+-	if rw, ok := resp.Body.(io.ReadWriteCloser); ok && resp.StatusCode == http.StatusSwitchingProtocols {
+-		fmt.Fprint(rw, "ping")
+-		io.ReadFull(rw, make([]byte, 4))
+-	}
+-	resp.Body.Close()
+-}
+-
+-// impatient is a tool that gives up after 300 ms.
+-func impatient(t *testing.T, c *http.Client, origin string) {
+-	quick := *c
+-	quick.Timeout = 300 * time.Millisecond
+-	if resp, err := quick.Get(origin + "/"); err == nil {
+-		io.ReadAll(resp.Body)
+-		resp.Body.Close()
+-	}
+-	time.Sleep(500 * time.Millisecond) // the proxy sees the tool's side end
+-}
+diff --git a/internal/errkind/outcome_test.go b/internal/errkind/outcome_test.go
+index 17e445d..1868ab8 100644
+--- a/internal/errkind/outcome_test.go
++++ b/internal/errkind/outcome_test.go
+@@ -81,7 +81,7 @@ func TestOneOutcomeRule(t *testing.T) {
+ 	}
+ 	root := filepath.Join("..", "..")
+ 	var files []string
+-	for _, dir := range []string{"internal/egress", "internal/publicmaps", "internal/report"} {
++	for _, dir := range []string{"internal/publicmaps", "internal/report"} { // the proxy's counting is its own PR (option b)
+ 		m, err := filepath.Glob(filepath.Join(root, dir, "*.go"))
+ 		if err != nil || len(m) == 0 {
+ 			t.Fatalf("%s: %v", dir, err)
+@@ -103,7 +103,7 @@ func TestOneOutcomeRule(t *testing.T) {
+ 			t.Errorf("%s: %s decides a request outcome; use errkind.OutcomeOf", f, d)
+ 		}
+ 	}
+-	if checked < 5 {
++	if checked < 4 {
+ 		t.Fatalf("checked %d files", checked)
+ 	}
+ 	// The rule finds what it is for, and not comments or strings.
+@@ -127,22 +127,6 @@ var v = "408 or 500"
+ 	if d := outcomeDecisions(t, "x.go", []byte(probe), nil); len(d) != 13 {
+ 		t.Errorf("found %d: %v, want 13", len(d), d)
+ 	}
+-	// The proxy records each request from one place (forward's deferred
+-	// decision), so no hook can count it a second time.
+-	var records int
+-	for _, f := range files {
+-		if strings.HasSuffix(f, "_test.go") || !strings.Contains(f, "egress") {
+-			continue
+-		}
+-		src, err := os.ReadFile(f)
+-		if err != nil {
+-			t.Fatal(err)
+-		}
+-		records += strings.Count(string(src), "p.record(")
+-	}
+-	if records != 1 {
+-		t.Errorf("the proxy records requests from %d places, want 1 (forward)", records)
+-	}
+ }
+ 
+ // outcomeDecisions lists the outcome decisions in Go source outside the
+diff --git a/internal/publicmaps/publicmaps.go b/internal/publicmaps/publicmaps.go
+index fcaed49..c32f047 100644
+--- a/internal/publicmaps/publicmaps.go
++++ b/internal/publicmaps/publicmaps.go
+@@ -103,16 +103,9 @@ func (p Probe) Unknown() []string {
+ 	return out
+ }
+ 
+-// Note adds p's failed requests to r: each listed as a gap, and those that
+-// failed (errkind.Outcome.TargetFailed) counted by kind in r.Failures, so
+-// the row and the headline show them (ADR 0076).
++// Note lists p's failed spec paths in r as gaps (ADR 0076). Counting
++// failed requests per check is its own PR (option b).
+ func (p Probe) Note(r *report.PluginResult) {
+-	if len(p.Failed) == 0 {
+-		return
+-	}
+-	if r.Failures == nil {
+-		r.Failures = &report.Failures{}
+-	}
+ 	for _, f := range p.Failed {
+ 		g := report.Gap{Cause: report.GapNoAnswer, Path: f.Path, Detail: fmt.Sprintf("the target answered %d", f.Status)}
+ 		if f.Err != nil {
+@@ -121,12 +114,8 @@ func (p Probe) Note(r *report.PluginResult) {
+ 		if f.Outcome == errkind.TooLarge {
+ 			g.Cause = report.GapTooLarge
+ 		}
+-		r.Failures.Add(f.Outcome)
+ 		r.AddGap(g)
+ 	}
+-	if r.Failures.Empty() {
+-		r.Failures = nil
+-	}
+ }
+ 
+ // Getter sends one GET and returns the status and body, as egress.Get.
+diff --git a/internal/publicmaps/publicmaps_test.go b/internal/publicmaps/publicmaps_test.go
+index 9829766..34e4909 100644
+--- a/internal/publicmaps/publicmaps_test.go
++++ b/internal/publicmaps/publicmaps_test.go
+@@ -233,9 +233,6 @@ func TestProbeSpecsFailed(t *testing.T) {
+ 	}
+ 	var r report.PluginResult
+ 	p.Note(&r)
+-	if f := r.Failures; f == nil || f.ConnRefused != 1 || f.ServerErrors != 1 || f.Timeout != 1 || f.Requests() != 3 {
+-		t.Errorf("failures %+v", r.Failures)
+-	}
+ 	gaps := []report.Gap{
+ 		{Cause: report.GapNoAnswer, Path: "/openapi.json", Detail: refused.Error()},
+ 		{Cause: report.GapNoAnswer, Path: "/swagger.json", Detail: "the target answered 503"},
+@@ -251,7 +248,7 @@ func TestProbeSpecsFailed(t *testing.T) {
+ 	}
+ 	var none report.PluginResult
+ 	(Probe{}).Note(&none)
+-	if none.Failures != nil || none.GapCount != 0 {
++	if none.GapCount != 0 {
+ 		t.Errorf("nothing failed, got %+v", none)
+ 	}
+ }
+@@ -269,8 +266,8 @@ func TestNoteEveryOutcome(t *testing.T) {
+ 		if o == errkind.TooLarge {
+ 			want = report.GapTooLarge
+ 		}
+-		if r.GapCount != 1 || r.Gaps[0].Cause != want || (r.Failures.Requests() == 1) != o.TargetFailed() {
+-			t.Errorf("outcome %d: gaps %+v, failures %+v", o, r.Gaps, r.Failures)
++		if r.GapCount != 1 || r.Gaps[0].Cause != want {
++			t.Errorf("outcome %d: gaps %+v", o, r.Gaps)
+ 		}
+ 	}
+ }
+diff --git a/internal/report/failures.go b/internal/report/failures.go
+deleted file mode 100644
+index 3767835..0000000
+--- a/internal/report/failures.go
++++ /dev/null
+@@ -1,109 +0,0 @@
+-package report
+-
+-import (
+-	"fmt"
+-	"strings"
+-
+-	"github.com/Gobbuwu/SiegeKit/internal/errkind"
+-)
+-
+-// Failures counts the requests that failed while a check ran, by kind. It
+-// is shown in the check's row and summed in the headline, so a run never
+-// reads as clean while its requests failed (error-handling audit
+-// 2026-11-29, ADR 0076). A failed step that is not a request, such as a
+-// cleanup, is a note in the check's reason (Outcome.Notes).
+-type Failures struct {
+-	ServerErrors int `json:"serverErrors,omitempty"` // answers with a 5xx status
+-	Timeout      int `json:"timeout,omitempty"`      // no answer in time
+-	ConnRefused  int `json:"connectionRefused,omitempty"`
+-	Reset        int `json:"reset,omitempty"` // connection reset
+-	Other        int `json:"other,omitempty"` // closed without an answer, or another error
+-}
+-
+-// Add counts one request by its outcome: a 5xx answer or no answer, by
+-// kind. Other outcomes are answers, or the tool's own, and are not counted.
+-func (f *Failures) Add(o errkind.Outcome) {
+-	switch o {
+-	case errkind.ServerError:
+-		f.ServerErrors++
+-	case errkind.Timeout:
+-		f.Timeout++
+-	case errkind.Refused:
+-		f.ConnRefused++
+-	case errkind.Reset:
+-		f.Reset++
+-	case errkind.NoAnswer:
+-		f.Other++
+-	}
+-}
+-
+-// Requests is the number of failed requests.
+-func (f *Failures) Requests() int {
+-	if f == nil {
+-		return 0
+-	}
+-	return f.ServerErrors + f.Timeout + f.ConnRefused + f.Reset + f.Other
+-}
+-
+-// Unanswered is the number of requests that got no answer at all.
+-func (f *Failures) Unanswered() int {
+-	if f == nil {
+-		return 0
+-	}
+-	return f.Timeout + f.ConnRefused + f.Reset + f.Other
+-}
+-
+-// Empty reports whether nothing failed.
+-func (f *Failures) Empty() bool { return f.Requests() == 0 }
+-
+-// String lists the failures for the check's row.
+-func (f *Failures) String() string {
+-	if f == nil {
+-		return ""
+-	}
+-	var p []string
+-	for _, c := range []struct {
+-		n    int
+-		what string
+-	}{
+-		{f.ServerErrors, "answered with a server error (5xx)"},
+-		{f.Timeout, "timed out"},
+-		{f.ConnRefused, "connection refused"},
+-		{f.Reset, "connection reset"},
+-		{f.Other, "closed or failed without an answer"},
+-	} {
+-		if c.n > 0 {
+-			p = append(p, fmt.Sprintf("%d %s", c.n, c.what))
+-		}
+-	}
+-	if len(p) > 0 {
+-		p[0] = "requests: " + p[0]
+-	}
+-	return strings.Join(p, "; ")
+-}
+-
+-// failureSentence is the headline's sentence on failures, or "". A
+-// request that got no answer is work the check did not do; a 5xx answer is
+-// an answer (scanners provoke them on purpose: about 540 per nuclei run on
+-// Juice Shop, ADR 0076), so it is named apart, not read as lost coverage.
+-func (r *Run) failureSentence() string {
+-	var lost, lostChecks, five, fiveChecks int
+-	for _, p := range r.Plugins {
+-		if k := p.Failures.Unanswered(); k > 0 {
+-			lost += k
+-			lostChecks++
+-		}
+-		if p.Failures != nil && p.Failures.ServerErrors > 0 {
+-			five += p.Failures.ServerErrors
+-			fiveChecks++
+-		}
+-	}
+-	var s []string
+-	if lost > 0 {
+-		s = append(s, fmt.Sprintf("%d request(s) got no answer in %d check(s), so those checks tested less than they tried.", lost, lostChecks))
+-	}
+-	if five > 0 {
+-		s = append(s, fmt.Sprintf("The target answered %d request(s) in %d check(s) with a server error (5xx).", five, fiveChecks))
+-	}
+-	return strings.Join(s, " ")
+-}
+diff --git a/internal/report/failures_test.go b/internal/report/failures_test.go
+deleted file mode 100644
+index 521487c..0000000
+--- a/internal/report/failures_test.go
++++ /dev/null
+@@ -1,47 +0,0 @@
+-package report
+-
+-import (
+-	"strings"
+-	"testing"
+-
+-	"github.com/Gobbuwu/SiegeKit/internal/errkind"
+-)
+-
+-// A 5xx is an answer: a run whose only failures are 5xx answers does not
+-// say its checks tested less (fresh review, PR #102: every Juice Shop scan
+-// said so), and requests with no answer do.
+-func TestFailureSentence(t *testing.T) {
+-	for name, c := range map[string]struct {
+-		f          []*Failures
+-		want, none string
+-	}{
+-		"only 5xx":  {[]*Failures{{ServerErrors: 550}, nil}, "The target answered 550 request(s) in 1 check(s) with a server error (5xx).", "tested less"},
+-		"no answer": {[]*Failures{{Timeout: 2, Reset: 1}, {ConnRefused: 4}}, "7 request(s) got no answer in 2 check(s), so those checks tested less than they tried.", "5xx"},
+-		"both":      {[]*Failures{{ServerErrors: 3, Other: 1}}, "1 request(s) got no answer in 1 check(s), so those checks tested less than they tried. The target answered 3 request(s) in 1 check(s) with a server error (5xx).", ""},
+-		"none":      {[]*Failures{nil, {}}, "", "request(s)"},
+-	} {
+-		r := &Run{}
+-		for _, f := range c.f {
+-			r.Plugins = append(r.Plugins, PluginResult{Status: Ran, Failures: f})
+-		}
+-		got := r.failureSentence()
+-		if got != c.want {
+-			t.Errorf("%s: %q, want %q", name, got, c.want)
+-		}
+-		if c.none != "" && strings.Contains(r.Headline(), c.none) {
+-			t.Errorf("%s: headline %q has %q", name, r.Headline(), c.none)
+-		}
+-	}
+-}
+-
+-// Every outcome is counted as the outcome says: the target's failures by
+-// kind, nothing else.
+-func TestFailuresAddEveryOutcome(t *testing.T) {
+-	for o := errkind.Outcome(0); o < errkind.NumOutcomes; o++ {
+-		var f Failures
+-		f.Add(o)
+-		if (f.Requests() == 1) != o.TargetFailed() || (f.Unanswered() == 1) != o.Unanswered() || f.Requests() > 1 {
+-			t.Errorf("outcome %d: %+v", o, f)
+-		}
+-	}
+-}
+diff --git a/internal/report/report.go b/internal/report/report.go
+index 5d381a6..a515263 100644
+--- a/internal/report/report.go
++++ b/internal/report/report.go
+@@ -133,9 +133,6 @@ type PluginResult struct {
+ 	Completeness Completeness `json:"completeness,omitempty"`
+ 	// Usage is what the check's container used, as the waiter measured it.
+ 	Usage *Usage `json:"usage,omitempty"`
+-	// Failures counts the check's failed requests by kind (ADR 0076); a
+-	// failed step such as a cleanup is a note in Reason (Outcome.Notes).
+-	Failures *Failures `json:"failures,omitempty"`
+ }
+ 
+ // Stop is why a check was cut short (ADR 0067).
+@@ -440,11 +437,7 @@ func (r *Run) Counts() map[findings.Severity]int {
+ 
+ // Headline is the one-sentence summary at the top of every report.
+ func (r *Run) Headline() string {
+-	h := r.findingsSentence()
+-	if f := r.failureSentence(); f != "" {
+-		h += " " + f
+-	}
+-	return h
++	return r.findingsSentence()
+ }
+ 
+ func (r *Run) findingsSentence() string {
+@@ -652,7 +645,7 @@ code,pre{font:13px ui-monospace,monospace;white-space:pre-wrap;word-break:break-
+ <h2>What was tested</h2>
+ <table>
+ <tr><th>Check</th><th>Family</th><th>Tool</th><th>Status</th><th>Findings</th></tr>
+-{{range .Plugins}}<tr><td>{{.ID}}</td><td>{{.Family}}</td><td>{{.Tool}} {{.Version}}</td><td>{{.Status}}{{if .Reason}}: {{.Reason}}{{end}}{{with .IgnoreNote}}<br>Repository ignores: {{.}}{{end}}{{with .Input}}<br>Tested from: {{.}}{{end}}{{with .Result}}<br>Result: {{.}}{{end}}{{with .Stop}}<br>Cut short: {{.}}{{end}}{{if not .Failures.Empty}}<br>Failures: {{.Failures}}{{end}}{{with .GapNote}}<br>Gaps: {{.}}{{end}}{{if eq .Completeness "not-proven"}}<br>Not proven complete: the tool gives no count of what it read.{{end}}{{if or .Requests .Refused}}<br>Requests answered by the target: {{.Requests}}. Refused by SiegeKit: {{.Refused}}{{if .RefusedTo}} ({{range $i, $d := .RefusedTo}}{{if $i}}, {{end}}<code>{{$d}}</code>{{end}}){{end}}.{{end}}</td><td>{{.Findings}}</td></tr>
++{{range .Plugins}}<tr><td>{{.ID}}</td><td>{{.Family}}</td><td>{{.Tool}} {{.Version}}</td><td>{{.Status}}{{if .Reason}}: {{.Reason}}{{end}}{{with .IgnoreNote}}<br>Repository ignores: {{.}}{{end}}{{with .Input}}<br>Tested from: {{.}}{{end}}{{with .Result}}<br>Result: {{.}}{{end}}{{with .Stop}}<br>Cut short: {{.}}{{end}}{{with .GapNote}}<br>Gaps: {{.}}{{end}}{{if eq .Completeness "not-proven"}}<br>Not proven complete: the tool gives no count of what it read.{{end}}{{if or .Requests .Refused}}<br>Requests answered by the target: {{.Requests}}. Refused by SiegeKit: {{.Refused}}{{if .RefusedTo}} ({{range $i, $d := .RefusedTo}}{{if $i}}, {{end}}<code>{{$d}}</code>{{end}}){{end}}.{{end}}</td><td>{{.Findings}}</td></tr>
+ {{else}}<tr><td colspan="5">No checks were selected.</td></tr>{{end}}
+ </table>
+ 
+diff --git a/internal/runner/exits_test.go b/internal/runner/exits_test.go
+index 1c4b495..511420e 100644
+--- a/internal/runner/exits_test.go
++++ b/internal/runner/exits_test.go
+@@ -342,41 +342,6 @@ func TestHostBlockedKeepsEveryEarlierReason(t *testing.T) {
+ 	}
+ }
+ 
+-// TestRunURLRecordsFailures checks that the proxy's failed requests reach
+-// the check's row by kind, on a run that ends and on one the proxy stops,
+-// and that a relay left running is said in the reason (ADR 0076).
+-func TestRunURLRecordsFailures(t *testing.T) {
+-	zap := builtin(t, "zap")
+-	stats := egress.Stats{Requests: 20, ServerErrors: 2, Unreached: egress.Unreached{Timeout: 3, Reset: 1}}
+-	for name, res := range map[string]*ActiveResult{
+-		"ran":                  {Result: &sandbox.Result{Status: sandbox.Completed}, Stats: stats, CleanupErr: errors.New("rm: engine did not answer")},
+-		"stopped by the proxy": {Result: &sandbox.Result{Status: sandbox.Failed, ExitCode: -1}, Stats: stats, Stopped: "the target kept failing", CleanupErr: errors.New("rm: engine did not answer")},
+-	} {
+-		_, w := newStartPage(t)
+-		opt := urlOpts(t)
+-		opt.Watch = w
+-		r, err := RunURL(context.Background(), func(_ context.Context, s sandbox.Spec, _ egress.Config) (*ActiveResult, error) {
+-			if err := os.WriteFile(filepath.Join(s.OutDir, zap.Output.File), []byte(zapSecretReport), 0o600); err != nil {
+-				t.Fatal(err)
+-			}
+-			return res, nil
+-		}, []*manifest.Manifest{zap}, opt)
+-		if err != nil {
+-			t.Fatal(err)
+-		}
+-		p := r.Plugins[0]
+-		if f := p.Failures; f == nil || *f != (report.Failures{ServerErrors: 2, Timeout: 3, Reset: 1}) {
+-			t.Errorf("%s: failures %+v", name, p.Failures)
+-		}
+-		if !strings.Contains(p.Reason, "cleanup failed, a container may still be running: rm: engine did not answer") {
+-			t.Errorf("%s: reason %q", name, p.Reason)
+-		}
+-		if h := r.Headline(); !strings.Contains(h, "4 request(s) got no answer in 1 check(s), so those checks tested less than they tried. The target answered 2 request(s) in 1 check(s) with a server error (5xx).") {
+-			t.Errorf("%s: headline %q", name, h)
+-		}
+-	}
+-}
+-
+ // The proxy's counts are kept when the run ends in an error, and a tool
+ // container that could not be removed after the proxy stopped the run is
+ // not dropped with the cancel (fresh review, PR #102).
+@@ -385,7 +350,7 @@ func TestRunURLKeepsCountsOnError(t *testing.T) {
+ 	_, w := newStartPage(t)
+ 	opt := urlOpts(t)
+ 	opt.Watch = w
+-	res := &ActiveResult{Stats: egress.Stats{Requests: 40, ServerErrors: 1, Unreached: egress.Unreached{Refused: 2}}}
++	res := &ActiveResult{Stats: egress.Stats{Requests: 40, ServerErrors: 1}}
+ 	r, err := RunURL(context.Background(), func(context.Context, sandbox.Spec, egress.Config) (*ActiveResult, error) {
+ 		return res, errors.New("SiegeKit's egress proxy stopped serving")
+ 	}, []*manifest.Manifest{zap}, opt)
+@@ -393,8 +358,8 @@ func TestRunURLKeepsCountsOnError(t *testing.T) {
+ 		t.Fatal(err)
+ 	}
+ 	p := r.Plugins[0]
+-	if p.Status != report.Failed || p.Requests != 40 || p.Failures == nil || p.Failures.Requests() != 3 {
+-		t.Errorf("plugin %+v failures %+v", p, p.Failures)
++	if p.Status != report.Failed || p.Requests != 40 {
++		t.Errorf("plugin %+v", p)
+ 	}
+ 
+ 	rm := errors.New("SiegeKit could not remove container siegekit-x")
+diff --git a/internal/runner/url.go b/internal/runner/url.go
+index 23d2f0c..c417573 100644
+--- a/internal/runner/url.go
++++ b/internal/runner/url.go
+@@ -256,10 +256,6 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt
+ 	if res != nil {
+ 		// What the proxy counted holds on an error too.
+ 		pr.Requests, pr.Refused, pr.RefusedTo = res.Stats.Requests, res.Stats.Refused, res.Stats.RefusedTo
+-		un := res.Stats.Unreached
+-		if f := (&report.Failures{ServerErrors: res.Stats.ServerErrors, Timeout: un.Timeout, ConnRefused: un.Refused, Reset: un.Reset, Other: un.Other}); !f.Empty() {
+-			pr.Failures = f
+-		}
+ 		if res.CleanupErr != nil {
+ 			pr.Outcome.Notes = report.Add(pr.Outcome.Notes, "cleanup failed, a container may still be running: "+res.CleanupErr.Error())
+ 		}

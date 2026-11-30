@@ -1,5 +1,12 @@
 name: Measure the proxy stop, S1 vs S2 (temporary)
 
+# Design options (2026-11-30, after fresh round 5): base a44450e, pr (this
+# head), a (.github/zz-measure/opt-a.patch: transport facts; option c runs
+# the same code, only its guard test differs) and b (opt-b.patch: the PR
+# narrowed, proxy counting as on main), each through siegekit scan on the
+# reset stub, Juice Shop with no faults and Juice Shop stopped partway.
+# The walls job: what real apps behind a login answer at the spec paths.
+
 # Round 3 (2026-11-30): no change from 2f441e5 (before the class rebuild,
 # ADR 0076 item 9) to this head: the same stop, findings and counts.
 
@@ -29,7 +36,7 @@ jobs:
     # Round 4 (2026-11-30): no change from a44450e, through SiegeKit.
     name: Stop ${{ matrix.engine }}, ${{ matrix.os == 'ubuntu-24.04-arm' && 'arm64' || 'amd64' }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -53,6 +60,11 @@ jobs:
           (cd "$RUNNER_TEMP/basesrc" && git log -1 --format='base %h %s' && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/base" ./cmd/siegekit)
           git log -1 --format='pr %h %s'
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/pr" ./cmd/siegekit
+          for o in a b; do
+            git worktree add -q --detach "$RUNNER_TEMP/src-$o" HEAD
+            (cd "$RUNNER_TEMP/src-$o" && git apply "$GITHUB_WORKSPACE/.github/zz-measure/opt-$o.patch" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/$o" ./cmd/siegekit)
+            echo "built option $o"
+          done
       - name: Environment
         run: |
           uname -srm; $E --version; $E info --format '{{json .}}' 2>/dev/null | jq -c '{cgroup: (.host.cgroupVersion // .CgroupVersion), rootless: (.host.security.rootless // (.SecurityOptions | tostring | contains("rootless")))}' || true
@@ -83,7 +95,7 @@ jobs:
           openssl req -x509 -newkey rsa:2048 -nodes -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
             -keyout "$RUNNER_TEMP/k.pem" -out "$RUNNER_TEMP/c.pem" -days 2 2> /dev/null
           # Two rounds: whether the stop fires on this stub varies from run to run.
-          for r in 1 2; do for b in base pr; do
+          for r in 1; do for b in base pr a b; do
             python3 .github/zz-measure/stub.py mixed 18082 "$RUNNER_TEMP/stub-$b-$r.log" "$RUNNER_TEMP/c.pem" "$RUNNER_TEMP/k.pem" &
             pid=$!; sleep 1
             "$RUNNER_TEMP/run.sh" stub-$b-$r $b --only ffuf,nuclei https://127.0.0.1:18082/
@@ -100,12 +112,12 @@ jobs:
           exit 1
       - name: Juice Shop with no faults
         run: |
-          for b in base pr; do "$RUNNER_TEMP/run.sh" js-$b $b --only ffuf,nuclei,public-maps http://127.0.0.1:3000/; done
-          for b in base pr; do echo "$b findings per check: $(jq -c '[.plugins[] | select(.status != "skipped") | {(.id): .findings}] | add' "$RUNNER_TEMP/js-$b/report.json")"; done | tee -a "$RUNNER_TEMP/summary.txt"
+          for b in base pr a b; do "$RUNNER_TEMP/run.sh" js-$b $b --only ffuf,nuclei,public-maps http://127.0.0.1:3000/; done
+          for b in base pr a b; do echo "$b findings per check: $(jq -c '[.plugins[] | select(.status != "skipped") | {(.id): .findings}] | add' "$RUNNER_TEMP/js-$b/report.json")"; done | tee -a "$RUNNER_TEMP/summary.txt"
       - name: Juice Shop stopped 60 s into a nuclei scan
         if: always()
         run: |
-          for b in base pr; do
+          for b in base pr a b; do
             docker start juice-shop > /dev/null
             for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:3000/ && break; sleep 2; done
             # The scan's terminal log is written only at the end, so the stop
@@ -140,6 +152,55 @@ jobs:
       - name: Summary
         if: always()
         run: cat "$RUNNER_TEMP/summary.txt" 2>/dev/null || true
+
+  walls:
+    name: Login walls at spec paths (docker, amd64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      E: docker
+      SIEGEKIT_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/pr" ./cmd/siegekit
+      - name: Apps behind a login, each with its default setup
+        run: |
+          paths="/openapi.json /openapi.yaml /swagger.json /swagger.yaml /v3/api-docs /v2/api-docs /api-docs /api/openapi.json /api/swagger.json /swagger/v1/swagger.json /api-docs/swagger-ui-init.js"
+          check() { # name port
+            name=$1 port=$2
+            for i in $(seq 1 90); do curl -s -o /dev/null http://127.0.0.1:$port/ && break; sleep 2; done
+            echo "== $name ($(docker inspect --format '{{index .RepoDigests 0}}' "$(docker inspect --format '{{.Image}}' $name)" 2>/dev/null))" | tee -a "$RUNNER_TEMP/walls.txt"
+            for p in $paths; do
+              code=$(curl -s -o "$RUNNER_TEMP/b" -w '%{http_code}' "http://127.0.0.1:$port$p")
+              pw=$(grep -ciE 'type="?password' "$RUNNER_TEMP/b" || true)
+              echo "  $p -> $code, $(wc -c < "$RUNNER_TEMP/b") bytes, password fields: $pw, $(head -c 80 "$RUNNER_TEMP/b" | tr -d '\n\r' | tr -c '[:print:]' ' ')" | tee -a "$RUNNER_TEMP/walls.txt"
+            done
+            timeout -k 15 600 "$RUNNER_TEMP/pr" scan --yes --no-save --authorized-host 127.0.0.1 --only public-maps,schemathesis --report-dir "$RUNNER_TEMP/r-$name" "http://127.0.0.1:$port/" < /dev/null > "$RUNNER_TEMP/r-$name.out" 2>&1; echo "  siegekit exit $?" | tee -a "$RUNNER_TEMP/walls.txt"
+            jq -c '.plugins[] | {id, status, reason}' "$RUNNER_TEMP/r-$name/report.json" 2>/dev/null | cut -c1-400 | tee -a "$RUNNER_TEMP/walls.txt"
+            docker rm -f $name > /dev/null
+          }
+          run_app() { # name port image args...
+            name=$1 port=$2 image=$3; shift 3
+            if docker run -d --name $name -p 127.0.0.1:$port:${CPORT:-$port} "$@" $image > /dev/null 2>&1; then check $name $port; else echo "== $name: $image did not start" | tee -a "$RUNNER_TEMP/walls.txt"; fi
+          }
+          CPORT=3000 run_app grafana 3100 docker.io/grafana/grafana:11.3.0
+          CPORT=3000 run_app gitea 3200 docker.io/gitea/gitea:1.22.3 -e GITEA__security__INSTALL_LOCK=true -e GITEA__service__REQUIRE_SIGNIN_VIEW=true -e GITEA__database__DB_TYPE=sqlite3
+          CPORT=8080 run_app jenkins 3300 docker.io/jenkins/jenkins:2.479.1-lts
+          CPORT=8080 run_app code-server 3400 docker.io/codercom/code-server:4.95.3
+          CPORT=8888 run_app jupyter 3500 docker.io/jupyter/base-notebook:2023-10-20
+          CPORT=9000 run_app portainer 3600 docker.io/portainer/portainer-ce:2.21.4
+          CPORT=3001 run_app uptime-kuma 3700 docker.io/louislam/uptime-kuma:1.23.15
+          CPORT=80 run_app nextcloud 3800 docker.io/library/nextcloud:30.0.2-apache
+      - name: Summary
+        if: always()
+        run: cat "$RUNNER_TEMP/walls.txt" 2>/dev/null || true
 
   spec:
     if: false # measured in runs 46358420928 and 46363826527
