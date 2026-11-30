@@ -1123,6 +1123,28 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				var ok bool
 				rp.noise, ok = contentNoise(rp.Before, rp.Again)
 				rp.Noisy = !ok
+				if protoRule == "POS" && ok { // TEMPORARY: A's third read
+					if err := sleep(ctx, posDelay); err != nil {
+						return res, err
+					}
+					third, err := do(http.MethodGet, rp.ReadPath, readHeader, nil)
+					if err != nil {
+						return res, err
+					}
+					rp.Reads++
+					noisy, ok3 := posNoise3(rp.Before, rp.Again, third)
+					rp.noise, rp.Noisy = withPos(rp.noise, noisy), !ok3
+				}
+				if protoRule == "CTRL" { // TEMPORARY: the control
+					var k Answer
+					cp := ctrlPath(rp.ReadPath)
+					if cp != "" {
+						if k, err = do(http.MethodGet, cp, readHeader, nil); err != nil {
+							return res, err
+						}
+					}
+					rp.noise = withCtrl(rp.noise, k, cp != "")
+				}
 			}
 			h := without(sw.Header, session)
 			for k, vs := range sessionOf[who] {
@@ -1212,6 +1234,29 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				}
 				rp.PageReads = 2
 				noise, ok := contentNoise(rp.Page, p2)
+				if protoRule == "POS" && ok { // TEMPORARY: a third read
+					if err := sleep(ctx, posDelay); err != nil {
+						return sent(err)
+					}
+					p3, err := do(http.MethodGet, sw.Path, gh, nil)
+					if err != nil {
+						return sent(err)
+					}
+					rp.PageReads++
+					var noisy map[string]bool
+					noisy, ok = posNoise3(rp.Page, p2, p3)
+					noise = withPos(noise, noisy)
+				}
+				if protoRule == "CTRL" { // TEMPORARY: the control
+					var k Answer
+					cp := ctrlPath(sw.Path)
+					if cp != "" {
+						if k, err = do(http.MethodGet, cp, gh, nil); err != nil {
+							return sent(err)
+						}
+					}
+					noise = withCtrl(noise, k, cp != "")
+				}
 				// Compared both ways (compare): the same page means the
 				// method was ignored, another page means the write took,
 				// and anything partial is undetermined (ADR 0074 card 8).

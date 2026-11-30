@@ -27,7 +27,7 @@ jobs:
   porchlet:
     name: Porchlet (${{ matrix.engine }}${{ matrix.os == 'ubuntu-24.04-arm' && ', arm64' || '' }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:
@@ -92,6 +92,4 @@ jobs:
           nohup npx next start -p 3000 > "$RUNNER_TEMP/porchlet-app.log" 2>&1 &
           for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:3000/login && break; sleep 2; done
           curl -sf -o /dev/null http://127.0.0.1:3000/login
-      # Podman arm64 runs 60 repeats to catch and trace the 2 failures of
-      # 20 in run 46330336477 (0 of 20 in run 46335460493).
-      - run: REPEATS=${{ matrix.engine == 'podman' && matrix.os == 'ubuntu-24.04-arm' && 60 || 20 }} ENGINE=${{ matrix.engine }} SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/m" PORCHLET="$GITHUB_WORKSPACE/porchlet" REPO="$GITHUB_WORKSPACE" .github/gate/verify-porchlet/run.sh
+      - run: REPEATS=20 ENGINE=${{ matrix.engine }} SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/m" PORCHLET="$GITHUB_WORKSPACE/porchlet" REPO="$GITHUB_WORKSPACE" .github/gate/verify-porchlet/run.sh

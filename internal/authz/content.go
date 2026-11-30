@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // A unit is one thing an answer shows, in a slot: an HTML page's text
@@ -42,7 +45,7 @@ func contentUnits(b []byte) map[unit]int {
 		return u
 	}
 	shown := map[string]bool{}
-	htmlUnits(b, u, shown) // a page, a fragment or plain text (one text)
+	htmlUnits(b, u, shown, nil) // a page, a fragment or plain text (one text)
 	if f := streamedRows(b); f != "" {
 		streamedUnits(f, shown, u)
 	}
@@ -73,13 +76,19 @@ func jsonUnits(path string, v any, u map[unit]int) {
 
 // htmlUnits adds a page's text and form values. Text runs end at a tag;
 // comments do not split them (React puts <!-- --> between adjacent text).
-func htmlUnits(b []byte, u map[unit]int, shown map[string]bool) {
+func htmlUnits(b []byte, u map[unit]int, shown map[string]bool, ord *[]unit) {
 	s := string(b)
+	add := func(k unit) { // TEMPORARY ord: option POS reads units in page order
+		u[k]++
+		if ord != nil {
+			*ord = append(*ord, k)
+		}
+	}
 	var text strings.Builder
 	flush := func() {
 		t := squash(html.UnescapeString(text.String()))
 		if t != "" {
-			u[unit{"text:" + reDigits.ReplaceAllString(t, "#"), t}]++
+			add(unit{"text:" + reDigits.ReplaceAllString(t, "#"), t})
 			shown[t] = true
 		}
 		text.Reset()
@@ -144,20 +153,20 @@ func htmlUnits(b []byte, u map[unit]int, shown map[string]bool) {
 			}
 			if name == "textarea" || name == "title" {
 				t := strings.TrimSpace(html.UnescapeString(s[:end]))
-				u[unit{name + ":" + attrs["name"], t}]++
+				add(unit{name + ":" + attrs["name"], t})
 				shown[squash(t)] = true
 			}
 			s = s[end:]
 		case "input":
 			if v, ok := attrs["value"]; ok {
-				u[unit{"input:" + attrs["name"], v}]++
+				add(unit{"input:" + attrs["name"], v})
 			}
 			if _, ok := attrs["checked"]; ok {
-				u[unit{"checked:" + attrs["name"], attrs["value"]}]++
+				add(unit{"checked:" + attrs["name"], attrs["value"]})
 			}
 		case "option":
 			if _, ok := attrs["selected"]; ok {
-				u[unit{"selected", attrs["value"]}]++
+				add(unit{"selected", attrs["value"]})
 			}
 		}
 	}
@@ -483,6 +492,9 @@ func masked(sp []span, vary []bool) string {
 // reads showed only unstable values of its shape in this slot, and v is
 // one of them outside the marks that differed between the two reads.
 func (n slotNoise) noiseOnly(v string) bool {
+	if protoRule == "E" || protoRule == "STRUCT" { // TEMPORARY
+		return false
+	}
 	m, ok := n.masks[shape(v)]
 	if !ok {
 		return false
@@ -623,6 +635,17 @@ const (
 )
 
 func compare(base, y Answer, noise noiseSet) evidence {
+	switch protoRule { // TEMPORARY
+	case "POS":
+		if n, ok := noise[keyPos]; ok {
+			return posCompare(base, y, n.seen)
+		}
+		return eNone
+	case "STRUCT":
+		if e, ok := structCompare(base, y); ok {
+			return e
+		}
+	}
 	if base.Status != y.Status {
 		return eChanged
 	}
@@ -643,6 +666,9 @@ func compare(base, y Answer, noise noiseSet) evidence {
 		return eNone
 	}
 	app := appValues(base.Body)
+	if protoRule == "CTRL" { // TEMPORARY
+		app = ctrlApp(noise)
+	}
 	for k, vs := range sb {
 		n, noisy := noise[k]
 		for v := range vs {
@@ -759,6 +785,9 @@ func statusSlot(k string) bool {
 // A slot that differs on every answer, such as a render time, does not
 // stay.
 func contentChangeStayed(before, after, settle Answer, noise noiseSet) bool {
+	if n, ok := noise[keyPos]; ok && protoRule == "POS" { // TEMPORARY
+		return posStayed(before, after, settle, n.seen)
+	}
 	if after.Status != before.Status {
 		return settle.Status == after.Status
 	}
@@ -841,4 +870,353 @@ func jsonValues(b []byte) ([]any, bool) {
 		}
 		vs = append(vs, v)
 	}
+}
+
+// ==== TEMPORARY prototypes ====
+
+// TEMPORARY (PR #103 design-options measurement, removed before merge):
+// four prototype rules behind SIEGEKIT_PROTO_RULE, each as small as it can
+// be, measured beside the head's rule (H plus the round 1 fixes):
+//
+//   - E: no noise by shape (noiseOnly is never true).
+//   - CTRL: a control answer in place of the "what is data" model: a value
+//     proves whose data an answer holds only when a control answer (A's
+//     request with every ID in its path or query swapped for one that does
+//     not exist) does not show it. No ID, no control, no proof.
+//   - POS: a third read of A after a delay, and noise by position: a unit is
+//     a word at its place in the answer (an HTML text run, a form control, a
+//     JSON or flight leaf, by order and path), and noise is every place
+//     where any two of A's three reads differ. The data model is the head's.
+//   - STRUCT: decide only on structured answers (JSON, React flight): an
+//     HTML page compared with another that is not byte-identical outside
+//     its nonce attributes proves nothing. Noise as E on structured answers.
+
+var protoRule = os.Getenv("SIEGEKIT_PROTO_RULE")
+
+// posDelay is the wait before A's third read under POS.
+var posDelay = func() time.Duration {
+	if ms, err := strconv.Atoi(os.Getenv("SIEGEKIT_PROTO_DELAY_MS")); err == nil {
+		return time.Duration(ms) * time.Millisecond
+	}
+	return time.Second
+}()
+
+// Special noiseSet keys; no slot starts with a NUL byte.
+const (
+	keyPos  = "\x00pos"
+	keyCtrl = "\x00ctrl"
+)
+
+// ---- STRUCT ----
+
+func structured(b []byte) bool {
+	t := bytes.TrimLeft(b, " \t\r\n")
+	if len(t) > 0 && (t[0] == '{' || t[0] == '[') {
+		if _, ok := jsonValues(b); ok {
+			return true
+		}
+	}
+	return reFlightRow.Match(t)
+}
+
+var reNonceAttr = regexp.MustCompile(`\snonce="[^"]*"`)
+
+func structCompare(base, y Answer) (evidence, bool) {
+	if structured(base.Body) && structured(y.Body) {
+		return 0, false // compared as the head does, without shape noise
+	}
+	if base.Status != y.Status {
+		return eChanged, true
+	}
+	if bytes.Equal(reNonceAttr.ReplaceAll(base.Body, nil), reNonceAttr.ReplaceAll(y.Body, nil)) {
+		for k := range slots(base.Body) {
+			if strings.HasPrefix(k, "text:") || strings.HasPrefix(k, "input:") || strings.HasPrefix(k, "textarea:") {
+				return eSame, true
+			}
+		}
+	}
+	return eNone, true
+}
+
+// ---- POS ----
+
+type punit struct {
+	value string
+	data  bool
+}
+
+// posUnits are an answer's words by place.
+func posUnits(b []byte) map[string]punit {
+	out := map[string]punit{}
+	words := func(p, s string, data bool) {
+		for j, w := range strings.Fields(s) {
+			out[fmt.Sprintf("%s#%d", p, j)] = punit{w, data}
+		}
+	}
+	t := bytes.TrimLeft(b, " \t\r\n")
+	if len(t) > 0 && (t[0] == '{' || t[0] == '[') {
+		if vs, ok := jsonValues(b); ok {
+			for i, v := range vs {
+				posJSON(fmt.Sprintf("j%d", i), "", v, false, true, words, out)
+			}
+			return out
+		}
+	}
+	if reFlightRow.Match(t) {
+		posFlight("f", string(t), words, out)
+		return out
+	}
+	var ord []unit
+	htmlUnits(b, map[unit]int{}, map[string]bool{}, &ord)
+	for i, k := range ord {
+		words(fmt.Sprintf("h%d:%s", i, strings.SplitN(k.slot, ":", 2)[0]), k.value, true)
+	}
+	if f := streamedRows(b); f != "" {
+		posFlight("s", f, words, out)
+	}
+	return out
+}
+
+// posJSON walks a JSON value with array indices kept. flight marks the
+// head's flight data rule (only element props with a key, no "$" refs);
+// in tells whether the walk is inside an element's props.
+func posJSON(p, key string, v any, flight, in bool, words func(string, string, bool), out map[string]punit) {
+	plain := func(s string) bool { return !flight || (in && key != "") }
+	switch x := v.(type) {
+	case []any:
+		if flight && len(x) == 4 && x[0] == "$" {
+			for i, e := range x[:3] {
+				posJSON(fmt.Sprintf("%s[%d]", p, i), "", e, flight, false, words, out)
+			}
+			posJSON(p+"[3]", "", x[3], flight, true, words, out)
+			return
+		}
+		if len(x) == 0 {
+			out[p] = punit{"[]", false}
+		}
+		for i, e := range x {
+			posJSON(fmt.Sprintf("%s[%d]", p, i), key, e, flight, in, words, out)
+		}
+	case map[string]any:
+		if len(x) == 0 {
+			out[p] = punit{"{}", false}
+		}
+		for k, e := range x {
+			posJSON(p+"."+k, k, e, flight, in, words, out)
+		}
+	case string:
+		d := plain(x) && !statusKeys[strings.ToLower(key)]
+		if flight && strings.HasPrefix(x, "$") && !strings.HasPrefix(x, "$$") {
+			d = false
+		}
+		words(p, x, d)
+		if strings.TrimSpace(x) == "" {
+			out[p] = punit{strconv.Quote(x), false}
+		}
+	case json.Number:
+		out[p] = punit{x.String(), plain("") && !statusKeys[strings.ToLower(key)]}
+	default:
+		s, _ := json.Marshal(x)
+		out[p] = punit{string(s), false}
+	}
+}
+
+func posFlight(prefix, f string, words func(string, string, bool), out map[string]punit) {
+	for i, r := range flightRows(f) {
+		p := fmt.Sprintf("%s%d", prefix, i)
+		m := reFlightRow.FindStringSubmatchIndex(r)
+		if m == nil {
+			words(p+"row", r, true)
+			continue
+		}
+		tag, rest := r[m[4]:m[5]], r[m[1]:]
+		if tag != "" && tag != "T" {
+			continue
+		}
+		if tag == "T" {
+			words(p+"T", rest, true)
+			continue
+		}
+		var v any
+		d := json.NewDecoder(strings.NewReader(rest))
+		d.UseNumber()
+		if d.Decode(&v) == nil {
+			posJSON(p, "", v, true, false, words, out)
+		} else {
+			words(p+"row", rest, true)
+		}
+	}
+}
+
+// posNoise3 is the places where any two of A's three reads differ; false
+// when the three cannot be compared (an error or another status).
+func posNoise3(x, y, z Answer) (map[string]bool, bool) {
+	if x.Err != "" || y.Err != "" || z.Err != "" || x.Status != y.Status || y.Status != z.Status {
+		return nil, false
+	}
+	us := []map[string]punit{posUnits(x.Body), posUnits(y.Body), posUnits(z.Body)}
+	noisy := map[string]bool{}
+	for i, a := range us {
+		for p, u := range a {
+			for j, b := range us {
+				if i != j && b[p].value != u.value {
+					noisy[p] = true
+				}
+				if _, ok := b[p]; !ok {
+					noisy[p] = true
+				}
+			}
+		}
+	}
+	return noisy, true
+}
+
+func posCompare(base, y Answer, noisy map[string]bool) evidence {
+	if base.Status != y.Status {
+		return eChanged
+	}
+	pb, py := posUnits(base.Body), posUnits(y.Body)
+	data := false
+	for p, u := range pb {
+		if noisy[p] {
+			continue
+		}
+		v, ok := py[p]
+		if !ok || v.value != u.value {
+			return eChanged
+		}
+		data = data || u.data
+	}
+	for p := range py {
+		if _, ok := pb[p]; !ok && !noisy[p] {
+			return eChanged
+		}
+	}
+	if data {
+		return eSame
+	}
+	return eNone
+}
+
+func posStayed(before, after, settle Answer, noisy map[string]bool) bool {
+	if after.Status != before.Status {
+		return settle.Status == after.Status
+	}
+	pb, pa, ps := posUnits(before.Body), posUnits(after.Body), posUnits(settle.Body)
+	keys := map[string]bool{}
+	for p := range pb {
+		keys[p] = true
+	}
+	for p := range pa {
+		keys[p] = true
+	}
+	for p := range keys {
+		if noisy[p] {
+			continue
+		}
+		b, bok := pb[p]
+		a, aok := pa[p]
+		s, sok := ps[p]
+		if (bok != aok || b.value != a.value) && aok == sok && a.value == s.value {
+			return true
+		}
+	}
+	return false
+}
+
+// withPos stores POS noise in a noiseSet.
+func withPos(n noiseSet, noisy map[string]bool) noiseSet {
+	if n == nil {
+		n = noiseSet{}
+	}
+	n[keyPos] = slotNoise{seen: noisy}
+	return n
+}
+
+// ---- CTRL ----
+
+// ctrlPath is p with every ID in its path and query swapped for one that
+// does not exist, or "" when p names no ID.
+func ctrlPath(p string) string {
+	if !hasID(p) {
+		return ""
+	}
+	swap := func(s string) string {
+		switch {
+		case len(s) == 36 && strings.Count(s, "-") == 4:
+			return "00000000-0000-4000-8000-0000000d0e5d"
+		case strings.Trim(s, "0123456789") == "":
+			return "987654321"
+		}
+		return strings.Repeat("f", len(s)-1) + "e"
+	}
+	pathPart, query, hasQ := strings.Cut(p, "?")
+	segs := strings.Split(pathPart, "/")
+	for i, s := range segs {
+		if reID.MatchString(s) {
+			segs[i] = swap(s)
+		}
+	}
+	out := strings.Join(segs, "/")
+	if hasQ {
+		var qs []string
+		for _, kv := range strings.Split(query, "&") {
+			k, v, ok := strings.Cut(kv, "=")
+			if ok && reID.MatchString(v) {
+				v = swap(v)
+			}
+			if ok {
+				qs = append(qs, k+"="+v)
+			} else {
+				qs = append(qs, k)
+			}
+		}
+		out += "?" + strings.Join(qs, "&")
+	}
+	return out
+}
+
+// withCtrl stores the values of a control answer in a noiseSet; a missing
+// control (no ID, an error) stores none, so no value is data.
+func withCtrl(n noiseSet, k Answer, ok bool) noiseSet {
+	if n == nil {
+		n = noiseSet{}
+	}
+	vals := map[string]bool{}
+	if ok && k.Err == "" {
+		for _, vs := range slots(k.Body) {
+			for v := range vs {
+				vals[v] = true
+			}
+		}
+	}
+	n[keyCtrl] = slotNoise{seen: vals, lo: map[bool]int{true: 1}[ok && k.Err == ""]}
+	return n
+}
+
+// ctrlApp: under CTRL, a value is data when a control was read and does
+// not show it (format literals never are).
+func ctrlApp(n noiseSet) func(slot, v string) bool {
+	c, ok := n[keyCtrl]
+	return func(_ string, v string) bool {
+		switch v {
+		case "null", "true", "false", "[]", "{}":
+			return false
+		}
+		return ok && c.lo == 1 && !c.seen[v]
+	}
+}
+
+// ctrlHasData: a byte-identical answer proves A's data only when a value
+// of base is data by the control.
+func ctrlHasData(base Answer, n noiseSet) bool {
+	app := ctrlApp(n)
+	for k, vs := range slots(base.Body) {
+		for v := range vs {
+			if app(k, v) {
+				return true
+			}
+		}
+	}
+	return false
 }

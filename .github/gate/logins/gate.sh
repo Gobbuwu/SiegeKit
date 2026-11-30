@@ -248,10 +248,12 @@ exec "$SK" scan --yes --authorized-host 127.0.0.1 --no-save --report-dir "$W/rep
 SH
   chmod +x "$W/ws-scan.sh"
   set +e
+  local t1=$SECONDS # TEMPORARY (PR #103 design options)
   printf 'test accounts\nchange test data\n' | SIEGEKIT_SESSION_B="$(cat "$W/session-b")" SIEGEKIT_SESSION_C="$(cat "$W/session-c")" \
     script -qec "$W/ws-scan.sh" "$W/ws-scan.log" >/dev/null
   code=$?
   set -e
+  WS_SECS=$((SECONDS - t1)) # TEMPORARY
   echo "exit code $code"
   if [ "$code" -ne 0 ] && [ "$code" -ne 3 ]; then tail -30 "$W/ws-scan.log"; return 1; fi
   jq -r '.plugins[] | "  \(.id): \(.status), \(.requests // 0) requests, \(.findings // 0) findings: \(.result // .reason)"' "$W/report-ws/report.json"
@@ -277,8 +279,30 @@ SH
   got=$(jq -c --slurpfile f "$W/a.har.forms.json" '[.findings[] | "\(.severity) \(.ruleId) \(.message | (capture("^(?<m>[A-Z]+) (?<p>[^ ]+)(?<a> \\(Server Action[^)]*\\))?") // {m: "UNPARSED", p: .[0:60]}) | "\(.m) \(.p)\(.a // "")" | gsub("[0-9a-f]{8}-[0-9a-f-]{27}"; "ID") | gsub("Server Action (?<x>[0-9a-f]{40,})"; "Server Action \($f[0][.x] // "UNKNOWN")"))"] | sort' "$W/report-ws/report.json")
   want='["high cross-account-read GET /ws/ID/notes","high cross-account-write POST /p/ID (Server Action feedback)","high cross-account-write POST /ws/ID (Server Action note)","high cross-account-write POST /y/ID (Server Action y1)","high cross-account-write POST /y/ID (Server Action y3)","high cross-account-write POST /y/ID (Server Action y4)","high cross-account-write POST /z/ID (Server Action z8)","high no-login-write POST /p/ID (Server Action feedback)","low b-only-read GET /y/ID","low b-only-read GET /z/ID","medium cross-account-read GET /latest?_rsc=…","medium cross-account-write POST /ws/ID (Server Action webhook)","medium cross-account-write POST /z/ID (Server Action z5)","medium cross-account-write POST /z/ID (Server Action z6)","medium cross-account-write POST /z/ID (Server Action z7)","medium cross-account-write POST /z/ID (Server Action z9)"]'
   echo "  findings: $got"
-  if [ "$got" != "$want" ]; then echo "  FAIL: not the known answers"; return 1; fi
-  jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("; [0-9]+ Next.js router prefetch\\(es\\) \\(Next-Router-Prefetch: 1\\) not compared")))] | length == 1' "$W/report-ws/report.json"
+  # TEMPORARY (PR #103 design options, removed before merge): the env rule
+  # (gate.yml) decides the known answers; every other rule rescans the same
+  # recording after it. Per rule: requests per check, seconds, findings.
+  local fmt='[.findings[] | "\(.severity) \(.ruleId) \(.message | (capture("^(?<m>[A-Z]+) (?<p>[^ ]+)(?<a> \\(Server Action[^)]*\\))?") // {m: "UNPARSED", p: .[0:60]}) | "\(.m) \(.p)\(.a // "")" | gsub("[0-9a-f]{8}-[0-9a-f-]{27}"; "ID") | gsub("Server Action (?<x>[0-9a-f]{40,})"; "Server Action \($f[0][.x] // "UNKNOWN")"))"] | sort'
+  local reqs='[.plugins[] | select(.id | startswith("access-control")) | "\(.id)=\(.requests)"] | join(" ")'
+  local undet='[.plugins[] | select(.id == "access-control-write") | .result // "" | capture("; (?<n>[0-9]+) got a success answer that SiegeKit could not tell").n // "0"] | join("")'
+  echo "  PROTO-RULE ${SIEGEKIT_PROTO_RULE:-HEAD} requests $(jq -r "$reqs" "$W/report-ws/report.json") secs ${WS_SECS:-?} undetermined $(jq -r "$undet" "$W/report-ws/report.json") findings: $got"
+  local known=0 pre=0 R t0
+  [ "$got" = "$want" ] || known=1
+  jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("; [0-9]+ Next.js router prefetch\\(es\\) \\(Next-Router-Prefetch: 1\\) not compared")))] | length == 1' "$W/report-ws/report.json" || pre=1
+  cp "$W/report-ws/report.json" "$W/report-${SIEGEKIT_PROTO_RULE:-HEAD}.json"
+  for R in HEAD E CTRL POS STRUCT; do
+    [ "$R" = "${SIEGEKIT_PROTO_RULE:-HEAD}" ] && continue
+    set +e
+    t0=$SECONDS
+    printf 'test accounts\nchange test data\n' | SIEGEKIT_PROTO_RULE=${R#HEAD} SIEGEKIT_SESSION_B="$(cat "$W/session-b")" SIEGEKIT_SESSION_C="$(cat "$W/session-c")" \
+      script -qec "$W/ws-scan.sh" "$W/ws-scan-$R.log" >/dev/null
+    set -e
+    cp "$W/report-ws/report.json" "$W/report-$R.json"
+    echo "  PROTO-RULE $R requests $(jq -r "$reqs" "$W/report-ws/report.json") secs $((SECONDS - t0)) undetermined $(jq -r "$undet" "$W/report-ws/report.json") findings: $(jq -c --slurpfile f "$W/a.har.forms.json" "$fmt" "$W/report-ws/report.json")"
+    jq -r '.plugins[] | select(.id | startswith("access-control")) | "    \(.id): \(.result // .reason)" | .[0:400]' "$W/report-ws/report.json"
+  done
+  if [ "$known" -ne 0 ]; then echo "  FAIL: not the known answers"; return 1; fi
+  return "$pre"
 }
 
 case ${1:-} in

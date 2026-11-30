@@ -17,6 +17,11 @@ name: Real-repo gate
 # starts answering with a block page.
 on:
   workflow_dispatch:
+    # TEMPORARY (PR #103 design options, removed before merge)
+    inputs:
+      proto_rule:
+        description: SIEGEKIT_PROTO_RULE for every job
+        default: E
   schedule:
     - cron: "17 4 * * 1" # Mondays 04:17 UTC
   # Also on every change to code the gate runs. A list of packages missed
@@ -38,11 +43,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: gate-${{ github.ref }}
+  group: gate-${{ github.ref }}-${{ inputs.proto_rule || 'E' }}
   cancel-in-progress: true
 
 env:
   GO_VERSION: "1.27.4"
+  # TEMPORARY (PR #103 design options, removed before merge): the rule on
+  # every job; the pull_request run measures E, dispatches the others.
+  SIEGEKIT_PROTO_RULE: ${{ inputs.proto_rule || 'E' }}
 
 jobs:
   scan:
@@ -922,7 +930,7 @@ jobs:
     # Three writes and two reads are flawed on purpose.
     name: Access checks on Next.js Server Actions (auth on ${{ matrix.engine }}${{ matrix.os == 'ubuntu-24.04-arm' && ', arm64' || '' }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 45 # TEMPORARY (PR #103): five rules per recording
     strategy:
       fail-fast: false
       matrix:
