@@ -304,6 +304,8 @@ jobs:
         env:
           SIEGEKIT_ENGINE: docker
         run: |
+          # Colima shares the home folder, not /var/folders (the macOS TMPDIR bug, own fix PR).
+          mkdir -p "$HOME/zztmp"; export TMPDIR="$HOME/zztmp"
           mk() { d="$HOME/zzplant/$1"; mkdir -p "$d"
             printf 'module example.test/app\n\ngo 1.22\n' > "$d/go.mod"
             printf 'package main\n\nimport (\n\t"crypto/md5"\n\t"fmt"\n\t"os"\n)\n\nfunc main() {\n\tfmt.Printf("%%x\\n", md5.Sum([]byte(os.Args[1])))\n}\n' > "$d/main.go"; echo "$d"; }
