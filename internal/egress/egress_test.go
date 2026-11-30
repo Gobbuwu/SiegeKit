@@ -298,7 +298,7 @@ func TestStopsAfterServerErrors(t *testing.T) {
 		t.Fatalf("not stopped; stats %+v", p.Stats())
 	}
 	before := u.hits.Load()
-	if code, body, _ := get(t, c, origin+"/", nil); code != http.StatusServiceUnavailable || !strings.Contains(body, "3 server errors in a row") {
+	if code, body, _ := get(t, c, origin+"/", nil); code != http.StatusServiceUnavailable || !strings.Contains(body, "3 failed requests in a row") {
 		t.Errorf("after stop: %d %q", code, body)
 	}
 	if u.hits.Load() != before {

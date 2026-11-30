@@ -23,6 +23,7 @@ env:
 
 jobs:
   stop:
+    if: false # measured in run 46318321358; only the Mac comparison runs now
     name: Stop ${{ matrix.engine }}, ${{ matrix.os == 'ubuntu-24.04-arm' && 'arm64' || 'amd64' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
@@ -141,10 +142,16 @@ jobs:
 
   mac:
     # GitHub's Intel Mac with Colima (Docker in a VM): the changed packages'
-    # tests, container tests included where they run on macOS.
-    name: Intel macOS, Colima
+    # tests, container tests included, on main and on this PR, so a failure
+    # can be told apart from one main already has (round 1: active tests
+    # refused on macOS, gosec over its limit, a bind-mount miss).
+    name: Intel macOS, Colima (${{ matrix.src }})
     runs-on: macos-15-intel
-    timeout-minutes: 90
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        src: [main, pr]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -168,4 +175,10 @@ jobs:
         run: |
           # Colima shares the home folder, not /var/folders (the macOS TMPDIR bug, own fix PR).
           mkdir -p "$HOME/zztmp"
-          TMPDIR="$HOME/zztmp" go test -count=1 -timeout 60m ./internal/errkind ./internal/egress ./internal/sandbox ./internal/registry ./internal/deps ./internal/report ./internal/publicmaps ./internal/coderoutes ./internal/checks ./internal/runner ./cmd/siegekit
+          if [ "${{ matrix.src }}" = main ]; then
+            git fetch -q --depth 1 origin main && git checkout -q FETCH_HEAD && git log -1 --format='main %h'
+          fi
+          pkgs=""; for d in errkind egress sandbox registry deps report publicmaps coderoutes checks runner; do [ -d internal/$d ] && pkgs="$pkgs ./internal/$d"; done
+          TMPDIR="$HOME/zztmp" go test -count=1 -timeout 120m $pkgs ./cmd/siegekit 2>&1 | tee "$RUNNER_TEMP/t.log"
+          echo "FAILED TESTS (${{ matrix.src }}):"; grep -E '^--- FAIL' "$RUNNER_TEMP/t.log" | sed -E 's/ \([0-9.]+s\)//' | sort
+          ! grep -qE '^(--- )?FAIL' "$RUNNER_TEMP/t.log"

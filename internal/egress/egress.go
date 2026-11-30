@@ -633,7 +633,7 @@ func (p *Proxy) result(failed bool, what string) {
 	}
 	p.consecutive++
 	if p.consecutive >= p.cfg.MaxServerErrors && p.stopReason == "" {
-		p.stopReason = fmt.Sprintf("%d server errors in a row (last: %s)", p.consecutive, what)
+		p.stopReason = fmt.Sprintf("%d failed requests in a row (last: %s)", p.consecutive, what)
 		close(p.stop)
 	}
 }

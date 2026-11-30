@@ -1021,7 +1021,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	if slices.Contains(planned, backend.StorageID) {
 		reach += " (and " + o.storage.URL.Origin() + " for storage-write)"
 	}
-	fmt.Fprintf(stdout, "Limits: at most %.0f requests per second, stop after %d server errors in a row; only %s is reachable, and every request is labeled \"SiegeKit/%s\".\n",
+	fmt.Fprintf(stdout, "Limits: at most %.0f requests per second, stop after %d failed requests in a row; only %s is reachable, and every request is labeled \"SiegeKit/%s\".\n",
 		limits.Rate, limits.MaxServerErrors, reach, version)
 	if mode == "deployed" {
 		fmt.Fprintln(stdout, "Only GET and HEAD requests are allowed. Some apps change data on a GET, so prefer a staging copy (ADR 0048).")

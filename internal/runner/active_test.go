@@ -204,7 +204,7 @@ func TestActiveRunStopsOnServerErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Stopped == "" || !strings.Contains(res.Stopped, "3 server errors in a row") {
+	if res.Stopped == "" || !strings.Contains(res.Stopped, "3 failed requests in a row") {
 		t.Errorf("not stopped: %+v", res)
 	}
 	if d := time.Since(start); d > 60*time.Second {
