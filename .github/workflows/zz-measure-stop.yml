@@ -142,6 +142,7 @@ jobs:
         run: cat "$RUNNER_TEMP/summary.txt" 2>/dev/null || true
 
   spec:
+    if: false # measured in runs 46358420928 and 46363826527
     # Option a vs b for answers at spec paths (ADR 0076, "Spec paths: a or
     # b"): b is this branch, a is .github/zz-measure/spec-a.patch. Each
     # through siegekit scan --only public-maps,schemathesis on Juice Shop,
@@ -224,7 +225,6 @@ jobs:
     # tests, container tests included, on main and on this PR, so a failure
     # can be told apart from one main already has (round 1: active tests
     # refused on macOS, gosec over its limit, a bind-mount miss).
-    if: false # runs again on the final head
     name: Intel macOS, Colima (${{ matrix.src }})
     runs-on: macos-15-intel
     timeout-minutes: 150

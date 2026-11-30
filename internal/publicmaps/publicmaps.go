@@ -48,8 +48,8 @@ type Probe struct {
 	Tried    int // paths tried
 	Requests int // GET requests the target answered
 	// Failed are the paths whose answer does not show that no spec is
-	// served there (PathUnknown, PathLogin), from SpecPathAnswer
-	// (error-handling audit 2026-11-29, ADR 0076).
+	// served there (PathUnknown, from SpecPathAnswer; error-handling audit
+	// 2026-11-29, ADR 0076).
 	Failed []Failed
 }
 
@@ -69,7 +69,6 @@ const (
 	PathRead    PathAnswer = iota // read the body: a spec, or none here
 	PathNone                      // the server's answer that no spec is here
 	PathUnknown                   // proves nothing: a spec may be served here
-	PathLogin                     // behind a login: a spec may be served to signed-in users
 	numPathAnswers
 )
 
@@ -83,12 +82,13 @@ func SpecPathAnswer(o errkind.Outcome, status int) PathAnswer {
 		return PathUnknown
 	case status == 200:
 		return PathRead
-	case status == 401, status == 403, status >= 300 && status < 400:
-		// A login wall: listed, but not read as a spec that may be
-		// served to SiegeKit (option b, being measured).
-		return PathLogin
+	case status == 404, status == 410:
+		return PathNone
 	}
-	return PathNone
+	// Any other answer proves nothing: a 401, 403 or redirect may hide a
+	// spec behind a login, and only 404 and 410 say "not here" (option a,
+	// measured in ADR 0076 "Spec paths: a or b").
+	return PathUnknown
 }
 
 // Unknown returns the paths whose answer proves nothing, so a spec may be
@@ -118,11 +118,8 @@ func (p Probe) Note(r *report.PluginResult) {
 		if f.Err != nil {
 			g.Detail = f.Err.Error()
 		}
-		switch {
-		case f.Outcome == errkind.TooLarge:
+		if f.Outcome == errkind.TooLarge {
 			g.Cause = report.GapTooLarge
-		case f.Answer == PathLogin:
-			g.Cause = report.GapLogin
 		}
 		r.Failures.Add(f.Outcome)
 		r.AddGap(g)
@@ -182,7 +179,7 @@ func ProbeSpecs(ctx context.Context, get Getter, cfg egress.Config, rate float64
 		}
 		o := errkind.OutcomeOf(errkind.Request{Status: status, Err: err})
 		a := SpecPathAnswer(o, status)
-		if a == PathUnknown || a == PathLogin {
+		if a == PathUnknown {
 			p.Failed = append(p.Failed, Failed{Path: path, Status: status, Err: err, Outcome: o, Answer: a})
 		}
 		if a != PathRead {

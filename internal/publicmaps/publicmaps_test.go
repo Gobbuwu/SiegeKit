@@ -221,7 +221,7 @@ func TestProbeSpecsFailed(t *testing.T) {
 	}
 	want := []Failed{{Path: "/openapi.json", Err: refused, Outcome: errkind.Refused, Answer: PathUnknown}, {Path: "/swagger.json", Status: 503, Outcome: errkind.ServerError, Answer: PathUnknown},
 		{Path: "/v3/api-docs", Status: 200, Err: tooLarge, Outcome: errkind.TooLarge, Answer: PathUnknown}, {Path: "/v2/api-docs", Status: 429, Outcome: errkind.TryAgain, Answer: PathUnknown},
-		{Path: "/api-docs", Status: 401, Answer: PathLogin}, {Path: "/api/openapi.json", Status: 302, Answer: PathLogin}, {Path: "/api/swagger.json", Status: 403, Answer: PathLogin}}
+		{Path: "/api-docs", Status: 401, Answer: PathUnknown}, {Path: "/api/openapi.json", Status: 302, Answer: PathUnknown}, {Path: "/api/swagger.json", Status: 403, Answer: PathUnknown}}
 	if !slices.Equal(p.Failed, want) || p.Requests != 10 {
 		t.Fatalf("probe %+v", p)
 	}
@@ -235,11 +235,11 @@ func TestProbeSpecsFailed(t *testing.T) {
 		{Cause: report.GapNoAnswer, Path: "/swagger.json", Detail: "the target answered 503"},
 		{Cause: report.GapTooLarge, Path: "/v3/api-docs", Detail: tooLarge.Error()},
 		{Cause: report.GapNoAnswer, Path: "/v2/api-docs", Detail: "the target answered 429"},
-		{Cause: report.GapLogin, Path: "/api-docs", Detail: "the target answered 401"},
-		{Cause: report.GapLogin, Path: "/api/openapi.json", Detail: "the target answered 302"},
-		{Cause: report.GapLogin, Path: "/api/swagger.json", Detail: "the target answered 403"},
+		{Cause: report.GapNoAnswer, Path: "/api-docs", Detail: "the target answered 401"},
+		{Cause: report.GapNoAnswer, Path: "/api/openapi.json", Detail: "the target answered 302"},
+		{Cause: report.GapNoAnswer, Path: "/api/swagger.json", Detail: "the target answered 403"},
 	}
-	if !slices.Equal(r.Gaps, gaps) || r.GapCount != 7 || !slices.Equal(p.Unknown(), []string{"/openapi.json", "/swagger.json", "/v3/api-docs", "/v2/api-docs"}) {
+	if !slices.Equal(r.Gaps, gaps) || r.GapCount != 7 || !slices.Equal(p.Unknown(), []string{"/openapi.json", "/swagger.json", "/v3/api-docs", "/v2/api-docs", "/api-docs", "/api/openapi.json", "/api/swagger.json"}) {
 		t.Errorf("gaps %+v", r.Gaps)
 	}
 	var none report.PluginResult
@@ -277,7 +277,7 @@ func TestSpecPathAnswer(t *testing.T) {
 		}
 	}
 	seen := map[PathAnswer]bool{}
-	for status, want := range map[int]PathAnswer{200: PathRead, 404: PathNone, 410: PathNone, 400: PathNone, 405: PathNone, 401: PathLogin, 403: PathLogin, 301: PathLogin, 302: PathLogin, 307: PathLogin} {
+	for status, want := range map[int]PathAnswer{200: PathRead, 404: PathNone, 410: PathNone, 400: PathUnknown, 405: PathUnknown, 401: PathUnknown, 403: PathUnknown, 301: PathUnknown, 302: PathUnknown, 307: PathUnknown, 204: PathUnknown} {
 		if got := SpecPathAnswer(errkind.Answered, status); got != want {
 			t.Errorf("%d: %d, want %d", status, got, want)
 		}
