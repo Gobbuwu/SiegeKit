@@ -1,0 +1,22 @@
+diff --git a/internal/gosec/gosec.go b/internal/gosec/gosec.go
+index dbe081e..5c449d4 100644
+--- a/internal/gosec/gosec.go
++++ b/internal/gosec/gosec.go
+@@ -320,6 +320,9 @@ func ReadLog(r io.Reader, mount string) (Log, error) {
+ 		}
+ 		// Only gosec's own log lines count, so a file name with these words
+ 		// in a "Checking file:" line is not read as one.
++		if bytes.Contains(line, []byte("Panic")) || bytes.Contains(line, []byte("rror")) {
++			fmt.Fprintf(os.Stderr, "ZZGOSEC %.600s\n", line)
++		}
+ 		msg, ok := bytes.CutPrefix(line, []byte("[gosec] "))
+ 		if !ok || !logStamp.Match(msg) {
+ 			continue
+@@ -330,6 +333,7 @@ func ReadLog(r io.Reader, mount string) (Log, error) {
+ 			continue
+ 		}
+ 		if after, ok := bytes.CutPrefix(msg, []byte(logSSAFail)); ok {
++			fmt.Fprintf(os.Stderr, "ZZGOSEC %s\n", line)
+ 			d := cur
+ 			if d == "" {
+ 				// No directory imported yet: not what gosec 2.30.0
