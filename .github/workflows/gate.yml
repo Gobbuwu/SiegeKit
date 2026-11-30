@@ -43,9 +43,6 @@ concurrency:
 
 env:
   GO_VERSION: "1.27.4"
-  # TEMPORARY (fresh review round 1 of PR #105, class 1 a/b measurement):
-  # access-control adds a zz-measure line to its summary. Removed before merge.
-  SIEGEKIT_ZZ_MEASURE: "1"
 
 jobs:
   scan:
@@ -703,8 +700,9 @@ jobs:
         # 0074 card 9, each followed by A's second read, all before it), so
         # the 60th is its 48th: /rest/memories/ as B. A's replays that get
         # the block page are not sent as the other accounts, so 3 requests
-        # get it (before A's read after each control, -after 58: gate run
-        # 46449426514, all 4 platforms, 48 requests, 3 block pages; with
+        # get it (gate run 46464651456, all 4 platforms: 50 requests, 3
+        # block pages; before A's read after each control, -after 58: gate
+        # run 46449426514, 48 requests, 3 block pages; with
         # -after 56 and the control reads the block moved to A's
         # /rest/memories/, 2 block pages and no finding to drop, gate run
         # 46426511250).

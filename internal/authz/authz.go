@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
 	"regexp"
 	"sort"
@@ -710,17 +709,13 @@ func (r Replay) controlUsable() bool {
 	return clearAnswer(r.Control) && basisFor(r.Path, r.noise, controlValues(r.Control)).holdsData(r.A)
 }
 
-// zzOlderOnNoControl: temporary switch for measuring option (a) of fresh
-// review round 1's class 1 against option (b); removed before merge.
-var zzOlderOnNoControl = false
-
-func (r Replay) basis() basis {
-	b := basisFor(r.Path, r.noise, controlValues(r.Control))
-	if zzOlderOnNoControl && !b.noID && r.controlRead() && !r.controlUsable() {
-		b.noID = true
-	}
-	return b
-}
+// basis is what the read check's comparisons with A's answer rest on. A
+// control that cannot tell A's data apart (controlUsable) leaves nothing
+// as data: those reads prove nothing and are named in the summary
+// (unsure), rather than handed to the older rule beyond routes with no ID
+// (fresh review round 1 of PR #105, class 1: both measured through
+// SiegeKit, identical on Juice Shop, Next.js and Porchlet; option b).
+func (r Replay) basis() basis { return basisFor(r.Path, r.noise, controlValues(r.Control)) }
 
 // undetermined reports why the comparison of y with A's answer proved
 // nothing where it could have mattered, or "" (fresh review round 1 of PR
@@ -953,9 +948,6 @@ func (r Result) Summary(h *HAR, loginName string, c Counts) string {
 	if len(unsure) > 0 {
 		notes = append(notes, fmt.Sprintf("%d read(s) proved nothing either way, so no finding was made there (an answer showed a value none of account A's reads did, account A's read after the control failed, or the control read, account A's request for an ID that does not exist, got no clear answer or showed account A's own answer); check them by hand: %s", len(unsure), strings.Join(unsure, ", ")))
 	}
-	if os.Getenv("SIEGEKIT_ZZ_MEASURE") != "" {
-		notes = append(notes, zzMeasure(r, loginName)...)
-	}
 	if h != nil {
 		for _, x := range []struct {
 			n    int
@@ -1004,50 +996,6 @@ func (r Replay) unsure(loginName string) string {
 		return r.undetermined(r.None)
 	}
 	return ""
-}
-
-// zzMeasure: temporary, removed before merge. For fresh review round 1's
-// class 1 it names each replay whose control was read but not usable, with
-// why, and the findings option (a) (the older rule decides there) gives
-// that option (b) (undetermined) does not, and the reverse.
-func zzMeasure(r Result, loginName string) []string {
-	var ctl []string
-	for _, rp := range r.Replays {
-		if rp.controlRead() && !rp.controlUsable() {
-			why := "shows A's answer"
-			if !clearAnswer(rp.Control) {
-				why = answerText(rp.Control)
-			}
-			ctl = append(ctl, rp.Method+" "+pathOf(rp.Path)+" ("+why+")")
-		}
-	}
-	keys := func() map[string]bool {
-		m := map[string]bool{}
-		for _, f := range Findings("", r, loginName) {
-			m[fmt.Sprint(f.Severity)+" "+f.RuleID+" "+f.Location.URI] = true
-		}
-		return m
-	}
-	was := zzOlderOnNoControl
-	zzOlderOnNoControl = false
-	b := keys()
-	zzOlderOnNoControl = true
-	a := keys()
-	zzOlderOnNoControl = was
-	var onlyA, onlyB []string
-	for k := range a {
-		if !b[k] {
-			onlyA = append(onlyA, k)
-		}
-	}
-	for k := range b {
-		if !a[k] {
-			onlyB = append(onlyB, k)
-		}
-	}
-	sort.Strings(onlyA)
-	sort.Strings(onlyB)
-	return []string{fmt.Sprintf("zz-measure: %d control(s) not usable: [%s]; option a only: [%s]; option b only: [%s]", len(ctl), strings.Join(ctl, ", "), strings.Join(onlyA, ", "), strings.Join(onlyB, ", "))}
 }
 
 // olderRuleNote names the routes with no ID where the older data rule
