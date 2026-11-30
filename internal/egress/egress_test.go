@@ -787,6 +787,15 @@ func TestForwardDecidesOnce(t *testing.T) {
 				head(c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
 			})
 		}, tool: impatient, gaveUp: true},
+		"the tool's malformed upgrade": {target: func(t *testing.T) *upstream { return newUpstream(t, false, nil) }, tool: func(t *testing.T, c *http.Client, origin string) {
+			req, _ := http.NewRequest(http.MethodGet, origin+"/ws", nil)
+			req.Header.Set("Connection", "Upgrade")
+			req.Header.Set("Upgrade", "w\u00e9bsocket") // ReverseProxy refuses it before trying the target
+			if resp, err := c.Do(req); err == nil {
+				resp.Body.Close()
+			}
+			time.Sleep(200 * time.Millisecond)
+		}, gaveUp: true},
 		"tool stopped reading": {target: func(t *testing.T) *upstream {
 			return rawUpstream(t, func(c net.Conn) {
 				head(c, fmt.Sprintf("HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s", len(big), big))

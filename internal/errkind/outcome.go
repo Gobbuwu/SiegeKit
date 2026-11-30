@@ -37,7 +37,8 @@ const (
 	Reset
 	NoAnswer
 	// ToolGaveUp is a request the tool itself stopped (it closed its
-	// connection, or stopped sending the body): not the target's failure.
+	// connection, or stopped sending the body), or one never sent to the
+	// target: not the target's failure.
 	ToolGaveUp
 
 	// NumOutcomes is the number of outcomes, for tests that each consumer
@@ -55,12 +56,16 @@ type Request struct {
 	// BodyFailed is set when reading the request body from the tool
 	// failed (other than at its end or after the transport closed it).
 	BodyFailed bool
+	// NotSent is set when the request never reached the target's transport
+	// (the proxy refused the tool's request first): the tool's, not the
+	// target's.
+	NotSent bool
 }
 
 // OutcomeOf decides what r came to.
 func OutcomeOf(r Request) Outcome {
 	switch {
-	case r.BodyFailed, r.ToolClosed && errors.Is(r.Err, context.Canceled):
+	case r.NotSent, r.BodyFailed, r.ToolClosed && errors.Is(r.Err, context.Canceled):
 		return ToolGaveUp
 	case errors.Is(r.Err, ErrTooLarge):
 		return TooLarge

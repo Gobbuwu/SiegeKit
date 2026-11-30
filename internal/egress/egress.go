@@ -547,18 +547,16 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil && r.Body != http.NoBody {
 		body.ReadCloser, r.Body = r.Body, body
 	}
-	// The request is decided once, as it ends (fresh review round 4, PR
-	// #102: a failed upgrade was counted as answered, then as unanswered,
-	// and an answer that broke off as answered). The hooks below only add
-	// what they learn; TestForwardDecidesOnce covers every way it ends.
-	facts, what := errkind.Request{Err: errNoHook}, "the request ended with no answer"
-	var answer *targetBody
+	// The request is decided once, as it ends, from what only the
+	// transport and the two bodies know (fresh reviews of PR #102 found a
+	// fact missing from the hooks' merged error in rounds 1, 2, 4 and 5).
+	// The hooks add no facts. TestForwardDecidesOnce covers every way it
+	// ends.
+	way := &tried{rt: p.transport, tool: r.Context()}
 	defer func() {
-		if err := answer.failure(); err != nil && facts.Err == nil {
-			facts.Err, what = err, "the target's answer broke off: "+err.Error()
-		}
-		facts.ToolClosed, facts.BodyFailed = r.Context().Err() != nil, body.failed()
-		p.record(errkind.OutcomeOf(facts), what)
+		f, what := way.facts()
+		f.ToolClosed, f.BodyFailed = r.Context().Err() != nil, body.failed()
+		p.record(errkind.OutcomeOf(f), what)
 	}()
 	t := p.cfg.Target
 	rp := &httputil.ReverseProxy{
@@ -575,17 +573,10 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 			// client, in ffuf and Nuclei, asks for gzip by itself.
 			pr.Out.Header.Del("Accept-Encoding")
 		},
-		Transport: p.transport,
+		Transport: way,
 		ModifyResponse: func(resp *http.Response) error {
-			facts, what = errkind.Request{Status: resp.StatusCode}, "the target answered "+resp.Status
-			if resp.StatusCode == http.StatusSwitchingProtocols {
-				// An upgraded connection's body is the connection: the
-				// proxy needs it as it is, and it has no answer to measure.
-				return nil
-			}
-			answer = &targetBody{ReadCloser: resp.Body, tool: r.Context()}
-			resp.Body = answer
-			if p.cfg.Watch != nil {
+			// An upgraded connection has no answer to measure.
+			if p.cfg.Watch != nil && resp.StatusCode != http.StatusSwitchingProtocols {
 				// The answer's shape is known once its body was copied to
 				// the tool.
 				shape := Shape{Status: resp.StatusCode, Type: mediaType(resp.Header)}
@@ -601,8 +592,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil
 		},
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			facts.Err, what = err, "the target could not be reached: "+err.Error()
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 			http.Error(w, "SiegeKit egress proxy: the target could not be reached", http.StatusBadGateway)
 		},
 		ErrorLog: log.New(io.Discard, "", 0),
@@ -879,8 +869,69 @@ func (b *targetBody) failure() error {
 	return b.err
 }
 
-// errNoHook is a request that ended before the proxy learned how.
-var errNoHook = errors.New("no answer")
+// tried is one request's way to the target. It records what only the
+// transport knows: that the target was tried, and what it answered or the
+// error it gave. A request ReverseProxy refused before trying the target
+// (a malformed Upgrade, fresh review round 5) is the tool's, not the
+// target's.
+type tried struct {
+	rt     http.RoundTripper
+	tool   context.Context // the tool's request
+	sent   bool
+	answer *http.Response
+	err    error
+	body   *targetBody
+}
+
+func (t *tried) RoundTrip(req *http.Request) (*http.Response, error) {
+	t.sent = true
+	resp, err := t.rt.RoundTrip(req)
+	if err != nil {
+		t.err = err
+		return nil, err
+	}
+	t.answer = resp
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		// The target's switch must be the one asked for, as ReverseProxy
+		// checks: a wrong one is the target's answer failing.
+		if got, want := upgradeType(resp.Header), upgradeType(req.Header); !strings.EqualFold(got, want) {
+			t.err = fmt.Errorf("the target switched to protocol %q when %q was asked", got, want)
+		}
+		return resp, nil // the body is the connection: the proxy needs it as it is
+	}
+	t.body = &targetBody{ReadCloser: resp.Body, tool: t.tool}
+	resp.Body = t.body
+	return resp, nil
+}
+
+// facts are what the request came to, for errkind.OutcomeOf, and the words
+// for the stop's reason.
+func (t *tried) facts() (errkind.Request, string) {
+	switch {
+	case !t.sent:
+		return errkind.Request{NotSent: true}, "the tool's request was not sent"
+	case t.answer == nil:
+		return errkind.Request{Err: t.err}, "the target could not be reached: " + t.err.Error()
+	case t.err != nil:
+		return errkind.Request{Status: t.answer.StatusCode, Err: t.err}, t.err.Error()
+	}
+	if err := t.body.failure(); err != nil {
+		return errkind.Request{Status: t.answer.StatusCode, Err: err}, "the target's answer broke off: " + err.Error()
+	}
+	return errkind.Request{Status: t.answer.StatusCode}, "the target answered " + t.answer.Status
+}
+
+// upgradeType is the protocol h asks to switch to, as ReverseProxy reads it.
+func upgradeType(h http.Header) string {
+	for _, v := range h.Values("Connection") {
+		for _, tok := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(tok), "upgrade") {
+				return h.Get("Upgrade")
+			}
+		}
+	}
+	return ""
+}
 
 // failed reports whether reading the body from the tool failed.
 func (b *toolBody) failed() bool {
