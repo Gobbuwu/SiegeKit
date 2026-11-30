@@ -43,7 +43,7 @@ func (m probeMode) control(k Answer) Answer {
 
 func (m probeMode) basis(p string, k Answer, reads ...Answer) (basis, bool) {
 	n, ok := contentNoise(reads[0], reads[1])
-	return basisFor(m.at(p), n, controlValues(m.control(k))), ok
+	return basisFor(m.at(p), n, controlValues(m.at(p), m.control(k))), ok
 }
 
 func outsiderFindings(rp Replay) int {

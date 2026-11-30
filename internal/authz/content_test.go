@@ -160,11 +160,11 @@ func TestControlPath(t *testing.T) {
 // what any object's answer shows, so they are not A's data.
 func TestControlValues(t *testing.T) {
 	for _, k := range []Answer{{Status: 429}, {Status: 500, Body: []byte("x")}, {Err: "reset"}, {Status: 200, Err: "too large"}} {
-		if controlValues(k) != nil {
+		if controlValues("/n/42", k) != nil {
 			t.Errorf("%+v is a control", k)
 		}
 	}
-	b := basisFor("/n/42", nil, controlValues(Answer{Status: 404, Body: []byte(`{"title":"Notes","error":"not found"}`)}))
+	b := basisFor("/n/42", nil, controlValues("/n/42", Answer{Status: 404, Body: []byte(`{"title":"Notes","error":"not found"}`)}))
 	a := []byte(`{"title":"Notes","body":"alpha","ok":true}`)
 	data, got := b.data(a), map[string]bool{}
 	for k, vs := range slots(a) {

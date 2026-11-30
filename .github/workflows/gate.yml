@@ -43,6 +43,9 @@ concurrency:
 
 env:
   GO_VERSION: "1.27.4"
+  # TEMPORARY (fresh review round 2 of PR #105, items A and D): access-control
+  # adds a zz-measure line to its summary. Removed before merge.
+  SIEGEKIT_ZZ_MEASURE: "1"
 
 jobs:
   scan:

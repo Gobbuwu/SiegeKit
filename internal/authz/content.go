@@ -7,6 +7,7 @@ import (
 	"html"
 	"io"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -536,22 +537,44 @@ func (b basis) noDataText() string {
 // controlPath is p with every ID in its path and query (reID) swapped for
 // one of the same kind that does not exist, or "" when p names no ID.
 func controlPath(p string) string {
+	cp, _ := controlSwap(p)
+	return cp
+}
+
+// controlSwap is controlPath with each swap made, as [swapped, original].
+func controlSwap(p string) (string, [][2]string) {
 	if !hasID(p) {
-		return ""
+		return "", nil
 	}
+	var swaps [][2]string
 	swap := func(s string) string {
 		var t string
+		nilIDs := os.Getenv("SIEGEKIT_ZZ_NIL_IDS") != "" // zz-measure (option D2), removed before merge
 		switch {
 		case len(s) == 36 && strings.Count(s, "-") == 4:
 			t = "00000000-0000-4000-8000-0000000d0e5d"
+			if nilIDs {
+				t = "00000000-0000-0000-0000-000000000000"
+			}
 		case strings.Trim(s, "0123456789") == "":
 			t = "987654321"
+			if nilIDs {
+				t = "-1"
+			}
 		default:
 			t = strings.Repeat("f", len(s)-1) + "e"
+			if nilIDs {
+				t = strings.Repeat("0", len(s))
+			}
 		}
 		if strings.EqualFold(t, s) { // never the ID itself
-			t = t[:len(t)-1] + "0"
+			last := "0"
+			if strings.HasSuffix(t, "0") {
+				last = "1"
+			}
+			t = t[:len(t)-1] + last
 		}
+		swaps = append(swaps, [2]string{t, s})
 		return t
 	}
 	pathPart, query, hasQ := strings.Cut(p, "?")
@@ -587,19 +610,26 @@ func controlPath(p string) string {
 		}
 		out += "?" + b.String()
 	}
-	return out
+	return out, swaps
 }
 
-// controlValues is every value of a control answer, or nil when it is not
-// a clear answer (clearAnswer): an error, a 429 or a 5xx says nothing about
-// what an object's page shows.
-func controlValues(k Answer) map[string]bool {
+// controlValues is every value of the control answer k to A's request
+// for path p, or nil when it is not a clear answer (clearAnswer): an
+// error, a 429 or a 5xx says nothing about what an object's page shows.
+// Each ID the control swapped is mapped back to A's in its values, so the
+// ID the page echoes is not taken for A's data (fresh review round 2 of PR
+// #105, R2-1).
+func controlValues(p string, k Answer) map[string]bool {
 	if !clearAnswer(k) {
 		return nil
 	}
+	_, swaps := controlSwap(p)
 	vals := map[string]bool{}
 	for _, vs := range slots(k.Body) {
 		for v := range vs {
+			for _, sw := range swaps {
+				v = strings.ReplaceAll(v, sw[0], sw[1])
+			}
 			vals[v] = true
 		}
 	}

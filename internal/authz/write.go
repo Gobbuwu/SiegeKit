@@ -1230,7 +1230,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 					if err != nil {
 						return sent(err)
 					}
-					control = controlValues(k)
+					control = controlValues(sw.Path, k)
 				}
 				// Compared both ways (compare): the same page means the
 				// method was ignored, another page means the write took,
@@ -1706,7 +1706,9 @@ func (r WriteReplay) undeterminedProof() string {
 	return "A Next.js Server Action answers a refusal with 200 too, and " + what + ", and account A's read of its page " + seen + ": it may have been refused. Check it by hand."
 }
 
-func (r WriteReplay) basis() basis { return basisFor(r.ReadPath, r.noise, controlValues(r.Control)) }
+func (r WriteReplay) basis() basis {
+	return basisFor(r.ReadPath, r.noise, controlValues(r.ReadPath, r.Control))
+}
 
 // olderRule is the reads, on paths with no ID, that the older data rule
 // (basis) decided for this replay: A's read showing no change, and the

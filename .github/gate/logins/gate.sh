@@ -285,6 +285,9 @@ SH
   echo "  findings: $got"
   if [ "$got" != "$want" ]; then echo "  FAIL: not the known answers"; return 1; fi
   jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("; [0-9]+ Next.js router prefetch\\(es\\) \\(Next-Router-Prefetch: 1\\) not compared")))] | length == 1' "$W/report-ws/report.json"
+  # The two true read leaks card 9 lost (C's RSC read of /latest, B's read
+  # of /y) are named as reads that proved nothing (ADR 0074 item 14).
+  jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("read\\(s\\) proved nothing either way, so no finding was made there \\([^)]*\\); check them by hand: [^;]*GET /latest(,|;|$)")) and (.result | test("check them by hand: [^;]*GET /y/[0-9a-f-]{36}(,|;|$)")))] | length == 1' "$W/report-ws/report.json"
 }
 
 case ${1:-} in
