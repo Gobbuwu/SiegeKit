@@ -186,7 +186,7 @@ func TestCheckSupabase(t *testing.T) {
 	if (*got)[0] != "/rest/v1/big?select=*&limit=1 "+key+" Bearer "+key {
 		t.Errorf("request %q", (*got)[0])
 	}
-	if s := r.Summary(); s != "7 tables tested: 2 readable, 1 empty or protected by row-level security, 1 refused (401 or 403), 1 not found (404), 1 other answers, 1 not tested (no usable answer), 3 over the 200-name limit, not tested" {
+	if s := r.Summary(); s != "6 tables tested: 2 readable, 1 empty or protected by row-level security, 1 refused (401 or 403), 1 not found (404), 1 other answers, 1 not tested (no usable answer), 3 over the 200-name limit, not tested" {
 		t.Errorf("summary %q", s)
 	}
 	fs := Findings(b, r, "002-main.js")
@@ -290,15 +290,17 @@ func TestCheckNoUsableAnswer(t *testing.T) {
 		"/rest/v1/broke?select=*&limit=1":   {200, `[{"id"`, fmt.Errorf("read: %w", syscall.ECONNRESET)},
 		"/rest/v1/slow?select=*&limit=1":    {0, ``, fmt.Errorf("the target did not answer: %w", errkind.ErrTimeout)},
 		"/rest/v1/huge?select=*&limit=1":    {500, `x`, egress.ErrTooLarge},
+		"/rest/v1/closed?select=*&limit=1":  {0, ``, fmt.Errorf("dial: %w", syscall.ECONNREFUSED)},
+		"/rest/v1/hungup?select=*&limit=1":  {0, ``, errors.New("EOF")},
 	})
-	names := []string{"broke", "busy", "down", "huge", "limited", "open", "slow"}
+	names := []string{"broke", "busy", "closed", "down", "huge", "hungup", "limited", "open", "slow"}
 	r, err := Check(context.Background(), config(b), b, Supabase, "k", names, 0)
-	if err != nil || r.Tested != 7 || r.Requests != 5 || len(r.Readable) != 1 || r.Errors != 0 || len(r.Failed) != 6 {
+	if err != nil || r.Tested != 9 || r.Requests != 5 || len(r.Readable) != 1 || r.Errors != 0 || len(r.Failed) != 8 {
 		t.Fatalf("%+v %v", r, err)
 	}
 	var pr report.PluginResult
 	r.Note(&pr)
-	want := report.Failures{ServerErrors: 1, Timeout: 1, Reset: 1}
+	want := report.Failures{ServerErrors: 1, Timeout: 1, Reset: 1, ConnRefused: 1, Other: 1}
 	if pr.Failures == nil || *pr.Failures != want {
 		t.Errorf("failures %+v, want %+v", pr.Failures, want)
 	}
@@ -306,7 +308,7 @@ func TestCheckNoUsableAnswer(t *testing.T) {
 	for _, g := range pr.Gaps {
 		gaps = append(gaps, string(g.Cause)+" "+g.Path)
 	}
-	if w := []string{"no-answer /rest/v1/broke", "no-answer /rest/v1/busy", "no-answer /rest/v1/down", "too-large /rest/v1/huge", "no-answer /rest/v1/limited", "no-answer /rest/v1/slow"}; !slices.Equal(gaps, w) {
+	if w := []string{"no-answer /rest/v1/broke", "no-answer /rest/v1/busy", "no-answer /rest/v1/closed", "no-answer /rest/v1/down", "too-large /rest/v1/huge", "no-answer /rest/v1/hungup", "no-answer /rest/v1/limited", "no-answer /rest/v1/slow"}; !slices.Equal(gaps, w) {
 		t.Errorf("gaps %q, want %q", gaps, w)
 	}
 	// Every name without a usable answer: the check fails.

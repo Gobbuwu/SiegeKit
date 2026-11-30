@@ -15,9 +15,9 @@ func TestFailureSentence(t *testing.T) {
 		f          []*Failures
 		want, none string
 	}{
-		"only 5xx":  {[]*Failures{{ServerErrors: 550}, nil}, "The target answered 550 request(s) in 1 check(s) with a server error (5xx).", "tested less"},
+		"only 5xx":  {[]*Failures{{ServerErrors: 550}, nil}, "550 request(s) in 1 check(s) got a server error (5xx) from the target or its backend.", "tested less"},
 		"no answer": {[]*Failures{{Timeout: 2, Reset: 1}, {ConnRefused: 4}}, "7 request(s) got no answer in 2 check(s), so those checks tested less than they tried.", "5xx"},
-		"both":      {[]*Failures{{ServerErrors: 3, Other: 1}}, "1 request(s) got no answer in 1 check(s), so those checks tested less than they tried. The target answered 3 request(s) in 1 check(s) with a server error (5xx).", ""},
+		"both":      {[]*Failures{{ServerErrors: 3, Other: 1}}, "1 request(s) got no answer in 1 check(s), so those checks tested less than they tried. 3 request(s) in 1 check(s) got a server error (5xx) from the target or its backend.", ""},
 		"none":      {[]*Failures{nil, {}}, "", "request(s)"},
 	} {
 		r := &Run{}

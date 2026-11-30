@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -294,6 +296,36 @@ func TestSpecPathAnswer(t *testing.T) {
 	for a := PathAnswer(0); a < numPathAnswers; a++ {
 		if !seen[a] {
 			t.Errorf("answer %d has no case", a)
+		}
+	}
+}
+
+// The real errors egress.Get gives, not stand-ins: a decision on the
+// dialer's own error (*net.OpError) passed every test built on errkind's
+// bare kinds (fresh review round 7, PR #102). A refused spec path is
+// unknown, never "none here".
+func TestProbeSpecsRealRefused(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	u, err := target.Parse("http://" + addr + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := egress.Config{Target: u, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	p, err := ProbeSpecs(context.Background(), egress.Get, cfg, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Specs) != 0 || p.Requests != 0 || !slices.Equal(p.Unknown(), Paths()) {
+		t.Fatalf("probe %+v", p)
+	}
+	for _, f := range p.Failed {
+		if f.Outcome != errkind.Refused {
+			t.Errorf("%s: %v (%v), want refused", f.Path, f.Outcome, f.Err)
 		}
 	}
 }

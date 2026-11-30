@@ -361,7 +361,8 @@ func (r Result) Summary() string {
 			parts = append(parts, fmt.Sprintf("%d %s", c.n, c.text))
 		}
 	}
-	return fmt.Sprintf("%d %s tested: %s", r.Tested, what, strings.Join(parts, ", "))
+	// A name with no usable answer was sent but not tested.
+	return fmt.Sprintf("%d %s tested: %s", r.Tested-len(r.Failed), what, strings.Join(parts, ", "))
 }
 
 // send and sleep are replaced in tests.

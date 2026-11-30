@@ -15,6 +15,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/audit"
 	"github.com/Gobbuwu/SiegeKit/internal/backend"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/served"
 )
@@ -30,9 +31,9 @@ func useKeyCheck(t *testing.T, err error) *[]keyCall {
 	t.Helper()
 	var calls []keyCall
 	old := keyCheck
-	keyCheck = func(_ context.Context, cfg egress.Config, key string) (int, error) {
+	keyCheck = func(_ context.Context, cfg egress.Config, key string) (int, errkind.Outcome, error) {
 		calls = append(calls, keyCall{cfg, key})
-		return 1, err
+		return 1, errkind.Answered, err
 	}
 	t.Cleanup(func() { keyCheck = old })
 	return &calls

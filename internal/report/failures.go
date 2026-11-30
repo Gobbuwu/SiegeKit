@@ -20,6 +20,18 @@ type Failures struct {
 	Other        int `json:"other,omitempty"` // closed without an answer, or another error
 }
 
+// AddFailure counts one request of r's check by its outcome in
+// r.Failures, when it failed (a 5xx answer or no answer).
+func (r *PluginResult) AddFailure(o errkind.Outcome) {
+	if !o.TargetFailed() {
+		return
+	}
+	if r.Failures == nil {
+		r.Failures = &Failures{}
+	}
+	r.Failures.Add(o)
+}
+
 // Add counts one request by its outcome: a 5xx answer or no answer, by
 // kind. Other outcomes are answers, or the tool's own, and are not counted.
 func (f *Failures) Add(o errkind.Outcome) {
@@ -103,7 +115,7 @@ func (r *Run) failureSentence() string {
 		s = append(s, fmt.Sprintf("%d request(s) got no answer in %d check(s), so those checks tested less than they tried.", lost, lostChecks))
 	}
 	if five > 0 {
-		s = append(s, fmt.Sprintf("The target answered %d request(s) in %d check(s) with a server error (5xx).", five, fiveChecks))
+		s = append(s, fmt.Sprintf("%d request(s) in %d check(s) got a server error (5xx) from the target or its backend.", five, fiveChecks))
 	}
 	return strings.Join(s, " ")
 }

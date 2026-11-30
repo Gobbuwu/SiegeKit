@@ -201,20 +201,24 @@ func runBackend(ctx context.Context, p *backendPlan, c *collected, src *checks.S
 	// machine: there it is what ties a backend the scripts do not name
 	// to the app, and a wrong key would read as every table refused.
 	if key.from == backend.KeyEnv && p.remote {
-		n, err := keyCheck(ctx, cfg, key.key)
+		n, o, err := keyCheck(ctx, cfg, key.key)
 		pr.Requests += n
+		pr.AddFailure(o)
 		if err != nil {
 			return failed("%v", err)
 		}
 	}
 	res, err := backendCheck(ctx, cfg, p.b, kind, key.key, names, over)
 	pr.Requests += res.Requests
+	// Noted before the error is read, so a check that failed because no
+	// name got a usable answer keeps its gaps and failures (fresh review
+	// round 7, PR #102), as public-maps does.
+	res.Note(&pr)
 	if err != nil {
 		return failed("%v", err)
 	}
 	fs := backend.Findings(p.b, res, key.from)
 	pr.Status, pr.Result, pr.Findings = report.Ran, res.Summary(), len(fs)
-	res.Note(&pr)
 	return pr, fs
 }
 

@@ -3,11 +3,16 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 )
 
 func TestParseKey(t *testing.T) {
@@ -90,13 +95,23 @@ func TestKeyAccepted(t *testing.T) {
 		// A 200 that is not Supabase Auth's settings does not show the key was checked.
 		{"other 200", pub, fakeAnswer{200, `<html>app</html>`, nil}, 1, "did not answer with Supabase Auth's settings"},
 		{"empty object", pub, fakeAnswer{200, `{}`, nil}, 1, "did not answer with Supabase Auth's settings"},
-		{"too large", pub, fakeAnswer{200, settingsBody, errors.New("answer over the limit")}, 1, "did not answer with Supabase Auth's settings"},
 		{"no answer", pub, fakeAnswer{0, "", errors.New("connection refused")}, 0, "did not answer: connection refused"},
+		// An answer that shows nothing about the key is not a refused key
+		// (fresh review round 7, PR #102).
+		{"too large", pub, fakeAnswer{200, settingsBody, fmt.Errorf("%w 10 bytes", egress.ErrTooLarge)}, 1, "could not be checked"},
+		{"429", pub, fakeAnswer{429, "", nil}, 1, "could not be checked: GET /auth/v1/settings on https://abcdefghijklmnop.supabase.co gave no usable answer (it answered 429)"},
+		{"408", pub, fakeAnswer{408, "", nil}, 1, "could not be checked"},
+		{"503", pub, fakeAnswer{503, "", nil}, 1, "could not be checked"},
+		{"broke off", pub, fakeAnswer{200, `{"exter`, fmt.Errorf("read: %w", syscall.ECONNRESET)}, 0, "could not be checked"},
 	} {
 		got := useSend(t, map[string]fakeAnswer{SettingsPath: c.answer})
-		n, err := KeyAccepted(context.Background(), config(b), c.key)
+		n, o, err := KeyAccepted(context.Background(), config(b), c.key)
 		if n != c.requests || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
 			t.Errorf("%s: %d, %v", c.name, n, err)
+		}
+		// The outcome is the request's, for the check's failure count.
+		if c.answer.status >= 500 && o != errkind.ServerError || c.answer.status == 0 && !o.Unanswered() || c.err == "" && o != errkind.Answered {
+			t.Errorf("%s: outcome %v", c.name, o)
 		}
 		auth := ""
 		if strings.HasPrefix(c.key, "eyJ") {
@@ -111,7 +126,7 @@ func TestKeyAccepted(t *testing.T) {
 	}
 	cfg := config(b)
 	cfg.ReadOnly = false
-	if _, err := KeyAccepted(context.Background(), cfg, pub); err == nil {
+	if _, _, err := KeyAccepted(context.Background(), cfg, pub); err == nil {
 		t.Error("a configuration that allows writes was used")
 	}
 }
@@ -136,10 +151,10 @@ func TestKeyAcceptedOverHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := KeyAccepted(context.Background(), config(b), key); n != 1 || err != nil {
+	if n, _, err := KeyAccepted(context.Background(), config(b), key); n != 1 || err != nil {
 		t.Errorf("accepted: %d %v", n, err)
 	}
-	if n, err := KeyAccepted(context.Background(), config(b), "sb_publishable_OtherProject_1"); n != 1 || err == nil {
+	if n, _, err := KeyAccepted(context.Background(), config(b), "sb_publishable_OtherProject_1"); n != 1 || err == nil {
 		t.Errorf("refused: %d %v", n, err)
 	}
 	if want := []string{"GET /auth/v1/settings", "GET /auth/v1/settings"}; !slices.Equal(got, want) {
