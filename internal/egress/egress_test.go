@@ -792,6 +792,17 @@ func TestForwardDecidesOnce(t *testing.T) {
 				head(c, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly ten b")
 			})
 		}, want: Stats{Unreached: Unreached{Other: 1}}, streakUp: true},
+		// A reset after the head reaches the target body's Read as a
+		// *net.OpError (fresh review round 8: a type assertion there passed
+		// every other test). The pause lets the head arrive first; a reset
+		// before it is a Reset too.
+		"answer reset mid-body": {target: func(t *testing.T) *upstream {
+			return rawUpstream(t, func(c net.Conn) {
+				head(c, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly ten b")
+				time.Sleep(100 * time.Millisecond)
+				_ = c.(*net.TCPConn).SetLinger(0)
+			})
+		}, want: Stats{Unreached: Unreached{Reset: 1}}, streakUp: true},
 		"answer stalled, tool gave up": {target: func(t *testing.T) *upstream {
 			return rawUpstream(t, func(c net.Conn) {
 				head(c, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nonly ten b")

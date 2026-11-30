@@ -108,8 +108,8 @@ func TestOneOutcomeRule(t *testing.T) {
 		"sandbox/sandbox.go:Run: res.ExitCode <= 127":                       "container exit codes, not statuses",
 		"sandbox/sandbox.go:Run: res.ExitCode == 137":                       "container exit codes, not statuses",
 		"waiter/waiter.go:ParseStatus: st.Exit > 255":                       "an exit code's range, not a status",
-		"authz/write.go:answerIDs: status < 200":                            "IDs are read only from a 2xx answer: what an answer shows, after the check decided it",
-		"authz/write.go:answerIDs: status >= 300":                           "IDs are read only from a 2xx answer: what an answer shows, after the check decided it",
+		"authz/write.go:answerIDs: status < 200":                            "IDs are read only from a 2xx answer in the HAR file the person recorded, not a request SiegeKit sent",
+		"authz/write.go:answerIDs: status >= 300":                           "IDs are read only from a 2xx answer in the HAR file the person recorded, not a request SiegeKit sent",
 		"backend/backend.go:Check: status == http.StatusOK":                 "a too-large 200 holds data (what an answer shows, after OutcomeOf)",
 		"backend/backend.go:Check: a.Status == http.StatusOK":               "what an answered request for a name shows, after OutcomeOf",
 		"backend/backend.go:Check: a.Status == http.StatusUnauthorized":     "what an answered request for a name shows, after OutcomeOf",
@@ -189,13 +189,15 @@ func TestOneOutcomeRule(t *testing.T) {
 			t.Errorf("%s is not in the rule's reach", fn)
 		}
 	}
-	// And what only the call graph puts there, none of them a sink: a
-	// method net/http calls, the transport's facts, a function passed as a
-	// value, the backend's key check, and a sink's caller, RunURL (fresh
-	// review rounds 6 and 7, PR #102).
+	// And what the reach must hold, none of them a sink: what static calls
+	// alone miss (a method net/http calls, a function passed as a value,
+	// the backend's key check; 5 of these 7 fail with static calls only,
+	// measured in fresh review round 8), the transport's facts, and a
+	// sink's caller, RunURL, which fails without the callers step (fresh
+	// review rounds 6 to 8, PR #102).
 	for _, fn := range []string{"egress:RoundTrip", "egress:Read", "egress:facts", "runner:RunTargetOnly", "runner:finish", "backend:KeyAccepted", "runner:RunURL"} {
 		if sinks[fn] {
-			t.Errorf("%s is a sink: name one that only the call graph reaches", fn)
+			t.Errorf("%s is a sink: name one that is reached, not one that counts", fn)
 		}
 		if !scope[fn] {
 			t.Errorf("%s is not in the rule's reach", fn)

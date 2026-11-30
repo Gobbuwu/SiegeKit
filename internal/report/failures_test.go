@@ -45,3 +45,26 @@ func TestFailuresAddEveryOutcome(t *testing.T) {
 		}
 	}
 }
+
+// AddFailure counts each outcome in its own field, and only the target's
+// failures (fresh review round 8: dropping timeouts passed every test).
+func TestAddFailureEveryOutcome(t *testing.T) {
+	want := map[errkind.Outcome]Failures{
+		errkind.ServerError: {ServerErrors: 1},
+		errkind.Timeout:     {Timeout: 1},
+		errkind.Refused:     {ConnRefused: 1},
+		errkind.Reset:       {Reset: 1},
+		errkind.NoAnswer:    {Other: 1},
+	}
+	for o := errkind.Outcome(0); o < errkind.NumOutcomes; o++ {
+		var r PluginResult
+		r.AddFailure(o)
+		w, counted := want[o]
+		switch {
+		case !counted && r.Failures != nil:
+			t.Errorf("outcome %d counted: %+v", o, *r.Failures)
+		case counted && (r.Failures == nil || *r.Failures != w):
+			t.Errorf("outcome %d: %+v, want %+v", o, r.Failures, w)
+		}
+	}
+}

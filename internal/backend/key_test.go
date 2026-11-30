@@ -85,24 +85,28 @@ func TestKeyAccepted(t *testing.T) {
 		key      string
 		answer   fakeAnswer
 		requests int
+		outcome  errkind.Outcome
 		err      string
 	}{
-		{"accepted", pub, fakeAnswer{200, settingsBody, nil}, 1, ""},
-		{"accepted JWT", anon, fakeAnswer{200, settingsBody, nil}, 1, ""},
+		{"accepted", pub, fakeAnswer{200, settingsBody, nil}, 1, errkind.Answered, ""},
+		{"accepted JWT", anon, fakeAnswer{200, settingsBody, nil}, 1, errkind.Answered, ""},
 		// The gateway's answer to a key that is not the project's (measured: 401 "Unauthorized").
-		{"refused", pub, fakeAnswer{401, "Unauthorized", nil}, 1, "refused the key in SIEGEKIT_SUPABASE_KEY (GET /auth/v1/settings answered 401)"},
-		{"not found", pub, fakeAnswer{404, "", nil}, 1, "answered 404"},
+		{"refused", pub, fakeAnswer{401, "Unauthorized", nil}, 1, errkind.Answered, "refused the key in SIEGEKIT_SUPABASE_KEY (GET /auth/v1/settings answered 401)"},
+		{"not found", pub, fakeAnswer{404, "", nil}, 1, errkind.Answered, "answered 404"},
 		// A 200 that is not Supabase Auth's settings does not show the key was checked.
-		{"other 200", pub, fakeAnswer{200, `<html>app</html>`, nil}, 1, "did not answer with Supabase Auth's settings"},
-		{"empty object", pub, fakeAnswer{200, `{}`, nil}, 1, "did not answer with Supabase Auth's settings"},
-		{"no answer", pub, fakeAnswer{0, "", errors.New("connection refused")}, 0, "did not answer: connection refused"},
+		{"other 200", pub, fakeAnswer{200, `<html>app</html>`, nil}, 1, errkind.Answered, "did not answer with Supabase Auth's settings"},
+		{"empty object", pub, fakeAnswer{200, `{}`, nil}, 1, errkind.Answered, "did not answer with Supabase Auth's settings"},
+		{"no answer", pub, fakeAnswer{0, "", errors.New("connection refused")}, 0, errkind.NoAnswer, "did not answer: connection refused"},
+		{"timed out", pub, fakeAnswer{0, "", fmt.Errorf("dial: %w", context.DeadlineExceeded)}, 0, errkind.Timeout, "could not be checked"},
+		{"refused connection", pub, fakeAnswer{0, "", fmt.Errorf("dial: %w", syscall.ECONNREFUSED)}, 0, errkind.Refused, "could not be checked"},
 		// An answer that shows nothing about the key is not a refused key
-		// (fresh review round 7, PR #102).
-		{"too large", pub, fakeAnswer{200, settingsBody, fmt.Errorf("%w 10 bytes", egress.ErrTooLarge)}, 1, "could not be checked"},
-		{"429", pub, fakeAnswer{429, "", nil}, 1, "could not be checked: GET /auth/v1/settings on https://abcdefghijklmnop.supabase.co gave no usable answer (it answered 429)"},
-		{"408", pub, fakeAnswer{408, "", nil}, 1, "could not be checked"},
-		{"503", pub, fakeAnswer{503, "", nil}, 1, "could not be checked"},
-		{"broke off", pub, fakeAnswer{200, `{"exter`, fmt.Errorf("read: %w", syscall.ECONNRESET)}, 0, "could not be checked"},
+		// (fresh review round 7, PR #102), and its outcome is its own, not
+		// a 5xx (round 8).
+		{"too large", pub, fakeAnswer{200, settingsBody, fmt.Errorf("%w 10 bytes", egress.ErrTooLarge)}, 1, errkind.TooLarge, "could not be checked"},
+		{"429", pub, fakeAnswer{429, "", nil}, 1, errkind.TryAgain, "could not be checked: GET /auth/v1/settings on https://abcdefghijklmnop.supabase.co gave no usable answer (it answered 429)"},
+		{"408", pub, fakeAnswer{408, "", nil}, 1, errkind.TryAgain, "could not be checked"},
+		{"503", pub, fakeAnswer{503, "", nil}, 1, errkind.ServerError, "could not be checked"},
+		{"broke off", pub, fakeAnswer{200, `{"exter`, fmt.Errorf("read: %w", syscall.ECONNRESET)}, 0, errkind.Reset, "could not be checked"},
 	} {
 		got := useSend(t, map[string]fakeAnswer{SettingsPath: c.answer})
 		n, o, err := KeyAccepted(context.Background(), config(b), c.key)
@@ -110,8 +114,8 @@ func TestKeyAccepted(t *testing.T) {
 			t.Errorf("%s: %d, %v", c.name, n, err)
 		}
 		// The outcome is the request's, for the check's failure count.
-		if c.answer.status >= 500 && o != errkind.ServerError || c.answer.status == 0 && !o.Unanswered() || c.err == "" && o != errkind.Answered {
-			t.Errorf("%s: outcome %v", c.name, o)
+		if o != c.outcome {
+			t.Errorf("%s: outcome %v, want %v", c.name, o, c.outcome)
 		}
 		auth := ""
 		if strings.HasPrefix(c.key, "eyJ") {
