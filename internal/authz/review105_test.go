@@ -1,9 +1,13 @@
 package authz
 
 import (
+	"context"
 	"net/http"
+	"net/netip"
 	"strings"
 	"testing"
+
+	"github.com/Gobbuwu/SiegeKit/internal/egress"
 )
 
 // The cases of PR #105's first fresh review round, each through Findings
@@ -125,5 +129,138 @@ func TestOlderRuleNamesNoLogin(t *testing.T) {
 	}
 	if s := res.Summary(nil, "alice@x.test", Count(res, "alice@x.test")); !strings.Contains(s, "rest on the older data rule") || !strings.Contains(s, "GET /profile") {
 		t.Errorf("summary %q", s)
+	}
+}
+
+// Round 3 (fresh review round 2 of PR #105).
+
+// R2-1: an ID the page echoes is mapped back in the control's answer, so a
+// page that is the same for every ID but its echo holds no data of A's.
+func TestControlEchoMappedBack(t *testing.T) {
+	for _, c := range []struct{ path, a, k string }{
+		{"/orders/7", "<h1>Order 7</h1><p>Welcome</p>", "<h1>Order 987654321</h1><p>Welcome</p>"},
+		{"/api/orders/7", `{"id":"7","title":"Order"}`, `{"id":"987654321","title":"Order"}`},
+		{"/y/3f2b8c1e-5d4a-4c3b-9a2e-1b0c9d8e7f6a", `{"tree":["y","3f2b8c1e-5d4a-4c3b-9a2e-1b0c9d8e7f6a"]}`, `{"tree":["y","00000000-0000-4000-8000-0000000d0e5d"]}`},
+	} {
+		o := observation{path: c.path, first: ok(c.a), control: ok(c.k), second: ok(c.a)}
+		o.noise, o.noiseOK = contentNoise(o.first, o.second)
+		if o.controlUsable() {
+			t.Errorf("%s: an echoed ID taken for data", c.path)
+		}
+	}
+}
+
+// R2-2 on the write side: the reads before a write share observe, so a
+// clock that moves before the control is noise there too.
+func TestWriteClockBeforeControl(t *testing.T) {
+	page := func(body, at string) Answer {
+		return ok("<h1>Team handbook</h1><p>" + body + "</p><footer>Generated at " + at + "</footer>")
+	}
+	for _, c := range []struct {
+		body string
+		data bool
+	}{{"Rules for everyone.", false}, {"Notes of alice: 42 tasks.", true}} {
+		r := WriteReplay{ReadPath: "/docs/5", Before: page(c.body, "12:00"), Control: page("Rules for everyone.", "12:01"), Again: page(c.body, "12:01")}
+		var ok bool
+		r.noise, ok = contentNoise(r.Before, r.Again)
+		r.Noisy = !ok
+		if got := r.basis().holdsData(r.Before); got != c.data {
+			t.Errorf("%q: holds data %v", c.body, got)
+		}
+	}
+}
+
+// R2-4: a write's ID is put in by the same reading of the URL, so a query
+// pair that does not decode hides no other.
+func TestPathWithIDBadPair(t *testing.T) {
+	all := func(string) bool { return true }
+	for p, want := range map[string]string{
+		"/api/items/5?q=%zz":    "/api/items/6?q=%zz",
+		"/api/items?q=%zz&id=5": "/api/items?q=%zz&id=6",
+		"/api/items?id=5;x=%zz": "/api/items?id=6;x=%zz",
+	} {
+		if got := pathWithID(p, "5", "6", all); got != want {
+			t.Errorf("%s: %q, want %q", p, got, want)
+		}
+	}
+}
+
+// ADR 0074 item 15: on a deployed target no ID is guessed, and a read the
+// control would have decided is named instead of reported.
+func TestDeployedNoControl(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		srv, seen := app(t)
+		noSleep(t)
+		tu := mustTarget(t, srv.URL+"/")
+		cfg := egress.Config{Local: local, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+		h, err := ParseHAR(har(t, []entry{{"GET", srv.URL + "/rest/basket/1"}}, map[string]string{"Authorization": "Bearer A"}), tu)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		guessed := strings.Contains(strings.Join(*seen, "\n"), "987654321")
+		fs := Findings(srv.URL, res, "alice@x.test")
+		s := res.Summary(h, "alice@x.test", Count(res, "alice@x.test"))
+		if local {
+			if !guessed || len(fs) != 1 || fs[0].RuleID != "cross-account-read" {
+				t.Errorf("local: guessed %v, findings %+v", guessed, fs)
+			}
+			continue
+		}
+		if guessed || len(fs) != 0 || !strings.Contains(s, "(1 no control read on a deployed target;") || !strings.Contains(s, "GET /rest/basket/1") {
+			t.Errorf("deployed: guessed %v, findings %+v, summary %q", guessed, fs, s)
+		}
+	}
+}
+
+// R2-8: each of B's three states reaches the read check's outcome: the
+// same data is a finding, other values are no finding and nothing to
+// check, and no evidence either way is named.
+func TestReadThreeStates(t *testing.T) {
+	// The lucky number differs between A's two reads: it is noise.
+	order := func(owner, n string) Answer {
+		return ok("<h1>Order 7 for " + owner + "</h1><p>lucky number " + n + "</p>")
+	}
+	notFound := Answer{Status: 404, Body: []byte("not found")}
+	for _, c := range []struct {
+		name   string
+		b      Answer
+		want   evidence
+		find   bool
+		unsure string
+	}{
+		{"same", order("alice", "7"), eSame, true, ""},
+		{"changed", order("bob", "7"), eChanged, false, ""},
+		{"none", order("alice", "3"), eNone, false, "a value none of A's reads showed"},
+	} {
+		r := reviewReplay("/orders/7", order("alice", "7"), c.b, order("alice", "5"), notFound)
+		res := Result{Replays: []Replay{r}, ATried: 1, BTested: true}
+		if got := r.vs(r.B); got != c.want {
+			t.Errorf("%s: vs %v", c.name, got)
+		}
+		if got := len(rules(res)) == 1; got != c.find {
+			t.Errorf("%s: finding %v", c.name, got)
+		}
+		if got := r.unsure("alice@x.test"); got != c.unsure {
+			t.Errorf("%s: unsure %q", c.name, got)
+		}
+	}
+}
+
+// 3(i): a method check whose page shows nothing the control lacks proves
+// nothing: the PUT is undetermined, not ignored (ADR 0074 item 15).
+func TestMethodCheckNoDataUndetermined(t *testing.T) {
+	page := ok("<h1>Item 1</h1><p>Edit your item</p>")
+	o := observation{path: "/items/1", first: page, control: ok("<h1>Item 987654321</h1><p>Edit your item</p>"), second: page}
+	o.noise, o.noiseOK = contentNoise(o.first, o.second)
+	if e := compare(page, page, o.basis()); e != eNone {
+		t.Fatalf("compare %v", e)
+	}
+	r := WriteReplay{Write: Write{Method: "PUT", Path: "/items/1"}, Answer: page, Page: page, PageReads: 2, MethodCheck: methodUnclear, pageBasis: o.basis(), pageCompared: true}
+	if p := r.undeterminedProof(); !strings.Contains(p, "nothing proved either way") {
+		t.Errorf("proof %q", p)
 	}
 }

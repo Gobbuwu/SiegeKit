@@ -19,10 +19,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -562,34 +560,26 @@ func Check(ctx context.Context, cfg egress.Config, reqs []Request, acc Accounts,
 		if rp.None, err = do(r, none); err != nil {
 			return res, err
 		}
-		// The control: read only when an answer will be compared with A's,
-		// on a path with an ID (ADR 0074 card 9). A's request is then sent
-		// again after it, so the noise of A's two reads spans the moment
-		// the control was read: a clock that moves before the control read
-		// is noise, not a value the control lacks (fresh review round 1 of
-		// PR #105, M4).
-		cp := controlPath(r.Path)
-		withControl := cp != "" && (rp.needsAgain() || same(rp.A, rp.C) || same(rp.A, rp.B) || same(rp.A, rp.None))
-		if withControl {
-			kr := r
-			kr.Path = cp
-			k, err := do(kr, r.Header)
+		// The control and A's second read (observe): the control only
+		// when an answer will be compared with A's on a path with an ID,
+		// on a local target (ADR 0074 card 9 and item 15); A's second
+		// read whenever the control is read or an answer lines up with
+		// A's with other values.
+		compared := rp.needsAgain() || same(rp.A, rp.C) || same(rp.A, rp.B) || same(rp.A, rp.None)
+		guess := cfg.Local && compared
+		if (guess && hasID(r.Path)) || rp.needsAgain() {
+			o, err := observe(rp.A, r.Path, guess, func(p string) (Answer, error) {
+				kr := r
+				kr.Path = p
+				return do(kr, r.Header)
+			})
+			rp.Control, rp.Again, rp.noise, rp.noiseOK = o.control, o.second, o.noise, o.noiseOK
 			if err != nil {
 				if egress.IsBlocked(err) { // every other answer was read: keep them
 					res.Replays = append(res.Replays, rp)
 				}
 				return res, err
 			}
-			rp.Control = k
-		}
-		if withControl || rp.needsAgain() {
-			if rp.Again, err = do(r, r.Header); err != nil {
-				if egress.IsBlocked(err) { // every other answer was read: keep them
-					res.Replays = append(res.Replays, rp)
-				}
-				return res, err
-			}
-			rp.noise, rp.noiseOK = contentNoise(rp.A, rp.Again)
 		}
 		res.Replays = append(res.Replays, rp)
 	}
@@ -707,9 +697,7 @@ func (r Replay) controlRead() bool { return r.Control.Status != 0 || r.Control.E
 // control that shows A's own answer means the swapped value selects
 // nothing, such as a cache-buster in the query (fresh review round 1 of PR
 // #105, M1); one with no clear answer says nothing (M2).
-func (r Replay) controlUsable() bool {
-	return clearAnswer(r.Control) && basisFor(r.Path, r.noise, controlValues(r.Path, r.Control)).holdsData(r.A)
-}
+func (r Replay) controlUsable() bool { return r.obs().controlUsable() }
 
 // basis is what the read check's comparisons with A's answer rest on. A
 // control that cannot tell A's data apart (controlUsable) leaves nothing
@@ -717,7 +705,12 @@ func (r Replay) controlUsable() bool {
 // (unsure), rather than handed to the older rule beyond routes with no ID
 // (fresh review round 1 of PR #105, class 1: both measured through
 // SiegeKit, identical on Juice Shop, Next.js and Porchlet; option b).
-func (r Replay) basis() basis { return basisFor(r.Path, r.noise, controlValues(r.Path, r.Control)) }
+func (r Replay) basis() basis { return r.obs().basis() }
+
+// obs is the replay's observation: A's read, the control, A's second read.
+func (r Replay) obs() observation {
+	return observation{path: r.Path, first: r.A, control: r.Control, second: r.Again, noise: r.noise, noiseOK: r.noiseOK}
+}
 
 // undetermined reports why the comparison of y with A's answer proved
 // nothing where it could have mattered, or "" (fresh review round 1 of PR
@@ -729,6 +722,8 @@ func (r Replay) undetermined(y Answer) string {
 	}
 	b := r.basis()
 	switch {
+	case !b.noID && !r.controlRead():
+		return "no control read on a deployed target"
 	case !b.noID && r.controlRead() && !clearAnswer(r.Control):
 		return "control not clear"
 	case !b.noID && r.controlRead() && !r.controlUsable():
@@ -935,23 +930,32 @@ func (r Result) Summary(h *HAR, loginName string, c Counts) string {
 	if skeletons > 0 {
 		notes = append(notes, fmt.Sprintf("%d Next.js router prefetch(es) (Next-Router-Prefetch: 1) not compared: every account gets the route's layout, and the page's own request is compared (issue #96)", skeletons))
 	}
-	var older, unsure []string
+	var older, unsure, whys []string
+	why := map[string]int{}
 	for _, rp := range r.Replays {
 		if rp.olderRule(loginName) {
 			older = appendOnce(older, rp.Method+" "+pathOf(rp.Path))
 		}
-		if rp.unsure(loginName) != "" {
-			unsure = appendOnce(unsure, rp.Method+" "+pathOf(rp.Path))
+		if w := rp.unsure(loginName); w != "" {
+			n := len(unsure)
+			if unsure = appendOnce(unsure, rp.Method+" "+pathOf(rp.Path)); len(unsure) == n {
+				continue // a route already counted
+			}
+			if why[w] == 0 {
+				whys = append(whys, w)
+			}
+			why[w]++
 		}
 	}
 	if len(older) > 0 {
 		notes = append(notes, olderRuleNote("the findings", older))
 	}
-	if os.Getenv("SIEGEKIT_ZZ_MEASURE") != "" {
-		notes = append(notes, zzMeasure(r, loginName))
-	}
 	if len(unsure) > 0 {
-		notes = append(notes, fmt.Sprintf("%d read(s) proved nothing either way, so no finding was made there (an answer showed a value none of account A's reads did, account A's read after the control failed, or the control read, account A's request for an ID that does not exist, got no clear answer or showed account A's own answer); check them by hand: %s", len(unsure), strings.Join(unsure, ", ")))
+		var counts []string
+		for _, w := range whys {
+			counts = append(counts, fmt.Sprintf("%d %s", why[w], w))
+		}
+		notes = append(notes, fmt.Sprintf("%d read(s) proved nothing either way, so no finding was made there (%s; the control is account A's request for an ID that does not exist); check them by hand: %s", len(unsure), strings.Join(counts, ", "), strings.Join(unsure, ", ")))
 	}
 	if h != nil {
 		for _, x := range []struct {
@@ -1003,54 +1007,6 @@ func (r Replay) unsure(loginName string) string {
 	return ""
 }
 
-// zzMeasure: temporary (fresh review round 2 of PR #105, items A and D),
-// removed before merge. Controls not usable and why, reads that proved
-// nothing and why, and the findings lost with no control at all (option
-// D1 on a deployed target).
-func zzMeasure(r Result, loginName string) string {
-	var ctl, und []string
-	for _, rp := range r.Replays {
-		if rp.controlRead() && !rp.controlUsable() {
-			why := "shows A's answer"
-			if !clearAnswer(rp.Control) {
-				why = answerText(rp.Control)
-			}
-			ctl = append(ctl, rp.Method+" "+pathOf(rp.Path)+" ("+why+")")
-		}
-		if why := rp.unsure(loginName); why != "" {
-			und = append(und, rp.Method+" "+pathOf(rp.Path)+" ("+why+")")
-		}
-	}
-	keys := func(res Result) map[string]bool {
-		m := map[string]bool{}
-		for _, f := range Findings("", res, loginName) {
-			m[f.Severity.String()+" "+f.RuleID+" "+f.Location.URI] = true
-		}
-		return m
-	}
-	with := keys(r)
-	none := r
-	none.Replays = slices.Clone(r.Replays)
-	for i := range none.Replays {
-		none.Replays[i].Control = Answer{}
-	}
-	without := keys(none)
-	var lost, added []string
-	for k := range with {
-		if !without[k] {
-			lost = append(lost, k)
-		}
-	}
-	for k := range without {
-		if !with[k] {
-			added = append(added, k)
-		}
-	}
-	sort.Strings(lost)
-	sort.Strings(added)
-	return fmt.Sprintf("zz-measure: %d control(s) not usable: [%s]; %d undetermined: [%s]; with no control lost: [%s]; with no control added: [%s]", len(ctl), strings.Join(ctl, ", "), len(und), strings.Join(und, ", "), strings.Join(lost, ", "), strings.Join(added, ", "))
-}
-
 // olderRuleNote names the routes with no ID where the older data rule
 // decided (basis, ADR 0074 card 9), for the summaries.
 // what says what the rule decided there.
@@ -1071,25 +1027,6 @@ func actionList(h *HAR) string {
 }
 
 var reID = regexp.MustCompile(`^(?:\d+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{16,})$`)
-
-// hasID reports whether the path or query holds what looks like an object
-// ID: a number, a UUID or a long hex string.
-func hasID(p string) bool {
-	pathPart, query, _ := strings.Cut(p, "?")
-	for _, seg := range strings.Split(pathPart, "/") {
-		if reID.MatchString(seg) {
-			return true
-		}
-	}
-	// Every pair, as queryPairs reads them: a pair that does not decode
-	// does not hide the others (fresh review round 1 of PR #105, m1).
-	for _, kv := range queryPairs(query) {
-		if reID.MatchString(kv[1]) {
-			return true
-		}
-	}
-	return false
-}
 
 // shownPath is the request's path with its query's names (the values are
 // left out: a query can hold a token), and what kind of request it is when

@@ -40,7 +40,7 @@ func TestAuthzOutsiderFindsPlantedIssues(t *testing.T) {
 	if err != nil || len(h.Requests) != 8 {
 		t.Fatalf("%+v %v", h, err)
 	}
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	res, err := authz.Check(context.Background(), cfg, h.Requests, acc, 100)
 	// 32, A's /api/my/orders again (issue #95), and the control of
 	// /api/orders/7, /api/teams/3 and /api/teams/3/deleted, the paths with
@@ -80,7 +80,7 @@ func TestAuthzWriteOutsiderFindsPlantedIssues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
 	if ans, err := egress.SendHeader(context.Background(), cfg, "POST", "/api/carts/", http.Header{"Authorization": {"Bearer token-a"}}, []byte("{}"), 1<<10); err != nil || ans.Status != 201 {
 		t.Fatal(ans, err)
 	}

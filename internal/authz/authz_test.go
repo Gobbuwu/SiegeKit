@@ -242,7 +242,7 @@ func TestCheck(t *testing.T) {
 	srv, seen := app(t)
 	waits := noSleep(t)
 	tu := mustTarget(t, srv.URL+"/")
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	var es []entry
 	for _, p := range []string{"/rest/basket/1", "/api/Users", "/rest/user/whoami", "/api/Cards", "/api/Products", "/profile", "/api/public-users", "/assets/i18n/de.json", "/api/settings", "/api/me/settings", "/down"} {
 		es = append(es, entry{"GET", srv.URL + p})
@@ -309,7 +309,7 @@ func TestCheckWithoutB(t *testing.T) {
 	srv, seen := app(t)
 	noSleep(t)
 	tu := mustTarget(t, srv.URL+"/")
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	h, err := ParseHAR(har(t, []entry{{"GET", srv.URL + "/rest/basket/1"}, {"GET", srv.URL + "/profile"}}, map[string]string{"Authorization": "Bearer A"}), tu)
 	if err != nil {
 		t.Fatal(err)
@@ -331,7 +331,7 @@ func TestCheckBRefused(t *testing.T) {
 	srv, _ := app(t)
 	noSleep(t)
 	tu := mustTarget(t, srv.URL+"/")
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	h, _ := ParseHAR(har(t, []entry{{"GET", srv.URL + "/rest/basket/1"}}, map[string]string{"Authorization": "Bearer A"}), tu)
 	res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer expired"}}}, 10)
 	if err != nil || res.BRefused != 1 {
@@ -346,7 +346,7 @@ func TestCheckBRefused(t *testing.T) {
 }
 
 func TestCheckRefusesWritableConfig(t *testing.T) {
-	if _, err := Check(context.Background(), egress.Config{}, []Request{{Method: "GET", Path: "/"}}, Accounts{}, 1); err == nil || !strings.Contains(err.Error(), "read-only") {
+	if _, err := Check(context.Background(), egress.Config{Local: true}, []Request{{Method: "GET", Path: "/"}}, Accounts{}, 1); err == nil || !strings.Contains(err.Error(), "read-only") {
 		t.Errorf("%v", err)
 	}
 }
@@ -354,7 +354,7 @@ func TestCheckRefusesWritableConfig(t *testing.T) {
 func TestCheckStopsWhenCancelled(t *testing.T) {
 	srv, _ := app(t)
 	tu := mustTarget(t, srv.URL+"/")
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	ctx, cancel := context.WithCancel(context.Background())
 	old := sleep
 	sleep = func(context.Context, time.Duration) error { cancel(); return context.Canceled }
@@ -561,7 +561,7 @@ func TestCheckPrefetch(t *testing.T) {
 	defer srv.Close()
 	noSleep(t)
 	tu := mustTarget(t, srv.URL+"/")
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	var f harFile
 	for q, pf := range map[string]string{"_rsc=a": "1", "_rsc=b": "2", "_rsc=c": ""} {
 		var x harEntry
@@ -637,7 +637,7 @@ func TestCheckShuffledRows(t *testing.T) {
 		}))
 		noSleep(t)
 		tu := mustTarget(t, srv.URL+"/")
-		cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+		cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 		h, err := ParseHAR(har(t, []entry{{"GET", srv.URL + "/rows"}, {"GET", srv.URL + "/nonce"}}, map[string]string{"Authorization": "Bearer A"}), tu)
 		if err != nil {
 			t.Fatal(err)

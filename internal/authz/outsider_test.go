@@ -111,7 +111,7 @@ var (
 func TestCheckWithC(t *testing.T) {
 	srv, seen := spaceApp(t)
 	noSleep(t)
-	cfg := egress.Config{Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	h := spaceReads(t, srv)
 	// 16, A's /api/me again (C's and B's answers line up with A's), and
 	// the control of the 3 project paths, whose answers match A's for B
@@ -187,7 +187,7 @@ func TestCheckWithC(t *testing.T) {
 func TestCheckOnlyC(t *testing.T) {
 	srv, _ := spaceApp(t)
 	noSleep(t)
-	cfg := egress.Config{Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	h := spaceReads(t, srv)
 	// 12, and A's /api/me again: C's answer lines up with A's word by
 	// word, so A's is read twice to tell noise from data (issue #95); the
@@ -211,7 +211,7 @@ func TestCheckOnlyC(t *testing.T) {
 func TestCheckExpiredC(t *testing.T) {
 	srv, _ := spaceApp(t)
 	noSleep(t)
-	cfg := egress.Config{Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	h := spaceReads(t, srv)
 	res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: sessB, C: sessX}, 10)
 	if err != nil || res.CWorks() {
@@ -252,7 +252,7 @@ func spaceWrites(srv *httptest.Server) []Write {
 func TestWriteCheckWithC(t *testing.T) {
 	srv, seen := spaceApp(t)
 	noSleep(t)
-	cfg := egress.Config{Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	cfg := egress.Config{Local: true, Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
 	res, err := WriteCheck(context.Background(), cfg, spaceWrites(srv), Accounts{B: sessB, C: sessC}, "alice", 10, target.Local)
 	if err != nil || !res.CTested || !res.CWorks() {
 		t.Fatalf("%+v %v", res, err)
@@ -297,7 +297,7 @@ func TestWriteCheckWithC(t *testing.T) {
 func TestWriteCheckExpiredC(t *testing.T) {
 	srv, _ := spaceApp(t)
 	noSleep(t)
-	cfg := egress.Config{Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	cfg := egress.Config{Local: true, Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
 	res, err := WriteCheck(context.Background(), cfg, spaceWrites(srv)[:1], Accounts{B: sessB, C: sessX}, "alice", 10, target.Local)
 	if err != nil || res.CWorks() {
 		t.Fatalf("%+v %v", res, err)
@@ -445,7 +445,7 @@ func TestWriteCheckExpiredCAfterNoLogin(t *testing.T) {
 		{Method: "DELETE", Path: "/api/items/9", Header: a, RecordedStatus: 200},
 		{Method: "PUT", Path: "/api/projects/5", Header: a, Body: []byte(`{"name":"x"}`), RecordedStatus: 200},
 	}
-	cfg := egress.Config{Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	cfg := egress.Config{Local: true, Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
 	res, err := WriteCheck(context.Background(), cfg, ws, Accounts{B: sessB, C: sessX}, "alice", 10, target.Local)
 	if err != nil {
 		t.Fatal(err)

@@ -34,7 +34,7 @@ func runWrites(t *testing.T, u string, es []writeEntry) WriteResult {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
 	res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
 	if err != nil {
 		t.Fatal(err)
@@ -373,8 +373,25 @@ func TestCoverageTickingCounter(t *testing.T) {
 // (ADR 0074 card 8). No file of the package but content.go calls the slot
 // helpers, so a new decision point cannot compare part of the evidence.
 func TestCompareOnly(t *testing.T) {
-	helpers := map[string]bool{"slots": true, "differingSlots": true, "unseenValue": true, "appValues": true}
-	methods := map[string]bool{"diff": true}
+	callsOnlyIn(t, map[string]bool{"content.go": true, "control.go": true},
+		map[string]bool{"slots": true, "differingSlots": true, "unseenValue": true, "appValues": true}, map[string]bool{"diff": true},
+		"compare through compare (content.go)")
+}
+
+// TestControlOnly: the control protocol is one unit (control.go): no other
+// file reads a URL's IDs, swaps them, reads a control or learns noise
+// itself, so a fix to the protocol reaches every decision point (fresh
+// review round 2 of PR #105, class X).
+func TestControlOnly(t *testing.T) {
+	callsOnlyIn(t, map[string]bool{"content.go": true, "control.go": true},
+		map[string]bool{"controlSwap": true, "controlPath": true, "controlValues": true, "contentNoise": true, "basisFor": true}, nil,
+		"go through observe and mapIDs (control.go)")
+}
+
+// callsOnlyIn fails when a non-test file outside allowed calls one of
+// helpers or methods.
+func callsOnlyIn(t *testing.T, allowed, helpers, methods map[string]bool, how string) {
+	t.Helper()
 	fset := token.NewFileSet()
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -382,7 +399,7 @@ func TestCompareOnly(t *testing.T) {
 	}
 	checked := 0
 	for _, name := range files {
-		if name == "content.go" || strings.HasSuffix(name, "_test.go") {
+		if allowed[name] || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
 		f, err := parser.ParseFile(fset, name, nil, 0)
@@ -398,11 +415,11 @@ func TestCompareOnly(t *testing.T) {
 			switch fn := c.Fun.(type) {
 			case *ast.Ident:
 				if helpers[fn.Name] {
-					t.Errorf("%s calls %s: compare through compare (content.go)", fset.Position(c.Pos()), fn.Name)
+					t.Errorf("%s calls %s: %s", fset.Position(c.Pos()), fn.Name, how)
 				}
 			case *ast.SelectorExpr:
 				if methods[fn.Sel.Name] {
-					t.Errorf("%s calls .%s: compare through compare (content.go)", fset.Position(c.Pos()), fn.Sel.Name)
+					t.Errorf("%s calls .%s: %s", fset.Position(c.Pos()), fn.Sel.Name, how)
 				}
 			}
 			return true
@@ -528,7 +545,7 @@ func TestMethodCheckStopped(t *testing.T) {
 		return old(ctx, cfg, method, path, h, body, max)
 	}
 	t.Cleanup(func() { send = old })
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
 	res, _ := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
 	rp := replayAs(res, AsC, false)
 	if rp == nil || rp.MethodCheck != methodUnclear || rp.judge() != vUndetermined || !strings.Contains(rp.undeterminedProof(), "were stopped") {

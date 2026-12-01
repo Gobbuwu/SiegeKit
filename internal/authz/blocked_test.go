@@ -62,7 +62,7 @@ func TestCheckStopsWhenBlocked(t *testing.T) {
 	srv, sent := blockingApp(t, 6, true)
 	waits := noSleep(t)
 	tu := mustTarget(t, srv.URL+"/")
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	u := egress.NewWatch(cfg).Begin(context.Background())
 	if u.Block() != nil {
 		t.Fatal(u.Block().Reason)
@@ -103,7 +103,7 @@ func TestWriteCheckStopsWhenBlocked(t *testing.T) {
 	srv, _ := writeApp(t)
 	waits := noSleep(t)
 	tu := mustTarget(t, srv.URL+"/")
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
 	w := appWrites(t, srv)
 	calls := 0
 	old := send
@@ -131,7 +131,7 @@ func TestCheckBlockedOnAgain(t *testing.T) {
 	srv, sent := blockingApp(t, 3, false)
 	noSleep(t)
 	tu := mustTarget(t, srv.URL+"/")
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	h, err := ParseHAR(har(t, []entry{{"GET", srv.URL + "/api/items/1"}, {"GET", srv.URL + "/api/items/2"}}, map[string]string{"Authorization": "Bearer A"}), tu)
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +184,7 @@ func TestWriteCheckBlockedAfterWrite(t *testing.T) {
 		return old(ctx, cfg, method, path, h, body, max)
 	}
 	t.Cleanup(func() { send = old })
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
 	res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{B: sessB, C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
 	if !egress.IsBlocked(err) {
 		t.Fatalf("err %v, want a BlockedError", err)

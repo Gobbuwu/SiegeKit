@@ -43,9 +43,6 @@ concurrency:
 
 env:
   GO_VERSION: "1.27.4"
-  # TEMPORARY (fresh review round 2 of PR #105, items A and D): access-control
-  # adds a zz-measure line to its summary. Removed before merge.
-  SIEGEKIT_ZZ_MEASURE: "1"
 
 jobs:
   scan:
@@ -309,11 +306,12 @@ jobs:
         # it links (9 requests, measured 2026-11-20; ADR 0032), plus a
         # <file>.map for each of the 8, none of them a source map (17
         # requests, measured 2026-11-21; ADR 0046).
-        # access-control must replay the 12 GET requests (51 sent: A, C, B
+        # access-control must replay the 12 GET requests (53 sent: A, C, B
         # and no login, plus A's second read of /rest/user/whoami, whose
         # answer to B and C shows A's with other values, ADR 0074, and the
         # control read of A's basket and user record, the two paths with an
-        # ID whose answers match A's, ADR 0074 card 9), report exactly
+        # ID whose answers match A's, each followed by A's read again, ADR
+        # 0074 card 9 and item 14), report exactly
         # 4 reads by C, which B gets too: A's basket and user record, the user list and the complaints, and the
         # password hashes /rest/memories/ gives anyone (measured 2026-11-20,
         # ADR 0035; with C 2026-11-22, ADR 0051).

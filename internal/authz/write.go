@@ -733,32 +733,12 @@ func (w Write) withID(oldID, newID, noun string) Write {
 // pathWithID is p with oldID replaced by newID in its path segments and
 // query values, at the places keep allows (withID).
 func pathWithID(path, oldID, newID string, keep func(place string) bool) string {
-	p, q, hasQ := strings.Cut(path, "?")
-	segs := strings.Split(p, "/")
-	nouns := segNouns(segs)
-	for i, seg := range segs {
-		if s, err := url.PathUnescape(seg); err == nil && s == oldID && keep(nouns[i]) {
-			segs[i] = url.PathEscape(newID)
-		}
-	}
-	out := strings.Join(segs, "/")
-	if hasQ {
-		if vals, err := url.ParseQuery(q); err == nil {
-			changed := false
-			for k, vs := range vals {
-				for i, v := range vs {
-					if v == oldID && keep(nounOf(k)) {
-						vals[k][i], changed = newID, true
-					}
-				}
-			}
-			if changed {
-				q = vals.Encode()
-			}
-		}
-		out += "?" + q
-	}
-	return out
+	// mapIDs reads every place the way hasID and controlPath do: a query
+	// pair that does not decode hides no other (fresh review round 2 of PR
+	// #105, R2-4).
+	return mapIDs(path, func(noun, v string) (string, bool) {
+		return newID, v == oldID && keep(noun)
+	})
 }
 
 // csrfWords mark an anti-forgery token in a header or field name, in any
@@ -1120,21 +1100,19 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				// Two reads before on every write that reads: a page can
 				// change on its own (a nonce, a render time), and only the
 				// slots that stayed the same can show a change.
+				// The control between them (observe, ADR 0074 item 15).
 				if rp.Before, err = do(http.MethodGet, rp.ReadPath, readHeader, nil); err != nil {
 					return res, err
 				}
-				if rp.Again, err = do(http.MethodGet, rp.ReadPath, readHeader, nil); err != nil {
+				o, err := observe(rp.Before, rp.ReadPath, mode == target.Local, func(p string) (Answer, error) {
+					return do(http.MethodGet, p, readHeader, nil)
+				})
+				rp.Control, rp.Again = o.control, o.second
+				if err != nil {
 					return res, err
 				}
 				rp.Reads = 2
-				var ok bool
-				rp.noise, ok = contentNoise(rp.Before, rp.Again)
-				rp.Noisy = !ok
-				if cp := controlPath(rp.ReadPath); cp != "" {
-					if rp.Control, err = do(http.MethodGet, cp, readHeader, nil); err != nil {
-						return res, err
-					}
-				}
+				rp.noise, rp.Noisy = o.noise, !o.noiseOK
 			}
 			h := without(sw.Header, session)
 			for k, vs := range sessionOf[who] {
@@ -1218,27 +1196,22 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				if rp.Page, err = do(http.MethodGet, sw.Path, gh, nil); err != nil {
 					return sent(err)
 				}
-				p2, err := do(http.MethodGet, sw.Path, gh, nil)
+				// The sender's control between its two GETs (observe, ADR
+				// 0074 item 15).
+				o, err := observe(rp.Page, sw.Path, mode == target.Local, func(p string) (Answer, error) {
+					return do(http.MethodGet, p, gh, nil)
+				})
 				if err != nil {
 					return sent(err)
 				}
 				rp.PageReads = 2
-				noise, ok := contentNoise(rp.Page, p2)
-				var control map[string]bool
-				if cp := controlPath(sw.Path); cp != "" {
-					k, err := do(http.MethodGet, cp, gh, nil)
-					if err != nil {
-						return sent(err)
-					}
-					control = controlValues(sw.Path, k)
-				}
 				// Compared both ways (compare): the same page means the
 				// method was ignored, another page means the write took,
 				// and anything partial is undetermined (ADR 0074 cards 8
 				// and 9).
 				e := eNone
-				rp.pageBasis, rp.pageCompared = basisFor(sw.Path, noise, control), ok
-				if ok {
+				rp.pageBasis, rp.pageCompared = o.basis(), o.noiseOK
+				if o.noiseOK {
 					e = compare(rp.Page, rp.Answer, rp.pageBasis)
 				}
 				rp.MethodCheck = map[evidence]methodCheck{eSame: methodIgnored, eChanged: methodOther, eNone: methodUnclear}[e]
@@ -1707,7 +1680,7 @@ func (r WriteReplay) undeterminedProof() string {
 }
 
 func (r WriteReplay) basis() basis {
-	return basisFor(r.ReadPath, r.noise, controlValues(r.ReadPath, r.Control))
+	return observation{path: r.ReadPath, first: r.Before, control: r.Control, second: r.Again, noise: r.noise, noiseOK: !r.Noisy}.basis()
 }
 
 // olderRule is the reads, on paths with no ID, that the older data rule
