@@ -8,8 +8,10 @@ name: Measure the stop on a hung target (temporary)
 #        the target's timeout (ZZ_GIVEUP_WAIT=0)
 #   B    the same, only after waiting 5 s upstream (ZZ_GIVEUP_WAIT=5s)
 # Each through siegekit scan (ffuf and nuclei, local mode, stop at 100 in a
-# row) against a stub that stalls every path but /, Juice Shop paused 60 s
-# into nuclei, and Juice Shop with no faults (give-ups on a healthy target).
+# row). Run 46566546607 measured a stub that stalls every path but / and
+# Juice Shop with no faults; its pause came after nuclei ended, so this run
+# pauses Juice Shop 60 s after the scan starts (a clean nuclei run takes
+# about 132 s).
 # ZZ_GIVEUP_LOG logs every give-up with its wait upstream.
 on:
   pull_request:
@@ -100,28 +102,15 @@ jobs:
           chmod +x "$RUNNER_TEMP/juice.sh"
           docker pull -q "$JUICE"
 
-      - name: Stub that stalls every path but /
-        run: |
-          python3 .github/zz-measure/stub.py target 18083 "$RUNNER_TEMP/stall.log" &
-          pid=$!; sleep 1
-          for v in main cur A B; do "$RUNNER_TEMP/run.sh" stall-$v $v 900 --only ffuf,nuclei http://127.0.0.1:18083/; done
-          kill $pid
-
-      - name: Juice Shop paused 60 s into nuclei
+      - name: Juice Shop paused 60 s into the scan
         run: |
           for v in main cur A B; do
             "$RUNNER_TEMP/juice.sh"
-            ( for i in $(seq 1 600); do grep -q 'nuclei' "$RUNNER_TEMP/pause-$v.log" 2>/dev/null && break; sleep 1; done
-              sleep 60; docker pause juice-shop > /dev/null; echo "PAUSED pause-$v $(date +%s)" | tee -a "$RUNNER_TEMP/summary.txt" ) &
+            ( sleep 60; docker pause juice-shop > /dev/null; echo "PAUSED pause-$v $(date +%s)" | tee -a "$RUNNER_TEMP/summary.txt" ) &
             "$RUNNER_TEMP/run.sh" pause-$v $v 900 --only nuclei http://127.0.0.1:3000/
             wait
             docker unpause juice-shop > /dev/null 2>&1 || true
           done
-
-      - name: Juice Shop with no faults
-        run: |
-          for v in main cur A B; do "$RUNNER_TEMP/juice.sh"; "$RUNNER_TEMP/run.sh" js-$v $v 2400 --only ffuf,nuclei http://127.0.0.1:3000/; done
-          for v in main cur A B; do echo "$v findings per check: $(jq -c '[.plugins[] | select(.status != "skipped") | {(.id): .findings}] | add' "$RUNNER_TEMP/js-$v/report.json")"; done | tee -a "$RUNNER_TEMP/summary.txt"
 
       - name: Summary
         if: always()
