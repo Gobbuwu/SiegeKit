@@ -30,6 +30,8 @@ GitHub shares one number space across issues and PRs, so a bare `#42` may be eit
 
 Create a GitHub issue.
 
+Exception: a security weakness in SiegeKit never goes in an issue, PR or comment. Report it privately as a security advisory ([SECURITY.md](../../SECURITY.md)) and tell the maintainer.
+
 ## When a skill says "fetch the relevant ticket"
 
 Read it as in **Read an issue** above.
