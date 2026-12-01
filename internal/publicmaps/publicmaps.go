@@ -131,11 +131,11 @@ func (p Probe) Note(r *report.PluginResult) {
 	}
 }
 
-// notTried lists paths skipped after a probe timed out: not sent, so not
-// counted, and listed as gaps that keep the spec unknown.
 // errLoginPage is why a 200 login page at a spec path proves nothing.
 var errLoginPage = errors.New("a login page answered, so a spec may be behind the login")
 
+// notTried lists paths skipped after a probe timed out: not sent, so not
+// counted, and listed as gaps that keep the spec unknown.
 func notTried(paths []string) []Failed {
 	var out []Failed
 	for _, path := range paths {
@@ -231,21 +231,26 @@ func ProbeSpecs(ctx context.Context, get Getter, cfg egress.Config, rate float64
 			continue
 		}
 		embedded := path == openapi.SwaggerUIInitPath
+		spec, format, err := b, "", error(nil)
 		if embedded {
-			if b, err = openapi.FromSwaggerUIInit(b); err != nil {
-				continue
-			}
+			spec, err = openapi.FromSwaggerUIInit(b)
 		}
-		format, err := openapi.Check(b)
+		if err == nil {
+			format, err = openapi.Check(spec)
+		}
 		if err != nil {
 			// A login page answered with 200 is a login wall, not the
 			// app's answer that no spec is here: the spec may be behind
-			// it (owner review of PR #102, R5-6).
+			// it (owner review of PR #102, R5-6), at the Swagger UI
+			// script's path too (fresh review round 9). Read only when
+			// the answer is not a spec, which may hold such HTML as an
+			// example.
 			if webform.Read(b).Password() {
 				p.Failed = append(p.Failed, Failed{Path: path, Status: status, Err: errLoginPage, Outcome: o, Answer: PathUnknown})
 			}
 			continue
 		}
+		b = spec
 		u := cfg.Target.Origin() + path
 		source := u
 		if embedded {

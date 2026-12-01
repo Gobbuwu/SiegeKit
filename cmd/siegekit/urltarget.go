@@ -677,7 +677,7 @@ func findSpec(ctx context.Context, cfg egress.Config, src specSource, deployed b
 	if paths := p.Unknown(); len(paths) > 0 {
 		// A path with no usable answer may serve a spec: not knowing is a
 		// failure, not "none found" (error-handling audit 2026-11-29).
-		return specResult{state: specUnknown, reason: fmt.Sprintf("no OpenAPI spec was given with --openapi, none was found, and %d of the %d spec paths got no usable answer, so one may be served there: %s", len(paths), len(publicmaps.Paths()), strings.Join(paths, ", "))}
+		return specResult{state: specUnknown, reason: fmt.Sprintf("no OpenAPI spec was given with --openapi, none was found, and %d of the %d spec paths got no usable answer or were not probed, so one may be served there: %s", len(paths), len(publicmaps.Paths()), strings.Join(paths, ", "))}
 	}
 	return specResult{state: specNone, reason: fmt.Sprintf("no OpenAPI spec was given with --openapi and none was found at %s", strings.Join(publicmaps.Paths(), ", "))}
 }

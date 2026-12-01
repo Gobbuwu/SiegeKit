@@ -595,7 +595,7 @@ func TestScanURLOpenAPI(t *testing.T) {
 			"OpenAPI spec http://localhost:3000/api-docs/swagger-ui-init.js (the spec in the Swagger UI setup script)", len(publicmaps.Paths())},
 		{"none found", "", map[string]string{}, report.ExitIncomplete, report.Skipped, "none was found at /openapi.json, /openapi.yaml", len(publicmaps.Paths())},
 		// A path that answers 5xx may serve a spec: a failure, not "none found" (ADR 0076).
-		{"path failed", "", map[string]string{"/swagger.json": answer503}, report.ExitIncomplete, report.Failed, "1 of the 11 spec paths got no usable answer, so one may be served there: /swagger.json", len(publicmaps.Paths())},
+		{"path failed", "", map[string]string{"/swagger.json": answer503}, report.ExitIncomplete, report.Failed, "1 of the 11 spec paths got no usable answer or were not probed, so one may be served there: /swagger.json", len(publicmaps.Paths())},
 		{"other origin", "http://localhost:3001/spec.json", nil, exitInvalid, "", "is not on the target's origin", 0},
 		// F7 of the full project check (ADR 0042): refused here, not later by the proxy.
 		{"double slash", "http://localhost:3000//x/openapi.json", nil, exitInvalid, "", "--openapi must have a path that starts with a single /", 0},

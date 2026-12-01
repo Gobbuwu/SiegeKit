@@ -390,7 +390,7 @@ func TestProbeSpecsLoginPage(t *testing.T) {
 	login := []byte(`<html><body><form method=post action=/login><input name=user><input type="Password" name=pw><button>Log in</button></form></body></html>`)
 	spa := []byte(`<html><body><app-root></app-root><script src=main.js></script></body></html>`)
 	get := func(_ context.Context, _ egress.Config, path string, _ int64) (int, []byte, error) {
-		if path == Paths()[0] {
+		if path == Paths()[0] || path == openapi.SwaggerUIInitPath {
 			return 200, login, nil
 		}
 		return 200, spa, nil
@@ -402,12 +402,34 @@ func TestProbeSpecsLoginPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(p.Unknown(), Paths()[:1]) || len(p.Specs) != 0 || p.Requests != len(Paths()) {
+	want := []string{Paths()[0], openapi.SwaggerUIInitPath}
+	if !slices.Equal(p.Unknown(), want) || len(p.Specs) != 0 || p.Requests != len(Paths()) {
 		t.Fatalf("unknown %q, probe %+v", p.Unknown(), p)
 	}
 	var r report.PluginResult
 	p.Note(&r)
-	if r.Failures != nil || r.GapCount != 1 || !strings.Contains(r.Gaps[0].Detail, "login page") {
+	if r.Failures != nil || r.GapCount != 2 || !strings.Contains(r.Gaps[0].Detail, "login page") {
 		t.Errorf("failures %+v, gaps %+v", r.Failures, r.Gaps)
+	}
+}
+
+// A spec whose text holds a login form as an example is still a spec.
+func TestProbeSpecsSpecWithLoginExample(t *testing.T) {
+	spec := []byte(`{"openapi":"3.0.0","info":{"title":"t","version":"1","description":"<form><input type=password></form>"},"paths":{"/a":{"get":{"responses":{"200":{"description":"ok"}}}}}}`)
+	get := func(_ context.Context, _ egress.Config, path string, _ int64) (int, []byte, error) {
+		if path == Paths()[0] {
+			return 200, spec, nil
+		}
+		return 404, nil, nil
+	}
+	old := sleep
+	sleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { sleep = old })
+	p, err := ProbeSpecs(context.Background(), get, cfgFor(t), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Specs) != 1 || len(p.Unknown()) != 0 {
+		t.Fatalf("specs %d, unknown %q", len(p.Specs), p.Unknown())
 	}
 }
