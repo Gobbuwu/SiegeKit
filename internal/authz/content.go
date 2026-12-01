@@ -237,8 +237,18 @@ func streamedUnits(f string, shown map[string]bool, u map[unit]int) {
 }
 
 // reFlightRow is the start of a row of React's flight format (an RSC
-// answer, text/x-component): a hex row ID, a colon and an optional tag.
-var reFlightRow = regexp.MustCompile(`^([0-9a-f]+):([A-Z]*)`)
+// answer, text/x-component): a hex row ID, a colon and an optional
+// one-byte tag. The tags are React's own (processBinaryChunk in
+// packages/react-client/src/ReactFlightClient.js, React v19.2.0): A to Z,
+// "#", "r" and "x" end at a line break, and the length-framed ones
+// (flightFramed) include lower-case o, s, l, g and m; any other byte
+// starts a model row's JSON.
+var reFlightRow = regexp.MustCompile(`^([0-9a-f]+):([A-Z#rxoslgm]?)`)
+
+// flightFramed are the tags of rows framed by a length in hex and a comma
+// instead of a line break: T is text, the others binary data (an
+// ArrayBuffer, typed arrays, a DataView), the same source.
+const flightFramed = "TAOoUSsLlGgMmV"
 
 // flightUnits adds the leaf values of each flight row's JSON, in the slot
 // of its tag and key path (the row ID left out: it is a place in the
@@ -254,14 +264,16 @@ func flightUnits(b []byte, u map[unit]int) {
 			continue
 		}
 		tag, rest := r[m[4]:m[5]], r[m[1]:]
-		// Only model rows (no tag) and text rows (T) carry the app's data;
-		// the other tags are the protocol's own rows (I imports, H hints, C a
-		// stream's end, whose ID differs on every answer, D debug, W console,
-		// E an error digest; measured on Porchlet, ADR 0074).
-		switch tag {
-		case "":
-		case "T":
-			u[unit{"row:T", flightText(rest)}]++ // text, never JSON
+		// Only model rows (no tag) and length-framed rows (text and binary
+		// data) carry the app's data; the other tags are the protocol's
+		// own rows (I imports, H hints, C a stream's end, whose ID differs
+		// on every answer, D debug, W console, E an error digest; measured
+		// on Porchlet, ADR 0074).
+		switch {
+		case tag == "":
+		case strings.Contains(flightFramed, tag):
+			// Text or binary data the app sent, never JSON.
+			u[unit{"row:" + tag, flightText(rest)}]++
 			continue
 		default:
 			continue
@@ -277,10 +289,11 @@ func flightUnits(b []byte, u map[unit]int) {
 	}
 }
 
-// flightRows splits a flight answer into rows. A text row (id:T<hex
-// length>,<text>) takes exactly its length in bytes, line breaks
-// included, and the next row may follow it on the same line; React's
-// flight server writes no line break after a text row's text (fresh
+// flightRows splits a flight answer into rows. A length-framed row
+// (id:T<hex length>,<text>, or a binary row, flightFramed) takes exactly
+// its length in bytes, line breaks included, and the next row follows it
+// on the same line: React's client reads the next row ID right after the
+// length (ROW_CHUNK_BY_LENGTH, same source) (fresh
 // review round 3 of PR #105: a decoder on "400,<text>" read the number and
 // dropped the text, so two answers with other long texts compared the
 // same). Any other line that starts no row continues the one before.
@@ -306,10 +319,11 @@ func flightRows(s string) []string {
 	return rows
 }
 
-// reFlightText is the head of a text row, with its length in hex.
-var reFlightText = regexp.MustCompile(`^[0-9a-f]+:T([0-9a-f]+),`)
+// reFlightText is the head of a length-framed row, with its length in
+// hex.
+var reFlightText = regexp.MustCompile(`^[0-9a-f]+:[` + flightFramed + `]([0-9a-f]+),`)
 
-// flightText is a text row's text, after its length.
+// flightText is a length-framed row's payload, after its length.
 func flightText(rest string) string {
 	_, t, _ := strings.Cut(rest, ",")
 	return t

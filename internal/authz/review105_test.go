@@ -2,6 +2,7 @@ package authz
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -362,5 +363,31 @@ func TestFlightTextRow(t *testing.T) {
 	// A text row with a line break in it.
 	if rows := flightRows("1:T6,ab\ncde\n2:[1]"); len(rows) != 2 || rows[0] != "1:T6,ab\ncde" {
 		t.Errorf("rows %q", rows)
+	}
+}
+
+// Round 3 final review, the whole class: every length-framed flight row
+// (React's processBinaryChunk tags) is read by its length, above the
+// 1,024-byte text threshold too, so binary data holding a line break and
+// what looks like a row is one row, and its bytes are compared.
+func TestFlightFramedRows(t *testing.T) {
+	payload := func(c string) string {
+		return strings.Repeat(c, 600) + "\n2:{\"owner\":\"mallory\"}\n" + strings.Repeat(c, 600)
+	}
+	for _, tag := range strings.Split(flightFramed, "") {
+		body := func(c string) Answer {
+			p := payload(c)
+			return ok(fmt.Sprintf("0:{\"title\":\"Report\",\"data\":\"$%s1\"}\n1:%s%x,%s3:{\"owner\":\"alice\"}\n", tag, tag, len(p), p))
+		}
+		rows := flightRows(string(body("a").Body))
+		if len(rows) != 3 || !strings.HasPrefix(rows[2], "3:") {
+			t.Errorf("%s: %d rows", tag, len(rows))
+			continue
+		}
+		a := body("a")
+		r := reviewReplay("/reports/5", a, body("b"), a, Answer{Status: 404, Body: []byte("not found")})
+		if r.vs(r.B) != eChanged {
+			t.Errorf("%s: other data compared %v", tag, r.vs(r.B))
+		}
 	}
 }
