@@ -171,45 +171,53 @@ func attempt(ctx context.Context, c *http.Client, a manifest.Artifact) (body []b
 		return nil, false, err
 	}
 	for hop := 0; ; hop++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-		if err != nil {
-			return nil, false, fmt.Errorf("download %s: %w", a.Ref, err)
+		next, body, again, err := request(ctx, rt, u, a)
+		if next == nil {
+			return body, again, err
 		}
-		resp, err := rt.RoundTrip(req)
-		if err != nil {
-			return nil, ctx.Err() == nil, fmt.Errorf("download %s: get from %s: %w", a.Ref, u.Host, err)
+		if hop == maxRedirects {
+			return nil, false, fmt.Errorf("download %s: more than %d redirects", a.Ref, maxRedirects)
 		}
-		loc := resp.Header.Get("Location")
-		switch resp.StatusCode {
-		case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
-			resp.Body.Close()
-			if loc == "" {
-				return nil, true, fmt.Errorf("download %s: %s from %s with no Location", a.Ref, resp.Status, u.Host)
-			}
-			if hop == maxRedirects {
-				return nil, false, fmt.Errorf("download %s: more than %d redirects", a.Ref, maxRedirects)
-			}
-			next, perr := u.Parse(loc)
-			if perr != nil {
-				return nil, true, fmt.Errorf("download %s: %s from %s with a Location that is not a URL", a.Ref, resp.Status, u.Host)
-			}
-			if err := checkURL(next); err != nil {
-				return nil, false, fmt.Errorf("download %s: redirect not followed: %w", a.Ref, err)
-			}
-			u = next
-			continue
+		if err := checkURL(next); err != nil {
+			return nil, false, fmt.Errorf("download %s: redirect not followed: %w", a.Ref, err)
 		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			again := resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusNotFound
-			return nil, again, fmt.Errorf("download %s: %s from %s", a.Ref, resp.Status, u.Host)
-		}
-		body, err = io.ReadAll(io.LimitReader(resp.Body, a.Size+1))
-		if err != nil {
-			return nil, ctx.Err() == nil, fmt.Errorf("download %s: reading from %s: %w", a.Ref, u.Host, err)
-		}
-		return body, false, nil
+		u = next
 	}
+}
+
+// request sends one GET for u. A redirect returns where it leads (next) and
+// nothing else; any other answer returns a's bytes or why there are none.
+func request(ctx context.Context, rt http.RoundTripper, u *url.URL, a manifest.Artifact) (next *url.URL, body []byte, again bool, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("download %s: %w", a.Ref, err)
+	}
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		return nil, nil, ctx.Err() == nil, fmt.Errorf("download %s: get from %s: %w", a.Ref, u.Host, err)
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		loc := resp.Header.Get("Location")
+		if loc == "" {
+			return nil, nil, true, fmt.Errorf("download %s: %s from %s with no Location", a.Ref, resp.Status, u.Host)
+		}
+		next, perr := u.Parse(loc)
+		if perr != nil {
+			return nil, nil, true, fmt.Errorf("download %s: %s from %s with a Location that is not a URL", a.Ref, resp.Status, u.Host)
+		}
+		return next, nil, false, nil
+	case http.StatusOK:
+	default:
+		again := resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusNotFound
+		return nil, nil, again, fmt.Errorf("download %s: %s from %s", a.Ref, resp.Status, u.Host)
+	}
+	body, err = io.ReadAll(io.LimitReader(resp.Body, a.Size+1))
+	if err != nil {
+		return nil, nil, ctx.Err() == nil, fmt.Errorf("download %s: reading from %s: %w", a.Ref, u.Host, err)
+	}
+	return nil, body, false, nil
 }
 
 // Unpack writes body into dir according to kind and the file name in
