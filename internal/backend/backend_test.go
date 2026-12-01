@@ -461,7 +461,7 @@ func TestInterruptIsNotABackendFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := "sb_publishable_AbC123_xyz-987654"
+	key := "sb_publishable_x"
 	for name, head := range map[string]bool{"before the head": false, "mid-body": true} {
 		ctx, cancel := context.WithCancel(context.Background())
 		oldSend, oldSleep := send, sleep
