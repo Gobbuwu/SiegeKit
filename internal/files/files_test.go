@@ -248,6 +248,14 @@ func flakyServer(t *testing.T, body []byte, fails int, answer string) (*http.Cli
 		case "/hop/tool.tar.gz":
 			http.Redirect(w, r, "https://objects.githubusercontent.com/asset/tool.tar.gz?jwt=secret-token", http.StatusFound)
 			return
+		case "/badloc/tool.tar.gz":
+			// Not a URL (a bad escape), with a token in it.
+			w.Header().Set("Location", "https://objects.githubusercontent.com/asset/%zz/tool.tar.gz?jwt=secret-token")
+			w.WriteHeader(http.StatusFound)
+			return
+		case "/loop/tool.tar.gz":
+			http.Redirect(w, r, "/loop/tool.tar.gz", http.StatusFound)
+			return
 		case "/away/tool.tar.gz":
 			http.Redirect(w, r, "https://evil.example/x.tar.gz?jwt=secret-token", http.StatusFound)
 			return
@@ -313,10 +321,12 @@ func TestFetchRetries(t *testing.T) {
 		"500 then 200":         {path, 1, "500", 2, "", ""},
 		"connection dropped":   {path, 1, "drop", 2, "", ""},
 		"body cut short":       {path, 2, "cut", 3, "", ""},
-		"always dropped":       {path, 99, "drop", 4, "Get from github.com", "(attempt 4 of 4)"},
+		"always dropped":       {path, 99, "drop", 4, "get from github.com: EOF", "(attempt 4 of 4)"},
 		"404 is not retried":   {path, 99, "404", 1, "404 Not Found from github.com", ""},
 		"403 is not retried":   {path, 99, "403", 1, "403 Forbidden from github.com", ""},
 		"618 after a redirect": {"/hop/tool.tar.gz", 99, "618", 4, "618", "from objects.githubusercontent.com (attempt 4 of 4)"},
+		"unreadable Location":  {"/badloc/tool.tar.gz", 0, "", 4, "302 Found from github.com with a Location that is not a URL", "(attempt 4 of 4)"},
+		"redirect loop":        {"/loop/tool.tar.gz", 0, "", 6, "more than 5 redirects", ""},
 		"refused redirect":     {"/away/tool.tar.gz", 0, "", 1, "refused", "https://evil.example/x.tar.gz refused"},
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -53,25 +53,15 @@ func Installed(root string, a manifest.Artifact) bool {
 	return err == nil
 }
 
-// Client returns the HTTP client for downloads: proxy from the environment,
-// redirects only to Hosts over https. Fetch bounds the time.
+// Client returns the HTTP client for downloads, with the proxy from the
+// environment. Fetch uses only its Transport: it follows redirects itself,
+// to Hosts over https only, and bounds the time.
 func Client() *http.Client {
-	return &http.Client{
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return fmt.Errorf("%w: too many redirects", errRedirect)
-			}
-			if err := checkURL(req.URL); err != nil {
-				return fmt.Errorf("%w: %w", errRedirect, err)
-			}
-			return nil
-		},
-	}
+	return &http.Client{}
 }
 
-// errRedirect marks a redirect the client refused to follow. It is never
-// retried: the same request gets the same redirect.
-var errRedirect = errors.New("redirect not followed")
+// maxRedirects is how many redirects one attempt follows.
+const maxRedirects = 5
 
 // DownloadTimeout bounds one file's download, all attempts included.
 const DownloadTimeout = 30 * time.Minute
@@ -167,37 +157,59 @@ func download(ctx context.Context, c *http.Client, a manifest.Artifact) ([]byte,
 	}
 }
 
-// attempt makes one request for a. again reports whether another attempt
-// could succeed. Errors name hosts, never a redirect's URL, whose query
-// holds a signed token.
+// attempt makes one request for a, following redirects itself: http.Client
+// would quote a Location header it cannot parse in its error, and a
+// redirect's query holds a signed token. again reports whether another
+// attempt could succeed. Errors name hosts, never a redirect's URL.
 func attempt(ctx context.Context, c *http.Client, a manifest.Artifact) (body []byte, again bool, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.Ref, nil)
+	rt := c.Transport
+	if rt == nil {
+		rt = http.DefaultTransport
+	}
+	u, err := url.Parse(a.Ref)
 	if err != nil {
 		return nil, false, err
 	}
-	resp, err := c.Do(req)
-	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			host := "?"
-			if u, perr := url.Parse(ue.URL); perr == nil {
-				host = u.Host
-			}
-			err = fmt.Errorf("%s from %s: %w", ue.Op, host, ue.Err)
+	for hop := 0; ; hop++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return nil, false, fmt.Errorf("download %s: %w", a.Ref, err)
 		}
-		return nil, ctx.Err() == nil && !errors.Is(err, errRedirect), fmt.Errorf("download %s: %w", a.Ref, err)
+		resp, err := rt.RoundTrip(req)
+		if err != nil {
+			return nil, ctx.Err() == nil, fmt.Errorf("download %s: get from %s: %w", a.Ref, u.Host, err)
+		}
+		loc := resp.Header.Get("Location")
+		switch resp.StatusCode {
+		case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+			resp.Body.Close()
+			if loc == "" {
+				return nil, true, fmt.Errorf("download %s: %s from %s with no Location", a.Ref, resp.Status, u.Host)
+			}
+			if hop == maxRedirects {
+				return nil, false, fmt.Errorf("download %s: more than %d redirects", a.Ref, maxRedirects)
+			}
+			next, perr := u.Parse(loc)
+			if perr != nil {
+				return nil, true, fmt.Errorf("download %s: %s from %s with a Location that is not a URL", a.Ref, resp.Status, u.Host)
+			}
+			if err := checkURL(next); err != nil {
+				return nil, false, fmt.Errorf("download %s: redirect not followed: %w", a.Ref, err)
+			}
+			u = next
+			continue
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			again := resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusNotFound
+			return nil, again, fmt.Errorf("download %s: %s from %s", a.Ref, resp.Status, u.Host)
+		}
+		body, err = io.ReadAll(io.LimitReader(resp.Body, a.Size+1))
+		if err != nil {
+			return nil, ctx.Err() == nil, fmt.Errorf("download %s: reading from %s: %w", a.Ref, u.Host, err)
+		}
+		return body, false, nil
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		// The host that answered, after any redirect, and only the host.
-		again := resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusNotFound
-		return nil, again, fmt.Errorf("download %s: %s from %s", a.Ref, resp.Status, resp.Request.URL.Host)
-	}
-	body, err = io.ReadAll(io.LimitReader(resp.Body, a.Size+1))
-	if err != nil {
-		return nil, ctx.Err() == nil, fmt.Errorf("download %s: reading from %s: %w", a.Ref, resp.Request.URL.Host, err)
-	}
-	return body, false, nil
 }
 
 // Unpack writes body into dir according to kind and the file name in
