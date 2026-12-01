@@ -50,7 +50,12 @@ type Config struct {
 	// ADR 0026). The relay bounds the tool's open connections.
 	MaxConns        int
 	MaxServerErrors int // consecutive 5xx or upstream failures before stopping
-	Version         string
+	// Wait is how long the proxy waits for the target to accept a
+	// connection, finish the TLS handshake and send an answer head; zero
+	// means TargetWait. Only this clock decides that the target did not
+	// answer in time (ADR 0076 "Who ended a request").
+	Wait    time.Duration
+	Version string
 	// ReadOnly allows only GET and HEAD requests. Non-destructive plugins
 	// get it on deployed targets, so a tool default that submits forms
 	// cannot change data there (owner decision 2026-11-19, ADR 0023).
@@ -154,9 +159,33 @@ func New(cfg Config) (*Proxy, error) {
 		p.ca, p.leaf = ca, leaf
 	}
 	p.transport = newTransport(cfg)
+	// The proxy's own clock decides a target timeout, below the tools' own
+	// timeouts: a tool's give-up is never counted, because its clock can
+	// include SiegeKit's own connection queue and its reason (its timeout,
+	// SiegeKit stopping or killing it, an interrupt) cannot be seen
+	// (ADR 0076 "Who ended a request").
+	wait := cfg.Wait
+	if wait <= 0 {
+		wait = TargetWait
+	}
+	dial := p.transport.DialContext
+	p.transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(ctx, wait)
+		defer cancel()
+		return dial(ctx, network, addr)
+	}
+	p.transport.TLSHandshakeTimeout = wait
+	p.transport.ResponseHeaderTimeout = wait
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	return p, nil
 }
+
+// TargetWait is how long the proxy waits for the target by default: below
+// the 10 s that ffuf v2.3.0 (pkg/ffuf/optionsparser.go line 177) and
+// nuclei v3.11.1 (cmd/nuclei/main.go line 436, -timeout) wait by default,
+// so on a target that accepts requests and never answers the proxy's
+// timeout comes first and is counted.
+const TargetWait = 9 * time.Second
 
 // CACertPEM is the certificate the tool container trusts; nil for an http
 // target. The private key never leaves this process.
@@ -558,7 +587,6 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		f, what := way.facts(sw)
 		f.ToolClosed, f.BodyFailed = r.Context().Err() != nil, body.failed() || sw.err != nil
-		f.Waiting = way.sent && way.answer == nil
 		p.record(errkind.OutcomeOf(f), what)
 	}()
 	t := p.cfg.Target
@@ -596,6 +624,13 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			if way.sent && way.answer == nil {
+				// The target gave no answer: the tool gets none either,
+				// as from the target itself, so its own handling of a
+				// host that does not answer (such as nuclei skipping it)
+				// still works. A 502 is an answer to a tool.
+				panic(http.ErrAbortHandler)
+			}
 			http.Error(w, "SiegeKit egress proxy: the target could not be reached", http.StatusBadGateway)
 		},
 		ErrorLog: log.New(io.Discard, "", 0),
@@ -633,12 +668,11 @@ func (w *switchWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // and moves the stop: MaxServerErrors requests in a row that the target
 // failed (5xx answers and requests it did not answer, ADR 0076) stop the
 // proxy. Requests counts only answers (an unreachable target counts none,
-// so the plugin is reported as failed). A request the tool gave up on
-// after the answer head came, or one never sent, is not the target's
-// failure: not counted, and the stop does not move either way. One the
-// tool gave up on while waiting for the answer head is the target's
-// timeout (errkind.Request.Waiting), so a target that never answers still
-// stops the run.
+// so the plugin is reported as failed). A request the tool gave up on, at
+// any point, or one never sent, is not the target's failure: not counted,
+// and the stop does not move either way. The proxy's own timeout
+// (Config.Wait) counts a target that never answers, so it still stops the
+// run.
 func (p *Proxy) record(o errkind.Outcome, what string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -937,8 +971,8 @@ func (t *tried) facts(sw *switchWriter) (errkind.Request, string) {
 	switch {
 	case !t.sent:
 		return errkind.Request{NotSent: true}, "the tool's request was not sent"
-	case t.answer == nil && t.tool.Err() != nil:
-		return errkind.Request{Err: t.err}, "the target did not answer before the tool gave up"
+	case t.answer == nil && t.tool.Err() != nil && errors.Is(t.err, context.Canceled):
+		return errkind.Request{Err: t.err}, "the tool gave up before the target answered"
 	case t.answer == nil:
 		return errkind.Request{Err: t.err}, "the target could not be reached: " + t.err.Error()
 	case t.answer.StatusCode == http.StatusSwitchingProtocols && !sw.switched && sw.err == nil:

@@ -227,20 +227,27 @@ func TestActiveRunStopsOnServerErrors(t *testing.T) {
 func TestActiveRunStopsOnHungTarget(t *testing.T) {
 	relays := startedRelays(t)
 	e, cfg, hits, port := activeSetup(t, 0)
-	script := fmt.Sprintf(`for i in 1 2 3 4 5 6 7 8 9 10; do wget -T 2 -qO- http://app.test:%d/ >/dev/null 2>&1; done; sleep 80`, port)
+	// The proxy's own wait (1 s here) ends each request before the tool's
+	// (5 s): only that clock counts a target timeout (ADR 0076 "Who ended
+	// a request").
+	cfg.Wait = time.Second
+	script := fmt.Sprintf(`for i in 1 2 3 4 5 6 7 8 9 10; do wget -T 5 -qO- http://app.test:%d/ >/dev/null 2>&1; done; sleep 80`, port)
 	start := time.Now()
 	res, err := RunTargetOnly(context.Background(), e, activeSpec(t, script), cfg, t.TempDir(), relayBin(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(res.Stopped, "3 failed requests in a row (last: the target did not answer before the tool gave up)") {
+	if !strings.Contains(res.Stopped, "3 failed requests in a row (last: the target could not be reached: net/http: timeout awaiting response headers)") {
 		t.Errorf("not stopped: %+v", res)
 	}
 	if d := time.Since(start); d > 60*time.Second {
 		t.Errorf("run took %v; the stop did not end it", d)
 	}
-	if hits.Load() != 3 || res.Stats.Unreached.Timeout != 3 {
-		t.Errorf("target received %d requests, stats %+v; want 3 timeouts", hits.Load(), res.Stats)
+	// A 4th request may reach the target before the stop; SiegeKit then
+	// ends it by stopping the tool, which is not the target's timeout
+	// (fresh review round 9 of PR #102: CI counted it, job 142413499910).
+	if h := hits.Load(); h < 3 || h > 4 || res.Stats.Unreached.Timeout != 3 {
+		t.Errorf("target received %d requests, stats %+v; want 3 timeouts", h, res.Stats)
 	}
 	noRelaysLeft(t, e, *relays)
 }

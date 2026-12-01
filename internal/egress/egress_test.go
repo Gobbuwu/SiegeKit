@@ -180,8 +180,9 @@ func TestUnreachableTargetCountsNoRequest(t *testing.T) {
 	u := newUpstream(t, false, nil)
 	p, c, origin := start(t, u, "http", "app.test", nil)
 	u.srv.Close()
-	if code, _, err := get(t, c, origin+"/", nil); err != nil || code != http.StatusBadGateway {
-		t.Errorf("answered %d %v, want 502", code, err)
+	// The target gave no answer, so the tool gets none either.
+	if code, _, err := get(t, c, origin+"/", nil); err == nil {
+		t.Errorf("answered %d, want no answer", code)
 	}
 	// A closed port is a refused connection, not a 5xx answer.
 	if s := p.Stats(); s.Requests != 0 || s.ServerErrors != 0 || s.Unreached != (Unreached{Refused: 1}) {
@@ -236,8 +237,8 @@ func TestUpstreamCertificate(t *testing.T) {
 	u := newUpstream(t, true, nil)
 	// Deployed mode with a certificate the proxy does not trust: refused.
 	p, c, origin := start(t, u, "https", "example.com", func(c *Config) { c.RootCAs = x509.NewCertPool() })
-	if code, _, err := get(t, c, origin+"/", nil); err != nil || code != http.StatusBadGateway {
-		t.Errorf("untrusted target certificate: %d %v", code, err)
+	if code, _, err := get(t, c, origin+"/", nil); err == nil {
+		t.Errorf("untrusted target certificate: answered %d, want no answer", code)
 	}
 	if s := p.Stats(); s.ServerErrors != 0 || s.Unreached != (Unreached{Other: 1}) {
 		t.Errorf("stats %+v", s)
@@ -314,23 +315,19 @@ func TestStopsAfterServerErrors(t *testing.T) {
 }
 
 // TestHungTargetStops checks that a target that accepts requests and never
-// answers stops the tool: each request the tool gives up on while waiting
-// for the answer head is the target's timeout (owner review of PR #102:
-// main stopped such a target, and the branch that dropped every give-up
-// did not; measured through siegekit scan on a stub that never answers).
+// answers stops the tool by the proxy's own clock (Config.Wait), and that
+// the tool gets no answer either, as from the target (ADR 0076 "Who ended
+// a request").
 func TestHungTargetStops(t *testing.T) {
 	release := make(chan struct{})
 	u := newUpstream(t, false, func() int { <-release; return 200 })
 	defer close(release)
-	p, c, origin := start(t, u, "http", "app.test", func(c *Config) { c.MaxServerErrors = 3 })
-	impatient := *c
-	impatient.Timeout = 200 * time.Millisecond
+	p, c, origin := start(t, u, "http", "app.test", func(c *Config) { c.MaxServerErrors, c.Wait = 3, 200*time.Millisecond })
 	for range 3 {
-		if _, _, err := get(t, &impatient, origin+"/", nil); err == nil {
-			t.Fatal("the hung target answered")
+		if code, _, err := get(t, c, origin+"/", nil); err == nil {
+			t.Fatalf("the tool got an answer (%d) from a hung target", code)
 		}
 	}
-	// The proxy sees the tool's request end shortly after the tool does.
 	select {
 	case <-p.Stopped():
 	case <-time.After(3 * time.Second):
@@ -339,8 +336,99 @@ func TestHungTargetStops(t *testing.T) {
 	if s := p.Stats(); s.Unreached != (Unreached{Timeout: 3}) || s.ServerErrors != 0 || s.Requests != 0 {
 		t.Errorf("stats %+v, want 3 timeouts", s)
 	}
-	if r := p.StopReason(); !strings.Contains(r, "3 failed requests in a row (last: the target did not answer before the tool gave up)") {
+	if r := p.StopReason(); !strings.Contains(r, "3 failed requests in a row (last: the target could not be reached: net/http: timeout awaiting response headers)") {
 		t.Errorf("stop reason %q", r)
+	}
+}
+
+// TestWhoEndedARequest checks that only the proxy's own clock counts a
+// target that did not answer in time: a request the tool ended, at any
+// point and for any reason (its own timeout, a half-close, SiegeKit
+// killing it or being interrupted, all of which close the tool's side), is
+// never the target's failure. Fresh review round 9 of PR #102 found a
+// healthy target stopped when the tool's clock included SiegeKit's own
+// connection queue, and SiegeKit's own kills counted as timeouts.
+func TestWhoEndedARequest(t *testing.T) {
+	hang := func(t *testing.T) (*upstream, func()) {
+		release := make(chan struct{})
+		u := newUpstream(t, false, func() int { <-release; return 200 })
+		return u, func() { close(release) }
+	}
+	slow := func(t *testing.T) *upstream {
+		return newUpstream(t, false, func() int { time.Sleep(300 * time.Millisecond); return 200 })
+	}
+	// halfClose sends a GET through the proxy and closes the tool's
+	// writing side, as some clients do once the request is sent.
+	halfClose := func(t *testing.T, proxyAddr, origin string) {
+		conn, err := net.Dial("tcp", proxyAddr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		fmt.Fprintf(conn, "GET %s/ HTTP/1.1\r\nHost: %s\r\n\r\n", origin, strings.TrimPrefix(origin, "http://"))
+		_ = conn.(*net.TCPConn).CloseWrite()
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+		_, _ = io.ReadAll(conn)
+	}
+	for _, tc := range []struct {
+		name string
+		run  func(t *testing.T) (*Proxy, int) // the proxy, and the requests the target got
+		want Unreached
+	}{
+		{"tool times out waiting for the head", func(t *testing.T) (*Proxy, int) {
+			u, done := hang(t)
+			defer done()
+			p, c, origin := start(t, u, "http", "app.test", func(c *Config) { c.MaxServerErrors, c.Wait = 3, 5*time.Second })
+			impatient := *c
+			impatient.Timeout = 100 * time.Millisecond
+			for range 4 {
+				get(t, &impatient, origin+"/", nil)
+			}
+			return p, int(u.hits.Load())
+		}, Unreached{}},
+		{"tool times out while queued behind SiegeKit's one connection", func(t *testing.T) (*Proxy, int) {
+			u := slow(t)
+			p, c, origin := start(t, u, "http", "app.test", func(c *Config) { c.MaxServerErrors, c.MaxConns = 3, 1 })
+			impatient := *c
+			impatient.Timeout = 500 * time.Millisecond
+			var wg sync.WaitGroup
+			for range 8 {
+				wg.Go(func() { get(t, &impatient, origin+"/", nil) })
+			}
+			wg.Wait()
+			return p, int(u.hits.Load())
+		}, Unreached{}},
+		{"tool half-closes after sending", func(t *testing.T) (*Proxy, int) {
+			u, done := hang(t)
+			defer done()
+			p, c, origin := start(t, u, "http", "app.test", func(c *Config) { c.MaxServerErrors, c.Wait = 3, 5*time.Second })
+			proxyURL, _ := c.Transport.(*http.Transport).Proxy(nil)
+			for range 4 {
+				halfClose(t, proxyURL.Host, origin)
+			}
+			return p, int(u.hits.Load())
+		}, Unreached{}},
+		{"proxy dials a target that does not accept", func(t *testing.T) (*Proxy, int) {
+			u := newUpstream(t, false, nil)
+			p, c, origin := start(t, u, "http", "app.test", func(c *Config) {
+				c.MaxServerErrors, c.Wait = 3, 200*time.Millisecond
+				c.Dial = func(ctx context.Context, _, _ string) (net.Conn, error) { <-ctx.Done(); return nil, ctx.Err() }
+			})
+			get(t, c, origin+"/", nil)
+			return p, int(u.hits.Load())
+		}, Unreached{Timeout: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, hits := tc.run(t)
+			time.Sleep(100 * time.Millisecond) // the proxy sees each end shortly after the tool
+			s := p.Stats()
+			if s.Unreached != tc.want || s.ServerErrors != 0 {
+				t.Errorf("stats %+v (target got %d requests), want unreached %+v", s, hits, tc.want)
+			}
+			if r := p.StopReason(); r != "" {
+				t.Errorf("stopped: %s", r)
+			}
+		})
 	}
 }
 
@@ -809,14 +897,14 @@ func TestForwardDecidesOnce(t *testing.T) {
 			})
 		}, tool: impatient, want: Stats{Requests: 1}}, // the target answered; the tool left first (ADR 0076 gaps)
 		// The tool gave up while the target had its request and sent no
-		// answer head: the target's timeout, so a hung target still moves
-		// the stop (owner review of PR #102; main counted it too).
+		// answer head, before the proxy's own wait ran out: the tool's
+		// (TestWhoEndedARequest; the proxy's wait counts a hung target).
 		"tool gave up waiting for the answer head": {target: func(t *testing.T) *upstream {
 			return rawUpstream(t, func(c net.Conn) {
 				time.Sleep(2 * time.Second)
 				head(c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
 			})
-		}, tool: impatient, want: Stats{Unreached: Unreached{Timeout: 1}}, streakUp: true},
+		}, tool: impatient, gaveUp: true},
 		"the tool's malformed upgrade": {target: func(t *testing.T) *upstream { return newUpstream(t, false, nil) }, tool: func(t *testing.T, c *http.Client, origin string) {
 			req, _ := http.NewRequest(http.MethodGet, origin+"/ws", nil)
 			req.Header.Set("Connection", "Upgrade")
