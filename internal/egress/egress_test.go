@@ -417,6 +417,24 @@ func TestWhoEndedARequest(t *testing.T) {
 			get(t, c, origin+"/", nil)
 			return p, int(u.hits.Load())
 		}, Unreached{Timeout: 1}},
+		{"first pinned address drops packets, the next answers", func(t *testing.T) (*Proxy, int) {
+			u := newUpstream(t, false, nil)
+			p, c, origin := start(t, u, "http", "app.test", func(c *Config) {
+				c.MaxServerErrors, c.Wait = 3, 200*time.Millisecond
+				c.Addrs = []netip.Addr{netip.MustParseAddr("127.0.0.2"), netip.MustParseAddr("127.0.0.1")}
+				c.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					if strings.HasPrefix(addr, "127.0.0.2:") {
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+					return (&net.Dialer{}).DialContext(ctx, network, addr)
+				}
+			})
+			if code, _, err := get(t, c, origin+"/", nil); err != nil || code != 200 {
+				t.Errorf("got %d %v, want the second address's answer", code, err)
+			}
+			return p, int(u.hits.Load())
+		}, Unreached{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, hits := tc.run(t)
@@ -983,4 +1001,63 @@ func impatient(t *testing.T, c *http.Client, origin string) {
 		resp.Body.Close()
 	}
 	time.Sleep(500 * time.Millisecond) // the proxy sees the tool's side end
+}
+
+// TestToolClientDoesNotResend checks that a request the target did not
+// answer reaches the target once and is counted once. The proxy closes the
+// tool's connection with no answer then (TestHungTargetStops), and Go's
+// HTTP client, as in ffuf and nuclei, sends a GET again when a connection
+// it reused closes before any answer (net/http transport.go,
+// shouldRetryRequest), so the tool's connections are never reused (fresh
+// review round 10 of PR #102: the target got the request twice and the
+// proxy counted 2 timeouts for 1 tool request).
+func TestToolClientDoesNotResend(t *testing.T) {
+	for _, scheme := range []string{"http", "https"} {
+		for _, fail := range []string{"hangs", "closes"} {
+			t.Run(scheme+" "+fail, func(t *testing.T) {
+				release := make(chan struct{})
+				var hits atomic.Int32
+				h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if hits.Add(1) == 1 {
+						fmt.Fprint(w, "start page")
+						return
+					}
+					if fail == "hangs" {
+						<-release
+						return
+					}
+					c, _, _ := http.NewResponseController(w).Hijack()
+					c.Close()
+				})
+				u := &upstream{}
+				if scheme == "https" {
+					u.srv = httptest.NewTLSServer(h)
+				} else {
+					u.srv = httptest.NewServer(h)
+				}
+				defer u.srv.Close()
+				defer close(release) // before the server's Close, which waits for its handlers
+				p, c, origin := start(t, u, scheme, "example.com", func(c *Config) { c.MaxServerErrors, c.Wait = 5, 200*time.Millisecond })
+				if code, _, err := get(t, c, origin+"/", nil); err != nil || code != 200 {
+					t.Fatalf("start page: %d %v", code, err)
+				}
+				if code, _, err := get(t, c, origin+"/next", nil); err == nil {
+					t.Fatalf("the tool got an answer (%d)", code)
+				}
+				time.Sleep(100 * time.Millisecond)
+				s := p.Stats()
+				// The proxy's own client sends a request once more on a
+				// connection of its own that closed before an answer, as
+				// for a target that closed an idle connection (same on
+				// main): that is one tool request, counted once.
+				want := int32(2)
+				if fail == "closes" {
+					want = 3
+				}
+				if n := hits.Load(); n != want || s.Unreached.Timeout+s.Unreached.Other+s.Unreached.Reset != 1 {
+					t.Errorf("target got %d requests, stats %+v; want %d requests and 1 counted failure", n, s, want)
+				}
+			})
+		}
+	}
 }

@@ -158,22 +158,28 @@ func New(cfg Config) (*Proxy, error) {
 		}
 		p.ca, p.leaf = ca, leaf
 	}
-	p.transport = newTransport(cfg)
 	// The proxy's own clock decides a target timeout, below the tools' own
 	// timeouts: a tool's give-up is never counted, because its clock can
 	// include SiegeKit's own connection queue and its reason (its timeout,
 	// SiegeKit stopping or killing it, an interrupt) cannot be seen
-	// (ADR 0076 "Who ended a request").
+	// (ADR 0076 "Who ended a request"). Each pinned address gets the whole
+	// wait, so one that drops packets does not use up the next one's
+	// (fresh review round 10, PR #102).
 	wait := cfg.Wait
 	if wait <= 0 {
 		wait = TargetWait
 	}
-	dial := p.transport.DialContext
-	p.transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dial := cfg.Dial
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	waited := cfg
+	waited.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		ctx, cancel := context.WithTimeout(ctx, wait)
 		defer cancel()
 		return dial(ctx, network, addr)
 	}
+	p.transport = newTransport(waited)
 	p.transport.TLSHandshakeTimeout = wait
 	p.transport.ResponseHeaderTimeout = wait
 	p.ctx, p.cancel = context.WithCancel(context.Background())
@@ -429,6 +435,16 @@ func (p *Proxy) Serve(l net.Listener) error {
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
+	// No connection from the tool is reused: the proxy closes the tool's
+	// connection with no answer when the target gave none, and a client
+	// sends a request again when a connection it reused closes before an
+	// answer (Go's net/http, in ffuf and nuclei, does for a GET). That
+	// would reach a failing target twice and count it twice (fresh review
+	// round 10, PR #102). Cost measured (linux/amd64, 4 cores, 8 requests
+	// in parallel): 16,352 to 10,218 requests a second over http and 3,537
+	// to 1,289 over https (a new tunnel and handshake each), far above the
+	// rate cap of 100.
+	p.srv.SetKeepAlivesEnabled(false)
 	srv, fl := p.srv, p.listener
 	p.mu.Unlock()
 	return srv.Serve(fl)
@@ -549,6 +565,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter) {
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
+	inner.SetKeepAlivesEnabled(false) // as in Serve: no tool connection is reused
 	_ = inner.Serve(newOneConnListener(tc))
 }
 
