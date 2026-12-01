@@ -1,0 +1,82 @@
+diff --git a/internal/egress/egress.go b/internal/egress/egress.go
+index 8f903e7..8c6100e 100644
+--- a/internal/egress/egress.go
++++ b/internal/egress/egress.go
+@@ -558,7 +558,15 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
+ 	defer func() {
+ 		f, what := way.facts(sw)
+ 		f.ToolClosed, f.BodyFailed = r.Context().Err() != nil, body.failed() || sw.err != nil
+-		p.record(errkind.OutcomeOf(f), what)
++		o := errkind.OutcomeOf(f)
++		if o == errkind.ToolGaveUp {
++			waited := time.Since(way.start)
++			zzGiveUp(way.sent, way.answer != nil, f.BodyFailed, waited, r.URL.Path)
++			if way.sent && way.answer == nil && !f.BodyFailed && waited >= zzWait() {
++				o, what = errkind.Timeout, "the target did not answer before the tool gave up"
++			}
++		}
++		p.record(o, what)
+ 	}()
+ 	t := p.cfg.Target
+ 	rp := &httputil.ReverseProxy{
+@@ -909,10 +917,11 @@ type tried struct {
+ 	answer *http.Response
+ 	err    error
+ 	body   *targetBody
++	start  time.Time
+ }
+ 
+ func (t *tried) RoundTrip(req *http.Request) (*http.Response, error) {
+-	t.sent = true
++	t.sent, t.start = true, time.Now()
+ 	resp, err := t.rt.RoundTrip(req)
+ 	if err != nil {
+ 		t.err = err
+diff --git a/internal/egress/zz_giveup.go b/internal/egress/zz_giveup.go
+new file mode 100644
+index 0000000..248ff85
+--- /dev/null
++++ b/internal/egress/zz_giveup.go
+@@ -0,0 +1,42 @@
++package egress
++
++// Temporary measurement (PR #102, owner review): never merged. ZZ_GIVEUP_WAIT
++// is the shortest wait upstream after which a tool's give-up with no answer
++// head counts as the target's timeout (unset: never, as at bc931b2; 0:
++// option A, always; >0: option B). ZZ_GIVEUP_LOG gets one line per give-up.
++
++import (
++	"fmt"
++	"os"
++	"sync"
++	"time"
++)
++
++var zzMu sync.Mutex
++
++func zzWait() time.Duration {
++	v, ok := os.LookupEnv("ZZ_GIVEUP_WAIT")
++	if !ok {
++		return 1 << 62
++	}
++	d, err := time.ParseDuration(v)
++	if err != nil {
++		return 1 << 62
++	}
++	return d
++}
++
++func zzGiveUp(sent, head, bodyFailed bool, waited time.Duration, path string) {
++	name := os.Getenv("ZZ_GIVEUP_LOG")
++	if name == "" {
++		return
++	}
++	zzMu.Lock()
++	defer zzMu.Unlock()
++	f, err := os.OpenFile(name, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
++	if err != nil {
++		return
++	}
++	defer f.Close()
++	fmt.Fprintf(f, "giveup sent=%v head=%v bodyfailed=%v waited=%.3f path=%s\n", sent, head, bodyFailed, waited.Seconds(), path)
++}

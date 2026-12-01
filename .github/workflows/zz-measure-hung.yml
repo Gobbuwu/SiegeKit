@@ -1,0 +1,128 @@
+name: Measure the stop on a hung target (temporary)
+
+# Temporary, removed before merge (PR #102, owner /review-critical
+# finding 1). A target that accepts requests and never answers: main stops
+# the tool (it counted the tool's give-ups); bc931b2 does not. Options:
+#   cur  bc931b2 as is (ZZ_GIVEUP_WAIT unset)
+#   A    a give-up after the request was sent and before any answer head is
+#        the target's timeout (ZZ_GIVEUP_WAIT=0)
+#   B    the same, only after waiting 5 s upstream (ZZ_GIVEUP_WAIT=5s)
+# Each through siegekit scan (ffuf and nuclei, local mode, stop at 100 in a
+# row) against a stub that stalls every path but /, Juice Shop paused 60 s
+# into nuclei, and Juice Shop with no faults (give-ups on a healthy target).
+# ZZ_GIVEUP_LOG logs every give-up with its wait upstream.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/zz-measure-hung.yml
+      - .github/zz-measure/**
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.27.4"
+  JUICE: docker.io/bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b
+
+jobs:
+  hung:
+    name: Hung ${{ matrix.engine }}, ${{ matrix.os == 'ubuntu-24.04-arm' && 'arm64' || 'amd64' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [podman, docker]
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    env:
+      E: ${{ matrix.engine }}
+      SIEGEKIT_ENGINE: ${{ matrix.engine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build main and the prototype
+        run: |
+          git fetch -q --depth 1 origin main
+          git worktree add -q "$RUNNER_TEMP/mainsrc" FETCH_HEAD
+          (cd "$RUNNER_TEMP/mainsrc" && git log -1 --format='main %h %s' && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/main" ./cmd/siegekit)
+          git apply .github/zz-measure/giveup.patch
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/proto" ./cmd/siegekit
+          git checkout -- internal && rm -f internal/egress/zz_giveup.go
+      - name: Environment
+        run: |
+          uname -srm; $E --version
+          $E info --format '{{json .}}' 2>/dev/null | jq -c '{cgroup: (.host.cgroupVersion // .CgroupVersion), rootless: (.host.security.rootless // (.SecurityOptions | tostring | contains("rootless")))}' || true
+          docker --version
+      - name: Helpers
+        run: |
+          cat > "$RUNNER_TEMP/run.sh" <<'SH'
+          #!/bin/bash
+          exec > >(tee -a "$RUNNER_TEMP/summary.txt")
+          # run.sh NAME VARIANT LIMIT ARGS...: a URL scan through a pseudo-terminal, report in $RUNNER_TEMP/NAME.
+          name=$1 v=$2 limit=$3; shift 3
+          bin=proto; case $v in main) bin=main;; A) w=0;; B) w=5s;; esac
+          log="$RUNNER_TEMP/$name.giveups"; : > "$log"
+          {
+            echo '#!/bin/bash'
+            [ -n "${w:-}" ] && printf 'export ZZ_GIVEUP_WAIT=%q\n' "$w"
+            printf 'export ZZ_GIVEUP_LOG=%q\n' "$log"
+            printf 'exec %q scan --yes --no-save --authorized-host 127.0.0.1 --report-dir %q' "$RUNNER_TEMP/$bin" "$RUNNER_TEMP/$name"
+            printf ' %q' "$@"; echo
+          } > "$RUNNER_TEMP/$name.sh"
+          chmod +x "$RUNNER_TEMP/$name.sh"
+          start=$(date +%s)
+          echo "START $name $start"
+          printf 'test accounts\n' | timeout -k 15 "$limit" script -qec "$RUNNER_TEMP/$name.sh" "$RUNNER_TEMP/$name.log" > /dev/null
+          echo "RESULT $name exit=$? secs=$(( $(date +%s) - start ))"
+          jq -c '.plugins[] | select(.status != "skipped") | {id, status, stop, requests, findings, failures, reason}' "$RUNNER_TEMP/$name/report.json" 2>/dev/null | cut -c1-600
+          jq -r '.headline // empty' "$RUNNER_TEMP/$name/report.json" 2>/dev/null
+          [ -f "$RUNNER_TEMP/$name/report.json" ] || sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$RUNNER_TEMP/$name.log" | tr -d '\r' | grep -v '^\s*$' | tail -8
+          if [ "$v" != main ]; then
+            awk '{for(i=1;i<=NF;i++){split($i,a,"=");f[a[1]]=a[2]}; n++; if(f["head"]=="false"&&f["sent"]=="true"&&f["bodyfailed"]=="false"){u++; w=f["waited"]+0; if(w<1)b1++; else if(w<5)b5++; else b9++; if(min==""||w<min)min=w; if(w>max)max=w}}
+              END{printf "GIVEUPS %s: %d total, %d sent with no answer head (waited <1 s: %d, 1-5 s: %d, >=5 s: %d; min %s max %s)\n", name, n, u, b1, b5, b9, min, max}' name="$name" "$log"
+          fi
+          echo "----"
+          SH
+          chmod +x "$RUNNER_TEMP/run.sh"
+          cat > "$RUNNER_TEMP/juice.sh" <<'SH'
+          #!/bin/bash
+          # A fresh Juice Shop for each scan (one container stops answering after a few scans, M2 gaps).
+          docker rm -f juice-shop > /dev/null 2>&1
+          docker run -d --name juice-shop -p 127.0.0.1:3000:3000 "$JUICE" > /dev/null
+          for i in $(seq 1 90); do curl -sf -o /dev/null http://127.0.0.1:3000/ && exit 0; sleep 2; done
+          exit 1
+          SH
+          chmod +x "$RUNNER_TEMP/juice.sh"
+          docker pull -q "$JUICE"
+
+      - name: Stub that stalls every path but /
+        run: |
+          python3 .github/zz-measure/stub.py target 18083 "$RUNNER_TEMP/stall.log" &
+          pid=$!; sleep 1
+          for v in main cur A B; do "$RUNNER_TEMP/run.sh" stall-$v $v 900 --only ffuf,nuclei http://127.0.0.1:18083/; done
+          kill $pid
+
+      - name: Juice Shop paused 60 s into nuclei
+        run: |
+          for v in main cur A B; do
+            "$RUNNER_TEMP/juice.sh"
+            ( for i in $(seq 1 600); do grep -q 'nuclei' "$RUNNER_TEMP/pause-$v.log" 2>/dev/null && break; sleep 1; done
+              sleep 60; docker pause juice-shop > /dev/null; echo "PAUSED pause-$v $(date +%s)" | tee -a "$RUNNER_TEMP/summary.txt" ) &
+            "$RUNNER_TEMP/run.sh" pause-$v $v 900 --only nuclei http://127.0.0.1:3000/
+            wait
+            docker unpause juice-shop > /dev/null 2>&1 || true
+          done
+
+      - name: Juice Shop with no faults
+        run: |
+          for v in main cur A B; do "$RUNNER_TEMP/juice.sh"; "$RUNNER_TEMP/run.sh" js-$v $v 2400 --only ffuf,nuclei http://127.0.0.1:3000/; done
+          for v in main cur A B; do echo "$v findings per check: $(jq -c '[.plugins[] | select(.status != "skipped") | {(.id): .findings}] | add' "$RUNNER_TEMP/js-$v/report.json")"; done | tee -a "$RUNNER_TEMP/summary.txt"
+
+      - name: Summary
+        if: always()
+        run: cat "$RUNNER_TEMP/summary.txt" 2>/dev/null || true
