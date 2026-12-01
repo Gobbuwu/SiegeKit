@@ -3,6 +3,7 @@ package authz
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -147,16 +148,27 @@ func controlValues(p string, k Answer) map[string]bool {
 	_, swaps := controlSwap(p)
 	var pairs []string
 	for _, sw := range swaps {
-		pairs = append(pairs, sw[0], sw[1])
+		pairs = append(pairs, canonID(sw[0]), canonID(sw[1]))
 	}
 	back := strings.NewReplacer(pairs...) // every swap at once
 	vals := map[string]bool{}
 	for _, vs := range slots(k.Body) {
 		for v := range vs {
-			vals[back.Replace(v)] = true
+			vals[back.Replace(canonID(v))] = true
 		}
 	}
 	return vals
+}
+
+// reHexID finds a UUID or a long hex string inside a value.
+var reHexID = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{16,}`)
+
+// canonID is v with every UUID and long hex string in lower case, the one
+// form the control's values and A's are compared in: a page may echo an
+// ID in another case than its URL names it, and an echo must not read as
+// A's data (fresh review round 3 of PR #105).
+func canonID(v string) string {
+	return reHexID.ReplaceAllStringFunc(v, strings.ToLower)
 }
 
 // observation is A's two reads of one URL with the control read between

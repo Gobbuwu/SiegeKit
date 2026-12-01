@@ -284,3 +284,53 @@ func TestControlTwoIDsEcho(t *testing.T) {
 		t.Error("the second ID's echo taken for data")
 	}
 }
+
+// Round 3 review: an ID echoed in another case than its URL names it is
+// mapped back too, so it is not taken for A's data.
+func TestControlEchoOtherCase(t *testing.T) {
+	const u = "3F2B8C1E-5D4A-4C3B-9A2E-1B0C9D8E7F6A"
+	for _, c := range []struct{ path, a, k string }{
+		// The URL in upper case, the page in lower case.
+		{"/y/" + u, `{"id":"` + strings.ToLower(u) + `","title":"Doc"}`, `{"id":"00000000-0000-4000-8000-0000000d0e5d","title":"Doc"}`},
+		// The page echoes the swapped ID in upper case.
+		{"/y/" + strings.ToLower(u), `{"id":"` + u + `","title":"Doc"}`, `{"id":"00000000-0000-4000-8000-0000000D0E5D","title":"Doc"}`},
+		{"/h/abcdef0123456789abcd", `<p>Hash ABCDEF0123456789ABCD</p>`, `<p>Hash FFFFFFFFFFFFFFFFFFFE</p>`},
+	} {
+		o := observation{path: c.path, first: ok(c.a), control: ok(c.k), second: ok(c.a)}
+		o.noise, o.noiseOK = contentNoise(o.first, o.second)
+		if o.controlUsable() {
+			t.Errorf("%s: an echo in another case taken for data", c.path)
+		}
+	}
+	// Real data in a hex shape still differs from the control's.
+	o := observation{path: "/h/abcdef0123456789abcd", first: ok(`<p>Key 0123456789ABCDEF</p>`), control: ok(`<p>not found</p>`), second: ok(`<p>Key 0123456789ABCDEF</p>`)}
+	o.noise, o.noiseOK = contentNoise(o.first, o.second)
+	if !o.controlUsable() {
+		t.Error("data in hex shape lost")
+	}
+}
+
+// Round 3 review: the reads to check by hand keep their query, with only
+// numbers and UUIDs shown and nothing under a key named like a secret.
+func TestShownRoute(t *testing.T) {
+	for p, want := range map[string]string{
+		"/orders":                       "/orders",
+		"/orders?id=1":                  "/orders?id=1",
+		"/orders?id=2;q=shoes":          "/orders?id=2&q=…",
+		"/a?token=123&apiKey=5&code=77": "/a?token=…&apiKey=…&code=…",
+		"/b?u=3f2b8c1e-5d4a-4c3b-9a2e-1b0c9d8e7f6a&h=abcdef0123456789abcd": "/b?u=3f2b8c1e-5d4a-4c3b-9a2e-1b0c9d8e7f6a&h=…",
+	} {
+		if got := shownRoute(p); got != want {
+			t.Errorf("%s: %q, want %q", p, got, want)
+		}
+	}
+	list := `{"data":[{"id":1,"message":"late order"}]}`
+	var rs []Replay
+	for _, q := range []string{"1", "2"} {
+		rs = append(rs, reviewReplay("/api/orders?id="+q, ok(list), ok(list), ok(list), ok(list)))
+	}
+	res := Result{Replays: rs, ATried: 2, BTested: true}
+	if s := res.Summary(nil, "alice@x.test", Count(res, "alice@x.test")); !strings.Contains(s, "2 read(s) proved nothing either way, so no finding was made there (2 control shows A's answer;") || !strings.Contains(s, "GET /api/orders?id=1, GET /api/orders?id=2") {
+		t.Errorf("summary %q", s)
+	}
+}

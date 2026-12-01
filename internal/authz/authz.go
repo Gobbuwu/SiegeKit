@@ -938,7 +938,7 @@ func (r Result) Summary(h *HAR, loginName string, c Counts) string {
 		}
 		if w := rp.unsure(loginName); w != "" {
 			n := len(unsure)
-			if unsure = appendOnce(unsure, rp.Method+" "+pathOf(rp.Path)); len(unsure) == n {
+			if unsure = appendOnce(unsure, rp.Method+" "+shownRoute(rp.Path)); len(unsure) == n {
 				continue // a route already counted
 			}
 			if why[w] == 0 {
@@ -979,6 +979,35 @@ func (r Result) Summary(h *HAR, loginName string, c Counts) string {
 		s += "; " + strings.Join(notes, "; ")
 	}
 	return s
+}
+
+// shownRoute is p for the reads to check by hand: its query is kept so
+// two reads of one path with other IDs stay apart, but only a value that
+// is a number or a UUID is shown, and none under a key named like a
+// secret; every other value is "…" (findings carry no query, ADR 0035
+// item 9).
+func shownRoute(p string) string {
+	path, q, ok := strings.Cut(p, "?")
+	if !ok {
+		return path
+	}
+	pairs := strings.FieldsFunc(q, func(r rune) bool { return r == '&' || r == ';' })
+	for i, kv := range pairs {
+		k, v, _ := strings.Cut(kv, "=")
+		key := strings.ToLower(k)
+		if u, err := url.QueryUnescape(k); err == nil {
+			key = strings.ToLower(u)
+		}
+		secret := false
+		for _, w := range []string{"token", "key", "secret", "code", "sig", "pass", "auth", "session", "otp", "nonce"} {
+			secret = secret || strings.Contains(key, w)
+		}
+		if id := strings.Trim(v, "0123456789") == "" || (len(v) == 36 && reID.MatchString(v)); !id || secret || v == "" {
+			v = "…"
+		}
+		pairs[i] = k + "=" + v
+	}
+	return path + "?" + strings.Join(pairs, "&")
 }
 
 // unsure is why a replay that could have shown another account or no login

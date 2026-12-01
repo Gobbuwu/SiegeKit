@@ -494,7 +494,7 @@ func (b basis) data(base []byte) func(slot, v string) bool {
 		case "null", "true", "false", "[]", "{}":
 			return false // the format's own values, as appValues
 		}
-		return !b.control[v]
+		return !b.control[canonID(v)] // as controlValues stores them
 	}
 }
 
