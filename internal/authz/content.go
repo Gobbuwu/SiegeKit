@@ -8,7 +8,6 @@ import (
 	"io"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 )
 
@@ -301,8 +300,8 @@ func flightRows(s string) []string {
 	var rows []string
 	for s != "" {
 		if m := reFlightText.FindStringSubmatchIndex(s); m != nil {
-			if n, err := strconv.ParseUint(s[m[2]:m[3]], 16, 32); err == nil && n <= uint64(len(s)-m[1]) {
-				end := m[1] + int(n)
+			if n, ok := hexLen(s[m[2]:m[3]], len(s)-m[1]); ok {
+				end := m[1] + n
 				rows = append(rows, s[:end])
 				s = strings.TrimPrefix(s[end:], "\n")
 				continue
@@ -317,6 +316,22 @@ func flightRows(s string) []string {
 		s = after
 	}
 	return rows
+}
+
+// hexLen is a row's length in hex (reFlightText's digits), when it is at
+// most limit, read digit by digit as React reads it, so it never overflows.
+func hexLen(h string, limit int) (int, bool) {
+	n := 0
+	for _, c := range h {
+		d := strings.IndexRune("0123456789abcdef", c)
+		if d < 0 {
+			return 0, false
+		}
+		if n = n*16 + d; n > limit {
+			return 0, false
+		}
+	}
+	return n, true
 }
 
 // reFlightText is the head of a length-framed row, with its length in
