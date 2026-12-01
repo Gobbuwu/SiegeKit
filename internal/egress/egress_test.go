@@ -313,35 +313,34 @@ func TestStopsAfterServerErrors(t *testing.T) {
 	}
 }
 
-// TestToolGaveUpIsNotCounted checks that a request the tool abandons
-// before the target answers is neither a failure nor a reason to stop: on
-// Juice Shop, Nuclei gave up on one request per run, and the proxy counted
-// it as a server error (error-handling audit 2026-11-29, ADR 0076).
-func TestToolGaveUpIsNotCounted(t *testing.T) {
+// TestHungTargetStops checks that a target that accepts requests and never
+// answers stops the tool: each request the tool gives up on while waiting
+// for the answer head is the target's timeout (owner review of PR #102:
+// main stopped such a target, and the branch that dropped every give-up
+// did not; measured through siegekit scan on a stub that never answers).
+func TestHungTargetStops(t *testing.T) {
 	release := make(chan struct{})
 	u := newUpstream(t, false, func() int { <-release; return 200 })
 	defer close(release)
-	p, c, origin := start(t, u, "http", "app.test", func(c *Config) { c.MaxServerErrors = 1 })
+	p, c, origin := start(t, u, "http", "app.test", func(c *Config) { c.MaxServerErrors = 3 })
 	impatient := *c
 	impatient.Timeout = 200 * time.Millisecond
 	for range 3 {
 		if _, _, err := get(t, &impatient, origin+"/", nil); err == nil {
-			t.Fatal("the slow target answered within the tool's time limit")
+			t.Fatal("the hung target answered")
 		}
 	}
 	// The proxy sees the tool's request end shortly after the tool does.
-	deadline := time.Now().Add(2 * time.Second)
-	for u.hits.Load() < 3 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	time.Sleep(100 * time.Millisecond)
 	select {
 	case <-p.Stopped():
-		t.Fatalf("stopped after requests the tool gave up on: %s", p.StopReason())
-	default:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("not stopped; stats %+v", p.Stats())
 	}
-	if s := p.Stats(); s.ServerErrors != 0 || s.Unreached != (Unreached{}) {
-		t.Errorf("stats %+v, want no failures", s)
+	if s := p.Stats(); s.Unreached != (Unreached{Timeout: 3}) || s.ServerErrors != 0 || s.Requests != 0 {
+		t.Errorf("stats %+v, want 3 timeouts", s)
+	}
+	if r := p.StopReason(); !strings.Contains(r, "3 failed requests in a row (last: the target did not answer before the tool gave up)") {
+		t.Errorf("stop reason %q", r)
 	}
 }
 
@@ -809,12 +808,15 @@ func TestForwardDecidesOnce(t *testing.T) {
 				time.Sleep(5 * time.Second)
 			})
 		}, tool: impatient, want: Stats{Requests: 1}}, // the target answered; the tool left first (ADR 0076 gaps)
-		"tool gave up before an answer": {target: func(t *testing.T) *upstream {
+		// The tool gave up while the target had its request and sent no
+		// answer head: the target's timeout, so a hung target still moves
+		// the stop (owner review of PR #102; main counted it too).
+		"tool gave up waiting for the answer head": {target: func(t *testing.T) *upstream {
 			return rawUpstream(t, func(c net.Conn) {
 				time.Sleep(2 * time.Second)
 				head(c, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
 			})
-		}, tool: impatient, gaveUp: true},
+		}, tool: impatient, want: Stats{Unreached: Unreached{Timeout: 1}}, streakUp: true},
 		"the tool's malformed upgrade": {target: func(t *testing.T) *upstream { return newUpstream(t, false, nil) }, tool: func(t *testing.T, c *http.Client, origin string) {
 			req, _ := http.NewRequest(http.MethodGet, origin+"/ws", nil)
 			req.Header.Set("Connection", "Upgrade")

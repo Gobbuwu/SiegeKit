@@ -329,3 +329,85 @@ func TestProbeSpecsRealRefused(t *testing.T) {
 		}
 	}
 }
+
+// An interrupt that ends a probe is SiegeKit's own, not the target's: the
+// probe stops with the interrupt and lists no failed path for it (owner
+// review of PR #102: a cancel read as "no answer" was listed as a gap).
+func TestProbeSpecsInterrupt(t *testing.T) {
+	for name, status := range map[string]int{"before the head": 0, "mid-body": 200} {
+		ctx, cancel := context.WithCancel(context.Background())
+		get := func(context.Context, egress.Config, string, int64) (int, []byte, error) {
+			cancel()
+			return status, nil, fmt.Errorf("read: %w", context.Canceled)
+		}
+		p, err := ProbeSpecs(ctx, get, egress.Config{}, 0)
+		if !errors.Is(err, context.Canceled) || len(p.Failed) != 0 || p.Requests != 0 || p.Tried != 1 {
+			t.Errorf("%s: err %v, probe %+v", name, err, p)
+		}
+	}
+}
+
+// A probe that times out stops the rest: they are listed as not tried
+// (gaps, spec unknown), not sent and not counted (owner review of PR #102:
+// 11 paths took 166 s through siegekit scan on a target that stalls).
+func TestProbeSpecsStopsAfterTimeout(t *testing.T) {
+	timedOut := fmt.Errorf("the target did not answer: %w", errkind.ErrTimeout)
+	var sent []string
+	get := func(_ context.Context, _ egress.Config, path string, _ int64) (int, []byte, error) {
+		sent = append(sent, path)
+		if path == Paths()[1] {
+			return 0, nil, timedOut
+		}
+		return 404, nil, nil
+	}
+	old := sleep
+	sleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { sleep = old })
+	p, err := ProbeSpecs(context.Background(), get, cfgFor(t), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(sent, Paths()[:2]) || p.Tried != 2 || p.Requests != 1 {
+		t.Fatalf("sent %q, probe %+v", sent, p)
+	}
+	if !slices.Equal(p.Unknown(), Paths()[1:]) || p.Failed[0].Outcome != errkind.Timeout {
+		t.Errorf("unknown %q, failed %+v", p.Unknown(), p.Failed)
+	}
+	var r report.PluginResult
+	p.Note(&r)
+	if f := r.Failures; f == nil || *f != (report.Failures{Timeout: 1}) || r.GapCount != len(Paths())-1 {
+		t.Errorf("failures %+v, %d gaps", r.Failures, r.GapCount)
+	}
+	if g := r.Gaps[1]; g.Path != Paths()[2] || !strings.Contains(g.Detail, "not tried") {
+		t.Errorf("gap %+v", g)
+	}
+}
+
+// A 200 login page at a spec path is a login wall, so the spec there is
+// unknown; a 200 page with no password input (an SPA's catch-all index)
+// is still "no spec here" (owner review of PR #102, R5-6).
+func TestProbeSpecsLoginPage(t *testing.T) {
+	login := []byte(`<html><body><form method=post action=/login><input name=user><input type="Password" name=pw><button>Log in</button></form></body></html>`)
+	spa := []byte(`<html><body><app-root></app-root><script src=main.js></script></body></html>`)
+	get := func(_ context.Context, _ egress.Config, path string, _ int64) (int, []byte, error) {
+		if path == Paths()[0] {
+			return 200, login, nil
+		}
+		return 200, spa, nil
+	}
+	old := sleep
+	sleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { sleep = old })
+	p, err := ProbeSpecs(context.Background(), get, cfgFor(t), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(p.Unknown(), Paths()[:1]) || len(p.Specs) != 0 || p.Requests != len(Paths()) {
+		t.Fatalf("unknown %q, probe %+v", p.Unknown(), p)
+	}
+	var r report.PluginResult
+	p.Note(&r)
+	if r.Failures != nil || r.GapCount != 1 || !strings.Contains(r.Gaps[0].Detail, "login page") {
+		t.Errorf("failures %+v, gaps %+v", r.Failures, r.Gaps)
+	}
+}

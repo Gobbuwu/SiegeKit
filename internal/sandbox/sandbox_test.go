@@ -209,7 +209,7 @@ func engine(t *testing.T) *Engine {
 	if os.Getenv("SIEGEKIT_CONTAINER_TESTS") != "1" {
 		t.Skip("set SIEGEKIT_CONTAINER_TESTS=1 to run container tests")
 	}
-	e, err := Detect()
+	e, err := Detect(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -955,17 +955,17 @@ func TestDetectEngineEnv(t *testing.T) {
 	t.Setenv(EngineEnv, "lxc")
 	// Only a missing engine is ErrNoEngine: a wrong setting or an engine
 	// that does not answer (TestEngineCommandTimeout) is said as itself.
-	if _, err := Detect(); err == nil || !strings.Contains(err.Error(), "must be") || errors.Is(err, ErrNoEngine) {
+	if _, err := Detect(context.Background()); err == nil || !strings.Contains(err.Error(), "must be") || errors.Is(err, ErrNoEngine) {
 		t.Errorf("Detect with %s=lxc: %v", EngineEnv, err)
 	}
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 	t.Setenv(EngineEnv, "podman")
-	if _, err := Detect(); errors.Is(err, ErrNoEngine) || !strings.Contains(err.Error(), "SIEGEKIT_ENGINE=podman, but podman is not installed") {
+	if _, err := Detect(context.Background()); errors.Is(err, ErrNoEngine) || !strings.Contains(err.Error(), "SIEGEKIT_ENGINE=podman, but podman is not installed") {
 		t.Errorf("Detect with no podman: %v", err)
 	}
 	t.Setenv(EngineEnv, "")
-	if _, err := Detect(); !errors.Is(err, ErrNoEngine) {
+	if _, err := Detect(context.Background()); !errors.Is(err, ErrNoEngine) {
 		t.Errorf("Detect with no engine: %v", err)
 	}
 	if runtime.GOOS == "windows" {
@@ -977,7 +977,7 @@ func TestDetectEngineEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(EngineEnv, "docker")
-	e, err := Detect()
+	e, err := Detect(context.Background())
 	if err != nil || e.Bin != fake || !e.Podman {
 		t.Errorf("Detect = %+v, %v", e, err)
 	}
@@ -1184,7 +1184,7 @@ func TestEngineCommandTimeout(t *testing.T) {
 	// Detecting Podman is bounded too, and its failure is said (fresh
 	// review round 3, PR #102: no WaitDelay, and a failure read as Docker).
 	start = time.Now()
-	if _, err := e.isPodman(); !errors.Is(err, errkind.ErrTimeout) || time.Since(start) > MetaLimit+waitDelay+2*time.Second {
+	if _, err := e.isPodman(context.Background()); !errors.Is(err, errkind.ErrTimeout) || time.Since(start) > MetaLimit+waitDelay+2*time.Second {
 		t.Errorf("isPodman: err %v after %s, want the engine's timeout", err, time.Since(start))
 	}
 	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -1192,9 +1192,19 @@ func TestEngineCommandTimeout(t *testing.T) {
 	if err := os.Rename(bin, filepath.Join(filepath.Dir(bin), "podman")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Detect(); !errors.Is(err, errkind.ErrTimeout) || errors.Is(err, ErrNoEngine) {
+	if _, err := Detect(context.Background()); !errors.Is(err, errkind.ErrTimeout) || errors.Is(err, ErrNoEngine) {
 		t.Errorf("Detect: err %v, want the engine's timeout", err)
 	}
+	// An interrupt ends detection at once, not at the limit (owner review
+	// of PR #102: a signal to SiegeKit alone waited 27 s).
+	MetaLimit = time.Minute
+	ictx, interrupt := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, interrupt)
+	start = time.Now()
+	if _, err := Detect(ictx); err == nil || errors.Is(err, errkind.ErrTimeout) || time.Since(start) > waitDelay+2*time.Second {
+		t.Errorf("Detect interrupted: err %v after %s, want an error before the limit", err, time.Since(start))
+	}
+	MetaLimit = 200 * time.Millisecond
 	if err := os.Rename(filepath.Join(filepath.Dir(bin), "podman"), bin); err != nil {
 		t.Fatal(err)
 	}

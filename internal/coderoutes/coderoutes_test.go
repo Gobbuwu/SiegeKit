@@ -589,3 +589,23 @@ func TestWalkRule(t *testing.T) {
 		t.Errorf("unreadable folder: err %v, want permission denied", err)
 	}
 }
+
+// A source file it cannot read is an error, not a file that did not parse:
+// its routes would be lost with no reason given (owner review of PR #102,
+// R5-7).
+func TestUnreadableFileIsAnError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode 000 file; CI runs this as a normal user")
+	}
+	dir := tree(t, map[string]string{"a.js": "app.get('/ok', h)", "b.js": "app.get('/lost', h)"})
+	locked := filepath.Join(dir, "b.js")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o600) })
+	for _, root := range []string{dir, locked} {
+		if r, err := FromPath(root); !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("%s: err %v, result %+v", root, err, r)
+		}
+	}
+}

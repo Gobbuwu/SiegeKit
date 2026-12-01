@@ -53,6 +53,13 @@ func TestOutcomeOf(t *testing.T) {
 		// A cancel is the tool's only when its side ended.
 		{Request{Err: context.Canceled}, NoAnswer},
 		{Request{Err: context.Canceled, ToolClosed: true}, ToolGaveUp},
+		// A tool that gave up while the target had its request and sent no
+		// answer head was waiting on the target: a hung target times out
+		// (owner review of PR #102). Not sent, or a body the tool stopped
+		// sending, stays the tool's.
+		{Request{Err: context.Canceled, ToolClosed: true, Waiting: true}, Timeout},
+		{Request{Err: context.Canceled, ToolClosed: true, Waiting: true, BodyFailed: true}, ToolGaveUp},
+		{Request{NotSent: true, Waiting: true}, ToolGaveUp},
 		{Request{NotSent: true}, ToolGaveUp},
 		{Request{Err: fmt.Errorf("read: %w", syscall.ECONNRESET), ToolClosed: true}, Reset},
 		{Request{Err: fmt.Errorf("read: %w", syscall.ECONNRESET), BodyFailed: true}, ToolGaveUp},

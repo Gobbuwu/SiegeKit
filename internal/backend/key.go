@@ -130,7 +130,10 @@ func KeyAccepted(ctx context.Context, cfg egress.Config, key string) (int, errki
 	if a != nil {
 		status = a.Status
 	}
-	o := errkind.OutcomeOf(errkind.Request{Status: status, Err: err})
+	o := errkind.OutcomeOf(errkind.Request{Status: status, Err: err, ToolClosed: ctx.Err() != nil})
+	if o == errkind.ToolGaveUp { // an interrupt: SiegeKit's own, not the project's (owner review of PR #102)
+		return 0, o, ctx.Err()
+	}
 	n := 0
 	if o.Answer() {
 		n = 1

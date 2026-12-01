@@ -74,7 +74,7 @@ func TestRunErrorsConsumed(t *testing.T) {
 	// The rule finds what it is for.
 	probe := `package x
 func f() error {
-	e, err := sandbox.Detect()
+	e, err := sandbox.Detect(context.Background())
 	if err != nil {
 		return nil
 	}

@@ -37,8 +37,10 @@ const (
 	Reset
 	NoAnswer
 	// ToolGaveUp is a request the tool itself stopped (it closed its
-	// connection, or stopped sending the body), or one never sent to the
-	// target: not the target's failure.
+	// connection after the answer head came, or stopped sending the body),
+	// or one never sent to the target: not the target's failure. A tool
+	// that gave up while waiting for the answer head is a Timeout
+	// (Request.Waiting).
 	ToolGaveUp
 
 	// NumOutcomes is the number of outcomes, for tests that each consumer
@@ -62,12 +64,25 @@ type Request struct {
 	// (the proxy refused the tool's request first): the tool's, not the
 	// target's.
 	NotSent bool
+	// Waiting is set when the request was handed to the target's transport
+	// and no answer head had come back when it ended. A tool that gives up
+	// then was waiting on the target: a target that accepts requests and
+	// never answers is the target's timeout, so the stop still ends the
+	// run (owner review of PR #102: main stopped such a target, and
+	// dropping every give-up did not). Only the proxy sets it; SiegeKit's
+	// own checks end a request themselves only on an interrupt.
+	Waiting bool
 }
 
 // OutcomeOf decides what r came to.
 func OutcomeOf(r Request) Outcome {
 	switch {
-	case r.NotSent, r.BodyFailed, r.ToolClosed && errors.Is(r.Err, context.Canceled):
+	case r.NotSent, r.BodyFailed:
+		return ToolGaveUp
+	case r.ToolClosed && errors.Is(r.Err, context.Canceled):
+		if r.Waiting {
+			return Timeout
+		}
 		return ToolGaveUp
 	case errors.Is(r.Err, ErrTooLarge):
 		return TooLarge

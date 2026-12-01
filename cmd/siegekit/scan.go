@@ -43,7 +43,7 @@ var opened []engine
 
 // Replaced in tests.
 var (
-	newEngine            = func() (engine, error) { return sandbox.Detect() }
+	newEngine            = func(ctx context.Context) (engine, error) { return sandbox.Detect(ctx) }
 	sizer     deps.Sizer = &registry.Client{}
 	stdin     io.Reader  = os.Stdin
 	// stdinIsTerminal reports whether someone can answer a question.
@@ -628,7 +628,7 @@ func prepare(ctx context.Context, selected []*manifest.Manifest, roots deps.Root
 		}
 		return nil, un, nil, nil, nil
 	}
-	eng, err := newEngine()
+	eng, err := newEngine(ctx)
 	if errors.Is(err, sandbox.ErrNoEngine) { // Detect returns it bare: its text is the reason
 		fmt.Fprintln(out, deps.EngineHelp(runtime.GOOS))
 		return nil, deps.NoEngine(selected, err.Error()), nil, nil, nil

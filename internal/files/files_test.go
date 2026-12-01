@@ -135,6 +135,8 @@ func server(t *testing.T, file string, body []byte) *http.Client {
 		switch {
 		case r.URL.Path == "/redirect":
 			http.Redirect(w, r, "https://evil.example/x.tar.gz", http.StatusFound)
+		case r.URL.Path == "/hop-missing":
+			http.Redirect(w, r, "https://objects.githubusercontent.com/missing.tar.gz?token=secret", http.StatusFound)
 		case r.URL.Path == "/hop":
 			http.Redirect(w, r, "https://objects.githubusercontent.com/owner/tool/releases/download/v1/"+file, http.StatusFound)
 		case strings.HasSuffix(r.URL.Path, "/"+file):
@@ -190,13 +192,14 @@ func TestFetch(t *testing.T) {
 		edit func(*manifest.Artifact)
 		want string
 	}{
-		"wrong checksum":   {func(a *manifest.Artifact) { a.SHA256 = strings.Repeat("0", 64) }, "does not match the pin"},
-		"bigger than pin":  {func(a *manifest.Artifact) { a.Size-- }, "the pin says"},
-		"smaller than pin": {func(a *manifest.Artifact) { a.Size++ }, "the pin says"},
-		"other host":       {func(a *manifest.Artifact) { a.Ref = "https://example.com/tool.tar.gz" }, "refused"},
-		"plain http":       {func(a *manifest.Artifact) { a.Ref = "http://github.com/x/tool.tar.gz" }, "refused"},
-		"bad redirect":     {func(a *manifest.Artifact) { a.Ref = "https://github.com/redirect" }, "refused"},
-		"not found":        {func(a *manifest.Artifact) { a.Ref = "https://github.com/missing.tar.gz" }, "404"},
+		"wrong checksum":             {func(a *manifest.Artifact) { a.SHA256 = strings.Repeat("0", 64) }, "does not match the pin"},
+		"bigger than pin":            {func(a *manifest.Artifact) { a.Size-- }, "the pin says"},
+		"smaller than pin":           {func(a *manifest.Artifact) { a.Size++ }, "the pin says"},
+		"other host":                 {func(a *manifest.Artifact) { a.Ref = "https://example.com/tool.tar.gz" }, "refused"},
+		"plain http":                 {func(a *manifest.Artifact) { a.Ref = "http://github.com/x/tool.tar.gz" }, "refused"},
+		"bad redirect":               {func(a *manifest.Artifact) { a.Ref = "https://github.com/redirect" }, "refused"},
+		"not found":                  {func(a *manifest.Artifact) { a.Ref = "https://github.com/missing.tar.gz" }, "404 Not Found from github.com"},
+		"not found after a redirect": {func(a *manifest.Artifact) { a.Ref = "https://github.com/hop-missing" }, "404 Not Found from objects.githubusercontent.com"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := a

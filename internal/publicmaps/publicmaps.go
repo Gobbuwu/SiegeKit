@@ -8,6 +8,7 @@ package publicmaps
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/openapi"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/served"
+	"github.com/Gobbuwu/SiegeKit/internal/webform"
 )
 
 // ID, Name and Family describe the check in plans and reports.
@@ -129,6 +131,24 @@ func (p Probe) Note(r *report.PluginResult) {
 	}
 }
 
+// notTried lists paths skipped after a probe timed out: not sent, so not
+// counted, and listed as gaps that keep the spec unknown.
+// errLoginPage is why a 200 login page at a spec path proves nothing.
+var errLoginPage = errors.New("a login page answered, so a spec may be behind the login")
+
+func notTried(paths []string) []Failed {
+	var out []Failed
+	for _, path := range paths {
+		out = append(out, Failed{
+			Path:    path,
+			Err:     errors.New("not tried: an earlier spec path timed out, so SiegeKit stopped probing"),
+			Outcome: errkind.OutcomeOf(errkind.Request{NotSent: true}),
+			Answer:  PathUnknown,
+		})
+	}
+	return out
+}
+
 // Getter sends one GET and returns the status and body, as egress.Get.
 type Getter func(ctx context.Context, cfg egress.Config, path string, max int64) (int, []byte, error)
 
@@ -159,7 +179,8 @@ func ProbeSpecs(ctx context.Context, get Getter, cfg egress.Config, rate float64
 		interval = time.Duration(float64(time.Second) / rate)
 	}
 	var last time.Time
-	for _, path := range Paths() {
+	paths := Paths()
+	for i, path := range paths {
 		if !last.IsZero() {
 			if err := sleep(ctx, interval-now().Sub(last)); err != nil {
 				return p, err
@@ -174,7 +195,9 @@ func ProbeSpecs(ctx context.Context, get Getter, cfg egress.Config, rate float64
 		// A block is SiegeKit's watch stopping the check, not how the
 		// request ended: an answer that came is decided as itself.
 		blocked := egress.IsBlocked(err)
-		facts := errkind.Request{Status: status, Err: err}
+		// A probe this check ended itself (an interrupt) is its own, not
+		// the target's (owner review of PR #102).
+		facts := errkind.Request{Status: status, Err: err, ToolClosed: ctx.Err() != nil}
 		if blocked {
 			facts.Err = nil
 		}
@@ -182,6 +205,9 @@ func ProbeSpecs(ctx context.Context, get Getter, cfg egress.Config, rate float64
 		// outcome (fresh review round 4, PR #102: an answer that broke off
 		// was counted as answered and as a timeout).
 		o := errkind.OutcomeOf(facts)
+		if o == errkind.ToolGaveUp {
+			return p, ctx.Err()
+		}
 		if o.Answer() {
 			p.Requests++
 		}
@@ -191,6 +217,15 @@ func ProbeSpecs(ctx context.Context, get Getter, cfg egress.Config, rate float64
 		a := SpecPathAnswer(o, status)
 		if a == PathUnknown {
 			p.Failed = append(p.Failed, Failed{Path: path, Status: status, Err: err, Outcome: o, Answer: a})
+		}
+		// A target that let one probe time out is not asked again: the
+		// rest are listed as not tried, so the spec stays unknown instead
+		// of costing 15 s a path (owner review of PR #102: 11 paths took
+		// 166 s on a stalling target), as the size lookup stops at its
+		// first timeout.
+		if o == errkind.Timeout {
+			p.Failed = append(p.Failed, notTried(paths[i+1:])...)
+			return p, nil
 		}
 		if a != PathRead {
 			continue
@@ -203,6 +238,12 @@ func ProbeSpecs(ctx context.Context, get Getter, cfg egress.Config, rate float64
 		}
 		format, err := openapi.Check(b)
 		if err != nil {
+			// A login page answered with 200 is a login wall, not the
+			// app's answer that no spec is here: the spec may be behind
+			// it (owner review of PR #102, R5-6).
+			if webform.Read(b).Password() {
+				p.Failed = append(p.Failed, Failed{Path: path, Status: status, Err: errLoginPage, Outcome: o, Answer: PathUnknown})
+			}
 			continue
 		}
 		u := cfg.Target.Origin() + path

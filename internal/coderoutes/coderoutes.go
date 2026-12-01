@@ -96,7 +96,7 @@ var ErrNoSource = errors.New("no Go, JavaScript or TypeScript file found")
 
 // FromPath reads the server code at root (a directory or one file) and
 // returns its GET routes. Symbolic links are not followed. A folder or
-// file it cannot list or stat is an error, as in SiegeKit's own checks: a
+// file it cannot list, stat or read is an error, as in SiegeKit's own checks: a
 // route skipped without a word would read as a route the app lacks.
 func FromPath(root string) (Result, error) {
 	res := Result{Found: map[string]int{}}
@@ -107,20 +107,22 @@ func FromPath(root string) (Result, error) {
 	var goFiles []srcFile
 	var jsRes jsResult
 	jsCount, total := 0, int64(0)
-	add := func(path string, size int64) {
+	add := func(path string, size int64) error {
 		name := filepath.Base(path)
 		js := isJS(name)
 		if !strings.HasSuffix(name, ".go") && !js || skipFile(name) {
-			return
+			return nil
 		}
 		if size > MaxFileSize || len(goFiles)+jsCount >= MaxFiles || total+size > MaxTotalSize {
 			res.TooBig++
-			return
+			return nil
 		}
+		// A file it cannot read is an error, as one it cannot list or stat
+		// (owner review of PR #102, R5-7): counted as "did not parse", its
+		// routes were lost with no reason given.
 		b, err := os.ReadFile(path) // #nosec G304 -- the person's own source tree, read only
 		if err != nil {
-			res.Unparsed++
-			return
+			return err
 		}
 		total += int64(len(b))
 		if js {
@@ -131,9 +133,12 @@ func FromPath(root string) (Result, error) {
 		} else {
 			goFiles = append(goFiles, srcFile{path: path, data: b})
 		}
+		return nil
 	}
 	if st.Mode().IsRegular() {
-		add(root, st.Size())
+		if err := add(root, st.Size()); err != nil {
+			return res, err
+		}
 	} else if st.IsDir() {
 		err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -163,8 +168,7 @@ func FromPath(root string) (Result, error) {
 			if err != nil {
 				return err
 			}
-			add(path, info.Size())
-			return nil
+			return add(path, info.Size())
 		})
 		if err != nil {
 			return res, err

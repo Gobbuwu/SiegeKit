@@ -49,9 +49,15 @@ type form struct {
 
 // Page is what Read found.
 type Page struct {
-	base  string // the first <base href>, "" for none
-	forms []*form
+	base     string // the first <base href>, "" for none
+	forms    []*form
+	password bool // an <input type=password>, in a form or not
 }
+
+// Password reports whether the page has a password input, in a form or
+// not: a login page. The spec probe (internal/publicmaps) reads a 200 login
+// page at a spec path as a login wall, not as "no spec here".
+func (pg *Page) Password() bool { return pg.password }
 
 // rawText are elements whose content is text, not tags.
 var rawText = []string{"script", "style", "title", "textarea", "xmp", "noembed", "noframes", "template", "iframe"}
@@ -122,6 +128,9 @@ func Read(b []byte) *Page {
 				}
 				if c.typ == "submit" || c.typ == "image" {
 					c.label = strings.TrimSpace(attrs["value"])
+				}
+				if c.typ == "password" {
+					pg.password = true
 				}
 			case "select":
 				sel = c

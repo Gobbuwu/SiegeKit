@@ -451,3 +451,36 @@ func TestCheckOverHTTP(t *testing.T) {
 		}
 	}
 }
+
+// An interrupt that ends a request is SiegeKit's own, not the backend's:
+// the check stops with the interrupt and lists no gap or failure for it,
+// whether the request had an answer head or not (owner review of PR #102:
+// a cancel read as "no answer" counted against the backend).
+func TestInterruptIsNotABackendFailure(t *testing.T) {
+	b, err := Parse("https://abcdefghijklmnop.supabase.co")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "sb_publishable_AbC123_xyz-987654"
+	for name, head := range map[string]bool{"before the head": false, "mid-body": true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		oldSend, oldSleep := send, sleep
+		send = func(context.Context, egress.Config, string, string, http.Header, []byte, int64) (*egress.Answer, error) {
+			cancel()
+			if head {
+				return &egress.Answer{Status: 200, Body: []byte(`[{"id`)}, fmt.Errorf("read: %w", context.Canceled)
+			}
+			return nil, fmt.Errorf("get: %w", context.Canceled)
+		}
+		sleep = func(context.Context, time.Duration) error { return nil }
+		r, err := Check(ctx, config(b), b, Supabase, key, []string{"notes", "orders"}, 0)
+		if !errors.Is(err, context.Canceled) || len(r.Failed) != 0 || r.Requests != 0 {
+			t.Errorf("Check %s: err %v, failed %+v, requests %d", name, err, r.Failed, r.Requests)
+		}
+		n, o, err := KeyAccepted(ctx, config(b), key)
+		if !errors.Is(err, context.Canceled) || o != errkind.ToolGaveUp || n != 0 {
+			t.Errorf("KeyAccepted %s: %d %v %v", name, n, o, err)
+		}
+		send, sleep = oldSend, oldSleep
+	}
+}

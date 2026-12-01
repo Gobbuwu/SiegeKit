@@ -558,6 +558,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		f, what := way.facts(sw)
 		f.ToolClosed, f.BodyFailed = r.Context().Err() != nil, body.failed() || sw.err != nil
+		f.Waiting = way.sent && way.answer == nil
 		p.record(errkind.OutcomeOf(f), what)
 	}()
 	t := p.cfg.Target
@@ -633,8 +634,11 @@ func (w *switchWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // failed (5xx answers and requests it did not answer, ADR 0076) stop the
 // proxy. Requests counts only answers (an unreachable target counts none,
 // so the plugin is reported as failed). A request the tool gave up on
-// first is not the target's failure: not counted, and the stop does not
-// move either way.
+// after the answer head came, or one never sent, is not the target's
+// failure: not counted, and the stop does not move either way. One the
+// tool gave up on while waiting for the answer head is the target's
+// timeout (errkind.Request.Waiting), so a target that never answers still
+// stops the run.
 func (p *Proxy) record(o errkind.Outcome, what string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -933,6 +937,8 @@ func (t *tried) facts(sw *switchWriter) (errkind.Request, string) {
 	switch {
 	case !t.sent:
 		return errkind.Request{NotSent: true}, "the tool's request was not sent"
+	case t.answer == nil && t.tool.Err() != nil:
+		return errkind.Request{Err: t.err}, "the target did not answer before the tool gave up"
 	case t.answer == nil:
 		return errkind.Request{Err: t.err}, "the target could not be reached: " + t.err.Error()
 	case t.answer.StatusCode == http.StatusSwitchingProtocols && !sw.switched && sw.err == nil:

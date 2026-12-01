@@ -431,7 +431,12 @@ func Check(ctx context.Context, cfg egress.Config, b *Backend, kind Kind, key st
 		// got no usable answer (none, a 5xx, a 408 or 429, or one that
 		// broke off) was not tested, and is listed as a gap, not read as
 		// "other answers".
-		o := errkind.OutcomeOf(errkind.Request{Status: status, Err: err})
+		// A request this check ended itself (an interrupt) is its own,
+		// not the backend's: no gap, no failure (owner review of PR #102).
+		o := errkind.OutcomeOf(errkind.Request{Status: status, Err: err, ToolClosed: ctx.Err() != nil})
+		if o == errkind.ToolGaveUp {
+			return r, ctx.Err()
+		}
 		if o.Answer() {
 			r.Requests++
 		}

@@ -78,7 +78,7 @@ func useExecutor(t *testing.T, ex runner.Executor, err error) {
 func useEngine(t *testing.T, e *fakeEngine, err error) {
 	t.Helper()
 	old, oldSizer, oldIn, oldTTY := newEngine, sizer, stdin, stdinIsTerminal
-	newEngine = func() (engine, error) {
+	newEngine = func(context.Context) (engine, error) {
 		if err != nil {
 			return nil, err
 		}

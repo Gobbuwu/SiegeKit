@@ -96,7 +96,11 @@ func Fetch(ctx context.Context, c *http.Client, root string, a manifest.Artifact
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download %s: %s", a.Ref, resp.Status)
+		// The host that answered, after any redirect: a release download
+		// is redirected to another host, and the first URL alone did not
+		// say which one sent a bare "618" (PR #102 CI, run 46566546470).
+		// Only the host: the redirect's query holds a signed token.
+		return fmt.Errorf("download %s: %s from %s", a.Ref, resp.Status, resp.Request.URL.Host)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, a.Size+1))
 	if err != nil {

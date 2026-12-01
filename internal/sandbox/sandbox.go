@@ -236,7 +236,7 @@ const EngineEnv = "SIEGEKIT_ENGINE"
 
 // Detect finds docker or podman on PATH, preferring Podman (rootless by
 // default), or the one named by SIEGEKIT_ENGINE.
-func Detect() (*Engine, error) {
+func Detect(ctx context.Context) (*Engine, error) {
 	names := []string{"podman", "docker"}
 	if v, ok := os.LookupEnv(EngineEnv); ok && v != "" {
 		if v != "podman" && v != "docker" {
@@ -247,7 +247,7 @@ func Detect() (*Engine, error) {
 	for _, name := range names {
 		if p, err := exec.LookPath(name); err == nil {
 			e := &Engine{Bin: p}
-			if e.Podman, err = e.isPodman(); err != nil {
+			if e.Podman, err = e.isPodman(ctx); err != nil {
 				return nil, err
 			}
 			return e, nil
@@ -265,9 +265,11 @@ func Detect() (*Engine, error) {
 // prints "podman version X"; Docker prints "Docker version X". It is a
 // metadata call like the others (MetaLimit, ADR 0076), and a failure is
 // returned, not read as Docker: Podman's sandbox flags would be dropped
-// (fresh review round 3, PR #102).
-func (e *Engine) isPodman() (bool, error) {
-	cmd := e.command(context.Background(), MetaLimit, "--version")
+// (fresh review round 3, PR #102). It runs under the command's context, so
+// an interrupt sent to SiegeKit alone ends it at once (owner review of PR
+// #102: it waited out the limit, 27 s measured).
+func (e *Engine) isPodman(ctx context.Context) (bool, error) {
+	cmd := e.command(ctx, MetaLimit, "--version")
 	defer cmd.cancel()
 	out, err := cmd.Output()
 	if err != nil {
