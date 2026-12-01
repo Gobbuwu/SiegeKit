@@ -45,3 +45,17 @@ Real-app tests run in `.github/workflows/gate.yml` (Juice Shop, Gitea and others
 - Free and non-commercial. Use Opengrep, not Semgrep; licensed rule sets are downloaded by the user only.
 - Never add mass scanning, denial of service, detection evasion, post-exploitation or live password guessing ([ACCEPTABLE_USE.md](ACCEPTABLE_USE.md)).
 - The Porchlet repository is read-only for this project. Porchlet reports SiegeKit bugs as issues labelled `from-porchlet`; when a fix merges, comment on the issue so Porchlet retests.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues on Gobbuwu/SiegeKit (`gh` CLI). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one root `GLOSSARY.md` (not created yet) plus `docs/adr/`. See `docs/agents/domain.md`.
