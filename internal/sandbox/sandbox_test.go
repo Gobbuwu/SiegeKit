@@ -722,6 +722,45 @@ func TestRelayStartStop(t *testing.T) {
 	if running() != name {
 		t.Fatalf("relay %s not running", name)
 	}
+	// A relay left running after the run, with the proxy closed and its
+	// socket gone, has no way out: a tool joined to it reaches nothing
+	// (threat model T21, ADR 0076; the owner's review of PR #102 asked
+	// for a test, not a reading of the code). Here no proxy ever listened.
+	script := fmt.Sprintf(`
+echo "relay=$(wget -T 3 -qO- http://app.test/ 2>&1 | tr '\n' ' ')"
+echo "direct=$(env -u http_proxy -u HTTP_PROXY wget -T 3 -qO- http://1.1.1.1/ 2>&1 | tr '\n' ' ')"
+echo "gateway=$(env -u http_proxy -u HTTP_PROXY wget -T 3 -qO- http://172.17.0.1/ 2>&1 | tr '\n' ' ')"
+echo "dns=$(nslookup example.com 2>&1 | tr '\n' ' ')"
+echo "routes=$(ip route | wc -l)"
+echo "interfaces=$(ip -o addr | grep -v ' lo ' | wc -l)"
+echo "port=%d"
+`, RelayPort)
+	s := spec(t, "sh", "-c", script)
+	s.Network, s.Relay = "target-only", name
+	r := run(t, e, s)
+	got := map[string]string{}
+	for _, line := range strings.Split(r.Stderr, "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			got[k] = v
+		}
+	}
+	t.Logf("from a tool joined to the relay: %v", got)
+	if got["port"] == "" || got["relay"] == "" || strings.Contains(got["relay"], "<") {
+		t.Errorf("relay: %q, want a failed request", got["relay"])
+	}
+	for k, want := range map[string]string{"routes": "0", "interfaces": "0"} {
+		if strings.TrimSpace(got[k]) != want {
+			t.Errorf("%s: %q, want %q", k, got[k], want)
+		}
+	}
+	for _, k := range []string{"direct", "gateway"} {
+		if !strings.Contains(got[k], "unreachable") && !strings.Contains(got[k], "timed out") {
+			t.Errorf("%s: %q, want unreachable", k, got[k])
+		}
+	}
+	if strings.Contains(got["dns"], "Address: ") && !strings.Contains(got["dns"], "unreachable") {
+		t.Errorf("DNS resolved: %q", got["dns"])
+	}
 	e.StopRelay("not-a-relay") // ignored
 	if running() != name {
 		t.Fatal("StopRelay acted on a name that is not a relay's")
@@ -1220,5 +1259,52 @@ func TestLeftKeepsEveryFailedRemoval(t *testing.T) {
 			}
 			return true
 		})
+	}
+}
+
+// TestRelayHalfStartRemoved checks that a relay start the engine does not
+// answer is ended at its limit, that the container it may have created is
+// removed with a limit of its own (so the two add up to at most two
+// limits, ADR 0076 item 2), and that a removal that fails is kept for the
+// command to say. The owner's review of PR #102 asked for a test of what
+// the ADR had from the code.
+func TestRelayHalfStartRemoved(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the relay runs only on Linux")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "engine")
+	// The child sleep keeps the output open after the shell is killed.
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"$1\" >> "+dir+"/calls\nsleep 60\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	static := filepath.Join(dir, "siegekit")
+	build := exec.Command("go", "build", "-o", static, "../../cmd/siegekit")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	old := MetaLimit
+	MetaLimit = 300 * time.Millisecond
+	t.Cleanup(func() { MetaLimit = old })
+	e := &Engine{Bin: bin}
+	rdir := filepath.Join(dir, "relay")
+	if err := os.Mkdir(rdir, 0o711); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err := e.StartRelay(context.Background(), rdir, static)
+	if took := time.Since(start); took > 2*(MetaLimit+waitDelay)+2*time.Second {
+		t.Errorf("took %s, want at most two limits", took)
+	}
+	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	if got := strings.Fields(string(calls)); !slices.Equal(got, []string{"run", "rm"}) {
+		t.Errorf("engine calls %q, want run then rm", got)
+	}
+	if !errors.Is(err, errkind.ErrTimeout) || !strings.Contains(err.Error(), "start relay") || !strings.Contains(err.Error(), "could not remove container siegekit-relay-") {
+		t.Errorf("err %v", err)
+	}
+	if left := e.Left(); left == nil || !strings.Contains(left.Error(), "siegekit-relay-") {
+		t.Errorf("left %v, want the relay", left)
 	}
 }
