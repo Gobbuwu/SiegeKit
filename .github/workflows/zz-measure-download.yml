@@ -26,7 +26,11 @@ jobs:
           go-version: "1.27.4"
       - name: Measure
         env:
-          ZZ_N: "250"
+          # Round 2: plain only, spread over about 45 minutes, so the
+          # retries meet GitHub's cached redirects as a scan would.
+          ZZ_N: "600"
+          ZZ_PAUSE: "4s"
+          ZZ_OPTS: "plain"
         run: |
           go test -tags zzmeasure -count=1 -timeout 55m -run TestZZMeasure -v ./internal/files/ | grep '^{' > zz.jsonl
           echo "uname: $(uname -sm)"

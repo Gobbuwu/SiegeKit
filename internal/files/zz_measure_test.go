@@ -14,6 +14,7 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -51,6 +52,8 @@ func (z zzRT) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func TestZZMeasure(t *testing.T) {
 	n, _ := strconv.Atoi(os.Getenv("ZZ_N"))
+	pause, _ := time.ParseDuration(os.Getenv("ZZ_PAUSE"))
+	opts := strings.Fields(os.Getenv("ZZ_OPTS"))
 	arts := map[string]manifest.Artifact{
 		"amd64": {Platform: "linux/amd64", Kind: "archive", Ref: "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_linux_amd64.tar.gz", SHA256: "b2a3c725fcb9da175159682f54d6e9149f2905b00d84d155e7efc5d599975ceb", Size: 4367536},
 		"arm64": {Platform: "linux/arm64", Kind: "archive", Ref: "https://github.com/ffuf/ffuf/releases/download/v2.3.0/ffuf_2.3.0_linux_arm64.tar.gz", SHA256: "e2d712615d53da797ee929006e41f2df5a7960a5353133db9c150ddaa22ae4e8", Size: 3950470},
@@ -66,7 +69,8 @@ func TestZZMeasure(t *testing.T) {
 	}
 	enc := json.NewEncoder(os.Stdout)
 	for i := 0; i < n; i++ {
-		for _, opt := range []string{"plain", "query"} {
+		time.Sleep(pause)
+		for _, opt := range opts {
 			b := a
 			if opt == "query" {
 				r := make([]byte, 8)
