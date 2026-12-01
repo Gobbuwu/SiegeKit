@@ -318,6 +318,8 @@ func TestShownRoute(t *testing.T) {
 		"/orders?id=1":                  "/orders?id=1",
 		"/orders?id=2;q=shoes":          "/orders?id=2&q=…",
 		"/a?token=123&apiKey=5&code=77": "/a?token=…&apiKey=…&code=…",
+		"/b?sid=3f2b8c1e-5d4a-4c3b-9a2e-1b0c9d8e7f6a&pin=4829&pwd=1&mfa=6": "/b?sid=…&pin=…&pwd=…&mfa=…",
+		"/dl?3f2b8c1e5d4a4c3b9a2e1b0c9d8e7f6a&n=2":                         "/dl?…&n=2",
 		"/b?u=3f2b8c1e-5d4a-4c3b-9a2e-1b0c9d8e7f6a&h=abcdef0123456789abcd": "/b?u=3f2b8c1e-5d4a-4c3b-9a2e-1b0c9d8e7f6a&h=…",
 	} {
 		if got := shownRoute(p); got != want {
@@ -332,5 +334,33 @@ func TestShownRoute(t *testing.T) {
 	res := Result{Replays: rs, ATried: 2, BTested: true}
 	if s := res.Summary(nil, "alice@x.test", Count(res, "alice@x.test")); !strings.Contains(s, "2 read(s) proved nothing either way, so no finding was made there (2 control shows A's answer;") || !strings.Contains(s, "GET /api/orders?id=1, GET /api/orders?id=2") {
 		t.Errorf("summary %q", s)
+	}
+}
+
+// Round 3 final review: a flight text row is its whole text, read by its
+// length, with or without a line break after it, so two long texts that
+// differ never compare the same, and the row after it is read too.
+func TestFlightTextRow(t *testing.T) {
+	text := func(c string) string { return strings.Repeat(c, 1024) }
+	for _, sep := range []string{"", "\n"} {
+		rsc := func(c, title string) Answer {
+			return ok(`0:{"title":"Groceries","body":"$1"}` + "\n1:T400," + text(c) + sep + `2:{"owner":"` + title + `"}` + "\n")
+		}
+		rows := flightRows(string(rsc("A", "alice").Body))
+		if len(rows) != 3 || rows[1] != "1:T400,"+text("A") || rows[2] != `2:{"owner":"alice"}` {
+			t.Fatalf("sep %q: rows %q", sep, rows)
+		}
+		a := rsc("A", "alice")
+		r := reviewReplay("/notes/5", a, rsc("B", "alice"), a, Answer{Status: 404, Body: []byte("not found")})
+		if r.vs(r.B) != eChanged || r.CrossAccount() {
+			t.Errorf("sep %q: another text read as A's (%v)", sep, r.vs(r.B))
+		}
+		if r.vs(rsc("A", "bob")) != eChanged {
+			t.Errorf("sep %q: the row after the text not compared", sep)
+		}
+	}
+	// A text row with a line break in it.
+	if rows := flightRows("1:T6,ab\ncde\n2:[1]"); len(rows) != 2 || rows[0] != "1:T6,ab\ncde" {
+		t.Errorf("rows %q", rows)
 	}
 }

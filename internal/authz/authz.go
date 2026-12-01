@@ -993,13 +993,17 @@ func shownRoute(p string) string {
 	}
 	pairs := strings.FieldsFunc(q, func(r rune) bool { return r == '&' || r == ';' })
 	for i, kv := range pairs {
-		k, v, _ := strings.Cut(kv, "=")
+		k, v, eq := strings.Cut(kv, "=")
+		if !eq { // a bare value, such as a token, shows nothing
+			pairs[i] = "…"
+			continue
+		}
 		key := strings.ToLower(k)
 		if u, err := url.QueryUnescape(k); err == nil {
 			key = strings.ToLower(u)
 		}
 		secret := false
-		for _, w := range []string{"token", "key", "secret", "code", "sig", "pass", "auth", "session", "otp", "nonce"} {
+		for _, w := range []string{"token", "key", "secret", "code", "sig", "pass", "pwd", "auth", "session", "sid", "otp", "mfa", "pin", "nonce"} {
 			secret = secret || strings.Contains(key, w)
 		}
 		if id := strings.Trim(v, "0123456789") == "" || (len(v) == 36 && reID.MatchString(v)); !id || secret || v == "" {

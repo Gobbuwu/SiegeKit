@@ -8,6 +8,7 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -223,7 +224,7 @@ func streamedUnits(f string, shown map[string]bool, u map[unit]int) {
 		}
 		switch tag, rest := r[m[4]:m[5]], r[m[1]:]; tag {
 		case "T":
-			u[unit{"rsc:T", rest}] = 1
+			u[unit{"rsc:T", flightText(rest)}] = 1
 		case "":
 			var v any
 			d := json.NewDecoder(strings.NewReader(rest))
@@ -257,7 +258,12 @@ func flightUnits(b []byte, u map[unit]int) {
 		// the other tags are the protocol's own rows (I imports, H hints, C a
 		// stream's end, whose ID differs on every answer, D debug, W console,
 		// E an error digest; measured on Porchlet, ADR 0074).
-		if tag != "" && tag != "T" {
+		switch tag {
+		case "":
+		case "T":
+			u[unit{"row:T", flightText(rest)}]++ // text, never JSON
+			continue
+		default:
 			continue
 		}
 		var v any
@@ -271,18 +277,42 @@ func flightUnits(b []byte, u map[unit]int) {
 	}
 }
 
-// flightRows splits a flight answer into rows: a line that starts no row
-// continues the one before (a text row with a line break).
+// flightRows splits a flight answer into rows. A text row (id:T<hex
+// length>,<text>) takes exactly its length in bytes, line breaks
+// included, and the next row may follow it on the same line; React's
+// flight server writes no line break after a text row's text (fresh
+// review round 3 of PR #105: a decoder on "400,<text>" read the number and
+// dropped the text, so two answers with other long texts compared the
+// same). Any other line that starts no row continues the one before.
 func flightRows(s string) []string {
 	var rows []string
-	for l := range strings.SplitSeq(s, "\n") {
-		if m := reFlightRow.FindStringIndex(l); m != nil || len(rows) == 0 {
+	for s != "" {
+		if m := reFlightText.FindStringSubmatchIndex(s); m != nil {
+			if n, err := strconv.ParseUint(s[m[2]:m[3]], 16, 32); err == nil && n <= uint64(len(s)-m[1]) {
+				end := m[1] + int(n)
+				rows = append(rows, s[:end])
+				s = strings.TrimPrefix(s[end:], "\n")
+				continue
+			}
+		}
+		l, after, _ := strings.Cut(s, "\n")
+		if reFlightRow.MatchString(l) || len(rows) == 0 {
 			rows = append(rows, l)
 		} else {
 			rows[len(rows)-1] += "\n" + l
 		}
+		s = after
 	}
 	return rows
+}
+
+// reFlightText is the head of a text row, with its length in hex.
+var reFlightText = regexp.MustCompile(`^[0-9a-f]+:T([0-9a-f]+),`)
+
+// flightText is a text row's text, after its length.
+func flightText(rest string) string {
+	_, t, _ := strings.Cut(rest, ",")
+	return t
 }
 
 // reDigits: a text's slot is the text with its numbers left out, so a
