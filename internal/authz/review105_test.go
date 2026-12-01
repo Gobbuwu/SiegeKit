@@ -264,3 +264,23 @@ func TestMethodCheckNoDataUndetermined(t *testing.T) {
 		t.Errorf("proof %q", p)
 	}
 }
+
+// Round 3 review: each distinct ID gets its own swapped value, never one
+// of the URL's IDs, so an echo of each ID maps back to its own place.
+func TestControlTwoIDsEcho(t *testing.T) {
+	for p, want := range map[string]string{
+		"/users/5/orders/7?o=7": "/users/987654321/orders/987654322?o=987654322",
+		"/a/987654321/b/5":      "/a/987654322/b/987654323",
+		"/u/00000000-0000-4000-8000-0000000d0e5d/v/00000000-0000-4000-8000-0000000D0E5E": "/u/00000000-0000-4000-8000-0000000d0e5f/v/00000000-0000-4000-8000-0000000d0e60",
+	} {
+		if got := controlPath(p); got != want {
+			t.Errorf("%s: %s, want %s", p, got, want)
+		}
+	}
+	a := ok("<h1>User 5, order 7</h1><p>Welcome</p>")
+	o := observation{path: "/users/5/orders/7", first: a, control: ok("<h1>User 987654321, order 987654322</h1><p>Welcome</p>"), second: a}
+	o.noise, o.noiseOK = contentNoise(o.first, o.second)
+	if o.controlUsable() {
+		t.Error("the second ID's echo taken for data")
+	}
+}

@@ -142,13 +142,13 @@ func TestControlPath(t *testing.T) {
 	for p, want := range map[string]string{
 		"/api/Users":             "",
 		"/rest/basket/1":         "/rest/basket/987654321",
-		"/rest/basket/987654321": "/rest/basket/987654320",
+		"/rest/basket/987654321": "/rest/basket/987654322",
 		"/w/3fa85f64-5717-4562-b3fc-2c963f66afa6/notes": "/w/00000000-0000-4000-8000-0000000d0e5d/notes",
 		"/o/0123456789abcdef0123":                       "/o/fffffffffffffffffffe",
-		"/o/fffffffffffffffffffe":                       "/o/fffffffffffffffffff0",
+		"/o/fffffffffffffffffffe":                       "/o/fffffffffffffffffffd",
 		"/a?id=7&tab=x":                                 "/a?id=987654321&tab=x",
 		"/a?id=%37&flag":                                "/a?id=987654321&flag",
-		"/a/2/b/3":                                      "/a/987654321/b/987654321",
+		"/a/2/b/3":                                      "/a/987654321/b/987654322",
 	} {
 		if got := controlPath(p); got != want {
 			t.Errorf("%s: %q, want %q", p, got, want)

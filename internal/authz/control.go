@@ -1,7 +1,9 @@
 package authz
 
 import (
+	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -80,34 +82,46 @@ func hasID(p string) bool {
 }
 
 // controlSwap is p with every ID swapped for one of the same kind that
-// does not exist (a number for 987654321, a UUID for a fixed one, a long
-// hex string for ff…e, never the ID itself), and each swap as [swapped,
-// original]; "" when p names no ID.
+// does not exist (a number from 987654321, a UUID from a fixed one, a long
+// hex string from ff…fe), and each swap as [swapped, original]; "" when p
+// names no ID. Each distinct ID gets its own swapped value, never one of
+// the URL's IDs, and a repeated ID the same one, so mapping the control's
+// values back (controlValues) gives each echoed ID back to its own place:
+// with one value for two IDs, an echo of the second was taken for A's
+// data (fresh review round 3 of PR #105).
 func controlSwap(p string) (string, [][2]string) {
-	if !hasID(p) {
+	ids := map[string]bool{}
+	mapIDs(p, func(_, v string) (string, bool) {
+		if reID.MatchString(v) {
+			ids[strings.ToLower(v)] = true
+		}
+		return "", false
+	})
+	if len(ids) == 0 {
 		return "", nil
 	}
 	var swaps [][2]string
+	to := map[string]string{}
+	taken := map[string]bool{}
 	cp := mapIDs(p, func(_, s string) (string, bool) {
 		if !reID.MatchString(s) {
 			return "", false
 		}
+		if t, ok := to[s]; ok {
+			return t, true
+		}
 		var t string
-		switch {
-		case len(s) == 36 && strings.Count(s, "-") == 4:
-			t = "00000000-0000-4000-8000-0000000d0e5d"
-		case strings.Trim(s, "0123456789") == "":
-			t = "987654321"
-		default:
-			t = strings.Repeat("f", len(s)-1) + "e"
-		}
-		if strings.EqualFold(t, s) { // never the ID itself
-			last := "0"
-			if strings.HasSuffix(t, "0") {
-				last = "1"
+		for k := 0; t == "" || ids[strings.ToLower(t)] || taken[t]; k++ {
+			switch {
+			case len(s) == 36 && strings.Count(s, "-") == 4:
+				t = fmt.Sprintf("00000000-0000-4000-8000-%012x", 0xd0e5d+k)
+			case strings.Trim(s, "0123456789") == "":
+				t = strconv.Itoa(987654321 + k)
+			default:
+				t = strings.Repeat("f", len(s)-4) + fmt.Sprintf("%04x", 0xfffe-k)
 			}
-			t = t[:len(t)-1] + last
 		}
+		to[s], taken[t] = t, true
 		swaps = append(swaps, [2]string{t, s})
 		return t, true
 	})
@@ -131,13 +145,15 @@ func controlValues(p string, k Answer) map[string]bool {
 		return nil
 	}
 	_, swaps := controlSwap(p)
+	var pairs []string
+	for _, sw := range swaps {
+		pairs = append(pairs, sw[0], sw[1])
+	}
+	back := strings.NewReplacer(pairs...) // every swap at once
 	vals := map[string]bool{}
 	for _, vs := range slots(k.Body) {
 		for v := range vs {
-			for _, sw := range swaps {
-				v = strings.ReplaceAll(v, sw[0], sw[1])
-			}
-			vals[v] = true
+			vals[back.Replace(v)] = true
 		}
 	}
 	return vals
