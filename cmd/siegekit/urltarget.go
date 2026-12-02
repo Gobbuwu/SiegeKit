@@ -1684,9 +1684,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			input += o.codeInput(inSpec)
 			input += o.accountsInput()
 			f.SetInput(input)
-			for _, g := range specGaps {
-				f.AddGap(g)
-			}
+			f.AddGaps(specGaps...)
 			var w *egress.Unit
 			if probeBlock == nil {
 				w = watch.Begin(ctx)
@@ -1823,7 +1821,11 @@ func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, s
 	}
 	// Gitleaks' finish whole, a run cut short included: only what names
 	// this check is its own (ADR 0075).
-	out, _ := run.Plugins[0].Reopen()
+	out, ok := run.Plugins[0].Reopen()
+	if !ok { // runner.Run's lines always hold their facts; said, not a panic
+		f.Fail("", "SiegeKit bug: the gitleaks run's line has no facts")
+		return f, nil
+	}
 	out.Rename(served.ID, served.Family)
 	out.SetInput(input)
 	out.SetResult(c.res.Summary())

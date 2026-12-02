@@ -55,9 +55,7 @@ type storageRun struct {
 // to the check finish pr.
 func (o *urlScan) runStorage(ctx context.Context, pr *report.Finish, r storageRun, stdout io.Writer) (fs []findings.Finding, interrupted bool) {
 	pr.AddRequests(r.extraRequests)
-	for _, g := range sourceGaps(r.repo) {
-		pr.AddGap(g)
-	}
+	pr.AddGaps(sourceGaps(r.repo)...)
 	failed := func(format string, a ...any) ([]findings.Finding, bool) {
 		pr.Fail("", fmt.Sprintf(format, a...))
 		return nil, false

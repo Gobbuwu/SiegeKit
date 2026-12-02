@@ -141,6 +141,17 @@ func (f *Finish) AddGap(g Gap) {
 	}
 }
 
+// AddGaps records gaps found before the check sent a request, such as
+// what --source could not show (ADR 0077 item 6). Its callers are in the
+// outcome rule's reach as a gap sink's direct callers, but what they call
+// is not followed: gaps that come from a request go through AddGap where
+// the request's outcome is decided.
+func (f *Finish) AddGaps(gs ...Gap) {
+	for _, g := range gs {
+		f.AddGap(g)
+	}
+}
+
 // AddFailure counts one request by its outcome when it failed (a 5xx
 // answer or no answer, ADR 0076).
 func (f *Finish) AddFailure(o errkind.Outcome) {
@@ -225,7 +236,10 @@ func (f *Finish) Done() PluginResult {
 		}
 	}
 	s.Reason = o.reason(s.Status, s.Findings)
-	return PluginResult{ID: f.id, Family: f.family, Tool: f.tool, Version: f.version, s: s, f: &o}
+	// The line and its facts share no memory, so Hide replaces each value
+	// once (TestHideOnce).
+	facts := f.f.clone()
+	return PluginResult{ID: f.id, Family: f.family, Tool: f.tool, Version: f.version, s: s, f: &facts}
 }
 
 // reason is the check's reason: why the run ended, the last stop first,

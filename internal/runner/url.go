@@ -198,9 +198,7 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		specFile = OpenAPIMount + "/" + name
 		rc.BasePath, rc.BaseKnown = openapi.BasePath(opt.OpenAPI.Data, opt.OpenAPI.Format)
 		f.SetInput("OpenAPI spec " + opt.OpenAPI.Source)
-		for _, g := range opt.OpenAPIGaps {
-			f.AddGap(g)
-		}
+		f.AddGaps(opt.OpenAPIGaps...)
 	}
 	recorded := m.Run.Recorded && len(opt.Recorded) > 0
 	if recorded {

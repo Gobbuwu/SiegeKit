@@ -144,3 +144,31 @@ func count(v reflect.Value, secret string, depth int) int {
 func inSiegeKit(t reflect.Type) bool {
 	return t.PkgPath() == "" || strings.HasPrefix(t.PkgPath(), "github.com/Gobbuwu/SiegeKit/")
 }
+
+// TestHideOnce checks that Hide replaces each value once in a line made by
+// Done: the report line and the facts behind it must not share memory, or
+// a label that holds the value is hidden again inside itself (fresh
+// review, PR #113).
+func TestHideOnce(t *testing.T) {
+	const v, label = "tok", "hidden(tok)"
+	f := NewFinish("a", "", "", "")
+	f.SetInput("in " + v)
+	f.Refused(1, []string{"GET /" + v})
+	f.AddGap(Gap{Cause: GapTooLarge, Path: "/" + v, Detail: v})
+	f.AddRepoSetting(v + ".toml")
+	f.Problem("p " + v)
+	f.Note("n " + v)
+	f.Ran(0)
+	r := &Run{Plugins: []PluginResult{f.Done()}}
+	r.Hide([]string{v}, label)
+	var b bytes.Buffer
+	if err := WriteJSON(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), "hidden(hidden(") {
+		t.Errorf("a value was hidden twice:\n%s", b.String())
+	}
+	if !strings.Contains(b.String(), "/hidden(tok)") {
+		t.Errorf("the gap was not hidden:\n%s", b.String())
+	}
+}

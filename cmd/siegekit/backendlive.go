@@ -148,9 +148,7 @@ func runBackend(ctx context.Context, p *backendPlan, c *collected, src *checks.S
 	}
 	pr.AddRequests(extraRequests)
 	pr.SetInput(p.b.String())
-	for _, g := range sourceGaps(src) {
-		pr.AddGap(g)
-	}
+	pr.AddGaps(sourceGaps(src)...)
 	if c.err != nil {
 		return failed("the app's start page and scripts could not be fetched: %v", c.err)
 	}
