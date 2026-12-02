@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -323,9 +324,14 @@ func TestHungTargetStops(t *testing.T) {
 	u := newUpstream(t, false, func() int { <-release; return 200 })
 	defer close(release)
 	p, c, origin := start(t, u, "http", "app.test", func(c *Config) { c.MaxServerErrors, c.Wait = 3, 200*time.Millisecond })
+	c.Timeout = time.Second
 	for range 3 {
-		if code, _, err := get(t, c, origin+"/", nil); err == nil {
-			t.Fatalf("the tool got an answer (%d) from a hung target", code)
+		// The tool sees its own timeout, as from a target that never
+		// answers: nuclei skips such a host only then.
+		code, _, err := get(t, c, origin+"/", nil)
+		var ue *url.Error
+		if !errors.As(err, &ue) || !ue.Timeout() {
+			t.Fatalf("the tool got %d, %v from a hung target, want its own timeout", code, err)
 		}
 	}
 	select {
@@ -414,6 +420,7 @@ func TestWhoEndedARequest(t *testing.T) {
 				c.MaxServerErrors, c.Wait = 3, 200*time.Millisecond
 				c.Dial = func(ctx context.Context, _, _ string) (net.Conn, error) { <-ctx.Done(); return nil, ctx.Err() }
 			})
+			c.Timeout = time.Second
 			get(t, c, origin+"/", nil)
 			return p, int(u.hits.Load())
 		}, Unreached{Timeout: 1}},
@@ -1041,6 +1048,7 @@ func TestToolClientDoesNotResend(t *testing.T) {
 				if code, _, err := get(t, c, origin+"/", nil); err != nil || code != 200 {
 					t.Fatalf("start page: %d %v", code, err)
 				}
+				c.Timeout = time.Second
 				if code, _, err := get(t, c, origin+"/next", nil); err == nil {
 					t.Fatalf("the tool got an answer (%d)", code)
 				}

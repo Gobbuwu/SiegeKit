@@ -82,7 +82,7 @@ jobs:
           SH
           chmod +x "$RUNNER_TEMP/juice.sh"
 
-      - name: Hung stub, nuclei only, traced (every path but / accepted and never answered)
+      - name: Hung stub, traced (every path but / accepted and never answered)
         run: |
           cat > "$RUNNER_TEMP/stub.py" <<'PY'
           import socket, threading, time, sys
@@ -113,19 +113,12 @@ jobs:
               c, _ = s.accept()
               threading.Thread(target=handle, args=(c,), daemon=True).start()
           PY
-          python3 "$RUNNER_TEMP/stub.py" "$RUNNER_TEMP/stub.log" &
-          pid=$!; sleep 1
-          ( while sleep 60; do
-              id=$($E ps --format '{{.ID}} {{.Image}}' | grep -i nuclei | head -1 | cut -d' ' -f1)
-              echo "WATCH $(date +%s) stub=$(wc -l < "$RUNNER_TEMP/stub.log") $( [ -n "$id" ] && $E logs --tail 2 "$id" 2>&1 | tr '\n' ' ' | cut -c1-300)"
-            done ) &
-          watch=$!
-          "$RUNNER_TEMP/run.sh" stall-nuclei built 900 -- --only nuclei http://127.0.0.1:18083/
-          kill $watch $pid
-          python3 - "$RUNNER_TEMP/stub.log" <<'PY' | tee -a "$RUNNER_TEMP/summary.txt"
+          cat > "$RUNNER_TEMP/summ.py" <<'PY'
           import sys
           rows = sorted((float(a), float(b), k, p) for a, b, k, p in (l.split(None, 3) for l in open(sys.argv[1])))
           ends = sorted(rows, key=lambda r: r[1])
+          if not rows:
+              print("STUB no requests"); sys.exit()
           held = [r for r in rows if r[2] == "H"]
           print("STUB requests=%d answered=%d held=%d" % (len(rows), len(rows) - len(held), len(held)))
           if held:
@@ -140,6 +133,21 @@ jobs:
               w = [r for r in ends if m * 60 <= r[1] < (m + 1) * 60]
               print("STUB minute %d: ended %d (answered %d)" % (m, len(w), sum(r[2] == "A" for r in w)))
           PY
+          trace() {  # trace NAME LIMIT ARGS...: a hung-stub scan with the stub's log summarized
+            name=$1 limit=$2; shift 2
+            python3 "$RUNNER_TEMP/stub.py" "$RUNNER_TEMP/$name-stub.log" &
+            pid=$!; sleep 1
+            ( while sleep 60; do
+                id=$($E ps --format '{{.ID}} {{.Image}}' | grep -i nuclei | head -1 | cut -d' ' -f1)
+                echo "WATCH $name $(date +%s) stub=$(wc -l < "$RUNNER_TEMP/$name-stub.log") $( [ -n "$id" ] && $E logs --tail 2 "$id" 2>&1 | tr '\n' ' ' | cut -c1-300)"
+              done ) &
+            watch=$!
+            "$RUNNER_TEMP/run.sh" "$name" built "$limit" -- "$@" http://127.0.0.1:18083/
+            kill $watch $pid 2>/dev/null || true; wait $pid 2>/dev/null || true
+            python3 "$RUNNER_TEMP/summ.py" "$RUNNER_TEMP/$name-stub.log" | sed "s/^STUB/STUB $name/" | tee -a "$RUNNER_TEMP/summary.txt"
+          }
+          trace stall-nuclei 1500 --only nuclei
+          trace stall-both 1800 --only ffuf,nuclei
 
       - name: Reset stub (every path but / answered with a TCP reset)
         if: false # measured on 891b35f, run 46769597589
@@ -181,7 +189,6 @@ jobs:
           wait $stopper
 
       - name: Juice Shop paused 60 s into the scan
-        if: false # measured on 891b35f, run 46769597589
         run: |
           "$RUNNER_TEMP/juice.sh"
           ( sleep 60; docker pause juice-shop > /dev/null; echo "PAUSED pause-built $(date +%s)" | tee -a "$RUNNER_TEMP/summary.txt" ) &

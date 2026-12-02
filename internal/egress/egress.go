@@ -604,7 +604,21 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		f, what := way.facts(sw)
 		f.ToolClosed, f.BodyFailed = r.Context().Err() != nil, body.failed() || sw.err != nil
-		p.record(errkind.OutcomeOf(f), what)
+		o := errkind.OutcomeOf(f)
+		p.record(o, what)
+		if way.unanswered {
+			// As from the target itself, so the tool's own handling of a
+			// host that does not answer still works: on the proxy's own
+			// timeout the tool waits, as for a target that never answers,
+			// until its own timeout, since nuclei v3.11.1 skips such a host
+			// only on its own timeout and a closed connection (EOF) is not
+			// one (pkg/protocols/common/hosterrorscache, checkError);
+			// otherwise its connection closes with no answer.
+			if o == errkind.Timeout {
+				hold(r.Context(), p.ctx)
+			}
+			panic(http.ErrAbortHandler)
+		}
 	}()
 	t := p.cfg.Target
 	rp := &httputil.ReverseProxy{
@@ -642,17 +656,35 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
 			if way.sent && way.answer == nil {
-				// The target gave no answer: the tool gets none either,
-				// as from the target itself, so its own handling of a
-				// host that does not answer (such as nuclei skipping it)
-				// still works. A 502 is an answer to a tool.
-				panic(http.ErrAbortHandler)
+				// The target gave no answer: the tool gets none either
+				// (see the deferred decision above). A 502 is an answer
+				// to a tool.
+				way.unanswered = true
+				return
 			}
 			http.Error(w, "SiegeKit egress proxy: the target could not be reached", http.StatusBadGateway)
 		},
 		ErrorLog: log.New(io.Discard, "", 0),
 	}
 	rp.ServeHTTP(sw, r)
+}
+
+// maxHold is the longest the proxy keeps a tool waiting after its own
+// timeout (TargetWait): the 60 s the proxy waited for an answer head
+// before ADR 0076. A tool that waits longer then gets its connection
+// closed.
+const maxHold = 60 * time.Second
+
+// hold waits until the tool gives up (tool ends), the proxy closes
+// (proxy ends), or maxHold passes.
+func hold(tool, proxy context.Context) {
+	t := time.NewTimer(maxHold)
+	defer t.Stop()
+	select {
+	case <-tool.Done():
+	case <-proxy.Done():
+	case <-t.C:
+	}
 }
 
 // switchWriter is the tool's side of one request. It records whether
@@ -964,6 +996,9 @@ type tried struct {
 	answer *http.Response
 	err    error
 	body   *targetBody
+	// unanswered is set when the request was sent and the target gave no
+	// answer, so the tool gets none either.
+	unanswered bool
 }
 
 func (t *tried) RoundTrip(req *http.Request) (*http.Response, error) {
