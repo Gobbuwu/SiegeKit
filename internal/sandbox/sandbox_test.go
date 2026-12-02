@@ -1126,20 +1126,46 @@ func TestCheckEnvGoProxy(t *testing.T) {
 	}
 }
 
-func TestTooManyPullsHint(t *testing.T) {
+func TestPullLimitHint(t *testing.T) {
 	// Engine output seen on 2026-11-24 in the development sandbox.
 	hub := `Error response from daemon: unknown: failed to resolve reference "docker.io/library/registry:2": unexpected status from HEAD request to https://registry-1.docker.io/v2/library/registry/manifests/2: 429 Too Many Requests`
-	if h := TooManyPullsHint("docker.io/aquasec/trivy@sha256:x", hub); !strings.Contains(h, "docker login") || !strings.Contains(h, "mirror.gcr.io") {
+	limited := func(img, out string) string {
+		if _, final, limit := pullAnswer(img, out); limit && final {
+			return pullLimitHint(img)
+		}
+		return ""
+	}
+	if h := limited("docker.io/aquasec/trivy@sha256:x", hub); !strings.Contains(h, "docker login") || !strings.Contains(h, "mirror.gcr.io") {
 		t.Errorf("Docker Hub hint: %q", h)
 	}
-	if h := TooManyPullsHint("docker.io/x@sha256:x", "toomanyrequests: You have reached your unauthenticated pull rate limit."); h == "" {
+	if h := limited("docker.io/x/y@sha256:x", "toomanyrequests: You have reached your unauthenticated pull rate limit."); h == "" {
 		t.Error("toomanyrequests not recognised")
 	}
-	if h := TooManyPullsHint("ghcr.io/x@sha256:x", hub); h == "" || strings.Contains(h, "docker login") {
+	if h := limited("ghcr.io/x/y@sha256:x", hub); h == "" || strings.Contains(h, "docker login") {
 		t.Errorf("other registry: %q", h)
 	}
-	if h := TooManyPullsHint("docker.io/x@sha256:x", "manifest unknown"); h != "" {
+	if h := limited("docker.io/x/y@sha256:x", "manifest unknown"); h != "" {
 		t.Errorf("unrelated error: %q", h)
+	}
+	// Podman's retry warning for a 429 before a final EOF: the answer is
+	// the EOF (second fresh review of PR #112).
+	if h := limited("docker.io/x/y@sha256:x", "time=\"t\" level=warning msg=\"Failed, retrying in 1s ... (1/3). Error: toomanyrequests: m\"\nError: initializing source docker://h/x/y: pinging container registry h: Get \"https://h/v2/\": EOF"); h != "" {
+		t.Errorf("warning taken as the answer: %q", h)
+	}
+}
+
+// TestLastLineHidesURLQueries: no URL query reaches an engine error.
+func TestLastLineHidesURLQueries(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{`Get "https://h/b?se=1&sig=S": EOF`, `Get "https://h/b?(query not shown)": EOF`},
+		{`Get http://h/b?sig=S: EOF`, `Get http://h/b?(query not shown) EOF`},
+		{`Get HTTPS://h/b?sig=S`, `Get HTTPS://h/b?(query not shown)`},
+		{`{"url":"https://h/b?sig=S#f"}`, `{"url":"https://h/b?(query not shown)"}`},
+		{`Get "https://h/b?sig=` + strings.Repeat("S", 400) + `"`, `Get "https://h/b?(query not shown)"`},
+	} {
+		if got := lastLine(c.in, nil); got != c.want || strings.Contains(got, "sig=") {
+			t.Errorf("lastLine(%q) = %q, want %q", c.in, got, c.want)
+		}
 	}
 }
 
@@ -1185,6 +1211,10 @@ const zeros = "0000000000000000000000000000000000000000000000000000000000000000"
 
 func TestPullFinal(t *testing.T) {
 	img := "docker.io/library/alpine@sha256:" + zeros
+	pullFinal := func(img, o string) bool {
+		_, final, _ := pullAnswer(img, o)
+		return final
+	}
 	for _, o := range pullTransient {
 		if pullFinal(img, o) {
 			t.Errorf("transient taken as final: %s", o)
@@ -1257,6 +1287,7 @@ func TestPullRetries(t *testing.T) {
 		{"rate limit", []string{pullFinalOut[2], ""}, 1, "docker login"},
 		{"final after transient", []string{eof, pullFinalOut[4], ""}, 2, "manifest unknown (attempt 2 of 4)"},
 		{"no output", []string{"\n", ""}, 2, ""},
+		{"limit warning then EOF", []string{"level=warning msg=\"Failed, retrying in 1s ... toomanyrequests: m\"\n" + pullTransient[3], pullTransient[3], pullTransient[3], pullTransient[3]}, 4, `5201/v2/": EOF (attempt 4 of 4)`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e, calls := fakePuller(t, c.answers...)
@@ -1266,6 +1297,9 @@ func TestPullRetries(t *testing.T) {
 			}
 			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
 				t.Errorf("err %v, want %q", err, c.want)
+			}
+			if err != nil && strings.Contains(err.Error(), "limits downloads") != strings.Contains(c.want, "docker login") {
+				t.Errorf("pull-limit hint wrong: %v", err)
 			}
 		})
 	}

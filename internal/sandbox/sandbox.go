@@ -947,15 +947,19 @@ func (e *Engine) Pull(ctx context.Context, image string) error {
 		if err == nil {
 			return nil
 		}
-		msg := lastLine(out.String(), err)
+		line, final, limit := pullAnswer(image, out.String())
+		msg := lastLine(line, err)
 		if attempt > 1 {
 			msg += fmt.Sprintf(" (attempt %d of %d)", attempt, len(pullWaits)+1)
 		}
 		if ctx.Err() != nil {
 			return fmt.Errorf("download stopped: %s: %w", msg, context.Cause(ctx))
 		}
-		if attempt > len(pullWaits) || pullFinal(image, out.String()) {
-			return fmt.Errorf("download failed: %s%s", msg, TooManyPullsHint(image, out.String()))
+		if attempt > len(pullWaits) || final {
+			if limit {
+				msg += pullLimitHint(image)
+			}
+			return fmt.Errorf("download failed: %s", msg)
 		}
 		t := time.NewTimer(pullWaits[attempt-1])
 		select {
@@ -967,47 +971,38 @@ func (e *Engine) Pull(ctx context.Context, image string) error {
 	}
 }
 
-// pullFinal reports whether engine output says another pull cannot change
-// the answer: the image is not there, the registry refused the sign-in,
-// its pull limit was reached (hours, ADR 0066 7A; each try spends more of
-// it) or the disk is full. Words are those Docker 29.9 and Podman 4.9
-// print (measured, ADR 0081), and the disk-full error's text. Only the
-// last line is read, the engine's error: a warning before it, such as
-// Docker's "WARNING: Error loading config file: ...: permission denied",
-// says nothing about the registry. The image's own name is taken out
-// first, so a repository named like one of the words does not match.
-func pullFinal(image, output string) bool {
+// pullAnswer reads a failed pull's engine output once, for the repeat,
+// the hint and the message (ADR 0081): line is the engine's error, its
+// last non-empty line; a warning before it, such as Docker's "WARNING:
+// Error loading config file: ...: permission denied" or Podman's retry
+// warnings, says nothing about the answer. final is true when the line
+// says another pull cannot change it: the image is not there, the
+// registry refused the sign-in, its pull limit was reached (limit: hours,
+// ADR 0066 7A; each try spends more of it) or the disk is full. Words are
+// those Docker 29.9 and Podman 4.9 print (measured, ADR 0081) and the
+// disk-full error's text, matched in any case after the image's own path
+// is taken out, so a repository named like one of the words does not
+// match.
+func pullAnswer(image, output string) (line string, final, limit bool) {
 	lines := strings.Split(strings.TrimSpace(output), "\n")
-	o := strings.ToLower(lines[len(lines)-1])
+	line = strings.TrimSpace(lines[len(lines)-1])
+	o := strings.ToLower(line)
 	name, _, _ := strings.Cut(strings.ToLower(image), "@")
 	_, path, _ := strings.Cut(name, "/")
 	o = strings.ReplaceAll(o, path, "")
 	o = strings.ReplaceAll(o, strings.TrimPrefix(path, "library/"), "")
-	if tooManyPulls(o) {
-		return true
-	}
+	limit = strings.Contains(o, "toomanyrequests") || strings.Contains(o, "429 too many requests") || strings.Contains(o, "pull rate limit")
+	final = limit
 	for _, w := range []string{"not found", "manifest unknown", "unauthorized", "denied", "no space left on device"} {
-		if strings.Contains(o, w) {
-			return true
-		}
+		final = final || strings.Contains(o, w)
 	}
-	return false
+	return line, final, limit
 }
 
-// tooManyPulls reports whether lower-cased engine output says the
-// registry refused with 429 Too Many Requests.
-func tooManyPulls(o string) bool {
-	return strings.Contains(o, "toomanyrequests") || strings.Contains(o, "429 too many requests") || strings.Contains(o, "pull rate limit")
-}
-
-// TooManyPullsHint explains a registry's pull limit when engine output
-// says the registry refused with 429 Too Many Requests, and is "" otherwise
-// (ADR 0066, 7A). SiegeKit's pull already uses a sign-in stored with
-// "docker login" or "podman login" (measured on both engines).
-func TooManyPullsHint(image, output string) string {
-	if !tooManyPulls(strings.ToLower(output)) {
-		return ""
-	}
+// pullLimitHint explains a registry's pull limit (ADR 0066, 7A).
+// SiegeKit's pull already uses a sign-in stored with "docker login" or
+// "podman login" (measured on both engines).
+func pullLimitHint(image string) string {
 	if strings.HasPrefix(image, "docker.io/") {
 		return ". Docker Hub limits downloads per IP address (100 per hour without signing in, measured 2026-11-24), and a shared address (CI, a cloud machine) may have used them up. Sign in with 'docker login' or 'podman login' (200 per hour per account), or set a registry mirror for docker.io in your engine, such as https://mirror.gcr.io: Docker's registry-mirrors in daemon.json, Podman's registries.conf, or Colima's colima.yaml (see docs/network.md), then run SiegeKit again"
 	}
@@ -1019,7 +1014,7 @@ func TooManyPullsHint(image, output string) string {
 // pkg-containers.githubusercontent.com ...?se=...&sig=..., seen in a
 // failed pull's error, 2026-12-02), so the query is never shown (ADR 0081,
 // as ADR 0079 for files).
-var urlQuery = regexp.MustCompile(`(https?://[^\s"'<>?]*)\?[^\s"'<>]*`)
+var urlQuery = regexp.MustCompile(`(?i)(https?://[^\s"'<>?]*)\?[^\s"'<>]*`)
 
 // lastLine returns the last non-empty line of engine output, or err, without
 // control characters or URL queries and cut to 300 bytes.
