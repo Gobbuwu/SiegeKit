@@ -178,7 +178,8 @@ func (o outcome) get(t *testing.T, id string) report.PluginResult {
 	return r
 }
 
-// run prepares, plans and runs s as the CLI does, with no tool missing.
+// run prepares, plans and runs s as the CLI does, with no tool missing,
+// and checks that the run left no temporary files.
 func run(t *testing.T, s *Scan) outcome {
 	t.Helper()
 	return runCtx(t.Context(), t, s)
@@ -190,6 +191,12 @@ func runCtx(ctx context.Context, t *testing.T, s *Scan) outcome {
 	var b bytes.Buffer
 	s.Plan(&b)
 	rs, fs, err := s.Run(ctx, &b)
+	// The served files' private copy is gone when Run returns.
+	if s.col != nil && s.col.work != "" {
+		if _, err := os.Stat(s.col.work); !os.IsNotExist(err) {
+			t.Errorf("%s left behind (%v)", s.col.work, err)
+		}
+	}
 	o := outcome{by: map[string]report.PluginResult{}, fs: fs, out: b.String(), err: err}
 	for _, r := range rs {
 		o.ids = append(o.ids, r.ID)
