@@ -253,10 +253,20 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		TmpMiB: m.Resources.MemoryMiB / 2,
 	}
 	res, err := run(ctx, spec, cfg)
+	if res != nil {
+		// What the proxy counted holds on an error too.
+		pr.Requests, pr.Refused, pr.RefusedTo = res.Stats.Requests, res.Stats.Refused, res.Stats.RefusedTo
+		un := res.Stats.Unreached
+		if f := (&report.Failures{ServerErrors: res.Stats.ServerErrors, Timeout: un.Timeout, ConnRefused: un.Refused, Reset: un.Reset, Other: un.Other}); !f.Empty() {
+			pr.Failures = f
+		}
+		if res.CleanupErr != nil {
+			pr.Outcome.Notes = report.Add(pr.Outcome.Notes, "cleanup failed, a container may still be running: "+res.CleanupErr.Error())
+		}
+	}
 	if err != nil {
 		return fail(report.Failed, "%v", err)
 	}
-	pr.Requests, pr.Refused, pr.RefusedTo = res.Stats.Requests, res.Stats.Refused, res.Stats.RefusedTo
 	pr.Usage = usage(res.Result, spec)
 	readFindings := func(*report.PluginResult) ([]findings.Finding, error) {
 		return readReport(filepath.Join(outDir, m.Output.File), m, nil, rc)

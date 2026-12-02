@@ -29,7 +29,7 @@ func TestServedFindsPlantedIssues(t *testing.T) {
 	if os.Getenv("SIEGEKIT_CONTAINER_TESTS") != "1" {
 		t.Skip("set SIEGEKIT_CONTAINER_TESTS=1 to run container tests")
 	}
-	e, err := sandbox.Detect()
+	e, err := sandbox.Detect(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

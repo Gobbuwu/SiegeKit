@@ -341,3 +341,114 @@ func TestHostBlockedKeepsEveryEarlierReason(t *testing.T) {
 		}
 	}
 }
+
+// TestRunURLRecordsFailures checks that the proxy's failed requests reach
+// the check's row by kind, on a run that ends and on one the proxy stops,
+// and that a relay left running is said in the reason (ADR 0076).
+func TestRunURLRecordsFailures(t *testing.T) {
+	zap := builtin(t, "zap")
+	stats := egress.Stats{Requests: 20, ServerErrors: 2, Unreached: egress.Unreached{Timeout: 3, Reset: 1}}
+	for name, res := range map[string]*ActiveResult{
+		"ran":                  {Result: &sandbox.Result{Status: sandbox.Completed}, Stats: stats, CleanupErr: errors.New("rm: engine did not answer")},
+		"stopped by the proxy": {Result: &sandbox.Result{Status: sandbox.Failed, ExitCode: -1}, Stats: stats, Stopped: "the target kept failing", CleanupErr: errors.New("rm: engine did not answer")},
+	} {
+		_, w := newStartPage(t)
+		opt := urlOpts(t)
+		opt.Watch = w
+		r, err := RunURL(context.Background(), func(_ context.Context, s sandbox.Spec, _ egress.Config) (*ActiveResult, error) {
+			if err := os.WriteFile(filepath.Join(s.OutDir, zap.Output.File), []byte(zapSecretReport), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return res, nil
+		}, []*manifest.Manifest{zap}, opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := r.Plugins[0]
+		if f := p.Failures; f == nil || *f != (report.Failures{ServerErrors: 2, Timeout: 3, Reset: 1}) {
+			t.Errorf("%s: failures %+v", name, p.Failures)
+		}
+		if !strings.Contains(p.Reason, "cleanup failed, a container may still be running: rm: engine did not answer") {
+			t.Errorf("%s: reason %q", name, p.Reason)
+		}
+		if h := r.Headline(); !strings.Contains(h, "4 request(s) got no answer in 1 check(s), so those checks tested less than they tried. 2 request(s) in 1 check(s) got a server error (5xx) from the target or its backend.") {
+			t.Errorf("%s: headline %q", name, h)
+		}
+	}
+}
+
+// The proxy's counts are kept when the run ends in an error, and a tool
+// container that could not be removed after the proxy stopped the run is
+// not dropped with the cancel (fresh review, PR #102).
+func TestRunURLKeepsCountsOnError(t *testing.T) {
+	zap := builtin(t, "zap")
+	_, w := newStartPage(t)
+	opt := urlOpts(t)
+	opt.Watch = w
+	res := &ActiveResult{Stats: egress.Stats{Requests: 40, ServerErrors: 1, Unreached: egress.Unreached{Refused: 2}}}
+	r, err := RunURL(context.Background(), func(context.Context, sandbox.Spec, egress.Config) (*ActiveResult, error) {
+		return res, errors.New("SiegeKit's egress proxy stopped serving")
+	}, []*manifest.Manifest{zap}, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := r.Plugins[0]
+	if p.Status != report.Failed || p.Requests != 40 || p.Failures == nil || p.Failures.Requests() != 3 {
+		t.Errorf("plugin %+v failures %+v", p, p.Failures)
+	}
+
+	rm := errors.New("SiegeKit could not remove container siegekit-x")
+	if got := withoutCanceled(errors.Join(context.Canceled, rm)); got == nil || got.Error() != rm.Error() {
+		t.Errorf("withoutCanceled kept %v", got)
+	}
+	if got := withoutCanceled(errors.Join(context.Canceled, nil)); got != nil {
+		t.Errorf("withoutCanceled of a bare cancel: %v", got)
+	}
+	if got := withoutCanceled(context.Canceled); got != nil {
+		t.Errorf("withoutCanceled(Canceled): %v", got)
+	}
+}
+
+// Every exit of RunTargetOnly after the tool ran keeps the proxy's counts
+// and a tool container that could not be removed (fresh reviews of PR
+// #102, rounds 1 and 2).
+func TestFinishEveryExit(t *testing.T) {
+	rm := errors.New("SiegeKit could not remove container siegekit-x")
+	relay := errors.New("relay")
+	ran := &sandbox.Result{Status: sandbox.Completed}
+	for name, c := range map[string]struct {
+		stopped           string
+		runErr, serveErr  error
+		callerDone        bool
+		wantErr, wantStop bool
+		wantCleanup       []error
+	}{
+		"ran":                    {wantCleanup: nil},
+		"proxy failed to serve":  {runErr: errors.Join(context.Canceled, rm), serveErr: errors.New("accept: closed"), wantErr: true, wantCleanup: []error{relay, rm}},
+		"proxy stopped the run":  {stopped: "3 failed requests in a row", runErr: errors.Join(context.Canceled, rm), wantStop: true, wantCleanup: []error{relay, rm}},
+		"proxy stopped, removed": {stopped: "3 failed requests in a row", runErr: errors.Join(context.Canceled, nil), wantStop: true, wantCleanup: []error{relay}},
+		"caller interrupted":     {stopped: "x", runErr: errors.Join(context.Canceled, rm), callerDone: true, wantErr: true, wantCleanup: []error{relay, rm}},
+		"run failed":             {runErr: errors.New("create stderr file: denied"), wantErr: true, wantCleanup: []error{relay}},
+	} {
+		in := &ActiveResult{Result: ran, Stats: egress.Stats{Requests: 5, ServerErrors: 1}, Stopped: c.stopped}
+		if c.wantCleanup != nil {
+			in.CleanupErr = relay
+		}
+		out, err := finish(in, c.runErr, c.serveErr, c.callerDone)
+		if (err != nil) != c.wantErr || out == nil || out.Stats.Requests != 5 || out.Stats.ServerErrors != 1 {
+			t.Errorf("%s: %+v, %v", name, out, err)
+			continue
+		}
+		if c.wantStop != (out.Result.Status == sandbox.Failed && out.Result.ExitCode == -1) {
+			t.Errorf("%s: result %+v", name, out.Result)
+		}
+		for _, w := range c.wantCleanup {
+			if !errors.Is(out.CleanupErr, w) {
+				t.Errorf("%s: cleanup %v, want %v in it", name, out.CleanupErr, w)
+			}
+		}
+		if errors.Is(out.CleanupErr, context.Canceled) || (c.wantCleanup == nil) != (out.CleanupErr == nil) {
+			t.Errorf("%s: cleanup %v", name, out.CleanupErr)
+		}
+	}
+}

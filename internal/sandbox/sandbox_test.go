@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 )
 
 // testImage is Alpine 3.20 pinned by digest (multi-architecture index).
@@ -206,7 +209,7 @@ func engine(t *testing.T) *Engine {
 	if os.Getenv("SIEGEKIT_CONTAINER_TESTS") != "1" {
 		t.Skip("set SIEGEKIT_CONTAINER_TESTS=1 to run container tests")
 	}
-	e, err := Detect()
+	e, err := Detect(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -719,6 +722,45 @@ func TestRelayStartStop(t *testing.T) {
 	if running() != name {
 		t.Fatalf("relay %s not running", name)
 	}
+	// A relay left running after the run, with the proxy closed and its
+	// socket gone, has no way out: a tool joined to it reaches nothing
+	// (threat model T21, ADR 0076; the owner's review of PR #102 asked
+	// for a test, not a reading of the code). Here no proxy ever listened.
+	script := fmt.Sprintf(`
+echo "relay=$(wget -T 3 -qO- http://app.test/ 2>&1 | tr '\n' ' ')"
+echo "direct=$(env -u http_proxy -u HTTP_PROXY wget -T 3 -qO- http://1.1.1.1/ 2>&1 | tr '\n' ' ')"
+echo "gateway=$(env -u http_proxy -u HTTP_PROXY wget -T 3 -qO- http://172.17.0.1/ 2>&1 | tr '\n' ' ')"
+echo "dns=$(nslookup example.com 2>&1 | tr '\n' ' ')"
+echo "routes=$(ip route | wc -l)"
+echo "interfaces=$(ip -o addr | grep -v ' lo ' | wc -l)"
+echo "port=%d"
+`, RelayPort)
+	s := spec(t, "sh", "-c", script)
+	s.Network, s.Relay = "target-only", name
+	r := run(t, e, s)
+	got := map[string]string{}
+	for _, line := range strings.Split(r.Stderr, "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			got[k] = v
+		}
+	}
+	t.Logf("from a tool joined to the relay: %v", got)
+	if got["port"] == "" || got["relay"] == "" || strings.Contains(got["relay"], "<") {
+		t.Errorf("relay: %q, want a failed request", got["relay"])
+	}
+	for k, want := range map[string]string{"routes": "0", "interfaces": "0"} {
+		if strings.TrimSpace(got[k]) != want {
+			t.Errorf("%s: %q, want %q", k, got[k], want)
+		}
+	}
+	for _, k := range []string{"direct", "gateway"} {
+		if !strings.Contains(got[k], "unreachable") && !strings.Contains(got[k], "timed out") {
+			t.Errorf("%s: %q, want unreachable", k, got[k])
+		}
+	}
+	if strings.Contains(got["dns"], "Address: ") && !strings.Contains(got["dns"], "unreachable") {
+		t.Errorf("DNS resolved: %q", got["dns"])
+	}
 	e.StopRelay("not-a-relay") // ignored
 	if running() != name {
 		t.Fatal("StopRelay acted on a name that is not a relay's")
@@ -911,14 +953,20 @@ func TestSameOnEveryEngineArgs(t *testing.T) {
 
 func TestDetectEngineEnv(t *testing.T) {
 	t.Setenv(EngineEnv, "lxc")
-	if _, err := Detect(); err == nil || !strings.Contains(err.Error(), "must be") {
+	// Only a missing engine is ErrNoEngine: a wrong setting or an engine
+	// that does not answer (TestEngineCommandTimeout) is said as itself.
+	if _, err := Detect(context.Background()); err == nil || !strings.Contains(err.Error(), "must be") || errors.Is(err, ErrNoEngine) {
 		t.Errorf("Detect with %s=lxc: %v", EngineEnv, err)
 	}
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 	t.Setenv(EngineEnv, "podman")
-	if _, err := Detect(); err == nil || !strings.Contains(err.Error(), "not installed") {
+	if _, err := Detect(context.Background()); errors.Is(err, ErrNoEngine) || !strings.Contains(err.Error(), "SIEGEKIT_ENGINE=podman, but podman is not installed") {
 		t.Errorf("Detect with no podman: %v", err)
+	}
+	t.Setenv(EngineEnv, "")
+	if _, err := Detect(context.Background()); !errors.Is(err, ErrNoEngine) {
+		t.Errorf("Detect with no engine: %v", err)
 	}
 	if runtime.GOOS == "windows" {
 		return
@@ -929,7 +977,7 @@ func TestDetectEngineEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv(EngineEnv, "docker")
-	e, err := Detect()
+	e, err := Detect(context.Background())
 	if err != nil || e.Bin != fake || !e.Podman {
 		t.Errorf("Detect = %+v, %v", e, err)
 	}
@@ -1064,7 +1112,7 @@ func TestTooManyPullsHint(t *testing.T) {
 }
 
 // TestEngineCommandsShareEnv: every engine command is built by
-// Engine.command (or isPodman, before there is an Engine), so all get
+// Engine.command, so all get
 // minimalEnv. When "rm" and "ps" alone saw the caller's XDG_DATA_HOME,
 // rootless Podman looked for a timed-out container in another store and
 // it kept running (measurement run 45347080293).
@@ -1076,7 +1124,7 @@ func TestEngineCommandsShareEnv(t *testing.T) {
 	}
 	for _, d := range f.Decls {
 		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Name.Name == "command" || fn.Name.Name == "isPodman" {
+		if !ok || fn.Name.Name == "command" {
 			continue
 		}
 		ast.Inspect(fn, func(n ast.Node) bool {
@@ -1097,5 +1145,176 @@ func TestEngineCommandsShareEnv(t *testing.T) {
 	t.Setenv("GITHUB_TOKEN", "secret")
 	if slices.ContainsFunc(minimalEnv(), func(v string) bool { return strings.HasPrefix(v, "GITHUB_TOKEN=") }) {
 		t.Error("the engine got an unrelated variable")
+	}
+}
+
+// TestEngineCommandTimeout checks that an engine that stops answering ends
+// a metadata command at MetaLimit with a typed timeout, even when a child
+// it started still holds its output, and that the scan's own cancel is not
+// reported as the engine's timeout (error-handling audit 2026-11-29, ADR
+// 0076).
+func TestEngineCommandTimeout(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "engine")
+	// The child sleep keeps stdout and stderr open after the shell is killed.
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nsleep 60\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := MetaLimit
+	MetaLimit = 200 * time.Millisecond
+	t.Cleanup(func() { MetaLimit = old })
+	e := &Engine{Bin: bin}
+	img := "docker.io/library/alpine@sha256:" + strings.Repeat("a", 64)
+	start := time.Now()
+	_, err := e.HasImage(context.Background(), img)
+	if took := time.Since(start); took > MetaLimit+waitDelay+2*time.Second {
+		t.Errorf("took %s", took)
+	}
+	if !errors.Is(err, errkind.ErrTimeout) || !strings.Contains(err.Error(), "the engine did not answer within 200ms") {
+		t.Errorf("err %v, want the engine's timeout", err)
+	}
+
+	// Commands bounded together by MetaLimit are typed too (fresh review,
+	// PR #102: Describe and forceRemove said "context deadline exceeded").
+	if _, err := e.Describe(context.Background()); !errors.Is(err, errkind.ErrTimeout) {
+		t.Errorf("Describe: err %v, want the engine's timeout", err)
+	}
+	if err := e.forceRemove("siegekit-" + strings.Repeat("a", 16)); !errors.Is(err, errkind.ErrTimeout) {
+		t.Errorf("forceRemove: err %v, want the engine's timeout", err)
+	}
+	// Detecting Podman is bounded too, and its failure is said (fresh
+	// review round 3, PR #102: no WaitDelay, and a failure read as Docker).
+	start = time.Now()
+	if _, err := e.isPodman(context.Background()); !errors.Is(err, errkind.ErrTimeout) || time.Since(start) > MetaLimit+waitDelay+2*time.Second {
+		t.Errorf("isPodman: err %v after %s, want the engine's timeout", err, time.Since(start))
+	}
+	t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv(EngineEnv, "")
+	if err := os.Rename(bin, filepath.Join(filepath.Dir(bin), "podman")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Detect(context.Background()); !errors.Is(err, errkind.ErrTimeout) || errors.Is(err, ErrNoEngine) {
+		t.Errorf("Detect: err %v, want the engine's timeout", err)
+	}
+	// An interrupt ends detection at once, not at the limit (owner review
+	// of PR #102: a signal to SiegeKit alone waited 27 s).
+	MetaLimit = time.Minute
+	ictx, interrupt := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, interrupt)
+	start = time.Now()
+	if _, err := Detect(ictx); err == nil || errors.Is(err, errkind.ErrTimeout) || time.Since(start) > waitDelay+2*time.Second {
+		t.Errorf("Detect interrupted: err %v after %s, want an error before the limit", err, time.Since(start))
+	}
+	MetaLimit = 200 * time.Millisecond
+	if err := os.Rename(filepath.Join(filepath.Dir(bin), "podman"), bin); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	MetaLimit = time.Minute
+	if _, err := e.HasImage(ctx, img); err == nil || errors.Is(err, errkind.ErrTimeout) {
+		t.Errorf("caller's deadline: err %v, want an error that is not the engine's timeout", err)
+	}
+}
+
+// TestLeftKeepsEveryFailedRemoval checks that the engine keeps every
+// container it could not remove (forceRemove, the only "rm" it sends), for
+// the command to say at its one exit, and nothing it removed (fresh review
+// round 4, PR #102; ADR 0076 item 7).
+func TestLeftKeepsEveryFailedRemoval(t *testing.T) {
+	dir := t.TempDir()
+	listed := filepath.Join(dir, "listed")
+	bin := filepath.Join(dir, "engine")
+	// "ps" lists the container while the file listed exists.
+	script := "#!/bin/sh\nif [ \"$1\" = ps ] && [ -e " + listed + " ]; then echo abc; fi\nexit 0\n"
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := MetaLimit
+	MetaLimit = 300 * time.Millisecond
+	t.Cleanup(func() { MetaLimit = old })
+	e := &Engine{Bin: bin}
+	if err := e.forceRemove("siegekit-" + strings.Repeat("a", 16)); err != nil || e.Left() != nil {
+		t.Fatalf("removed: err %v, left %v", err, e.Left())
+	}
+	if err := os.WriteFile(listed, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	relay := "siegekit-relay-" + strings.Repeat("b", 16)
+	errTool := e.forceRemove("siegekit-" + strings.Repeat("c", 16))
+	errRelay := e.StopRelay(relay)
+	left := e.Left()
+	if errTool == nil || errRelay == nil || !errors.Is(left, errTool) || !errors.Is(left, errRelay) || !strings.Contains(left.Error(), relay) {
+		t.Errorf("tool %v, relay %v, left %v", errTool, errRelay, left)
+	}
+
+	// forceRemove is the only place that removes a container, so Left
+	// sees every failed removal.
+	src, err := os.ReadFile("sandbox.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), "sandbox.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Name.Name == "forceRemove" {
+			continue
+		}
+		ast.Inspect(fd, func(n ast.Node) bool {
+			if l, ok := n.(*ast.BasicLit); ok && l.Kind == token.STRING && l.Value == `"rm"` {
+				t.Errorf("%s sends rm; only forceRemove may, so Left keeps its failure", fd.Name.Name)
+			}
+			return true
+		})
+	}
+}
+
+// TestRelayHalfStartRemoved checks that a relay start the engine does not
+// answer is ended at its limit, that the container it may have created is
+// removed with a limit of its own (so the two add up to at most two
+// limits, ADR 0076 item 2), and that a removal that fails is kept for the
+// command to say. The owner's review of PR #102 asked for a test of what
+// the ADR had from the code.
+func TestRelayHalfStartRemoved(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the relay runs only on Linux")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "engine")
+	// The child sleep keeps the output open after the shell is killed.
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"$1\" >> "+dir+"/calls\nsleep 60\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	static := filepath.Join(dir, "siegekit")
+	build := exec.Command("go", "build", "-o", static, "../../cmd/siegekit")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	old := MetaLimit
+	MetaLimit = 300 * time.Millisecond
+	t.Cleanup(func() { MetaLimit = old })
+	e := &Engine{Bin: bin}
+	rdir := filepath.Join(dir, "relay")
+	if err := os.Mkdir(rdir, 0o711); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err := e.StartRelay(context.Background(), rdir, static)
+	if took := time.Since(start); took > 2*(MetaLimit+waitDelay)+2*time.Second {
+		t.Errorf("took %s, want at most two limits", took)
+	}
+	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	if got := strings.Fields(string(calls)); !slices.Equal(got, []string{"run", "rm"}) {
+		t.Errorf("engine calls %q, want run then rm", got)
+	}
+	if !errors.Is(err, errkind.ErrTimeout) || !strings.Contains(err.Error(), "start relay") || !strings.Contains(err.Error(), "could not remove container siegekit-relay-") {
+		t.Errorf("err %v", err)
+	}
+	if left := e.Left(); left == nil || !strings.Contains(left.Error(), "siegekit-relay-") {
+		t.Errorf("left %v, want the relay", left)
 	}
 }

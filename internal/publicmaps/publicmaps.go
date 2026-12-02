@@ -8,15 +8,19 @@ package publicmaps
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/openapi"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/served"
+	"github.com/Gobbuwu/SiegeKit/internal/webform"
 )
 
 // ID, Name and Family describe the check in plans and reports.
@@ -45,6 +49,104 @@ type Probe struct {
 	Specs    []Found
 	Tried    int // paths tried
 	Requests int // GET requests the target answered
+	// Failed are the paths whose answer does not show that no spec is
+	// served there (PathUnknown, from SpecPathAnswer; error-handling audit
+	// 2026-11-29, ADR 0076).
+	Failed []Failed
+}
+
+// Failed is one path whose answer does not show that no spec is there.
+type Failed struct {
+	Path    string
+	Status  int
+	Err     error
+	Outcome errkind.Outcome
+	Answer  PathAnswer
+}
+
+// PathAnswer is what one answer at a spec path shows.
+type PathAnswer int
+
+const (
+	PathRead    PathAnswer = iota // read the body: a spec, or none here
+	PathNone                      // the server's answer that no spec is here
+	PathUnknown                   // proves nothing: a spec may be served here
+	numPathAnswers
+)
+
+// SpecPathAnswer is the one table of what an answer at a spec path shows
+// (ADR 0076 item 5). Every consumer reads its result: ProbeSpecs, Note and
+// findSpec through Probe.Unknown.
+func SpecPathAnswer(o errkind.Outcome, status int) PathAnswer {
+	switch {
+	case o.Inconclusive():
+		// No answer, a 5xx, a 408 or 429, or too large to read.
+		return PathUnknown
+	case status == 200:
+		return PathRead
+	case status == 404, status == 410:
+		return PathNone
+	}
+	// Any other answer proves nothing: a 401, 403 or redirect may hide a
+	// spec behind a login, and only 404 and 410 say "not here" (option a,
+	// measured in ADR 0076 "Spec paths: a or b").
+	return PathUnknown
+}
+
+// Unknown returns the paths whose answer proves nothing, so a spec may be
+// served there.
+func (p Probe) Unknown() []string {
+	var out []string
+	for _, f := range p.Failed {
+		if f.Answer == PathUnknown {
+			out = append(out, f.Path)
+		}
+	}
+	return out
+}
+
+// Note adds p's failed requests to r: each listed as a gap, and those that
+// failed (errkind.Outcome.TargetFailed) counted by kind in r.Failures, so
+// the row and the headline show them (ADR 0076).
+func (p Probe) Note(r *report.PluginResult) {
+	if len(p.Failed) == 0 {
+		return
+	}
+	if r.Failures == nil {
+		r.Failures = &report.Failures{}
+	}
+	for _, f := range p.Failed {
+		g := report.Gap{Cause: report.GapNoAnswer, Path: f.Path, Detail: fmt.Sprintf("the target answered %d", f.Status)}
+		if f.Err != nil {
+			g.Detail = f.Err.Error()
+		}
+		if f.Outcome == errkind.TooLarge {
+			g.Cause = report.GapTooLarge
+		}
+		r.Failures.Add(f.Outcome)
+		r.AddGap(g)
+	}
+	if r.Failures.Empty() {
+		r.Failures = nil
+	}
+}
+
+// errLoginPage is why a 200 login page at a spec path proves nothing.
+var errLoginPage = errors.New("a login page answered, so a spec may be behind the login")
+
+// notTried lists paths skipped after a probe timed out: not sent, so not
+// counted, and listed as gaps that keep the spec unknown.
+func notTried(paths []string) []Failed {
+	var out []Failed
+	for _, path := range paths {
+		out = append(out, Failed{
+			Path:    path,
+			Err:     errors.New("not tried: an earlier spec path timed out, so SiegeKit stopped probing"),
+			Outcome: errkind.OutcomeOf(errkind.Request{NotSent: true}),
+			Answer:  PathUnknown,
+		})
+	}
+	return out
 }
 
 // Getter sends one GET and returns the status and body, as egress.Get.
@@ -77,7 +179,8 @@ func ProbeSpecs(ctx context.Context, get Getter, cfg egress.Config, rate float64
 		interval = time.Duration(float64(time.Second) / rate)
 	}
 	var last time.Time
-	for _, path := range Paths() {
+	paths := Paths()
+	for i, path := range paths {
 		if !last.IsZero() {
 			if err := sleep(ctx, interval-now().Sub(last)); err != nil {
 				return p, err
@@ -89,25 +192,65 @@ func ProbeSpecs(ctx context.Context, get Getter, cfg egress.Config, rate float64
 		last = now()
 		p.Tried++
 		status, b, err := get(ctx, cfg, path, openapi.MaxSize)
-		if status != 0 {
+		// A block is SiegeKit's watch stopping the check, not how the
+		// request ended: an answer that came is decided as itself.
+		blocked := egress.IsBlocked(err)
+		// A probe this check ended itself (an interrupt) is its own, not
+		// the target's (owner review of PR #102).
+		facts := errkind.Request{Status: status, Err: err, ToolClosed: ctx.Err() != nil}
+		if blocked {
+			facts.Err = nil
+		}
+		// Decided once: the count and the path's answer read the same
+		// outcome (fresh review round 4, PR #102: an answer that broke off
+		// was counted as answered and as a timeout).
+		o := errkind.OutcomeOf(facts)
+		if o == errkind.ToolGaveUp {
+			return p, ctx.Err()
+		}
+		if o.Answer() {
 			p.Requests++
 		}
-		if egress.IsBlocked(err) {
+		if blocked {
 			return p, nil // the watch reports the block (ADR 0071)
 		}
-		if err != nil || status != 200 {
+		a := SpecPathAnswer(o, status)
+		if a == PathUnknown {
+			p.Failed = append(p.Failed, Failed{Path: path, Status: status, Err: err, Outcome: o, Answer: a})
+		}
+		// A target that let one probe time out is not asked again: the
+		// rest are listed as not tried, so the spec stays unknown instead
+		// of costing 15 s a path (owner review of PR #102: 11 paths took
+		// 166 s on a stalling target), as the size lookup stops at its
+		// first timeout.
+		if o == errkind.Timeout {
+			p.Failed = append(p.Failed, notTried(paths[i+1:])...)
+			return p, nil
+		}
+		if a != PathRead {
 			continue
 		}
 		embedded := path == openapi.SwaggerUIInitPath
+		spec, format, err := b, "", error(nil)
 		if embedded {
-			if b, err = openapi.FromSwaggerUIInit(b); err != nil {
-				continue
-			}
+			spec, err = openapi.FromSwaggerUIInit(b)
 		}
-		format, err := openapi.Check(b)
+		if err == nil {
+			format, err = openapi.Check(spec)
+		}
 		if err != nil {
+			// A login page answered with 200 is a login wall, not the
+			// app's answer that no spec is here: the spec may be behind
+			// it (owner review of PR #102, R5-6), at the Swagger UI
+			// script's path too (fresh review round 9). Read only when
+			// the answer is not a spec, which may hold such HTML as an
+			// example.
+			if webform.Read(b).Password() {
+				p.Failed = append(p.Failed, Failed{Path: path, Status: status, Err: errLoginPage, Outcome: o, Answer: PathUnknown})
+			}
 			continue
 		}
+		b = spec
 		u := cfg.Target.Origin() + path
 		source := u
 		if embedded {

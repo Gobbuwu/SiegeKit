@@ -170,6 +170,9 @@ func useActive(t *testing.T) *fakeActive {
 	specGet = func(_ context.Context, _ egress.Config, p string, _ int64) (int, []byte, error) {
 		f.got = append(f.got, p)
 		if b, ok := f.served[p]; ok {
+			if b == answer503 {
+				return 503, []byte("busy"), nil
+			}
 			return 200, []byte(b), nil
 		}
 		return 404, []byte("not found"), nil
@@ -562,6 +565,9 @@ func builtinManifest(t *testing.T, id string) *manifest.Manifest {
 // 4, ADR 0028): --openapi FILE is read before any request, --openapi URL
 // must be on the target's origin, and without the flag the default paths
 // are tried on local targets, after the run is in the audit log.
+// answer503 in a fake site's served map answers 503 for that path.
+const answer503 = "\x00503"
+
 func TestScanURLOpenAPI(t *testing.T) {
 	old := resolver
 	resolver = fakeResolver{"localhost": "127.0.0.1"}
@@ -588,6 +594,8 @@ func TestScanURLOpenAPI(t *testing.T) {
 		{"swagger ui", "", map[string]string{openapi.SwaggerUIInitPath: "var options = {\n  \"swaggerDoc\": " + testSpec + "\n};"}, report.ExitClean, report.Ran,
 			"OpenAPI spec http://localhost:3000/api-docs/swagger-ui-init.js (the spec in the Swagger UI setup script)", len(publicmaps.Paths())},
 		{"none found", "", map[string]string{}, report.ExitIncomplete, report.Skipped, "none was found at /openapi.json, /openapi.yaml", len(publicmaps.Paths())},
+		// A path that answers 5xx may serve a spec: a failure, not "none found" (ADR 0076).
+		{"path failed", "", map[string]string{"/swagger.json": answer503}, report.ExitIncomplete, report.Failed, "1 of the 11 spec paths got no usable answer or were not probed, so one may be served there: /swagger.json", len(publicmaps.Paths())},
 		{"other origin", "http://localhost:3001/spec.json", nil, exitInvalid, "", "is not on the target's origin", 0},
 		// F7 of the full project check (ADR 0042): refused here, not later by the proxy.
 		{"double slash", "http://localhost:3000//x/openapi.json", nil, exitInvalid, "", "--openapi must have a path that starts with a single /", 0},
@@ -931,5 +939,35 @@ func TestScanURLLogin(t *testing.T) {
 		if code, out := scan(false, "", c.args...); code == exitOK || !strings.Contains(out, c.want) || len(pages) != 1 {
 			t.Errorf("%v: exit %d\n%s", c.args, code, out)
 		}
+	}
+}
+
+// A spec path that fails is counted in public-maps' row and headline and
+// listed as a gap, not passed over (error-handling audit 2026-11-29, ADR
+// 0076).
+func TestPublicMapsFailedPath(t *testing.T) {
+	old := resolver
+	resolver = fakeResolver{"localhost": "127.0.0.1"}
+	t.Cleanup(func() { resolver = old })
+	f := useActive(t)
+	useData(t)
+	f.served = map[string]string{"/swagger.json": answer503}
+	var out, errb bytes.Buffer
+	code := run([]string{"scan", "--no-save", "--authorized-host", "localhost", "--only", "public-maps", "http://localhost:3000/"}, &out, &errb)
+	b, err := os.ReadFile(filepath.Join("siegekit-report", "report.json"))
+	var r report.Run
+	if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 1 {
+		t.Fatalf("exit %d, report %+v %v\n%s%s", code, r, err, out.String(), errb.String())
+	}
+	p := r.Plugins[0]
+	if p.Status != report.Ran || p.Failures == nil || p.Failures.ServerErrors != 1 || p.Failures.Requests() != 1 ||
+		p.GapCount != 1 || p.Gaps[0] != (report.Gap{Cause: report.GapNoAnswer, Path: "/swagger.json", Detail: "the target answered 503"}) {
+		t.Errorf("plugin %+v failures %+v", p, p.Failures)
+	}
+	if h := r.Headline(); !strings.Contains(h, "1 request(s) in 1 check(s) got a server error (5xx) from the target or its backend.") || strings.Contains(h, "got no answer") {
+		t.Errorf("headline %q", h)
+	}
+	if !strings.Contains(out.String(), " (failures: requests: 1 answered with a server error (5xx)) (gaps: ") {
+		t.Errorf("the terminal row does not name the failures:\n%s", out.String())
 	}
 }

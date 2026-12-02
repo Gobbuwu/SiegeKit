@@ -133,6 +133,9 @@ type PluginResult struct {
 	Completeness Completeness `json:"completeness,omitempty"`
 	// Usage is what the check's container used, as the waiter measured it.
 	Usage *Usage `json:"usage,omitempty"`
+	// Failures counts the check's failed requests by kind (ADR 0076); a
+	// failed step such as a cleanup is a note in Reason (Outcome.Notes).
+	Failures *Failures `json:"failures,omitempty"`
 }
 
 // Stop is why a check was cut short (ADR 0067).
@@ -437,6 +440,14 @@ func (r *Run) Counts() map[findings.Severity]int {
 
 // Headline is the one-sentence summary at the top of every report.
 func (r *Run) Headline() string {
+	h := r.findingsSentence()
+	if f := r.failureSentence(); f != "" {
+		h += " " + f
+	}
+	return h
+}
+
+func (r *Run) findingsSentence() string {
 	switch {
 	case r.RanCount() == 0:
 		return "No checks completed. Nothing was tested."
@@ -641,7 +652,7 @@ code,pre{font:13px ui-monospace,monospace;white-space:pre-wrap;word-break:break-
 <h2>What was tested</h2>
 <table>
 <tr><th>Check</th><th>Family</th><th>Tool</th><th>Status</th><th>Findings</th></tr>
-{{range .Plugins}}<tr><td>{{.ID}}</td><td>{{.Family}}</td><td>{{.Tool}} {{.Version}}</td><td>{{.Status}}{{if .Reason}}: {{.Reason}}{{end}}{{with .IgnoreNote}}<br>Repository ignores: {{.}}{{end}}{{with .Input}}<br>Tested from: {{.}}{{end}}{{with .Result}}<br>Result: {{.}}{{end}}{{with .Stop}}<br>Cut short: {{.}}{{end}}{{with .GapNote}}<br>Gaps: {{.}}{{end}}{{if eq .Completeness "not-proven"}}<br>Not proven complete: the tool gives no count of what it read.{{end}}{{if or .Requests .Refused}}<br>Requests answered by the target: {{.Requests}}. Refused by SiegeKit: {{.Refused}}{{if .RefusedTo}} ({{range $i, $d := .RefusedTo}}{{if $i}}, {{end}}<code>{{$d}}</code>{{end}}){{end}}.{{end}}</td><td>{{.Findings}}</td></tr>
+{{range .Plugins}}<tr><td>{{.ID}}</td><td>{{.Family}}</td><td>{{.Tool}} {{.Version}}</td><td>{{.Status}}{{if .Reason}}: {{.Reason}}{{end}}{{with .IgnoreNote}}<br>Repository ignores: {{.}}{{end}}{{with .Input}}<br>Tested from: {{.}}{{end}}{{with .Result}}<br>Result: {{.}}{{end}}{{with .Stop}}<br>Cut short: {{.}}{{end}}{{if not .Failures.Empty}}<br>Failures: {{.Failures}}{{end}}{{with .GapNote}}<br>Gaps: {{.}}{{end}}{{if eq .Completeness "not-proven"}}<br>Not proven complete: the tool gives no count of what it read.{{end}}{{if or .Requests .Refused}}<br>Requests answered by the target: {{.Requests}}. Refused by SiegeKit: {{.Refused}}{{if .RefusedTo}} ({{range $i, $d := .RefusedTo}}{{if $i}}, {{end}}<code>{{$d}}</code>{{end}}){{end}}.{{end}}</td><td>{{.Findings}}</td></tr>
 {{else}}<tr><td colspan="5">No checks were selected.</td></tr>{{end}}
 </table>
 

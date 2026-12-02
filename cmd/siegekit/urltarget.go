@@ -550,15 +550,95 @@ func openAPISource(arg string, u *target.URL) (specSource, error) {
 	return specSource{spec: &openapi.Spec{Data: b, Format: format, Source: arg}}, nil
 }
 
+// specState is what findSpec came to. A spec that may be served but was
+// not read (specUnknown) is its own state, not "none" (error-handling
+// audit 2026-11-29; fresh review of PR #102: access-control was not told).
+type specState int
+
+const (
+	specNone    specState = iota // no spec, and none can be served where SiegeKit looked
+	specFound                    // a spec to use
+	specUnknown                  // the named spec could not be used, or a spec path got no usable answer
+	numSpecStates
+)
+
+// specResult is findSpec's result. Its consumers read it only through the
+// methods below, each of which handles every state, so a consumer cannot
+// read "unknown" as "none" (TestSpecResultConsumers,
+// TestSpecResultReadInOnePlace).
+type specResult struct {
+	state  specState
+	spec   *openapi.Spec
+	reason string
+}
+
+// Spec is the spec to use, or nil.
+func (r specResult) Spec() *openapi.Spec {
+	switch r.state {
+	case specFound:
+		return r.spec
+	case specNone, specUnknown:
+	}
+	return nil
+}
+
+// Failed is why the checks that need a spec fail, or "": a spec may be
+// served but was not read.
+func (r specResult) Failed() string {
+	switch r.state {
+	case specUnknown:
+		return r.reason
+	case specNone, specFound:
+	}
+	return ""
+}
+
+// Missing is why the checks that need a spec do not run (the report's
+// noOpenAPI), or "".
+func (r specResult) Missing(needSpec bool) string {
+	switch r.state {
+	case specNone:
+		if needSpec {
+			return r.reason
+		}
+	case specFound, specUnknown:
+	}
+	return ""
+}
+
+// AuthzNote is what access-control's input says when the spec's routes
+// may exist but were not added, or "".
+func (r specResult) AuthzNote() string {
+	switch r.state {
+	case specUnknown:
+		return "; no routes from an OpenAPI spec: " + r.reason
+	case specNone, specFound:
+	}
+	return ""
+}
+
+// Line is the plan's line on the spec.
+func (r specResult) Line(needSpec bool) string {
+	switch r.state {
+	case specFound:
+		return "OpenAPI spec: " + r.spec.Source + "."
+	case specNone:
+		if needSpec {
+			return "OpenAPI spec: " + r.reason + "; tests that need one do not run."
+		}
+	case specUnknown:
+	}
+	return "OpenAPI spec: " + r.reason + "."
+}
+
 // findSpec returns the spec for plugins that use one (ADR 0025 item 4,
 // ADR 0028): the --openapi file, the --openapi URL, the first spec in
 // --source (ADR 0037), or on local targets the first valid spec that probe
-// finds at publicmaps.Paths (ADR 0046). It returns nil and the reason
-// when there is none; failed is true when the spec the user named could
-// not be used.
-func findSpec(ctx context.Context, cfg egress.Config, src specSource, deployed bool, probe func() (publicmaps.Probe, error)) (spec *openapi.Spec, reason string, failed bool) {
+// finds at publicmaps.Paths (ADR 0046). It is the one place that decides
+// the spec's state.
+func findSpec(ctx context.Context, cfg egress.Config, src specSource, deployed bool, probe func() (publicmaps.Probe, error)) specResult {
 	if src.spec != nil {
-		return src.spec, "", false
+		return specResult{state: specFound, spec: src.spec}
 	}
 	fetch := func(p string) (*openapi.Spec, error) {
 		status, b, err := specGet(ctx, cfg, p, openapi.MaxSize)
@@ -577,24 +657,29 @@ func findSpec(ctx context.Context, cfg egress.Config, src specSource, deployed b
 	if src.path != "" {
 		s, err := fetch(src.path)
 		if err != nil {
-			return nil, fmt.Sprintf("the OpenAPI spec at %s could not be used: %v", cfg.Target.Origin()+src.path, err), true
+			return specResult{state: specUnknown, reason: fmt.Sprintf("the OpenAPI spec at %s could not be used: %v", cfg.Target.Origin()+src.path, err)}
 		}
-		return s, "", false
+		return specResult{state: specFound, spec: s}
 	}
 	if src.repo != nil {
-		return src.repo, "", false
+		return specResult{state: specFound, spec: src.repo}
 	}
 	if deployed {
-		return nil, "no OpenAPI spec was given with --openapi (SiegeKit looks for one only on local targets)", false
+		return specResult{state: specNone, reason: "no OpenAPI spec was given with --openapi (SiegeKit looks for one only on local targets)"}
 	}
 	p, err := probe()
 	if err != nil {
-		return nil, err.Error(), true
+		return specResult{state: specUnknown, reason: err.Error()}
 	}
 	if s := p.First(); s != nil {
-		return s, "", false
+		return specResult{state: specFound, spec: s}
 	}
-	return nil, fmt.Sprintf("no OpenAPI spec was given with --openapi and none was found at %s", strings.Join(publicmaps.Paths(), ", ")), false
+	if paths := p.Unknown(); len(paths) > 0 {
+		// A path with no usable answer may serve a spec: not knowing is a
+		// failure, not "none found" (error-handling audit 2026-11-29).
+		return specResult{state: specUnknown, reason: fmt.Sprintf("no OpenAPI spec was given with --openapi, none was found, and %d of the %d spec paths got no usable answer or were not probed, so one may be served there: %s", len(paths), len(publicmaps.Paths()), strings.Join(paths, ", "))}
+	}
+	return specResult{state: specNone, reason: fmt.Sprintf("no OpenAPI spec was given with --openapi and none was found at %s", strings.Join(publicmaps.Paths(), ", "))}
 }
 
 // runURL selects the active plugins, asks before installing their images
@@ -857,6 +942,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	var planned []string
 	var spec *openapi.Spec
 	noSpec := ""
+	var specRes specResult // what findSpec came to, when it ran
 	fmt.Fprintf(stdout, "\nPlan: %s, %s mode, addresses %s.\n", u, mode, joinList(addrs))
 	if o.extraHeaders != nil {
 		fmt.Fprintf(stdout, "Every request to %s carries %s from %s (values hidden here and in the reports).\n", u.Origin(), strings.Join(headerNames(o.extraHeaders), ", "), egress.ExtraHeadersEnv)
@@ -1012,7 +1098,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	if slices.Contains(planned, backend.StorageID) {
 		reach += " (and " + o.storage.URL.Origin() + " for storage-write)"
 	}
-	fmt.Fprintf(stdout, "Limits: at most %.0f requests per second, stop after %d server errors in a row; only %s is reachable, and every request is labeled \"SiegeKit/%s\".\n",
+	fmt.Fprintf(stdout, "Limits: at most %.0f requests per second, stop after %d failed requests in a row; only %s is reachable, and every request is labeled \"SiegeKit/%s\".\n",
 		limits.Rate, limits.MaxServerErrors, reach, version)
 	if mode == "deployed" {
 		fmt.Fprintln(stdout, "Only GET and HEAD requests are allowed. Some apps change data on a GET, so prefer a staging copy (ADR 0048).")
@@ -1254,26 +1340,21 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		// The access-control check adds the spec's routes when there is
 		// one (ADR 0035), but runs without.
 		if needSpec || slices.Contains(planned, authz.ID) {
-			s, reason, failed := findSpec(ctx, cfg, src, o.deployed, probeSpecs)
-			switch {
-			case s != nil:
-				spec = s
-				fmt.Fprintf(stdout, "OpenAPI spec: %s.\n", s.Source)
-			case failed:
-				fmt.Fprintf(stdout, "OpenAPI spec: %s.\n", reason)
+			specRes = findSpec(ctx, cfg, src, o.deployed, probeSpecs)
+			fmt.Fprintln(stdout, specRes.Line(needSpec))
+			spec, noSpec = specRes.Spec(), specRes.Missing(needSpec)
+			if reason := specRes.Failed(); reason != "" {
 				for _, m := range selected {
-					if runner.UsesOpenAPI(m) {
+					// Only checks that would run: one skipped for another
+					// reason (a profile) stays skipped (fresh review round
+					// 3, PR #102).
+					if runner.UsesOpenAPI(m) && slices.Contains(planned, m.ID) {
 						unavailable[m.ID] = runner.Fail("", reason)
 						if probeBlock != nil {
 							unavailable[m.ID] = runner.Unavailable{Status: report.Failed, Stop: report.StopHostBlocked, Reason: reason}
 						}
 					}
 				}
-			case needSpec:
-				noSpec = reason
-				fmt.Fprintf(stdout, "OpenAPI spec: %s; tests that need one do not run.\n", reason)
-			default:
-				fmt.Fprintf(stdout, "OpenAPI spec: %s.\n", reason)
 			}
 		}
 	}
@@ -1545,6 +1626,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			}
 			pr.Input = fmt.Sprintf("%d spec path(s) on %s, and the source maps of the files the start page %s links", len(publicmaps.Paths()), u.Origin(), u)
 			pr.Requests = p.Requests
+			p.Note(&pr)
 			if !collectCounted {
 				pr.Requests += col.res.Requests
 				collectCounted = true
@@ -1581,6 +1663,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			if n := o.harRequests.FromSweep - o.harRequests.FromCodeSweep; n > 0 {
 				pr.Input += fmt.Sprintf("; %d route(s) swept from the OpenAPI spec %s with IDs from the HAR file", n, spec.Source)
 			}
+			pr.Input += specRes.AuthzNote()
 			pr.Input += o.codeInput(inSpec)
 			pr.Input += o.accountsInput()
 			var w *egress.Unit
@@ -1930,6 +2013,9 @@ func (o *urlScan) codeInput(inSpec int) string {
 	}
 	if c.TooBig > 0 {
 		left = append(left, fmt.Sprintf("%d file(s) over the size or count limits (not read)", c.TooBig))
+	}
+	if c.TooDeep > 0 {
+		left = append(left, fmt.Sprintf("%d folder(s) deeper than %d levels (not read)", c.TooDeep, checks.MaxDepth))
 	}
 	if c.Unparsed > 0 {
 		left = append(left, fmt.Sprintf("%d Go file(s) that did not parse", c.Unparsed))

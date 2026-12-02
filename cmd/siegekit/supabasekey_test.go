@@ -15,6 +15,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/audit"
 	"github.com/Gobbuwu/SiegeKit/internal/backend"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/served"
 )
@@ -28,11 +29,17 @@ type keyCall struct {
 // answering with err.
 func useKeyCheck(t *testing.T, err error) *[]keyCall {
 	t.Helper()
+	return useKeyOutcome(t, errkind.Answered, err)
+}
+
+// useKeyOutcome is useKeyCheck with the request's outcome o.
+func useKeyOutcome(t *testing.T, o errkind.Outcome, err error) *[]keyCall {
+	t.Helper()
 	var calls []keyCall
 	old := keyCheck
-	keyCheck = func(_ context.Context, cfg egress.Config, key string) (int, error) {
+	keyCheck = func(_ context.Context, cfg egress.Config, key string) (int, errkind.Outcome, error) {
 		calls = append(calls, keyCall{cfg, key})
-		return 1, err
+		return 1, o, err
 	}
 	t.Cleanup(func() { keyCheck = old })
 	return &calls
@@ -191,6 +198,22 @@ func TestScanURLSupabaseKey(t *testing.T) {
 	scan(true, "abcdefghijklmnop.supabase.co\n", pub, f, "--backend-url", hostedBackend, "--source", repo, "--only", "backend-live", "http://localhost:3000/")
 	if p := plugin(backend.ID); len(*keys) != 1 || len(*calls) != 0 || p.Status != report.Failed || p.Reason != "https://abcdefghijklmnop.supabase.co refused the key" || p.Requests != 3 {
 		t.Errorf("refused: %d calls %+v", len(*calls), p)
+	}
+
+	// The key check got no usable answer: the check fails and counts the
+	// request by its outcome, a 5xx or no answer only (fresh review round
+	// 8, PR #102: counting only 5xx passed every test).
+	for o := errkind.Outcome(0); o < errkind.NumOutcomes; o++ {
+		f = useActive(t)
+		useData(t)
+		calls, keys = useBackend(t, backend.Result{}), useKeyOutcome(t, o, errors.New("the key could not be checked"))
+		scan(true, "abcdefghijklmnop.supabase.co\n", pub, f, "--backend-url", hostedBackend, "--source", repo, "--only", "backend-live", "http://localhost:3000/")
+		var want report.PluginResult
+		want.AddFailure(o)
+		p := plugin(backend.ID)
+		if len(*keys) != 1 || len(*calls) != 0 || p.Status != report.Failed || (p.Failures == nil) != (want.Failures == nil) || p.Failures != nil && *p.Failures != *want.Failures {
+			t.Errorf("key check outcome %d: %d calls %+v", o, len(*calls), p)
+		}
 	}
 
 	// Not typed (no terminal), an anon key of another project, or no key:

@@ -21,7 +21,9 @@ import (
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
@@ -290,13 +292,51 @@ type Result struct {
 	Kind      Kind
 	Tested    int // names sent a request
 	Readable  []Readable
-	Empty     int // Supabase: no rows (empty, or hidden by row-level security); Firebase: no data
-	Denied    int // 401 or 403
-	Missing   int // 404: no such table or database
-	Errors    int // any other answer
-	OverLimit int // names over MaxNames, not tested
-	Requests  int // requests the backend answered
+	Empty     int      // Supabase: no rows (empty, or hidden by row-level security); Firebase: no data
+	Denied    int      // 401 or 403
+	Missing   int      // 404: no such table or database
+	Errors    int      // any other answer
+	Failed    []Failed // names whose request got no usable answer: not tested
+	OverLimit int      // names over MaxNames, not tested
+	Requests  int      // requests the backend answered
 	RootOpen  bool
+}
+
+// Failed is one name whose request got no usable answer, so it was not
+// tested.
+type Failed struct {
+	Name    string
+	Path    string // the request's path and query
+	Status  int
+	Err     error
+	Outcome errkind.Outcome
+}
+
+// Note adds r's failed requests to pr: each listed as a gap, and those
+// that failed (errkind.Outcome.TargetFailed) counted by kind in
+// pr.Failures, as public-maps does (ADR 0076).
+func (r Result) Note(pr *report.PluginResult) {
+	if len(r.Failed) == 0 {
+		return
+	}
+	if pr.Failures == nil {
+		pr.Failures = &report.Failures{}
+	}
+	for _, f := range r.Failed {
+		path, _, _ := strings.Cut(f.Path, "?")
+		g := report.Gap{Cause: report.GapNoAnswer, Path: path, Detail: fmt.Sprintf("the backend answered %d", f.Status)}
+		if f.Err != nil {
+			g.Detail = f.Err.Error()
+		}
+		if f.Outcome == errkind.TooLarge {
+			g.Cause = report.GapTooLarge
+		}
+		pr.Failures.Add(f.Outcome)
+		pr.AddGap(g)
+	}
+	if pr.Failures.Empty() {
+		pr.Failures = nil
+	}
 }
 
 // Summary says the result in one line, for reports.
@@ -316,12 +356,13 @@ func (r Result) Summary() string {
 	for _, c := range []struct {
 		n    int
 		text string
-	}{{r.Empty, empty}, {r.Denied, "refused (401 or 403)"}, {r.Missing, "not found (404)"}, {r.Errors, "other answers"}, {r.OverLimit, fmt.Sprintf("over the %d-name limit, not tested", MaxNames)}} {
+	}{{r.Empty, empty}, {r.Denied, "refused (401 or 403)"}, {r.Missing, "not found (404)"}, {r.Errors, "other answers"}, {len(r.Failed), "not tested (no usable answer)"}, {r.OverLimit, fmt.Sprintf("over the %d-name limit, not tested", MaxNames)}} {
 		if c.n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", c.n, c.text))
 		}
 	}
-	return fmt.Sprintf("%d %s tested: %s", r.Tested, what, strings.Join(parts, ", "))
+	// A name with no usable answer was sent but not tested.
+	return fmt.Sprintf("%d %s tested: %s", r.Tested-len(r.Failed), what, strings.Join(parts, ", "))
 }
 
 // send and sleep are replaced in tests.
@@ -376,22 +417,35 @@ func Check(ctx context.Context, cfg egress.Config, b *Backend, kind Kind, key st
 		p := RequestPath(kind, n, b.NS)
 		a, err := send(ctx, cfg, http.MethodGet, p, header, nil, MaxAnswer)
 		r.Tested++
-		if a == nil {
-			if ctx.Err() != nil {
-				return r, ctx.Err()
-			}
-			lastErr = err
-			r.Errors++
-			continue
+		if a == nil && ctx.Err() != nil {
+			return r, ctx.Err()
 		}
-		r.Requests++
+		if err != nil {
+			lastErr = err
+		}
+		var status int
+		if a != nil {
+			status = a.Status
+		}
+		// The request is decided once (ADR 0076): a name whose request
+		// got no usable answer (none, a 5xx, a 408 or 429, or one that
+		// broke off) was not tested, and is listed as a gap, not read as
+		// "other answers".
+		// A request this check ended itself (an interrupt) is its own,
+		// not the backend's: no gap, no failure (owner review of PR #102).
+		o := errkind.OutcomeOf(errkind.Request{Status: status, Err: err, ToolClosed: ctx.Err() != nil})
+		if o == errkind.ToolGaveUp {
+			return r, ctx.Err()
+		}
+		if o.Answer() {
+			r.Requests++
+		}
 		switch {
-		case err != nil: // too large: data came back, but SiegeKit does not read it
-			if a.Status == http.StatusOK {
-				r.Readable = append(r.Readable, Readable{Name: n})
-			} else {
-				r.Errors++
-			}
+		case o == errkind.TooLarge && status == http.StatusOK:
+			// Data came back, but SiegeKit does not read that much.
+			r.Readable = append(r.Readable, Readable{Name: n})
+		case o != errkind.Answered:
+			r.Failed = append(r.Failed, Failed{Name: n, Path: p, Status: status, Err: err, Outcome: o})
 		case a.Status == http.StatusOK:
 			if rd, ok := readable(kind, n, a.Body); ok {
 				r.Readable = append(r.Readable, rd)
@@ -415,7 +469,7 @@ func Check(ctx context.Context, cfg egress.Config, b *Backend, kind Kind, key st
 	if r.Requests == 0 {
 		return r, fmt.Errorf("the backend did not answer: %v", lastErr)
 	}
-	if r.Errors == r.Tested {
+	if r.Errors+len(r.Failed) == r.Tested {
 		return r, fmt.Errorf("the backend gave no answer this check can read in %d request(s); check --backend-url", r.Tested)
 	}
 	return r, nil

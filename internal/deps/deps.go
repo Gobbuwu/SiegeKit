@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/files"
 	"github.com/Gobbuwu/SiegeKit/internal/gomod"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
@@ -259,12 +260,17 @@ func dataInstalled(root, id string) bool {
 }
 
 // AddSizes fills in the download size of each missing image. Sizes that
-// cannot be read (no network) stay -1.
+// cannot be read (no network) stay -1. After a request times out, the rest
+// are not asked: a registry that stalls once costs one time limit, not one
+// per image (measured 30 s against 150 s for 5 images, ADR 0076).
 func AddSizes(ctx context.Context, s Sizer, deps []Dep) {
 	for i, d := range deps {
 		if d.Kind == Image && !d.Installed {
-			if n, err := s.DownloadSize(ctx, d.Image, runtime.GOARCH); err == nil {
+			n, err := s.DownloadSize(ctx, d.Image, runtime.GOARCH)
+			if err == nil {
 				deps[i].Size = n
+			} else if errkind.Of(err) == errkind.ErrTimeout {
+				return
 			}
 		}
 	}

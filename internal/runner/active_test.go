@@ -67,7 +67,7 @@ func activeSetup(t *testing.T, status int) (*sandbox.Engine, egress.Config, *ato
 	if os.Getenv("SIEGEKIT_CONTAINER_TESTS") != "1" {
 		t.Skip("set SIEGEKIT_CONTAINER_TESTS=1 to run container tests")
 	}
-	e, err := sandbox.Detect()
+	e, err := sandbox.Detect(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,6 +83,10 @@ func activeSetup(t *testing.T, status int) (*sandbox.Engine, egress.Config, *ato
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
+		if status == 0 { // a target that accepts the request and never answers
+			<-r.Context().Done()
+			return
+		}
 		w.WriteHeader(status)
 		fmt.Fprint(w, "hello-from-target")
 	}))
@@ -204,7 +208,7 @@ func TestActiveRunStopsOnServerErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Stopped == "" || !strings.Contains(res.Stopped, "3 server errors in a row") {
+	if res.Stopped == "" || !strings.Contains(res.Stopped, "3 failed requests in a row") {
 		t.Errorf("not stopped: %+v", res)
 	}
 	if d := time.Since(start); d > 60*time.Second {
@@ -212,6 +216,38 @@ func TestActiveRunStopsOnServerErrors(t *testing.T) {
 	}
 	if hits.Load() != 3 {
 		t.Errorf("target received %d requests, want 3", hits.Load())
+	}
+	noRelaysLeft(t, e, *relays)
+}
+
+// TestActiveRunStopsOnHungTarget checks that the run ends early when the
+// target accepts requests and never answers and the tool gives up before
+// the proxy's own header timeout (owner review of PR #102: main stopped
+// such a target; dropping every give-up did not).
+func TestActiveRunStopsOnHungTarget(t *testing.T) {
+	relays := startedRelays(t)
+	e, cfg, hits, port := activeSetup(t, 0)
+	// The proxy's own wait (1 s here) ends each request before the tool's
+	// (5 s): only that clock counts a target timeout (ADR 0076 "Who ended
+	// a request").
+	cfg.Wait = time.Second
+	script := fmt.Sprintf(`for i in 1 2 3 4 5 6 7 8 9 10; do wget -T 5 -qO- http://app.test:%d/ >/dev/null 2>&1; done; sleep 80`, port)
+	start := time.Now()
+	res, err := RunTargetOnly(context.Background(), e, activeSpec(t, script), cfg, t.TempDir(), relayBin(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Stopped, "3 failed requests in a row (last: the target could not be reached: net/http: timeout awaiting response headers)") {
+		t.Errorf("not stopped: %+v", res)
+	}
+	if d := time.Since(start); d > 60*time.Second {
+		t.Errorf("run took %v; the stop did not end it", d)
+	}
+	// A 4th request may reach the target before the stop; SiegeKit then
+	// ends it by stopping the tool, which is not the target's timeout
+	// (fresh review round 9 of PR #102: CI counted it, job 142413499910).
+	if h := hits.Load(); h < 3 || h > 4 || res.Stats.Unreached.Timeout != 3 {
+		t.Errorf("target received %d requests, stats %+v; want 3 timeouts", h, res.Stats)
 	}
 	noRelaysLeft(t, e, *relays)
 }

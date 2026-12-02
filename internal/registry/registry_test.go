@@ -4,10 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 )
 
 func digest(b string) string {
@@ -114,5 +118,23 @@ func TestBase(t *testing.T) {
 	}
 	if got := c.base("ghcr.io"); got != "https://ghcr.io" {
 		t.Errorf("ghcr.io: %s", got)
+	}
+}
+
+// A registry that accepts the request and never answers ends with a typed
+// timeout at the client's limit (ADR 0076), not a hang.
+func TestStalledRegistryTimesOut(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer srv.Close()
+	defer close(release)
+	c := &Client{HTTP: &http.Client{Timeout: 200 * time.Millisecond}, Base: func(string) string { return srv.URL }}
+	start := time.Now()
+	_, err := c.DownloadSize(context.Background(), "docker.io/library/alpine@sha256:"+strings.Repeat("a", 64), "amd64")
+	if !errors.Is(err, errkind.ErrTimeout) || time.Since(start) > 5*time.Second {
+		t.Errorf("err %v after %s, want a typed timeout", err, time.Since(start))
+	}
+	if defaultHTTP.Timeout != RequestTimeout || RequestTimeout != 30*time.Second {
+		t.Errorf("default client timeout %s", defaultHTTP.Timeout)
 	}
 }
