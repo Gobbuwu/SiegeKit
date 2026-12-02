@@ -294,3 +294,81 @@ func TestSpray(t *testing.T) {
 		}
 	}
 }
+
+func TestLogin(t *testing.T) {
+	// A local run: POST allowed, and a login without a limit is a medium
+	// finding.
+	var cfgs []egress.Config
+	check := func(res login.Result, err error) func(context.Context, egress.Config, *login.Login, int, string) (login.Result, error) {
+		return func(_ context.Context, cfg egress.Config, l *login.Login, attempts int, right string) (login.Result, error) {
+			cfgs = append(cfgs, cfg)
+			if l.User != "tester" || l.Path != "/rest/user/login" || attempts != 20 || right != "right-password" {
+				t.Errorf("login check %+v, %d attempts", l, attempts)
+			}
+			return res, err
+		}
+	}
+	o := run(t, newScan(t, loginInputs(t), Deps{LoginCheck: check(login.Result{Attempts: 20, Requests: 8, Baseline: 401, Right: "answered 200"}, nil)}, login.ID))
+	if o.err != nil || len(cfgs) != 1 || cfgs[0].ReadOnly ||
+		!strings.Contains(o.out, `login-throttle       siegekit 0.0.0-dev: 1 login for "tester" with its password from SIEGEKIT_LOGIN_PASSWORD, then 20 with a random wrong password, POST http://localhost:3000/rest/user/login, one per second; the account may be locked`) {
+		t.Fatalf("%v, %d checks\n%s", o.err, len(cfgs), o.out)
+	}
+	p := o.get(t, login.ID)
+	if p.Status() != report.Ran || p.Requests() != 8 || p.Findings() != 1 || p.Input() != `POST http://localhost:3000/rest/user/login as "tester"` || p.Result() != "no limit seen in 20 attempts, all answered 401; the right password answered 200" {
+		t.Errorf("plugin %+v", p)
+	}
+	if len(o.fs) != 1 || o.fs[0].RuleID != "login-not-limited" || o.fs[0].Severity != findings.Medium || o.fs[0].Location.URI != "http://localhost:3000/rest/user/login" {
+		t.Errorf("findings %+v", o.fs)
+	}
+
+	// A limit seen is a result, not a finding; a failed check fails.
+	o = run(t, newScan(t, loginInputs(t), Deps{LoginCheck: check(login.Result{Attempts: 4, Limited: true, Signal: "answered 429", Baseline: 401}, nil)}, login.ID))
+	if p := o.get(t, login.ID); p.Status() != report.Ran || p.Findings() != 0 || p.Result() != "limited after 4 of 20 attempts: answered 429" {
+		t.Errorf("limited: %+v", p)
+	}
+	o = run(t, newScan(t, loginInputs(t), Deps{LoginCheck: check(login.Result{}, errors.New("the login URL answered 404 to a POST; check --login-url"))}, login.ID))
+	if p := o.get(t, login.ID); p.Status() != report.Failed {
+		t.Errorf("failed check: %+v", p)
+	}
+
+	// Nothing is sent: --profile quick, a deployed target (ADR 0025) and no
+	// password (ADR 0062).
+	deployed := func(in *Inputs) {
+		in.Mode, in.Target = target.Deployed, mustURL(t, "https://shop.example/")
+		in.Login, _ = login.Parse("https://shop.example/rest/user/login", "tester", "u={user}&p={password}", in.Target)
+	}
+	for _, c := range []struct {
+		name  string
+		in    func(*Inputs)
+		cause report.Cause
+		want  string
+	}{
+		{"quick", func(in *Inputs) { in.Profile = "quick" }, report.CauseProfile, "not run with --profile quick"},
+		{"deployed", deployed, report.CauseTargetMode, "runs only on local targets"},
+		{"no password", func(in *Inputs) { in.LoginPassword = "" }, report.CauseNoInput, "set SIEGEKIT_LOGIN_PASSWORD"},
+	} {
+		cfgs = nil
+		in := loginInputs(t)
+		c.in(&in)
+		o := run(t, newScan(t, in, Deps{LoginCheck: check(login.Result{}, nil)}, login.ID))
+		if p := o.get(t, login.ID); len(cfgs) != 0 || p.Status() != report.Skipped || p.Cause() != c.cause || p.Requests() != 0 || !strings.Contains(p.Reason(), c.want) {
+			t.Errorf("%s: %d checks %+v", c.name, len(cfgs), p)
+		}
+	}
+
+	// A login page: the form on it (ADR 0069).
+	l, err := login.ParsePage("http://localhost:3000/login", "tester", "email={user}&password={password}", mustURL(t, site))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := loginInputs(t)
+	in.Login = l
+	o = run(t, newScan(t, in, Deps{LoginCheck: func(context.Context, egress.Config, *login.Login, int, string) (login.Result, error) {
+		return login.Result{Attempts: 20, Requests: 16, Baseline: 303, Redirect: "/error", Right: "answered 303 to /", URL: "http://localhost:3000/login", Form: `multipart/form-data, button "Log in"`}, nil
+	}}, login.ID))
+	if p := o.get(t, login.ID); p.Requests() != 16 ||
+		p.Input() != `the form on http://localhost:3000/login (POST http://localhost:3000/login, multipart/form-data, button "Log in") as "tester"` ||
+		!strings.Contains(o.out, "then 20 with a random wrong password, the form on http://localhost:3000/login, one per second") {
+		t.Errorf("login page: %+v\n%s", p, o.out)
+	}
+}
