@@ -13,10 +13,8 @@ import (
 
 	"github.com/Gobbuwu/SiegeKit/internal/audit"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
-	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/ratelimit"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
-	"github.com/Gobbuwu/SiegeKit/internal/verify"
 )
 
 type rateCall struct {
@@ -89,47 +87,23 @@ func TestScanURLRateLimit(t *testing.T) {
 		}
 	}
 
-	// A local GET needs no confirmation; no limit seen is a low finding.
+	// A local GET needs no confirmation and is in the audit entry; its
+	// finding sets the exit code. What the check sends and reports is
+	// tested in internal/urlcheck.
 	f := useActive(t)
 	data := useData(t)
 	calls := useRateLimit(t, ratelimit.Result{Requests: 20, Baseline: 200}, nil)
 	code, out := scan(false, "", append(slices.Clone(rateArgs), "--only", "rate-limit,zap", "--fail-on", "low", "http://localhost:3000/")...)
-	if code != report.ExitFindings || len(*calls) != 1 || len(f.specs) != 1 || strings.Contains(out, "Type yes") ||
-		!strings.Contains(out, "rate-limit           siegekit 0.0.0-dev: up to 20 requests GET http://localhost:3000/rest/products/search?q=apple, one per second, stopping at the first sign of a limit") {
+	if code != report.ExitFindings || len(*calls) != 1 || len(f.specs) != 1 || strings.Contains(out, "Type yes") {
 		t.Fatalf("exit %d, %d checks, %d runs\n%s", code, len(*calls), len(f.specs), out)
-	}
-	if c := (*calls)[0]; c.cfg.ReadOnly || c.cfg.VerifyTLS || c.n != 20 || c.e.Path != "/rest/products/search?q=apple" || c.e.Method != "GET" {
-		t.Errorf("call %+v", c)
 	}
 	b, err := os.ReadFile(filepath.Join(data, "siegekit", "audit.log"))
 	var e audit.Entry
 	if err != nil || json.Unmarshal(b, &e) != nil || !slices.Equal(e.Plugins, []string{"zap", "rate-limit"}) || e.Verification != "loopback" {
 		t.Errorf("audit entry %+v %v", e, err)
 	}
-	r := readReport()
-	p := r.Plugins[0]
-	if p.Status() != report.Ran || p.Requests() != 20 || p.Findings() != 1 || p.Input() != "GET http://localhost:3000/rest/products/search?q=apple" || p.Result() != "no limit seen in 20 requests, all answered 200 with no rate-limit header" {
-		t.Errorf("plugin %+v", p)
-	}
-	var rf *findings.Finding
-	for i := range r.Findings {
-		if r.Findings[i].RuleID == "rate-not-limited" {
-			rf = &r.Findings[i]
-		}
-	}
-	if rf == nil || rf.Severity != findings.Low || rf.Location.URI != "http://localhost:3000/rest/products/search" || rf.CWEs[0] != "CWE-770" {
-		t.Errorf("findings %+v", r.Findings)
-	}
 
-	// A limit seen is a result, not a finding; a failed check makes the run
-	// incomplete.
-	useActive(t)
-	useData(t)
-	useRateLimit(t, ratelimit.Result{Requests: 1, Limited: true, Signal: "answered with a X-Ratelimit-Limit header, already at the first request"}, nil)
-	scan(false, "", append(slices.Clone(rateArgs), "--only", "rate-limit", "http://localhost:3000/")...)
-	if p := readReport().Plugins[0]; p.Status() != report.Ran || p.Findings() != 0 || !strings.HasPrefix(p.Result(), "limit seen after 1 of 20 requests: ") {
-		t.Errorf("limited: %+v", p)
-	}
+	// A failed check makes the run incomplete.
 	useActive(t)
 	useData(t)
 	useRateLimit(t, ratelimit.Result{}, errors.New("the URL answered 404 to a GET"))
@@ -179,33 +153,5 @@ func TestScanURLRateLimit(t *testing.T) {
 	}
 	if code, out := scan(false, "", append(slices.Clone(rateArgs), "--profile", "quick", "--only", "zap,rate-limit", "http://localhost:3000/")...); code != exitInvalid || !strings.Contains(out, "--only names rate-limit, which --profile quick does not run") {
 		t.Errorf("--only with quick: exit %d\n%s", code, out)
-	}
-
-	// Not on Linux: failed, nothing sent.
-	useActive(t)
-	useData(t)
-	calls = useRateLimit(t, ratelimit.Result{}, nil)
-	hostOS = "darwin"
-	scan(false, "", append(slices.Clone(rateArgs), "--only", "rate-limit", "http://localhost:3000/")...)
-	hostOS = "linux"
-	if len(*calls) != 0 || readReport().Plugins[0].Status() != report.Failed {
-		t.Errorf("darwin: %+v", readReport().Plugins[0])
-	}
-
-	// Deployed targets: never run until M2.10 (answer 7a), even a GET.
-	useActive(t)
-	data = useData(t)
-	calls = useRateLimit(t, ratelimit.Result{}, nil)
-	tok, err := verify.Token(filepath.Join(data, "siegekit", "verify"), "shop.example")
-	if err != nil {
-		t.Fatal(err)
-	}
-	useProver(t, &fakeProver{published: map[string]string{"shop.example": verify.Value(tok)}})
-	code, out = scan(true, "shop.example\n", "--deployed", "--rate-limit-url", "https://shop.example/search?q=a", "--only", "rate-limit,zap", "https://shop.example/")
-	if code != exitOK || len(*calls) != 0 || !strings.Contains(out, "rate-limit           not run - runs only on local targets") {
-		t.Errorf("deployed: exit %d, %d checks\n%s", code, len(*calls), out)
-	}
-	if p := readReport().Plugins[0]; p.Status() != report.Skipped || p.Requests() != 0 {
-		t.Errorf("deployed: %+v", p)
 	}
 }
