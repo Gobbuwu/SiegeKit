@@ -222,9 +222,7 @@ func TestCheckLimited(t *testing.T) {
 		{"status", answer(403, "no"), "answered 403 instead of 401"},
 		{"captcha", answer(401, "Please solve the CAPTCHA"), `"captcha"`},
 		{"too many", answer(401, "Too many failed attempts"), `"too many"`},
-		// Through the real egress, Took is measured: 1.5 s plus the
-		// local round trip.
-		{"slow", slow, "answered in 1.5"},
+		{"slow", slow, "answered in 1.5s instead of 5ms"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			l, cfg := testLogin(t)
@@ -255,9 +253,7 @@ func TestCheckLimited(t *testing.T) {
 	f.install(t, func(i int) (*egress.Answer, error) {
 		a := answer(401, "<div class=g-recaptcha></div> wrong password")
 		if i > 0 {
-			// Measured through the real egress: 800 ms plus the local
-			// round trip, under the 1 s floor with room for a slow runner.
-			a.Took = 800 * time.Millisecond
+			a.Took = 900 * time.Millisecond
 		}
 		return a, nil
 	})

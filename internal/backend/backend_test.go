@@ -137,16 +137,57 @@ type fakeAnswer struct {
 	err    error
 }
 
-// send and sleep, when set, are the transport and clock of the sessions
-// sess makes.
+// send, sleep and now, when set, are the transport and clock of the
+// sessions sess makes.
 var (
 	send  func(ctx context.Context, cfg egress.Config, method, path string, h http.Header, body []byte, max int64) (*egress.Answer, error)
 	sleep func(context.Context, time.Duration) error
+	now   func() time.Time
 )
 
-// sess is a session for cfg on send and sleep.
+// sess is a session for cfg on send, sleep and now.
 func sess(cfg egress.Config) *egress.Session {
-	return egress.NewSession(cfg, egress.Hooks{Send: send, Sleep: sleep})
+	return egress.NewSession(cfg, egress.Hooks{Send: send, Sleep: sleep, Now: now})
+}
+
+// fixedClock makes now a clock that moves only by the waits and by each
+// request taking took, and returns the waits.
+func fixedClock(t *testing.T, took time.Duration) *[]time.Duration {
+	t.Helper()
+	clock := time.Unix(1000, 0)
+	var waits []time.Duration
+	oldSend, oldSleep, oldNow := send, sleep, now
+	t.Cleanup(func() { send, sleep, now = oldSend, oldSleep, oldNow })
+	inner := send
+	if inner == nil {
+		inner = egress.SendHeader
+	}
+	send = func(ctx context.Context, cfg egress.Config, method, path string, h http.Header, body []byte, max int64) (*egress.Answer, error) {
+		clock = clock.Add(took)
+		return inner(ctx, cfg, method, path, h, body, max)
+	}
+	sleep = func(_ context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		clock = clock.Add(d)
+		return nil
+	}
+	now = func() time.Time { return clock }
+	return &waits
+}
+
+// The backend's requests are paced from the previous request's start (ADR
+// 0082): a request that took 50 ms leaves 150 ms of the 200 ms Interval,
+// and the first does not wait.
+func TestCheckPace(t *testing.T) {
+	b, _ := Parse("https://abcdefghijklmnop.supabase.co")
+	useSend(t, map[string]fakeAnswer{})
+	waits := fixedClock(t, 50*time.Millisecond)
+	if _, err := Check(context.Background(), sess(config(b)), b, Supabase, "k", []string{"a", "b", "c"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(*waits, []time.Duration{150 * time.Millisecond, 150 * time.Millisecond}) {
+		t.Errorf("waits %v", *waits)
+	}
 }
 
 // useSend replaces send with answers by path and records the requests.

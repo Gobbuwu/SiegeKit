@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,9 +31,12 @@ func sessionTarget(t *testing.T, h http.HandlerFunc) Config {
 // A session's requests go through SendHeader: ReadOnly, the extra headers
 // and the body cap apply (plan 03, Q25), and each outcome is OutcomeOf's.
 func TestSessionSend(t *testing.T) {
+	var mu sync.Mutex // the handler's write and the test's read
 	var got http.Header
 	cfg := sessionTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		got = r.Header.Clone()
+		mu.Unlock()
 		switch r.URL.Path {
 		case "/big":
 			fmt.Fprint(w, strings.Repeat("x", 11))
@@ -58,9 +62,11 @@ func TestSessionSend(t *testing.T) {
 			t.Errorf("%s: outcome %v, want %v (err %v)", path, o, want, err)
 		}
 	}
+	mu.Lock()
 	if got.Get("X-Preview") != "secret" || got.Get("User-Agent") != "SiegeKit/test" {
 		t.Errorf("headers %v", got)
 	}
+	mu.Unlock()
 
 	cfg.ReadOnly = true
 	if _, _, err := NewSession(cfg, Hooks{}).Send(context.Background(), http.MethodPost, "/", nil, nil, 10); err == nil || !strings.Contains(err.Error(), "only GET and HEAD") {

@@ -435,6 +435,30 @@ func TestWriteStorageSupabase(t *testing.T) {
 }
 
 // An interrupt after an accepted upload still deletes the file.
+// storage-write's requests are paced like the backend check's (ADR 0082):
+// every request after the first waits the rest of Interval since the
+// previous one started.
+func TestWriteStoragePace(t *testing.T) {
+	f := &fakeStorage{kind: FirebaseStorage, objects: map[string]string{}, rules: allow("read", "write", "delete")}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	s, _ := ParseStorage(srv.URL)
+	locs, _, _ := PlanFiles([]string{"demo.appspot.com"}, nil, []string{"uploads/"})
+	fixed := fixedClock(t, 50*time.Millisecond)
+	r, err := WriteStorage(context.Background(), sess(storageConfig(s)), FirebaseStorage, "", locs, 0)
+	if err != nil || len(r.Outcomes) == 0 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if len(*fixed) != r.Requests-1 {
+		t.Errorf("%d waits for %d requests", len(*fixed), r.Requests)
+	}
+	for _, w := range *fixed {
+		if w != Interval-50*time.Millisecond {
+			t.Errorf("wait %s, want %s", w, Interval-50*time.Millisecond)
+		}
+	}
+}
+
 func TestWriteStorageInterrupted(t *testing.T) {
 	f := &fakeStorage{kind: FirebaseStorage, objects: map[string]string{}, rules: allow("read", "write", "delete")}
 	srv := httptest.NewServer(f)

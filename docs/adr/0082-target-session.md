@@ -16,7 +16,7 @@ On main at 5aea517, five packages (login, ratelimit, backend, mailcatcher, serve
    - `Pace(every)` is the one pacing rule: the first call does not wait, a later one waits the rest of `every` since the previous call. Checks call it per attempt (a login attempt can be a page GET, the POST and a redirect GET), as before.
    - `Now` and `Sleep` are the injected clock (Q24): cookie expiry, `Retry-After` windows and the mail catcher's settle loop read it.
 2. **What stays with the check** (Q21, Q26): the limit rules (ADR 0030, 0036), the login-wall rule (ADR 0073), each check's answer-size cap and its handling of a too-large answer (ratelimit accepts one, now read as `o == errkind.TooLarge`), and which requests the check counts. The counting rules differ today (login counts every request sent; ratelimit counts completed tries, page reads apart; served counts requests that got an answer head; backend, its key check and publicmaps count `Outcome.Answer`), and one rule changes `report.json`, so unifying them is step 03b.
-3. **`egress.Hooks`** is the one test seam: `Now`, `Sleep` and `Send` (an `egress.Sender`, nil for `SendHeader`). The packages' own `send`, `get`, `sleep` and `now` variables are gone. login's and ratelimit's tests now go through the real egress to an httptest server (Q25): their fake answers are served over HTTP on a dialer the config pins, so a slow answer is really slow and a too-large one really over the cap; the cap each check passes is checked on the client side, which the server cannot see (a seeded 2x cap in `login.go` fails `TestFormLogin`, 2026-12-02). The other packages' tests keep fake transports through `Hooks.Send`, so the session still decides their outcomes.
+3. **`egress.Hooks`** is the one test seam: `Now`, `Sleep` and `Send` (an `egress.Sender`, nil for `SendHeader`). The packages' own `send`, `get`, `sleep` and `now` variables are gone. login's and ratelimit's tests now go through the real egress to an httptest server (Q25): their fake answers are served over HTTP on a dialer the config pins, so a too-large answer is really over the cap. Two facts the server cannot carry are kept exact on the client side: each answer's `Took` is the fake's declared time (sent in a test header that the test's transport removes), so login's slowness floor is tested exactly; and the cap each check passes is checked (seeded 2x cap in `login.go`: `TestFormLogin` fails; seeded 850 ms slowness floor: `TestCheckLimited` fails; 2026-12-02). The other packages' tests keep fake transports through `Hooks.Send`, so the session still decides their outcomes.
 4. **Signatures**: `login.Check`/`Spray`, `ratelimit.Check`, `served.Collect`, `publicmaps.ProbeSpecs`, `backend.Check`/`KeyAccepted`/`WriteStorage` take a `*egress.Session`; `internal/urlcheck` builds each (`newSession`), one per check run (backend-live's key check and table reads share one). The spec probe's transport is `Deps.SpecSend`, and the CLI's spec fetch (`findSpec`) uses the same `specSend`. `egress.Get` and `egress.Send` had no caller left and are removed.
 
 ## Intended difference
@@ -32,11 +32,16 @@ Not measured through SiegeKit: the options above. The change is Go code around t
 ## Evidence that behaviour is unchanged
 
 - The 56 golden URL scans and the scan help (`cmd/siegekit/testdata/golden`, ADR 0078) pass unchanged, not re-recorded.
-- Each package's existing tests pass, changed only in how they reach the target: login's and ratelimit's through the real egress (two login timing expectations widened for measured times: a 1.5 s answer reads "1.5…s", and the "under 1 s is no limit" case uses 800 ms instead of 900 ms, for the local round trip); the others through `Hooks`. `TestOneOutcomeRule` passes with its allow list unchanged.
+- Each package's existing tests pass, changed only in how they reach the target (login's and ratelimit's through the real egress, the others through `Hooks`), with their expectations unchanged. `TestOneOutcomeRule` passes with its allow list unchanged.
+- The pacing difference is tested: `TestCheckPace` and `TestWriteStoragePace` (fixed clock, 50 ms requests) expect 150 ms waits and none before the first request; a seeded `Pace(ctx, 0)` fails both, and so would main's fixed 200 ms sleep.
 - New `internal/egress/session_test.go`: outcomes through a real server (answered, too large, 429, 5xx, cut, interrupted), ReadOnly and extra headers through the session, a watch block decided as the answer that came, and `Pace`'s waits on a fixed clock and on the real clock with a cancel.
 - Gate: in the PR.
 
 Environment: Claude cloud session, linux/amd64, go1.26.0 (CI: Go 1.27.4), no container engine, 2026-12-02.
+
+## Not reached today
+
+The session decides a request that the host watch stopped by the answer that came (as publicmaps did on main); backend-live and its key check kept the block's error, so such a request with an answer was `NoAnswer` there. Their configs carry no watch (`internal/urlcheck/backend.go`), so no path reaches the difference today; a watch on a backend or storage session (03b, 03c) must decide this on purpose. `TestSessionBlocked` pins the session's rule. (Fresh review, 2026-12-02.)
 
 ## Consequences
 

@@ -42,6 +42,16 @@ func sess(t *testing.T, cfg egress.Config) *egress.Session {
 			t.Errorf("%s %s: cap %d, want %d", method, path, max, MaxAnswer)
 		}
 		a, err := egress.SendHeader(ctx, cfg, method, path, h, body, max)
+		if a != nil && a.Header.Get(tookHeader) != "" {
+			// The fake's declared time, not the local round trip, so the
+			// slowness rule's floor is tested exactly.
+			d, perr := time.ParseDuration(a.Header.Get(tookHeader))
+			if perr != nil {
+				t.Fatal(perr)
+			}
+			a.Took = d
+			a.Header.Del(tookHeader)
+		}
 		// What the fake recorded happened before this answer.
 		fakeMu.Lock()
 		defer fakeMu.Unlock()
@@ -50,10 +60,14 @@ func sess(t *testing.T, cfg egress.Config) *egress.Session {
 	return egress.NewSession(cfg, egress.Hooks{Sleep: sleep, Now: now, Send: real})
 }
 
+// tookHeader carries a fake answer's Took to sess, which sets it on the
+// answer and removes the header.
+const tookHeader = "X-Siegekit-Test-Took"
+
 // fakeTarget serves fake's answers over HTTP and returns the dialer to it.
 // An error answer closes the connection, unless it is egress.ErrTooLarge:
-// then a body over MaxAnswer is sent. An answer's Took is waited before
-// it is sent, so a slow answer is slow.
+// then a body over MaxAnswer is sent. An answer's Took is sent in
+// tookHeader.
 func fakeTarget(t *testing.T, cfg egress.Config, fake func(context.Context, egress.Config, string, string, http.Header, []byte, int64) (*egress.Answer, error)) func(context.Context, string, string) (net.Conn, error) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -69,11 +83,13 @@ func fakeTarget(t *testing.T, cfg egress.Config, fake func(context.Context, egre
 			c.Close()
 			return
 		}
-		time.Sleep(a.Took)
 		// Only the fake's headers: no Date or sniffed Content-Type.
 		w.Header()["Date"], w.Header()["Content-Type"] = nil, nil
 		for k, vs := range a.Header {
 			w.Header()[k] = vs
+		}
+		if a.Took > 0 {
+			w.Header().Set(tookHeader, a.Took.String())
 		}
 		w.WriteHeader(a.Status)
 		if err != nil {
