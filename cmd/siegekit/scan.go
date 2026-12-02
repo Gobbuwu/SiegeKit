@@ -768,6 +768,7 @@ func dataDir() (string, error) {
 // writeReports writes the three report formats into dir (mode 0700, files
 // 0600, because findings can point at secrets).
 func writeReports(dir string, run *report.Run) ([]string, error) {
+	run.NotTested = report.NotTested(urlcheck.NotTested())
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}

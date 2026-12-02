@@ -173,6 +173,18 @@ func QuickLeavesOut() []string {
 	return out
 }
 
+// NotTested lists the checks' sentences for the report's list of what was
+// not tested, in run order.
+func NotTested() []string {
+	var out []string
+	for _, c := range checkList {
+		if c.NotTested != "" {
+			out = append(out, c.NotTested)
+		}
+	}
+	return out
+}
+
 // Inputs are what the CLI read and checked before any request.
 type Inputs struct {
 	Target   *target.URL
