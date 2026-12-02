@@ -75,24 +75,20 @@ jobs:
         if: runner.os == 'Linux'
         env:
           EXPECT_ARCH: ${{ matrix.arch }}
-        # Any finding fails CI (owner decision, 2026-11-19): --fail-on info
-        # makes every finding exit 3. Fake keys in test data carry
-        # gitleaks:allow, which reports count. Exit 3 wins over 4
-        # (incomplete), so the report is checked too: every check ran or had
-        # no files of its language.
+        # Any finding in SiegeKit's code or shipped dependencies fails CI
+        # (owner decision, 2026-11-19): every check but Trivy on the whole
+        # tree, Trivy on everything but the gate's test targets. Advisories in
+        # the test targets are warnings, never a failure (ADR 0080). Fake keys
+        # in test data carry gitleaks:allow, which reports count.
         run: |
           go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
-          set +e
-          "$RUNNER_TEMP/siegekit" scan --yes --update --fail-on info --no-save --report-dir "$RUNNER_TEMP/self-report" .
-          code=$?
-          set -e
-          echo "exit code $code"
-          jq '.findings[] | {ruleId, severity, uri: .location.uri, line: .location.startLine}' "$RUNNER_TEMP/self-report/report.json"
-          if [ "$code" -ne 0 ]; then exit 1; fi
-          jq -e --arg e "$SIEGEKIT_ENGINE" '.environment.engine.name == $e' "$RUNNER_TEMP/self-report/report.json"
-          jq -e --arg g "go$GO_VERSION" '.environment.go == $g' "$RUNNER_TEMP/self-report/report.json"
-          jq -e --arg a "$EXPECT_ARCH" '.environment.os == "linux" and .environment.arch == $a' "$RUNNER_TEMP/self-report/report.json"
-          jq -e '[.plugins[] | select(.status != "ran" and (.status != "skipped" or .cause != "no-files"))] | length == 0' "$RUNNER_TEMP/self-report/report.json"
+          .github/self-scan.sh "$RUNNER_TEMP/siegekit" "$RUNNER_TEMP/self-report"
+          for r in code deps fixtures; do
+            f="$RUNNER_TEMP/self-report/$r/report.json"
+            jq -e --arg e "$SIEGEKIT_ENGINE" '.environment.engine.name == $e' "$f"
+            jq -e --arg g "go$GO_VERSION" '.environment.go == $g' "$f"
+            jq -e --arg a "$EXPECT_ARCH" '.environment.os == "linux" and .environment.arch == $a' "$f"
+          done
       - name: Fuzz parsers
         # Once: the parsers are plain Go, with no code per architecture.
         if: matrix.engine == 'podman' && matrix.arch == 'amd64'
