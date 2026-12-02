@@ -3,7 +3,7 @@
 - Status: Accepted (ADR 0058 item 9, from the design's build plan approved by the owner on 2026-11-21; item 6's fixture names: the owner chose the rename on 2026-11-23, on the condition that bandit, gosec and trivy are confirmed on this PR's CI before merge)
 - Date: 2026-11-23
 - Amends: [0058](0058-storage-write-test.md) (item 9: this is its PR 2)
-- Amended by: [0061](0061-backends-the-scripts-do-not-name.md) (three server-only app runs in the Supabase jobs, behind Supabase's self-hosted gateway)
+- Amended by: [0061](0061-backends-the-scripts-do-not-name.md) (three server-only app runs in the Supabase jobs, behind Supabase's self-hosted gateway), [0080](0080-self-scan-test-targets.md) (the fixture's advisories no longer fail CI's self-scan)
 
 ## Context
 
@@ -46,7 +46,7 @@ Environment: Claude's sandbox, Linux amd64, 4 CPUs, cgroup v1, Go 1.26.0, Node 2
 - Time, locally with the images already pulled: starting the storage took 7 to 11 s (Firebase) and 10 to 46 s (Supabase, Docker and Podman); Firebase's 7 scans took 6 s in total. The two Supabase images are about 1.5 GB each unpacked. On CI (run 45192466982), starting the storage took 9 to 10 s (Firebase) and 38 to 39 s (Supabase), and the 7 scans 6 s (Firebase) and 15 to 17 s (Supabase); each job took 51 s to 1 min 44 s in all.
 - Covered only: the emulator, not real Firebase Storage; storage-api behind a 30-line proxy, not the hosted Supabase gateway (still unverified, ADR 0058). Storage triggers are not in the fixtures (ADR 0058 measured them by hand).
 - Open Cloud Storage rules in a real file are read by `backend-rules` in no gate: the self-scan no longer sees these fixtures, and the `firebase/quickstart-js` gate's answer covers Firestore rules (`firestore.rules:6` and `:10`), which go through the same parser (`internal/checks/backendrules.go`); its unit test has only a closed `storage.rules`. A test of open Storage rules in a real file is an item for the M2 milestone check.
-- trivy's advisory data is downloaded at each CI run, so a new advisory in one of the fixture's ~690 npm packages makes the self-scan fail until it is raised or replaced. These packages run only in CI, never in SiegeKit.
+- trivy's advisory data is downloaded at each CI run, so a new advisory in one of the fixture's ~690 npm packages made the self-scan fail until it was raised or replaced (PR #110, then three more on 2026-12-02). These packages run only in CI, never in SiegeKit. Since [ADR 0080](0080-self-scan-test-targets.md), the self-scan's Trivy run that fails CI leaves `.github/gate/` out, and a second Trivy run over it shows its advisories as warnings.
 - The fixtures need a pin change to follow a new firebase-tools, emulator runtime or storage-api; the known answers say which pins they hold for.
 
 ## Alternatives considered
