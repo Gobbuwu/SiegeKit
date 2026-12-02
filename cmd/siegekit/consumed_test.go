@@ -30,7 +30,7 @@ func TestRunErrorsConsumed(t *testing.T) {
 	runPath := []string{"sandbox.Detect", "newEngine", "deps.Plan", "deps.PlanGo", "deps.Install", "runner.Run", "runner.RunURL", "runner.RunTargetOnly", "runner.Update", "StartRelay", "StopRelay", "forceRemove", "isPodman", "Pull", "HasImage"}
 	root := filepath.Join("..", "..")
 	var files []string
-	for _, dir := range []string{"cmd/siegekit", "internal/runner", "internal/sandbox", "internal/deps", "internal/egress"} {
+	for _, dir := range []string{"cmd/siegekit", "internal/urlcheck", "internal/runner", "internal/sandbox", "internal/deps", "internal/egress"} {
 		m, err := filepath.Glob(filepath.Join(root, dir, "*.go"))
 		if err != nil || len(m) == 0 {
 			t.Fatalf("%s: %v", dir, err)
