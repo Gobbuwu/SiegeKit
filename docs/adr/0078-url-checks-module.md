@@ -23,7 +23,7 @@
 
 The plan settled the shape before the build (Q11-Q20). Changes the coordinator approved while building (2026-12-02):
 
-- Q17 (tests): the existing `cmd/siegekit` tests stay unchanged in this PR, as evidence that behaviour is identical; moving the per-check tests into the module is a follow-up. Only `sweep_test.go` moved, because the functions it calls moved (one line changed, its package).
+- Q17 (tests): the existing `cmd/siegekit` tests stay unchanged in this PR, as evidence that behaviour is identical; moving the per-check tests into the module is a follow-up. Only `sweep_test.go` moved, because the functions it calls moved (one line changed, its package). Follow-up done (PR #PRNUM): each check's behaviour is tested in `internal/urlcheck` through `Scan`, with a fake for every function that reaches a network, a tool or the person (a fake a test did not set fails it); `cmd/siegekit` keeps the flag errors, prompts, audit entries, exit codes, report writing and the goldens as wiring pins. Evidence: an assertion-by-assertion map from each old test to its new home, the module's own tests covering 86.7% of its statements (floor 84%, cmd's tests covered 84.1-84.6%), and 6 seeded bugs (start page charged twice, a skipped block check, a dropped interrupt, a refused check run, the mail catcher skipped, the served files left behind) each failing a module test.
 - Q19 (commits): commits by stage (goldens, the move, help, not-tested, docs), not one per check, because a per-check split needs temporary glue in `runURL`.
 - Q18 (not-tested list): one bullet per URL-check sentence after the first paragraph, in run order, instead of a per-note slot to splice the sentences back into main's order.
 
