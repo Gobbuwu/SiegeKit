@@ -7,10 +7,10 @@
 # runs, whichever registry answered.
 set -u
 e=$1 img=$2
-case $img in
-*/*@sha256:*) ;;
-*) echo "pull.sh: $img must be NAME@sha256:DIGEST, without a registry" >&2; exit 2 ;;
-esac
+if ! printf '%s\n' "$img" | grep -Eqx '[a-z0-9_-]+(/[a-z0-9._-]+)+@sha256:[a-f0-9]{64}'; then
+  echo "pull.sh: $img must be NAME@sha256:DIGEST, without a registry" >&2
+  exit 2
+fi
 for round in 1 2 3; do
   for reg in docker.io mirror.gcr.io; do
     if out=$("$e" pull -q "$reg/$img" 2>&1); then

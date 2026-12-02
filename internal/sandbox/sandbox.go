@@ -971,10 +971,14 @@ func (e *Engine) Pull(ctx context.Context, image string) error {
 // the answer: the image is not there, the registry refused the sign-in,
 // its pull limit was reached (hours, ADR 0066 7A; each try spends more of
 // it) or the disk is full. Words are those Docker 29.9 and Podman 4.9
-// print (measured, ADR 0081), and the disk-full error's text. The image's own name is taken out first, so
-// a repository named like one of the words does not match.
+// print (measured, ADR 0081), and the disk-full error's text. Only the
+// last line is read, the engine's error: a warning before it, such as
+// Docker's "WARNING: Error loading config file: ...: permission denied",
+// says nothing about the registry. The image's own name is taken out
+// first, so a repository named like one of the words does not match.
 func pullFinal(image, output string) bool {
-	o := strings.ToLower(output)
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	o := strings.ToLower(lines[len(lines)-1])
 	name, _, _ := strings.Cut(strings.ToLower(image), "@")
 	_, path, _ := strings.Cut(name, "/")
 	o = strings.ReplaceAll(o, path, "")

@@ -21,7 +21,7 @@ What the engines print, measured on 2026-12-02 in the development sandbox (linux
 | Absent or private repository | `pull access denied for NAME, repository does not exist or may require 'docker login'` | `requested access to the resource is denied` |
 | 401 | `...: 401 Unauthorized` | `unauthorized: MESSAGE` |
 | 403 | `error from registry: MESSAGE` (the registry's own text) | `denied: MESSAGE` |
-| 429 | `...: 429 Too Many Requests` | `toomanyrequests: MESSAGE` (Podman retried it itself first) |
+| 429 | `...: 429 Too Many Requests` | `Failed, retrying in 1s ... (1/3) ... toomanyrequests: MESSAGE`: Podman retries it itself; against a registry that always answered 429 it was still retrying after 200 s (measured twice), so its final line was not seen |
 | 500 | `...: 500 Internal Server Error` | `received unexpected HTTP status: 500 Internal Server Error` |
 | Dropped connection | `...: EOF` | `...: EOF` (after Podman's own retries, about 3 s) |
 
@@ -29,16 +29,16 @@ Docker made several requests per pull (HTTPS, then HTTP for a local registry); P
 
 ## Decision
 
-1. `Engine.Pull` repeats the whole `pull`, with the same digest-pinned reference, unless the engine's output says another attempt cannot change the answer (`pullFinal`): `not found`, `manifest unknown`, `unauthorized`, `denied`, a pull limit (`toomanyrequests`, `429 too many requests`, `pull rate limit`, as the hint of ADR 0066 7A already matched), or `no space left on device`. Words are matched case-insensitively, after the image's own repository path is taken out of the output, so a repository named like one of the words does not decide it. Every other failure is repeated: a wrong repeat costs at most 7 s, a missed one costs every check that needs the image (the same trade as ADR 0079).
+1. `Engine.Pull` repeats the whole `pull`, with the same digest-pinned reference, unless the engine's output says another attempt cannot change the answer (`pullFinal`): `not found`, `manifest unknown`, `unauthorized`, `denied`, a pull limit (`toomanyrequests`, `429 too many requests`, `pull rate limit`, as the hint of ADR 0066 7A already matched), or `no space left on device`. Words are matched case-insensitively in the engine's last line only (its error; a warning before it, such as Docker's `WARNING: Error loading config file: ...: permission denied`, does not decide it), after the image's own repository path is taken out, so a repository named like one of the words does not decide it. Every other failure is repeated: a wrong repeat costs 7 s of waits plus 3 more pulls, a missed one costs every check that needs the image (the same trade as ADR 0079).
 2. A pull limit is not repeated: Docker Hub's limit is counted per hour (measured 2026-11-24, ADR 0066), and each repeat would spend more of it. The existing hint says how to sign in or set a mirror.
-3. At most 4 attempts, waiting 1, 2 and 4 s: ADR 0079's shape. A cancel (Ctrl+C) during a pull or a wait ends it at once and is not repeated. A pull keeps no time limit of its own (ADR 0076: the person can stop it, a fixed limit would cut real downloads on a slow link).
+3. At most 4 attempts, waiting 1, 2 and 4 s: ADR 0079's shape. A cancel (Ctrl+C) before a pull, during one or during a wait ends it at once and is not repeated. A pull keeps no time limit of its own (ADR 0076: the person can stop it, a fixed limit would cut real downloads on a slow link).
 4. The error keeps the engine's last line, adds "(attempt N of 4)" after more than one attempt, and keeps the pull-limit hint.
 5. The digest still decides what is installed: the reference is checked against `reImage` before the first attempt and is the same on every attempt, and the engine checks the digest. A repeat cannot install other bytes.
 6. CI: one `.github/gate/pull.sh ENGINE NAME@sha256:DIGEST` pulls every image the gate starts (the eight app image starts in `gate.yml` and both gate scripts' `pull()`), keeping the scripts' rule: Docker Hub, then mirror.gcr.io, 3 rounds 20 s apart, and the failing registry's last line in the log. It retries everything, because its images are fixed and known to exist; the mirror covers Docker Hub's pull limit, which SiegeKit's own pull leaves to the person.
 
 ## Verification
 
-- Unit tests (`internal/sandbox`): `TestPullFinal` takes every measured line above, as printed and in upper case, and the gosec EOF and token timeout from CI; transient ones are repeated, final ones are not; a repository named `denied-not-found` does not make an EOF final. `TestPullRetries` (a fake engine that answers in turn): EOF then success (2 pulls), three different transient errors then success (4), always EOF (4, "EOF (attempt 4 of 4)"), not found (1), 429 (1, hint kept), EOF then manifest unknown (2, "attempt 2 of 4"), a failure with no output (repeated). `TestPullStops`: a cancel during the wait or before the pull ends it after 1 pull.
+- Unit tests (`internal/sandbox`): `TestPullFinal` takes every measured line above (Podman's 429 as its retry warning, its final line not seen), as printed and in upper case, the gosec EOF and token timeout from CI, and that EOF after Docker's config-file warning (fresh review); transient ones are repeated, final ones are not; a repository named `denied-not-found` does not make an EOF final. `TestPullRetries` (a fake engine that answers in turn): EOF then success (2 pulls), three different transient errors then success (4), always EOF (4, "EOF (attempt 4 of 4)"), not found (1), 429 (1, hint kept), EOF then manifest unknown (2, "attempt 2 of 4"), a failure with no output (repeated). `TestPullStops`: a cancel during the wait ends it after 1 pull, one before the start makes no pull, and one during a pull (an engine that sleeps) stops it with no second pull.
 - Real engines (container tests, development sandbox, rootful, cgroup v1): `TestHasImageAndPull` now checks an absent digest on Docker Hub fails without a repeat; `TestPullRetriesRealEngine` pulls from a local listener that drops every connection and gets "(attempt 4 of 4)" on Docker 29.9.3 (1.8 s with test waits) and Podman 4.9.3 (12.2 s: Podman's own retries add about 3 s per attempt). CI runs both on rootless Podman and rootful Docker, amd64 and arm64.
 - `.github/gate/pull.sh`: pulled a pinned Alpine from Docker Hub and refused an unpinned `alpine:3` (development sandbox, Docker 29.9.3). The gate runs it in every job that starts an app.
 
@@ -46,9 +46,10 @@ Docker made several requests per pull (HTTPS, then HTTP for a local registry); P
 
 - A dropped connection, a timed-out token request or a 5xx during a first scan no longer leaves checks "not run".
 - An image that is really missing, refused or rate-limited fails at once, as before.
+- Podman 4.9's own retry of a 429 lasted over 200 s against a registry that always answered 429 (measured; Podman's behaviour, before this change too). The person can stop it; SiegeKit's pull has no time limit of its own (ADR 0076).
 - With Podman, its own retries come on top: a lasting outage now costs about 4 times Podman's own retry time plus 7 s.
 - A registry that stays down costs each image its own 4 attempts (about 7 s plus 4 failed pulls each); there is no stop across images. SiegeKit pulls at most one image per plugin, one at a time (`deps.Install`).
-- A 403 whose registry text has none of the words (Docker prints only the registry's message) is repeated 3 times, at most 7 s.
+- A 403 whose registry text has none of the words (Docker prints only the registry's message) is repeated 3 times: 7 s of waits plus 3 more pulls.
 - The gate no longer needs a re-run for a registry blip on any image it starts.
 
 ## Alternatives considered

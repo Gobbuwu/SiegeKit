@@ -1146,7 +1146,7 @@ func TestTooManyPullsHint(t *testing.T) {
 // Engine output measured on 2026-12-02 (ADR 0081): Docker 29.9.3 and
 // Podman 4.9.3 (development sandbox, amd64, rootful) pulling an absent
 // digest, an absent repository and from a local registry that drops the
-// connection or answers 500, 429 or 401; the gosec EOF is from CI (gate
+// connection or answers 500, 429, 401 or 403; the gosec EOF is from CI (gate
 // run 46758733494) and the token timeout from gate run 46807226647.
 var (
 	pullTransient = []string{
@@ -1155,6 +1155,13 @@ var (
 		`Error response from daemon: unknown: failed to resolve reference "127.0.0.1:5102/x/y@sha256:` + zeros + `": unexpected status from HEAD request to http://127.0.0.1:5102/v2/x/y/manifests/sha256:` + zeros + `: 500 Internal Server Error`,
 		`Error: initializing source docker://127.0.0.1:5201/x/y@sha256:` + zeros + `: pinging container registry 127.0.0.1:5201: Get "http://127.0.0.1:5201/v2/": EOF`,
 		`Error: initializing source docker://127.0.0.1:5202/x/y@sha256:` + zeros + `: pinging container registry 127.0.0.1:5202: received unexpected HTTP status: 500 Internal Server Error`,
+		`Error response from daemon: failed to resolve reference "127.0.0.1:5101/x/y@sha256:` + zeros + `": failed to do request: Head "https://127.0.0.1:5101/v2/x/y/manifests/sha256:` + zeros + `": EOF`,
+		// Docker's 403: only the registry's own message (here "m").
+		`Error response from daemon: error from registry: m`,
+		// A warning before the error does not decide it (fresh review of
+		// PR #112: a root-owned config.json after "sudo docker login").
+		"WARNING: Error loading config file: /home/u/.docker/config.json: open /home/u/.docker/config.json: permission denied\n" +
+			`Error response from daemon: failed to copy: httpReadSeeker: failed open: failed to do request: Get "https://ghcr.io/v2/securego/gosec/blobs/sha256:c012d78a862fe59ae6789c91f982ea68a882c9c44bbde97013914458dcdd9c4c": EOF`,
 	}
 	pullFinalOut = []string{
 		`Error response from daemon: failed to resolve reference "docker.io/library/alpine@sha256:` + zeros + `": docker.io/library/alpine@sha256:` + zeros + `: not found`,
@@ -1164,6 +1171,9 @@ var (
 		`Error: initializing source docker://alpine@sha256:` + zeros + `: reading manifest sha256:` + zeros + ` in docker.io/library/alpine: manifest unknown`,
 		`Error: initializing source docker://gobbuwu-no-such-repo-x1/none@sha256:` + zeros + `: reading manifest sha256:` + zeros + ` in docker.io/gobbuwu-no-such-repo-x1/none: requested access to the resource is denied`,
 		`Error: initializing source docker://127.0.0.1:5204/x/y@sha256:` + zeros + `: reading manifest sha256:` + zeros + ` in 127.0.0.1:5204/x/y: unauthorized: m`,
+		`Error: initializing source docker://127.0.0.1:5312/x/y@sha256:` + zeros + `: pinging container registry 127.0.0.1:5312: denied: m`,
+		// Podman's own retry warning for a 429; its final error line was
+		// not seen (Podman 4.9 kept retrying for over 200 s).
 		`time="2026-12-02T06:29:36Z" level=warning msg="Failed, retrying in 1s ... (1/3). Error: initializing source docker://127.0.0.1:5203/x/y@sha256:` + zeros + `: pinging container registry 127.0.0.1:5203: toomanyrequests: m"`,
 		// Not measured: a full disk ends the pull with the system's error,
 		// whose text is this.
@@ -1249,8 +1259,8 @@ func TestPullRetries(t *testing.T) {
 	}
 }
 
-// TestPullStops: a pull the person stopped, during a wait or a pull, ends
-// at once and is not repeated.
+// TestPullStops: a pull the person stopped, during a wait, before it
+// starts or during a pull, ends at once and is not repeated.
 func TestPullStops(t *testing.T) {
 	e, calls := fakePuller(t, pullTransient[0], "")
 	pullWaits = []time.Duration{time.Hour}
@@ -1266,7 +1276,23 @@ func TestPullStops(t *testing.T) {
 	ctx, cancel = context.WithCancel(context.Background())
 	cancel()
 	if err := e.Pull(ctx, testImage); !errors.Is(err, context.Canceled) || calls() != 1 {
-		t.Errorf("err %v, %d pulls", err, calls())
+		t.Errorf("err %v, %d more pulls", err, calls()-1)
+	}
+	// During a pull: the engine is stopped and not started again.
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "engine")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho x >> "+dir+"/calls\nexec sleep 60\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel = context.WithCancel(context.Background())
+	time.AfterFunc(300*time.Millisecond, cancel)
+	start = time.Now()
+	if err := (&Engine{Bin: bin}).Pull(ctx, testImage); !errors.Is(err, context.Canceled) {
+		t.Errorf("err %v", err)
+	}
+	n, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	if took := time.Since(start); took > 10*time.Second || strings.Count(string(n), "x") != 1 {
+		t.Errorf("took %s, %d pulls", took, strings.Count(string(n), "x"))
 	}
 }
 
