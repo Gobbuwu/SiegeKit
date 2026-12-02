@@ -80,6 +80,18 @@ func TestHostBlocked(t *testing.T) {
 		t.Errorf("rate-limit: %d checks, %+v\n%s", len(rc), p, o.out)
 	}
 
+	// WholeRun, the host already blocks: the replays send nothing.
+	for id, in := range map[string]Inputs{authz.ID: basketInputs(t), authz.WriteID: func() Inputs { in := writesInputs(t); in.ReplayWrites = true; return in }()} {
+		s = newScan(t, in, Deps{}, id) // a call fails the test
+		h = watchHost(t, s)
+		s.Watch.Begin(t.Context())
+		h.blocked.Store(true)
+		o = run(t, s)
+		if p := o.get(t, id); p.Status() != report.Failed || p.Stop() != report.StopHostBlocked || p.Requests() != 0 {
+			t.Errorf("%s blocked before: %+v\n%s", id, p, o.out)
+		}
+	}
+
 	// WholeRun, the block seen after the check (D1): it fails with the stop
 	// and keeps the finding it made before.
 	var ac []authzCall
