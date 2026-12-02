@@ -901,9 +901,8 @@ func TestScanURLLogin(t *testing.T) {
 	}
 }
 
-// A spec path that fails is counted in public-maps' row and headline and
-// listed as a gap, not passed over (error-handling audit 2026-11-29, ADR
-// 0076).
+// A spec path that fails is named in public-maps' terminal row (ADR 0076);
+// the row and headline are tested in internal/urlcheck.
 func TestPublicMapsFailedPath(t *testing.T) {
 	old := resolver
 	resolver = fakeResolver{"localhost": "127.0.0.1"}
@@ -917,14 +916,6 @@ func TestPublicMapsFailedPath(t *testing.T) {
 	var r report.Run
 	if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 1 {
 		t.Fatalf("exit %d, report %+v %v\n%s%s", code, r, err, out.String(), errb.String())
-	}
-	p := r.Plugins[0]
-	if p.Status() != report.Ran || p.Failures() == nil || p.Failures().ServerErrors != 1 || p.Failures().Requests() != 1 ||
-		p.GapCount() != 1 || p.Gaps()[0] != (report.Gap{Cause: report.GapNoAnswer, Path: "/swagger.json", Detail: "the target answered 503"}) {
-		t.Errorf("plugin %+v failures %+v", p, p.Failures())
-	}
-	if h := r.Headline(); !strings.Contains(h, "1 request(s) in 1 check(s) got a server error (5xx) from the target or its backend.") || strings.Contains(h, "got no answer") {
-		t.Errorf("headline %q", h)
 	}
 	if !strings.Contains(out.String(), " (failures: requests: 1 answered with a server error (5xx)) (gaps: ") {
 		t.Errorf("the terminal row does not name the failures:\n%s", out.String())

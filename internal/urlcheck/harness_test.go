@@ -229,11 +229,17 @@ func watchHost(t *testing.T, s *Scan) *hostPage {
 // it was given.
 func gitleaks(t *testing.T, s *Scan, leaks string) *[]string {
 	t.Helper()
+	return gitleaksStops(t, s, leaks, &sandbox.Result{Status: sandbox.Completed})
+}
+
+// gitleaksStops is gitleaks with the run's result given, a stop included.
+func gitleaksStops(t *testing.T, s *Scan, leaks string, res *sandbox.Result) *[]string {
+	t.Helper()
 	all, err := plugins.Builtin()
 	if err != nil {
 		t.Fatal(err)
 	}
-	i := slices.IndexFunc(all, func(m *manifest.Manifest) bool { return m.Name == servedTool })
+	i := slices.IndexFunc(all, func(m *manifest.Manifest) bool { return m.ID == servedTool })
 	if i < 0 {
 		t.Fatal("no gitleaks plugin")
 	}
@@ -245,7 +251,7 @@ func gitleaks(t *testing.T, s *Scan, leaks string) *[]string {
 		for _, e := range es {
 			scanned = append(scanned, e.Name())
 		}
-		return &sandbox.Result{Status: sandbox.Completed}, os.WriteFile(filepath.Join(sp.OutDir, "gitleaks.sarif"), []byte(leaks), 0o644)
+		return res, os.WriteFile(filepath.Join(sp.OutDir, "gitleaks.sarif"), []byte(leaks), 0o644)
 	})
 	return &scanned
 }
