@@ -1,0 +1,54 @@
+exit: 4
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  login-throttle       siegekit 0.0.0-dev: 1 login for "tester" with its password from SIEGEKIT_LOGIN_PASSWORD, then 20 with a random wrong password, POST http://localhost:3000/rest/user/login, one per second; the account may be locked
+  login-spray          siegekit 0.0.0-dev: only if login-throttle sees a limit, 20 logins for invented user names (siegekit-nobody-1 and on) with one wrong password, POST http://localhost:3000/rest/user/login, one per second
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+login-throttle can lock the test account "tester". login-spray may send up to 20 logins for invented user names. Type yes to run them: login-throttle: sending 1 login with the right password, then 20 with a wrong one, one per second.
+
+No checks completed. Nothing was tested.
+This run is incomplete: at least one check failed, timed out or was cut short.
+
+  login-throttle       failed     0 finding(s) - connection reset by peer (tested from POST http://localhost:3000/rest/user/login as "tester") (2 request(s) answered by the target, 0 refused by SiegeKit)
+  login-spray          skipped    0 finding(s) - runs only after login-throttle sees a limit on one account, and login-throttle did not finish
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [],
+  "mode": "local",
+  "plugins": [
+    {
+      "family": "dast",
+      "findings": 0,
+      "id": "login-throttle",
+      "input": "POST http://localhost:3000/rest/user/login as \"tester\"",
+      "reason": "connection reset by peer",
+      "requests": 2,
+      "status": "failed",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "cause": "no-input",
+      "family": "dast",
+      "findings": 0,
+      "id": "login-spray",
+      "reason": "runs only after login-throttle sees a limit on one account, and login-throttle did not finish",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}
+--- audit.log
+{"addresses":["127.0.0.1"],"confirmedHost":"localhost","mode":"local","plugins":["login-throttle","login-spray"],"siegekitVersion":"0.0.0-dev","target":"http://localhost:3000/","verification":"loopback + typed yes"}

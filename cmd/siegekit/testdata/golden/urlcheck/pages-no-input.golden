@@ -1,0 +1,61 @@
+exit: 4
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  reset-limit          not run - no password-reset page was given: pass --reset-url (or --reset-page) and --reset-body, or --har with a recording that uses it
+  signup-limit         not run - no sign-up page was given: pass --signup-url (or --signup-page) and --signup-body, or --har with a recording that uses it
+  code-limit           not run - no verification-code page (second factor) was given: pass --code-url and --code-body, or --har with a recording that uses it
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+
+No checks completed. Nothing was tested.
+
+  reset-limit          skipped    0 finding(s) - no password-reset page was given: pass --reset-url (or --reset-page) and --reset-body, or --har with a recording that uses it
+  signup-limit         skipped    0 finding(s) - no sign-up page was given: pass --signup-url (or --signup-page) and --signup-body, or --har with a recording that uses it
+  code-limit           skipped    0 finding(s) - no verification-code page (second factor) was given: pass --code-url and --code-body, or --har with a recording that uses it
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [],
+  "mode": "local",
+  "plugins": [
+    {
+      "cause": "no-input",
+      "family": "dast",
+      "findings": 0,
+      "id": "reset-limit",
+      "reason": "no password-reset page was given: pass --reset-url (or --reset-page) and --reset-body, or --har with a recording that uses it",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "cause": "no-input",
+      "family": "dast",
+      "findings": 0,
+      "id": "signup-limit",
+      "reason": "no sign-up page was given: pass --signup-url (or --signup-page) and --signup-body, or --har with a recording that uses it",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "cause": "no-input",
+      "family": "dast",
+      "findings": 0,
+      "id": "code-limit",
+      "reason": "no verification-code page (second factor) was given: pass --code-url and --code-body, or --har with a recording that uses it",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}

@@ -1,0 +1,64 @@
+exit: 0
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  access-control       siegekit 0.0.0-dev: replay 1 GET and HEAD request(s) from a.har as account A, as account C, as account B and with no login
+                       and every GET route of the OpenAPI spec, if one is given or found, filled with IDs from a.har (at most 500, ADR 0052)
+  access-control-write siegekit 0.0.0-dev: replay 2 POST, PUT, PATCH and DELETE request(s) from a.har, and try 2 PUT, PATCH or DELETE request(s) it did not make on account A's objects, as account C, with no login and as account B, each on a copy of account A's object where the recording shows how A made it; this changes data
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+access-control replays requests, and access-control-write replays writes with the sessions of accounts A (the HAR file's session), B (SIEGEKIT_SESSION_B) and C (SIEGEKIT_SESSION_C). Type "test accounts" to confirm they are test accounts you own, not a real person's: access-control-write will send these 4 request(s) to http://localhost:3000/:
+  POST /api/items/
+  PUT /api/items/7
+  PATCH /api/items/7 (not in the recording)
+  DELETE /api/items/7 (not in the recording)
+Each is sent as account C, with no login and as account B; where the recording shows how account A made the object, SiegeKit first makes a copy with A's request. Only what the recording did is tested, plus PUT, PATCH and DELETE on A's objects: record every kind of change the app has (create, edit and delete each kind of object, send each form, finish a purchase). This changes data in the app: use a throwaway database or a snapshot. Type "change test data" to run them: OpenAPI spec: http://localhost:3000/openapi.json.
+access-control: replaying 1 request(s).
+access-control-write: replaying 4 write(s).
+
+No issues found by the 2 check(s) that ran. This does not mean the application is secure.
+
+  access-control       ran        0 finding(s) (tested from a.har, 1 request(s) recorded as account A; account B from SIEGEKIT_SESSION_B; account C from SIEGEKIT_SESSION_C) (result: replayed 1 request(s) from the HAR file: accounts B and C not tested (SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C not set), no-login reads not reported (no --har-user), 0 with secret fields for no login; 3 not GET or HEAD not replayed) (not proven complete) (2 request(s) answered by the target, 0 refused by SiegeKit)
+  access-control-write ran        0 finding(s) (tested from a.har, 2 write(s) recorded as account A, 2 tried on A's objects; account B from SIEGEKIT_SESSION_B; account C from SIEGEKIT_SESSION_C) (result: replayed 0 write(s) from the HAR file with no login (SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C not set: accounts B and C are not tested) (0 replay(s)): 0 high, 0 medium; none was accepted; 1 not replayed because they could log in, log out or lock an account out: POST /logout) (not proven complete) (6 request(s) answered by the target, 0 refused by SiegeKit)
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [],
+  "mode": "local",
+  "plugins": [
+    {
+      "completeness": "not-proven",
+      "family": "dast",
+      "findings": 0,
+      "id": "access-control",
+      "input": "a.har, 1 request(s) recorded as account A; account B from SIEGEKIT_SESSION_B; account C from SIEGEKIT_SESSION_C",
+      "requests": 2,
+      "result": "replayed 1 request(s) from the HAR file: accounts B and C not tested (SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C not set), no-login reads not reported (no --har-user), 0 with secret fields for no login; 3 not GET or HEAD not replayed",
+      "status": "ran",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "completeness": "not-proven",
+      "family": "dast",
+      "findings": 0,
+      "id": "access-control-write",
+      "input": "a.har, 2 write(s) recorded as account A, 2 tried on A's objects; account B from SIEGEKIT_SESSION_B; account C from SIEGEKIT_SESSION_C",
+      "requests": 6,
+      "result": "replayed 0 write(s) from the HAR file with no login (SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C not set: accounts B and C are not tested) (0 replay(s)): 0 high, 0 medium; none was accepted; 1 not replayed because they could log in, log out or lock an account out: POST /logout",
+      "status": "ran",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}
+--- audit.log
+{"addresses":["127.0.0.1"],"mode":"local","plugins":["access-control","access-control-write"],"siegekitVersion":"0.0.0-dev","target":"http://localhost:3000/","verification":"loopback"}

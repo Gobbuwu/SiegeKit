@@ -1,0 +1,105 @@
+exit: 3
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  backend-live         siegekit 0.0.0-dev: one GET (at most one row) per table or path at https://abcdefghijklmnop.supabase.co/ (104.18.38.10), with the app's own public key; table or path names from the app's scripts and <tmp>
+  storage-write        siegekit 0.0.0-dev: upload one 36-byte text file to the root of each bucket and to folders named in the app's scripts at https://abcdefghijklmnop.supabase.co (104.18.38.10), read it back and delete it, at most 5 files; lists them and asks before the first upload
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 (and https://abcdefghijklmnop.supabase.co for backend-live) (and https://abcdefghijklmnop.supabase.co for storage-write) is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+backend-live reads data from https://abcdefghijklmnop.supabase.co/, which is not on this machine. Type its host name (abcdefghijklmnop.supabase.co) to confirm it is this app's backend and you may test it: backend-live: reading https://abcdefghijklmnop.supabase.co/.
+storage-write will upload one 36-byte text file ("SiegeKit write test. Safe to delete.") to each of these 2 location(s) in Supabase Storage, read it back, and delete it:
+  avatars/siegekit-write-test-<random>.txt
+  avatars/public/siegekit-write-test-<random>.txt
+Where the rules allow the upload but refuse the delete, the file stays, and SiegeKit lists it for you to delete. An upload and a delete can also start the app's own storage triggers, such as functions that resize images, record uploads or send messages; SiegeKit does not see or delete what they create. Type "write test files" to upload them: storage-write: uploading 2 test file(s) to https://abcdefghijklmnop.supabase.co.
+
+2 issue(s) found by the 2 check(s) that ran.
+
+  backend-live         ran        0 finding(s) (tested from Supabase https://abcdefghijklmnop.supabase.co/; 1 name(s) from the app's scripts, 1 from --source; public key from 002-main.js) (result: 1 tables tested: 0 readable, 1 empty or protected by row-level security) (not proven complete) (3 request(s) answered by the target, 0 refused by SiegeKit)
+  storage-write        ran        2 finding(s) (tested from Supabase Storage https://abcdefghijklmnop.supabase.co; 1 bucket(s) and 1 folder(s) from the app's scripts, 0 name(s) from --source; public key from 002-main.js) (result: 2 location(s) tested: 2 accepted an upload with no login, 2 read back; every test file was deleted) (not proven complete) (8 request(s) answered by the target, 0 refused by SiegeKit)
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [
+    {
+      "cwes": [
+        "CWE-284",
+        "CWE-862"
+      ],
+      "family": "dast",
+      "fingerprint": "d6d78692f84757dff1e5c1e6e39e5e7e",
+      "location": {
+        "uri": "https://abcdefghijklmnop.supabase.co/storage/v1/object/avatars/"
+      },
+      "message": "SiegeKit uploaded a 36-byte text file to avatars/siegekit-write-test-<random>.txt with the public key in the app's scripts (002-main.js), so anyone who loads the app, which serves that key, can store files here: they can fill the bucket, run up its bill, or host files under the app's name. The file could also be read back without signing in. Limit the insert policy on storage.objects to signed-in users and their own folder, for example \"to authenticated with check (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text)\".",
+      "ruleId": "storage-public-write",
+      "severity": "critical",
+      "sources": [
+        {
+          "plugin": "storage-write",
+          "ruleId": "storage-public-write"
+        }
+      ],
+      "title": "Anyone can upload files to this storage bucket"
+    },
+    {
+      "cwes": [
+        "CWE-284",
+        "CWE-862"
+      ],
+      "family": "dast",
+      "fingerprint": "432c6654d38890787e55f32ae7b978b8",
+      "location": {
+        "uri": "https://abcdefghijklmnop.supabase.co/storage/v1/object/avatars/public/"
+      },
+      "message": "SiegeKit uploaded a 36-byte text file to avatars/public/siegekit-write-test-<random>.txt with the public key in the app's scripts (002-main.js), so anyone who loads the app, which serves that key, can store files here: they can fill the bucket, run up its bill, or host files under the app's name. The file could also be read back without signing in. Limit the insert policy on storage.objects to signed-in users and their own folder, for example \"to authenticated with check (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text)\".",
+      "ruleId": "storage-public-write",
+      "severity": "critical",
+      "sources": [
+        {
+          "plugin": "storage-write",
+          "ruleId": "storage-public-write"
+        }
+      ],
+      "title": "Anyone can upload files to this storage bucket"
+    }
+  ],
+  "mode": "local",
+  "plugins": [
+    {
+      "completeness": "not-proven",
+      "family": "dast",
+      "findings": 0,
+      "id": "backend-live",
+      "input": "Supabase https://abcdefghijklmnop.supabase.co/; 1 name(s) from the app's scripts, 1 from --source; public key from 002-main.js",
+      "requests": 3,
+      "result": "1 tables tested: 0 readable, 1 empty or protected by row-level security",
+      "status": "ran",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "completeness": "not-proven",
+      "family": "dast",
+      "findings": 2,
+      "id": "storage-write",
+      "input": "Supabase Storage https://abcdefghijklmnop.supabase.co; 1 bucket(s) and 1 folder(s) from the app's scripts, 0 name(s) from --source; public key from 002-main.js",
+      "requests": 8,
+      "result": "2 location(s) tested: 2 accepted an upload with no login, 2 read back; every test file was deleted",
+      "status": "ran",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}
+--- audit.log
+{"addresses":["127.0.0.1"],"mode":"local","plugins":["backend-live","storage-write"],"siegekitVersion":"0.0.0-dev","target":"http://localhost:3000/","verification":"loopback"}
+{"addresses":["104.18.38.10"],"confirmedHost":"abcdefghijklmnop.supabase.co","mode":"local","plugins":["backend-live"],"siegekitVersion":"0.0.0-dev","target":"https://abcdefghijklmnop.supabase.co/","verification":"typed backend host"}
+{"addresses":["104.18.38.10"],"confirmedHost":"abcdefghijklmnop.supabase.co","mode":"local","plugins":["storage-write"],"siegekitVersion":"0.0.0-dev","target":"https://abcdefghijklmnop.supabase.co/","verification":"typed storage host (for backend-live) + typed phrase"}

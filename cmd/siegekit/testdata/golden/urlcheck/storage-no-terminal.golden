@@ -1,0 +1,42 @@
+exit: 4
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  storage-write        siegekit 0.0.0-dev: upload one 36-byte text file to the root of each bucket and to folders named in the app's scripts at http://127.0.0.1:<port> (127.0.0.1), read it back and delete it, at most 5 files; lists them and asks before the first upload
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 (and http://127.0.0.1:<port> for storage-write) is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+  storage-write        not run - it uploads files to the app's storage, so a person must type "write test files" in a terminal; run this command yourself (an AI assistant should ask you to). No flag skips this
+
+No checks completed. Nothing was tested.
+
+  storage-write        skipped    0 finding(s) - it uploads files to the app's storage, so a person must type "write test files" in a terminal; run this command yourself (an AI assistant should ask you to). No flag skips this (tested from Supabase Storage http://127.0.0.1:<port>; 1 bucket(s) and 1 folder(s) from the app's scripts; public key from 002-main.js) (2 request(s) answered by the target, 0 refused by SiegeKit)
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [],
+  "mode": "local",
+  "plugins": [
+    {
+      "cause": "not-confirmed",
+      "family": "dast",
+      "findings": 0,
+      "id": "storage-write",
+      "input": "Supabase Storage http://127.0.0.1:<port>; 1 bucket(s) and 1 folder(s) from the app's scripts; public key from 002-main.js",
+      "reason": "it uploads files to the app's storage, so a person must type \"write test files\" in a terminal; run this command yourself (an AI assistant should ask you to). No flag skips this",
+      "requests": 2,
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}
+--- audit.log
+{"addresses":["127.0.0.1"],"mode":"local","plugins":["storage-write"],"siegekitVersion":"0.0.0-dev","target":"http://localhost:3000/","verification":"loopback"}

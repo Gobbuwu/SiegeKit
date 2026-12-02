@@ -1,0 +1,44 @@
+exit: 0
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  access-control       siegekit 0.0.0-dev: replay 1 GET and HEAD request(s) from a.har as account A and with no login (SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C not set: accounts B and C are not tested)
+                       and every GET route of the OpenAPI spec, if one is given or found, filled with IDs from a.har (at most 500, ADR 0052)
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+access-control replays requests with the sessions of account A (the HAR file's session). Type "test accounts" to confirm they are test accounts you own, not a real person's: OpenAPI spec: http://localhost:3000/openapi.json.
+access-control: replaying 2 request(s).
+
+No issues found by the 1 check(s) that ran. This does not mean the application is secure.
+
+  access-control       ran        0 finding(s) (tested from a.har, 1 request(s) recorded as account A; 1 route(s) from the OpenAPI spec http://localhost:3000/openapi.json) (result: replayed 1 request(s) (0 from the HAR file, 1 from the OpenAPI spec): accounts B and C not tested (SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C not set), no-login reads not reported (no --har-user), 0 with secret fields for no login) (not proven complete) (2 request(s) answered by the target, 0 refused by SiegeKit)
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [],
+  "mode": "local",
+  "plugins": [
+    {
+      "completeness": "not-proven",
+      "family": "dast",
+      "findings": 0,
+      "id": "access-control",
+      "input": "a.har, 1 request(s) recorded as account A; 1 route(s) from the OpenAPI spec http://localhost:3000/openapi.json",
+      "requests": 2,
+      "result": "replayed 1 request(s) (0 from the HAR file, 1 from the OpenAPI spec): accounts B and C not tested (SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C not set), no-login reads not reported (no --har-user), 0 with secret fields for no login",
+      "status": "ran",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}
+--- audit.log
+{"addresses":["127.0.0.1"],"mode":"local","plugins":["access-control"],"siegekitVersion":"0.0.0-dev","target":"http://localhost:3000/","verification":"loopback"}

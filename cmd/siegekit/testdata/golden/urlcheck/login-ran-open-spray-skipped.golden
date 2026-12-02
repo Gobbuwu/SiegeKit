@@ -1,0 +1,75 @@
+exit: 0
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  login-throttle       siegekit 0.0.0-dev: 1 login for "tester" with its password from SIEGEKIT_LOGIN_PASSWORD, then 20 with a random wrong password, POST http://localhost:3000/rest/user/login, one per second; the account may be locked
+  login-spray          siegekit 0.0.0-dev: only if login-throttle sees a limit, 20 logins for invented user names (siegekit-nobody-1 and on) with one wrong password, POST http://localhost:3000/rest/user/login, one per second
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+login-throttle can lock the test account "tester". login-spray may send up to 20 logins for invented user names. Type yes to run them: login-throttle: sending 1 login with the right password, then 20 with a wrong one, one per second.
+
+1 issue(s) found by the 1 check(s) that ran.
+
+  login-throttle       ran        1 finding(s) (tested from POST http://localhost:3000/rest/user/login as "tester") (result: no limit seen in 20 attempts, all answered 401; the right password 200) (not proven complete) (21 request(s) answered by the target, 0 refused by SiegeKit)
+  login-spray          skipped    0 finding(s) - login-throttle saw no limit on one account, so many accounts from the same address cannot be limited either; nothing to add
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [
+    {
+      "cwes": [
+        "CWE-307"
+      ],
+      "family": "dast",
+      "fingerprint": "e4100989cc504e7f7252c6b101f8fe8c",
+      "location": {
+        "uri": "http://localhost:3000/rest/user/login"
+      },
+      "message": "20 logins for the test account \"tester\" with a wrong password, one per second, all got the same answer (401) with no slowdown, block, lockout or CAPTCHA, so an attacker can make at least 20 guesses at this account's password. A login with the right password first 200, so these logins reached the app's login code. Many apps limit failed logins at 5 to 30, and NIST SP 800-63B allows at most 100 in a row for one account; SiegeKit does not see a limit set above 20 attempts. If the app has no limit, add one, for example a growing delay, a temporary lock or a CAPTCHA. SiegeKit does not see a limit per IP address or one across many accounts.",
+      "ruleId": "login-not-limited",
+      "severity": "medium",
+      "sources": [
+        {
+          "plugin": "login-throttle",
+          "ruleId": "login-not-limited"
+        }
+      ],
+      "title": "No limit seen in 20 failed logins"
+    }
+  ],
+  "mode": "local",
+  "plugins": [
+    {
+      "completeness": "not-proven",
+      "family": "dast",
+      "findings": 1,
+      "id": "login-throttle",
+      "input": "POST http://localhost:3000/rest/user/login as \"tester\"",
+      "requests": 21,
+      "result": "no limit seen in 20 attempts, all answered 401; the right password 200",
+      "status": "ran",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "cause": "no-input",
+      "family": "dast",
+      "findings": 0,
+      "id": "login-spray",
+      "reason": "login-throttle saw no limit on one account, so many accounts from the same address cannot be limited either; nothing to add",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}
+--- audit.log
+{"addresses":["127.0.0.1"],"confirmedHost":"localhost","mode":"local","plugins":["login-throttle","login-spray"],"siegekitVersion":"0.0.0-dev","target":"http://localhost:3000/","verification":"loopback + typed yes"}

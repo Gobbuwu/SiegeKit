@@ -1,0 +1,55 @@
+exit: 4
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  login-throttle       siegekit 0.0.0-dev: 1 login for "tester" with its password from SIEGEKIT_LOGIN_PASSWORD, then 20 with a random wrong password, POST http://localhost:3000/rest/user/login, one per second; the account may be locked
+  login-spray          siegekit 0.0.0-dev: only if login-throttle sees a limit, 20 logins for invented user names (siegekit-nobody-1 and on) with one wrong password, POST http://localhost:3000/rest/user/login, one per second
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+login-throttle can lock the test account "tester". login-spray may send up to 20 logins for invented user names. Type yes to run them: login-throttle: sending 1 login with the right password, then 20 with a wrong one, one per second.
+
+No issues found by the 1 check(s) that ran. This does not mean the application is secure.
+This run is incomplete: at least one check failed, timed out or was cut short.
+
+  login-throttle       ran        0 finding(s) (tested from POST http://localhost:3000/rest/user/login as "tester") (result: limited after 5 of 20 attempts: 429 Too Many Requests) (not proven complete) (7 request(s) answered by the target, 0 refused by SiegeKit)
+  login-spray          failed     0 finding(s) - stopped by SiegeKit: the host stopped serving the app before this check: the start page answered 403 (text/plain, 25000 bytes); at the run's first check it answered 200 (cut short: host-blocked)
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [],
+  "mode": "local",
+  "plugins": [
+    {
+      "completeness": "not-proven",
+      "family": "dast",
+      "findings": 0,
+      "id": "login-throttle",
+      "input": "POST http://localhost:3000/rest/user/login as \"tester\"",
+      "requests": 7,
+      "result": "limited after 5 of 20 attempts: 429 Too Many Requests",
+      "status": "ran",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "family": "dast",
+      "findings": 0,
+      "id": "login-spray",
+      "reason": "stopped by SiegeKit: the host stopped serving the app before this check: the start page answered 403 (text/plain, 25000 bytes); at the run's first check it answered 200",
+      "status": "failed",
+      "stop": "host-blocked",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}
+--- audit.log
+{"addresses":["127.0.0.1"],"confirmedHost":"localhost","mode":"local","plugins":["login-throttle","login-spray"],"siegekitVersion":"0.0.0-dev","target":"http://localhost:3000/","verification":"loopback + typed yes"}

@@ -1,0 +1,38 @@
+exit: 4
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  backend-live         siegekit 0.0.0-dev: one GET (at most one row) per table or path at https://abcdefghijklmnop.supabase.co/ (104.18.38.10), with the app's own public key; table or path names from the app's scripts
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 (and https://abcdefghijklmnop.supabase.co for backend-live) is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+  backend-live         not run - the backend abcdefghijklmnop.supabase.co is not on this machine, so a person must type its host name in a terminal; run this command yourself (an AI assistant should ask you to). No flag skips this
+
+No checks completed. Nothing was tested.
+
+  backend-live         skipped    0 finding(s) - the backend abcdefghijklmnop.supabase.co is not on this machine, so a person must type its host name in a terminal; run this command yourself (an AI assistant should ask you to). No flag skips this
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [],
+  "mode": "local",
+  "plugins": [
+    {
+      "cause": "not-confirmed",
+      "family": "dast",
+      "findings": 0,
+      "id": "backend-live",
+      "reason": "the backend abcdefghijklmnop.supabase.co is not on this machine, so a person must type its host name in a terminal; run this command yourself (an AI assistant should ask you to). No flag skips this",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}

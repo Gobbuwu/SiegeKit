@@ -1,0 +1,70 @@
+exit: 4
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  reset-limit          siegekit 0.0.0-dev: up to 20 requests POST http://localhost:3000/rest/user/reset-password (from --reset-url), with wrong answers, one per second, stopping at the first sign of a limit
+  signup-limit         siegekit 0.0.0-dev: up to 20 requests POST http://localhost:3000/api/Users (from --signup-url), each with a new user name (siegekit-new-...), one per second, stopping at the first sign of a limit
+  code-limit           siegekit 0.0.0-dev: up to 20 requests POST http://localhost:3000/rest/2fa/verify (from --code-url), with wrong codes, one per second, stopping at the first sign of a limit
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+reset-limit sends up to 20 password-reset requests to http://localhost:3000/rest/user/reset-password, so the app may send up to 20 emails or texts to the address in them. signup-limit creates up to 20 accounts at http://localhost:3000/api/Users and may send up to 20 emails or texts. code-limit sends up to 20 wrong codes to http://localhost:3000/rest/2fa/verify. Type yes to run them: reset-limit: sending up to 20 requests to the password-reset page, one per second.
+signup-limit: sending up to 20 requests to the sign-up page, one per second.
+code-limit: sending up to 20 requests to the verification-code page (second factor), one per second.
+
+No checks completed. Nothing was tested.
+This run is incomplete: at least one check failed, timed out or was cut short.
+
+  reset-limit          failed     0 finding(s) - connection reset by peer; 2 answered below 400, so the app may have sent up to 2 emails or texts (tested from POST http://localhost:3000/rest/user/reset-password (from --reset-url)) (2 request(s) answered by the target, 0 refused by SiegeKit)
+  signup-limit         failed     0 finding(s) - connection reset by peer; 2 answered below 400, so up to 2 accounts may have been made, named siegekit-new-... (tested from POST http://localhost:3000/api/Users (from --signup-url)) (2 request(s) answered by the target, 0 refused by SiegeKit)
+  code-limit           failed     0 finding(s) - connection reset by peer (tested from POST http://localhost:3000/rest/2fa/verify (from --code-url)) (2 request(s) answered by the target, 0 refused by SiegeKit)
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [],
+  "mode": "local",
+  "plugins": [
+    {
+      "family": "dast",
+      "findings": 0,
+      "id": "reset-limit",
+      "input": "POST http://localhost:3000/rest/user/reset-password (from --reset-url)",
+      "reason": "connection reset by peer; 2 answered below 400, so the app may have sent up to 2 emails or texts",
+      "requests": 2,
+      "status": "failed",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "family": "dast",
+      "findings": 0,
+      "id": "signup-limit",
+      "input": "POST http://localhost:3000/api/Users (from --signup-url)",
+      "reason": "connection reset by peer; 2 answered below 400, so up to 2 accounts may have been made, named siegekit-new-...",
+      "requests": 2,
+      "status": "failed",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "family": "dast",
+      "findings": 0,
+      "id": "code-limit",
+      "input": "POST http://localhost:3000/rest/2fa/verify (from --code-url)",
+      "reason": "connection reset by peer",
+      "requests": 2,
+      "status": "failed",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}
+--- audit.log
+{"addresses":["127.0.0.1"],"confirmedHost":"localhost","mode":"local","plugins":["reset-limit","signup-limit","code-limit"],"siegekitVersion":"0.0.0-dev","target":"http://localhost:3000/","verification":"loopback + typed yes"}

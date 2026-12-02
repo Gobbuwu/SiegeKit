@@ -1,0 +1,43 @@
+exit: 4
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  public-maps          siegekit 0.0.0-dev: GET 11 paths where API specs are often served, and the source maps of the start page's scripts and styles; report each one served
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+public-maps: looking for served API specs and source maps.
+
+No checks completed. Nothing was tested.
+This run is incomplete: at least one check failed, timed out or was cut short.
+
+  public-maps          failed     0 finding(s) - stopped by SiegeKit: the host stopped serving the app during this check: after it, the start page answered 403 (text/plain, 25000 bytes); at the run's first check it answered 200 (tested from 11 spec path(s) on http://localhost:3000, and the source maps of the files the start page http://localhost:3000/ links) (cut short: host-blocked) (12 request(s) answered by the target, 0 refused by SiegeKit)
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [],
+  "mode": "local",
+  "plugins": [
+    {
+      "family": "dast",
+      "findings": 0,
+      "id": "public-maps",
+      "input": "11 spec path(s) on http://localhost:3000, and the source maps of the files the start page http://localhost:3000/ links",
+      "reason": "stopped by SiegeKit: the host stopped serving the app during this check: after it, the start page answered 403 (text/plain, 25000 bytes); at the run's first check it answered 200",
+      "requests": 12,
+      "status": "failed",
+      "stop": "host-blocked",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}
+--- audit.log
+{"addresses":["127.0.0.1"],"mode":"local","plugins":["public-maps"],"siegekitVersion":"0.0.0-dev","target":"http://localhost:3000/","verification":"loopback"}

@@ -1,0 +1,45 @@
+exit: 4
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  storage-write        siegekit 0.0.0-dev: upload one 36-byte text file to the root of each bucket and to folders named in the app's scripts at http://127.0.0.1:<port> (127.0.0.1), read it back and delete it, at most 5 files; lists them and asks before the first upload
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 (and http://127.0.0.1:<port> for storage-write) is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+storage-write will upload one 36-byte text file ("SiegeKit write test. Safe to delete.") to each of these 2 location(s) in Supabase Storage, read it back, and delete it:
+  avatars/siegekit-write-test-<random>.txt
+  avatars/public/siegekit-write-test-<random>.txt
+Where the rules allow the upload but refuse the delete, the file stays, and SiegeKit lists it for you to delete. An upload and a delete can also start the app's own storage triggers, such as functions that resize images, record uploads or send messages; SiegeKit does not see or delete what they create. Type "write test files" to upload them:   storage-write        not run - not confirmed: "write test files" was not typed
+
+No checks completed. Nothing was tested.
+
+  storage-write        skipped    0 finding(s) - not confirmed: "write test files" was not typed (tested from Supabase Storage http://127.0.0.1:<port>; 1 bucket(s) and 1 folder(s) from the app's scripts; public key from 002-main.js) (2 request(s) answered by the target, 0 refused by SiegeKit)
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [],
+  "mode": "local",
+  "plugins": [
+    {
+      "cause": "not-confirmed",
+      "family": "dast",
+      "findings": 0,
+      "id": "storage-write",
+      "input": "Supabase Storage http://127.0.0.1:<port>; 1 bucket(s) and 1 folder(s) from the app's scripts; public key from 002-main.js",
+      "reason": "not confirmed: \"write test files\" was not typed",
+      "requests": 2,
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}
+--- audit.log
+{"addresses":["127.0.0.1"],"mode":"local","plugins":["storage-write"],"siegekitVersion":"0.0.0-dev","target":"http://localhost:3000/","verification":"loopback"}

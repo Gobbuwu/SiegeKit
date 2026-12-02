@@ -1,0 +1,6 @@
+exit: 1
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+--- stderr
+siegekit scan: --only names login-throttle, which --profile quick does not run

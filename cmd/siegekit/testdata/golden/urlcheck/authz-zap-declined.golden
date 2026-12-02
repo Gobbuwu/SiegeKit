@@ -1,0 +1,53 @@
+exit: 4
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Already installed (not downloaded again): zap 2.17.0 container image, alpine 3.24.4 container image (runs SiegeKit's relay for web tests).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  zap-active           zap 2.17.0: ZAP attack scan (local targets only)
+  access-control       siegekit 0.0.0-dev: replay 1 GET and HEAD request(s) from a.har as account A, as account C, as account B and with no login
+                       and every GET route of the OpenAPI spec, if one is given or found, filled with IDs from a.har (at most 500, ADR 0052)
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+zap-active send(s) attack payloads that can change or delete data in the app at http://localhost:3000/. Type yes to run them:   zap-active           not run - not confirmed: "yes" was not typed
+access-control replays requests with the sessions of accounts A (the HAR file's session), B (SIEGEKIT_SESSION_B) and C (SIEGEKIT_SESSION_C). Type "test accounts" to confirm they are test accounts you own, not a real person's:   access-control       not run - not confirmed: "test accounts" was not typed
+
+No checks completed. Nothing was tested.
+
+  access-control       skipped    0 finding(s) - not confirmed: "test accounts" was not typed
+  zap-active           skipped    0 finding(s) - not confirmed: "yes" was not typed
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [],
+  "mode": "local",
+  "plugins": [
+    {
+      "cause": "not-confirmed",
+      "family": "dast",
+      "findings": 0,
+      "id": "access-control",
+      "reason": "not confirmed: \"test accounts\" was not typed",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "cause": "not-confirmed",
+      "family": "dast",
+      "findings": 0,
+      "id": "zap-active",
+      "reason": "not confirmed: \"yes\" was not typed",
+      "status": "skipped",
+      "tool": "zap",
+      "version": "2.17.0"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}

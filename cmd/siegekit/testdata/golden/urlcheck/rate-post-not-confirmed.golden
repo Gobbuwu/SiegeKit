@@ -1,0 +1,38 @@
+exit: 4
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  rate-limit           siegekit 0.0.0-dev: up to 20 requests POST http://localhost:3000/api/search, one per second, stopping at the first sign of a limit
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+  rate-limit           not run - can change data, so it needs a person's confirmation: run this command in a terminal and type yes, or pass --authorized-host localhost if you (the person, not an AI assistant on its own) authorize it
+
+No checks completed. Nothing was tested.
+
+  rate-limit           skipped    0 finding(s) - can change data, so it needs a person's confirmation: run this command in a terminal and type yes, or pass --authorized-host localhost if you (the person, not an AI assistant on its own) authorize it
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [],
+  "mode": "local",
+  "plugins": [
+    {
+      "cause": "not-confirmed",
+      "family": "dast",
+      "findings": 0,
+      "id": "rate-limit",
+      "reason": "can change data, so it needs a person's confirmation: run this command in a terminal and type yes, or pass --authorized-host localhost if you (the person, not an AI assistant on its own) authorize it",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}
