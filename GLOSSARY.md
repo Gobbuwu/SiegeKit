@@ -8,3 +8,6 @@ Terms SiegeKit's code and decisions use with one meaning. Decisions are in [docs
 - **Check finish**: the facts about how one check ended (`report.Finish`): unavailable or ran, stops,
   gaps, failed requests, dropped findings, problems and notes. A check's report line, `Reason`
   included, is made only from these facts (ADR 0075, ADR 0077).
+- **URL check**: a check SiegeKit runs itself against a URL target, not a tool plugin (login-throttle,
+  access-control and the others in `internal/urlcheck`). Each declares when it cannot run, its plan
+  line, the confirmations it needs and its host-watch variant (ADR 0078).
