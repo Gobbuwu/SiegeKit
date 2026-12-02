@@ -10,7 +10,7 @@
 SiegeKit pulled each image once (`sandbox.Engine.Pull`, `docker|podman pull --quiet IMAGE@sha256:...`, called by `deps.Install`). One failed request failed the pull, and every check that needs the image was reported "not run - could not install". The same happened in CI to images the gate starts itself. Evidence:
 
 - SiegeKit's own pull, PR #110 gate run 46758733494, job 143041326984 ("Scan gin-gonic/gin (docker)", ubuntu-26.04): `could not install gosec 2.30.0 container image: download failed: failed to copy: httpReadSeeker: failed open: failed to do request: Get "https://ghcr.io/v2/securego/gosec/blobs/sha256:c012...": EOF`.
-- The gate's own app start, PR #102 gate run 46807226647 attempt 1, job 143208185667 ("Scan OWASP Juice Shop by URL (podman)"; the app runs on Docker): step `docker run -d --name juice-shop ...` failed with `failed to authorize: failed to fetch oauth token: Post "https://auth.docker.io/token": net/http: TLS handshake timeout`. The job was re-run to pass. Seven app starts in `gate.yml` pulled with no retry; the storage and logins gate scripts already had their own retry (`pull()`, Docker Hub then mirror.gcr.io, 3 rounds 20 s apart).
+- The gate's own app start, PR #102 gate run 46807226647 attempt 1, job 143208185667 ("Scan OWASP Juice Shop by URL (podman)"; the app runs on Docker): step `docker run -d --name juice-shop ...` failed with `failed to authorize: failed to fetch oauth token: Post "https://auth.docker.io/token": net/http: TLS handshake timeout`. The job was re-run to pass. Eight app image starts in `gate.yml` (six steps) pulled with no retry; the storage and logins gate scripts already had their own retry (`pull()`, Docker Hub then mirror.gcr.io, 3 rounds 20 s apart).
 - A second #102 re-run (firebase, docker, arm64) was reported by the coordinator; its log was not found (the Actions API answered 502 for that attempt's job list), so its cause is unverified.
 
 What the engines print, measured on 2026-12-02 in the development sandbox (linux/amd64, rootful, cgroup v1) with Docker 29.9.3 and Podman 4.9.3, pulling an absent digest and an absent repository from Docker Hub and GHCR, and from a local registry that drops every connection or answers 500, 429, 401, 403 or 404:
@@ -34,7 +34,7 @@ Docker made several requests per pull (HTTPS, then HTTP for a local registry); P
 3. At most 4 attempts, waiting 1, 2 and 4 s: ADR 0079's shape. A cancel (Ctrl+C) during a pull or a wait ends it at once and is not repeated. A pull keeps no time limit of its own (ADR 0076: the person can stop it, a fixed limit would cut real downloads on a slow link).
 4. The error keeps the engine's last line, adds "(attempt N of 4)" after more than one attempt, and keeps the pull-limit hint.
 5. The digest still decides what is installed: the reference is checked against `reImage` before the first attempt and is the same on every attempt, and the engine checks the digest. A repeat cannot install other bytes.
-6. CI: one `.github/gate/pull.sh ENGINE NAME@sha256:DIGEST` pulls every image the gate starts (the seven app starts in `gate.yml` and both gate scripts' `pull()`), keeping the scripts' rule: Docker Hub, then mirror.gcr.io, 3 rounds 20 s apart, and the failing registry's last line in the log. It retries everything, because its images are fixed and known to exist; the mirror covers Docker Hub's pull limit, which SiegeKit's own pull leaves to the person.
+6. CI: one `.github/gate/pull.sh ENGINE NAME@sha256:DIGEST` pulls every image the gate starts (the eight app image starts in `gate.yml` and both gate scripts' `pull()`), keeping the scripts' rule: Docker Hub, then mirror.gcr.io, 3 rounds 20 s apart, and the failing registry's last line in the log. It retries everything, because its images are fixed and known to exist; the mirror covers Docker Hub's pull limit, which SiegeKit's own pull leaves to the person.
 
 ## Verification
 
@@ -47,6 +47,7 @@ Docker made several requests per pull (HTTPS, then HTTP for a local registry); P
 - A dropped connection, a timed-out token request or a 5xx during a first scan no longer leaves checks "not run".
 - An image that is really missing, refused or rate-limited fails at once, as before.
 - With Podman, its own retries come on top: a lasting outage now costs about 4 times Podman's own retry time plus 7 s.
+- A registry that stays down costs each image its own 4 attempts (about 7 s plus 4 failed pulls each); there is no stop across images. SiegeKit pulls at most one image per plugin, one at a time (`deps.Install`).
 - A 403 whose registry text has none of the words (Docker prints only the registry's message) is repeated 3 times, at most 7 s.
 - The gate no longer needs a re-run for a registry blip on any image it starts.
 
