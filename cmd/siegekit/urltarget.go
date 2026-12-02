@@ -59,8 +59,9 @@ var reachable = egress.Reachable
 // newWatch is egress.NewWatch; tests replace it.
 var newWatch = egress.NewWatch
 
-// specGet fetches an OpenAPI spec from the target; tests replace it.
-var specGet = egress.Get
+// specSend fetches an OpenAPI spec from the target, and is the spec
+// probe's transport; tests replace it.
+var specSend egress.Sender = egress.SendHeader
 
 // prover checks deployed-mode proof of control; tests replace it.
 var prover interface {
@@ -591,10 +592,11 @@ func findSpec(ctx context.Context, cfg egress.Config, src specSource, deployed b
 		return specResult{state: specFound, spec: src.spec}
 	}
 	fetch := func(p string) (*openapi.Spec, error) {
-		status, b, err := specGet(ctx, cfg, p, openapi.MaxSize)
+		a, err := specSend(ctx, cfg, http.MethodGet, p, nil, nil, openapi.MaxSize)
 		if err != nil {
 			return nil, err
 		}
+		status, b := a.Status, a.Body
 		if status != 200 {
 			return nil, fmt.Errorf("answered %d", status)
 		}
@@ -676,7 +678,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		Gitleaks: gitleaks,
 	}, urlcheck.Deps{
 		Resolver: resolver, LoginCheck: loginCheck, SprayCheck: sprayCheck, RateLimitCheck: rateLimitCheck, OpenCatcher: openCatcher,
-		Collect: servedCollect, SpecGet: specGet, BackendCheck: backendCheck, KeyCheck: keyCheck, StorageWrite: storageWrite,
+		Collect: servedCollect, SpecSend: specSend, BackendCheck: backendCheck, KeyCheck: keyCheck, StorageWrite: storageWrite,
 		AuthzCheck: authzCheck, WriteCheck: writeCheck, ConfirmStorage: o.confirmStorage,
 	}, ownSelected)
 	if id := urls.QuickSkipped(o.only); id != "" {

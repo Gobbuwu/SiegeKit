@@ -119,18 +119,18 @@ const SettingsPath = "/auth/v1/settings"
 // that shows nothing about the key (none, a 5xx, a 408 or 429, too large
 // or broken off) fails the check as "could not be checked", never as a
 // refused key (fresh review round 7, PR #102).
-func KeyAccepted(ctx context.Context, cfg egress.Config, key string) (int, errkind.Outcome, error) {
+func KeyAccepted(ctx context.Context, sess *egress.Session, key string) (int, errkind.Outcome, error) {
+	cfg := sess.Config()
 	if !cfg.ReadOnly {
 		return 0, errkind.ToolGaveUp, errors.New("the key check runs only on a read-only configuration")
 	}
 	h := supabaseHeader(key)
 	h.Set("Accept", "application/json")
-	a, err := send(ctx, cfg, http.MethodGet, SettingsPath, h, nil, MaxAnswer)
+	a, o, err := sess.Send(ctx, http.MethodGet, SettingsPath, h, nil, MaxAnswer)
 	var status int
 	if a != nil {
 		status = a.Status
 	}
-	o := errkind.OutcomeOf(errkind.Request{Status: status, Err: err, ToolClosed: ctx.Err() != nil})
 	if o == errkind.ToolGaveUp { // an interrupt: SiegeKit's own, not the project's (owner review of PR #102)
 		return 0, o, ctx.Err()
 	}

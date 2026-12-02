@@ -124,30 +124,11 @@ func plural(k Kind, n int) string {
 	return string(k) + "s"
 }
 
-// send and sleep are replaced in tests.
-var (
-	send  = egress.Send
-	sleep = func(ctx context.Context, d time.Duration) error {
-		t := time.NewTimer(d)
-		defer t.Stop()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-t.C:
-			return nil
-		}
-	}
-	// now is the clock the request pacing reads; tests fix it, so the
-	// waits they check do not depend on how fast the machine is.
-	now = time.Now
-)
-
 type collector struct {
 	ctx      context.Context
-	cfg      egress.Config
+	sess     *egress.Session
 	interval time.Duration
 	dir      string
-	last     time.Time
 	sent     int // requests sent, answered or not: at most MaxRequests
 	res      Result
 	seen     map[string]bool
@@ -155,12 +136,13 @@ type collector struct {
 
 var errLimit = errors.New("request limit reached")
 
-// Collect fetches the start page of cfg.Target and the files it links into
-// dir, which must exist, with GET requests only, at most rate per second.
-// It fails only when the start page cannot be fetched or a file cannot be
-// written.
-func Collect(ctx context.Context, cfg egress.Config, rate float64, dir string) (Result, error) {
-	c := &collector{ctx: ctx, cfg: cfg, dir: dir, seen: map[string]bool{}}
+// Collect fetches the start page of the session's target and the files it
+// links into dir, which must exist, with GET requests only, at most rate
+// per second. It fails only when the start page cannot be fetched or a file
+// cannot be written.
+func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string) (Result, error) {
+	cfg := sess.Config()
+	c := &collector{ctx: ctx, sess: sess, dir: dir, seen: map[string]bool{}}
 	if rate > 0 {
 		c.interval = time.Duration(float64(time.Second) / rate)
 	}
@@ -281,7 +263,7 @@ func (c *collector) resolve(base *url.URL, ref string) (*url.URL, bool) {
 
 func (c *collector) sameOrigin(u *url.URL) bool {
 	t, err := target.Parse(u.Scheme + "://" + u.Host + "/")
-	return err == nil && t.Origin() == c.cfg.Target.Origin()
+	return err == nil && t.Origin() == c.sess.Config().Target.Origin()
 }
 
 func requestPath(u *url.URL) string {
@@ -302,14 +284,11 @@ func (c *collector) get(u *url.URL) (*egress.Answer, *url.URL, error) {
 		if c.sent >= MaxRequests {
 			return nil, u, errLimit
 		}
-		if !c.last.IsZero() {
-			if err := sleep(c.ctx, c.interval-now().Sub(c.last)); err != nil {
-				return nil, u, err
-			}
+		if err := c.sess.Pace(c.ctx, c.interval); err != nil {
+			return nil, u, err
 		}
-		c.last = now()
 		c.sent++
-		a, err := send(c.ctx, c.cfg, http.MethodGet, requestPath(u), "", nil, MaxFileSize)
+		a, _, err := c.sess.Send(c.ctx, http.MethodGet, requestPath(u), nil, nil, MaxFileSize)
 		if a != nil {
 			c.res.Requests++
 		}
@@ -343,7 +322,7 @@ func (c *collector) save(u *url.URL, k Kind, body []byte) error {
 	if err := os.WriteFile(filepath.Join(c.dir, name), body, 0o644); err != nil {
 		return err
 	}
-	c.res.Files = append(c.res.Files, File{Name: name, URL: c.cfg.Target.Origin() + u.EscapedPath(), Kind: k, Map: k == SourceMap && IsSourceMap(body), Size: int64(len(body))})
+	c.res.Files = append(c.res.Files, File{Name: name, URL: c.sess.Config().Target.Origin() + u.EscapedPath(), Kind: k, Map: k == SourceMap && IsSourceMap(body), Size: int64(len(body))})
 	return nil
 }
 

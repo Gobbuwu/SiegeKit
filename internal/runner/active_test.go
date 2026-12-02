@@ -383,10 +383,11 @@ func findsPlanted(t *testing.T, filesRoot string, ids ...string) {
 	opt := URLOptions{Version: "test", Target: tu, Addrs: cfg.Addrs, Limits: LocalLimits, FilesRoot: filesRoot}
 	if slices.ContainsFunc(ms, UsesOpenAPI) {
 		// As the CLI does: one GET from the host, then the sanity check.
-		status, b, err := egress.Get(context.Background(), egress.Config{Target: tu, Addrs: cfg.Addrs, Version: "test"}, "/openapi.json", openapi.MaxSize)
-		if err != nil || status != http.StatusOK {
-			t.Fatalf("fetch spec: %d %v", status, err)
+		a, err := egress.SendHeader(context.Background(), egress.Config{Target: tu, Addrs: cfg.Addrs, Version: "test"}, http.MethodGet, "/openapi.json", nil, nil, openapi.MaxSize)
+		if err != nil || a.Status != http.StatusOK {
+			t.Fatalf("fetch spec: %v %v", a, err)
 		}
+		b := a.Body
 		format, err := openapi.Check(b)
 		if err != nil {
 			t.Fatal(err)

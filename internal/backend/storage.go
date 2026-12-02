@@ -381,8 +381,8 @@ const maxStorageAnswer = 64 << 10
 // for every accepted upload even when ctx is cancelled, so an interrupted
 // run still cleans up. It fails when the storage answers nothing it can
 // read.
-func WriteStorage(ctx context.Context, cfg egress.Config, kind StorageKind, key string, locs []Location, leftOut int) (StorageResult, error) {
-	if cfg.ReadOnly {
+func WriteStorage(ctx context.Context, sess *egress.Session, kind StorageKind, key string, locs []Location, leftOut int) (StorageResult, error) {
+	if sess.Config().ReadOnly {
 		return StorageResult{}, errors.New("the storage write test needs a configuration that allows POST and DELETE")
 	}
 	r := StorageResult{Kind: kind, LeftOut: leftOut}
@@ -400,14 +400,10 @@ func WriteStorage(ctx context.Context, cfg egress.Config, kind StorageKind, key 
 	if len(locs) == 0 {
 		return r, errors.New("no bucket name was found in the app's scripts")
 	}
-	first := true
 	do := func(ctx context.Context, method, p string, h http.Header, body []byte) (*egress.Answer, error) {
-		if !first {
-			if err := sleep(ctx, Interval); err != nil {
-				return nil, err
-			}
+		if err := sess.Pace(ctx, Interval); err != nil {
+			return nil, err
 		}
-		first = false
 		hh := header.Clone()
 		if hh == nil {
 			hh = http.Header{}
@@ -415,7 +411,7 @@ func WriteStorage(ctx context.Context, cfg egress.Config, kind StorageKind, key 
 		for k, v := range h {
 			hh[k] = v
 		}
-		a, err := send(ctx, cfg, method, p, hh, body, maxStorageAnswer)
+		a, _, err := sess.Send(ctx, method, p, hh, body, maxStorageAnswer)
 		if a != nil {
 			r.Requests++
 		}

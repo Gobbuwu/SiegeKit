@@ -7,7 +7,7 @@ import (
 )
 
 // ErrTooLarge is returned when an answer is larger than the caller's
-// limit (egress.Send).
+// limit (egress.SendHeader).
 var ErrTooLarge = errors.New("answer larger than")
 
 // Outcome is what one request came to. It is decided only by OutcomeOf, so

@@ -63,7 +63,7 @@ func TestServedFindsPlantedIssues(t *testing.T) {
 	if err := os.Chmod(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	res, err := served.Collect(context.Background(), cfg, 100, dir)
+	res, err := served.Collect(context.Background(), egress.NewSession(cfg, egress.Hooks{}), 100, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

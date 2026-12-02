@@ -28,7 +28,8 @@ func useRateLimit(t *testing.T, res ratelimit.Result, err error) *[]rateCall {
 	t.Helper()
 	var calls []rateCall
 	old := rateLimitCheck
-	rateLimitCheck = func(_ context.Context, cfg egress.Config, e *ratelimit.Endpoint, n int) (ratelimit.Result, error) {
+	rateLimitCheck = func(_ context.Context, sess *egress.Session, e *ratelimit.Endpoint, n int) (ratelimit.Result, error) {
+		cfg := sess.Config()
 		calls = append(calls, rateCall{cfg, e, n})
 		return res, err
 	}

@@ -22,8 +22,9 @@ type rateCall struct {
 }
 
 // rateLimit returns a fake rate-limit check that records its calls.
-func rateLimit(res ratelimit.Result, err error, calls *[]rateCall) func(context.Context, egress.Config, *ratelimit.Endpoint, int) (ratelimit.Result, error) {
-	return func(_ context.Context, cfg egress.Config, e *ratelimit.Endpoint, n int) (ratelimit.Result, error) {
+func rateLimit(res ratelimit.Result, err error, calls *[]rateCall) func(context.Context, *egress.Session, *ratelimit.Endpoint, int) (ratelimit.Result, error) {
+	return func(_ context.Context, sess *egress.Session, e *ratelimit.Endpoint, n int) (ratelimit.Result, error) {
+		cfg := sess.Config()
 		*calls = append(*calls, rateCall{cfg, e, n})
 		return res, err
 	}
@@ -233,14 +234,17 @@ func loginInputs(t *testing.T) Inputs {
 	return Inputs{Login: l, LoginAttempts: 20, LoginPassword: "right-password"}
 }
 
-func loginFake(res login.Result, err error) func(context.Context, egress.Config, *login.Login, int, string) (login.Result, error) {
-	return func(context.Context, egress.Config, *login.Login, int, string) (login.Result, error) { return res, err }
+func loginFake(res login.Result, err error) func(context.Context, *egress.Session, *login.Login, int, string) (login.Result, error) {
+	return func(context.Context, *egress.Session, *login.Login, int, string) (login.Result, error) {
+		return res, err
+	}
 }
 
 // spray returns a fake spraying check that counts its calls and checks
 // what it was given.
-func spray(t *testing.T, res login.Result, n *int) func(context.Context, egress.Config, *login.Login, int, login.Result) (login.Result, error) {
-	return func(_ context.Context, cfg egress.Config, l *login.Login, attempts int, _ login.Result) (login.Result, error) {
+func spray(t *testing.T, res login.Result, n *int) func(context.Context, *egress.Session, *login.Login, int, login.Result) (login.Result, error) {
+	return func(_ context.Context, sess *egress.Session, l *login.Login, attempts int, _ login.Result) (login.Result, error) {
+		cfg := sess.Config()
 		*n++
 		if cfg.ReadOnly || l.Path != "/rest/user/login" || attempts != 20 {
 			t.Errorf("spray %+v %+v %d", cfg, l, attempts)
@@ -299,8 +303,9 @@ func TestLogin(t *testing.T) {
 	// A local run: POST allowed, and a login without a limit is a medium
 	// finding.
 	var cfgs []egress.Config
-	check := func(res login.Result, err error) func(context.Context, egress.Config, *login.Login, int, string) (login.Result, error) {
-		return func(_ context.Context, cfg egress.Config, l *login.Login, attempts int, right string) (login.Result, error) {
+	check := func(res login.Result, err error) func(context.Context, *egress.Session, *login.Login, int, string) (login.Result, error) {
+		return func(_ context.Context, sess *egress.Session, l *login.Login, attempts int, right string) (login.Result, error) {
+			cfg := sess.Config()
 			cfgs = append(cfgs, cfg)
 			if l.User != "tester" || l.Path != "/rest/user/login" || attempts != 20 || right != "right-password" {
 				t.Errorf("login check %+v, %d attempts", l, attempts)
@@ -363,7 +368,7 @@ func TestLogin(t *testing.T) {
 	}
 	in := loginInputs(t)
 	in.Login = l
-	o = run(t, newScan(t, in, Deps{LoginCheck: func(context.Context, egress.Config, *login.Login, int, string) (login.Result, error) {
+	o = run(t, newScan(t, in, Deps{LoginCheck: func(context.Context, *egress.Session, *login.Login, int, string) (login.Result, error) {
 		return login.Result{Attempts: 20, Requests: 16, Baseline: 303, Redirect: "/error", Right: "answered 303 to /", URL: "http://localhost:3000/login", Form: `multipart/form-data, button "Log in"`}, nil
 	}}, login.ID))
 	if p := o.get(t, login.ID); p.Requests() != 16 ||

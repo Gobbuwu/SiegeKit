@@ -31,7 +31,8 @@ func useStorage(t *testing.T, left ...string) *[]storageCall {
 	t.Helper()
 	var calls []storageCall
 	old := storageWrite
-	storageWrite = func(_ context.Context, cfg egress.Config, kind backend.StorageKind, key string, locs []backend.Location, leftOut int) (backend.StorageResult, error) {
+	storageWrite = func(_ context.Context, sess *egress.Session, kind backend.StorageKind, key string, locs []backend.Location, leftOut int) (backend.StorageResult, error) {
+		cfg := sess.Config()
 		calls = append(calls, storageCall{cfg, kind, key, locs, leftOut})
 		r := backend.StorageResult{Kind: kind, LeftOut: leftOut, Requests: 4 * len(locs)}
 		for _, l := range locs {

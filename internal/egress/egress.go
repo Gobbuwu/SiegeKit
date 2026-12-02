@@ -288,23 +288,11 @@ func Reachable(ctx context.Context, cfg Config) error {
 	return resp.Body.Close()
 }
 
-// Get sends one GET for path (which must start with "/") on the target's
-// origin from the host, through the same pinned transport as the proxy, and
-// returns the status and at most max bytes of the body; a longer body is an
-// error. Redirects are not followed. SiegeKit uses it to find an OpenAPI
-// spec on a local target (ADR 0025 item 4).
-func Get(ctx context.Context, cfg Config, path string, max int64) (int, []byte, error) {
-	a, err := Send(ctx, cfg, http.MethodGet, path, "", nil, max)
-	if a == nil {
-		return 0, nil, err
-	}
-	return a.Status, a.Body, err
-}
-
-// ErrTooLarge is returned by Send when an answer is larger than its limit.
+// ErrTooLarge is returned by SendHeader when an answer is larger than its
+// limit.
 var ErrTooLarge = errkind.ErrTooLarge
 
-// Answer is the target's answer to one request sent by Send.
+// Answer is the target's answer to one request sent by SendHeader.
 type Answer struct {
 	Status int
 	Header http.Header
@@ -313,24 +301,15 @@ type Answer struct {
 	Took time.Duration
 }
 
-// Send sends one request for path (which must start with "/") on the
-// target's origin from the host, through the same pinned transport as the
-// proxy, with body sent as contentType, and reads at most max bytes of the
-// answer; a longer body is an error, returned with the status and headers.
-// Redirects are not followed. A ReadOnly config allows only GET and HEAD.
-// SiegeKit uses it for its own checks: finding an OpenAPI spec (ADR 0025
-// item 4) and the login throttling check (ADR 0030).
-func Send(ctx context.Context, cfg Config, method, path, contentType string, body []byte, max int64) (*Answer, error) {
-	var h http.Header
-	if contentType != "" {
-		h = http.Header{"Content-Type": {contentType}}
-	}
-	return SendHeader(ctx, cfg, method, path, h, body, max)
-}
-
-// SendHeader is Send with request headers, such as a session cookie for
-// the access-control check (ADR 0035). User-Agent is always SiegeKit's own,
-// and Host, the connection, transfer and proxy headers cannot be set.
+// SendHeader sends one request for path (which must start with "/") on
+// the target's origin from the host, through the same pinned transport as
+// the proxy, with header, such as a session cookie for the access-control
+// check (ADR 0035), and reads at most max bytes of the answer; a longer
+// body is an error, returned with the status and headers. Redirects are not
+// followed. A ReadOnly config allows only GET and HEAD. SiegeKit's own
+// checks send through it, most of them through a Session (ADR 0082).
+// User-Agent is always SiegeKit's own, and Host, the connection, transfer
+// and proxy headers cannot be set.
 // cfg.Header is added last.
 func SendHeader(ctx context.Context, cfg Config, method, path string, header http.Header, body []byte, max int64) (*Answer, error) {
 	// A backstop: the flags' URLs are checked by target.OnOrigin (ADR 0042).
@@ -396,7 +375,7 @@ func SendHeader(ctx context.Context, cfg Config, method, path string, header htt
 	return a, nil
 }
 
-// BlockedError is returned by Send once the check's watch saw the host stop
+// BlockedError is returned by SendHeader once the check's watch saw the host stop
 // serving the app (ADR 0071).
 type BlockedError struct{ Block *Block }
 

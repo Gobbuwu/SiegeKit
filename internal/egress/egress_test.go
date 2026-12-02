@@ -676,14 +676,23 @@ func TestConnectionLimit(t *testing.T) {
 	}
 }
 
-func TestGet(t *testing.T) {
+// get1 sends one GET as the spec fetch does.
+func get1(cfg Config, path string, max int64) (int, []byte, error) {
+	a, err := SendHeader(context.Background(), cfg, http.MethodGet, path, nil, nil, max)
+	if a == nil {
+		return 0, nil, err
+	}
+	return a.Status, a.Body, err
+}
+
+func TestSendHeaderGet(t *testing.T) {
 	u := newUpstream(t, false, func() int { return http.StatusNotFound })
 	tu, err := target.Parse(fmt.Sprintf("http://app.test:%d/start/", u.port()))
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
-	status, b, err := Get(context.Background(), cfg, "/openapi.json", 100)
+	status, b, err := get1(cfg, "/openapi.json", 100)
 	if err != nil || status != http.StatusNotFound || string(b) != "hello from target" {
 		t.Fatalf("%d %q %v", status, b, err)
 	}
@@ -693,11 +702,11 @@ func TestGet(t *testing.T) {
 	if r.URL.Path != "/openapi.json" || r.Host != fmt.Sprintf("app.test:%d", u.port()) || r.Header.Get("User-Agent") != "SiegeKit/test" {
 		t.Errorf("%s %s %q", r.Host, r.URL, r.Header.Get("User-Agent"))
 	}
-	if _, _, err := Get(context.Background(), cfg, "/openapi.json", 5); err == nil || !strings.Contains(err.Error(), "larger than 5 bytes") {
+	if _, _, err := get1(cfg, "/openapi.json", 5); err == nil || !strings.Contains(err.Error(), "larger than 5 bytes") {
 		t.Errorf("size limit: %v", err)
 	}
 	for _, p := range []string{"openapi.json", "//evil.test/x", ""} {
-		if _, _, err := Get(context.Background(), cfg, p, 100); err == nil {
+		if _, _, err := get1(cfg, p, 100); err == nil {
 			t.Errorf("path %q accepted", p)
 		}
 	}
@@ -706,7 +715,7 @@ func TestGet(t *testing.T) {
 	}
 }
 
-func TestSend(t *testing.T) {
+func TestSendHeader(t *testing.T) {
 	var got struct {
 		method, ctype, body string
 	}
@@ -723,7 +732,7 @@ func TestSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
-	a, err := Send(context.Background(), cfg, http.MethodPost, "/login", "application/json", []byte(`{"a":1}`), 100)
+	a, err := SendHeader(context.Background(), cfg, http.MethodPost, "/login", http.Header{"Content-Type": {"application/json"}}, []byte(`{"a":1}`), 100)
 	if err != nil || a.Status != http.StatusTooManyRequests || string(a.Body) != "slow down" || a.Header.Get("Retry-After") != "5" || a.Took <= 0 {
 		t.Fatalf("%+v %v", a, err)
 	}
@@ -733,10 +742,10 @@ func TestSend(t *testing.T) {
 	// Deployed targets are read-only: no POST leaves SiegeKit.
 	got.method = ""
 	cfg.ReadOnly = true
-	if _, err := Send(context.Background(), cfg, http.MethodPost, "/login", "", nil, 100); err == nil || got.method != "" {
+	if _, err := SendHeader(context.Background(), cfg, http.MethodPost, "/login", nil, nil, 100); err == nil || got.method != "" {
 		t.Errorf("POST on a read-only target: %v, server saw %q", err, got.method)
 	}
-	if _, err := Send(context.Background(), cfg, http.MethodGet, "/login", "", nil, 100); err != nil || got.method != http.MethodGet {
+	if _, err := SendHeader(context.Background(), cfg, http.MethodGet, "/login", nil, nil, 100); err != nil || got.method != http.MethodGet {
 		t.Errorf("GET on a read-only target: %v, server saw %q", err, got.method)
 	}
 }

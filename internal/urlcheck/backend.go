@@ -202,19 +202,19 @@ func (s *Scan) runBackend(ctx context.Context, c *collected, extraRequests int, 
 		input += fmt.Sprintf(", %d from --source", len(fromSource))
 	}
 	pr.SetInput(input + key.input(envKey))
-	cfg := egress.Config{Target: s.Backend.URL, Addrs: p.addrs, VerifyTLS: p.public, Version: s.Version, ReadOnly: true}
+	sess := newSession(egress.Config{Target: s.Backend.URL, Addrs: p.addrs, VerifyTLS: p.public, Version: s.Version, ReadOnly: true})
 	// A key the person gave is checked first on a host not on this
 	// machine: there it is what ties a backend the scripts do not name
 	// to the app, and a wrong key would read as every table refused.
 	if key.from == backend.KeyEnv && p.remote {
-		n, o, err := s.KeyCheck(ctx, cfg, key.key)
+		n, o, err := s.KeyCheck(ctx, sess, key.key)
 		pr.AddRequests(n)
 		pr.AddFailure(o)
 		if err != nil {
 			return failed("%v", err)
 		}
 	}
-	res, err := s.BackendCheck(ctx, cfg, s.Backend, kind, key.key, names, over)
+	res, err := s.BackendCheck(ctx, sess, s.Backend, kind, key.key, names, over)
 	pr.AddRequests(res.Requests)
 	// Noted before the error is read, so a check that failed because no
 	// name got a usable answer keeps its gaps and failures (fresh review
@@ -390,14 +390,14 @@ func (s *Scan) runStorage(ctx context.Context, pr *report.Finish, col *collected
 		ro.ReadOnly = true
 		// storage-write does not count its failed requests yet (ADR 0076
 		// item 4).
-		n, _, err := s.KeyCheck(ctx, ro, key.key)
+		n, _, err := s.KeyCheck(ctx, newSession(ro), key.key)
 		pr.AddRequests(n)
 		if err != nil {
 			return failed("nothing was uploaded: %v", err)
 		}
 	}
 	fmt.Fprintf(stdout, "%s: uploading %d test file(s) to %s.\n", backend.StorageID, len(locs), st.URL.Origin())
-	res, err := s.StorageWrite(ctx, cfg, sc.Kind, key.key, locs, left)
+	res, err := s.StorageWrite(ctx, newSession(cfg), sc.Kind, key.key, locs, left)
 	pr.AddRequests(res.Requests)
 	if lo := res.Leftovers(); len(lo) > 0 {
 		fmt.Fprintf(stdout, "%s: %d test file(s) may still be there; delete them:\n", backend.StorageID, len(lo))

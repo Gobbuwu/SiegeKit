@@ -347,7 +347,7 @@ func TestWriteStorageFirebase(t *testing.T) {
 		s, _ := ParseStorage(srv.URL)
 		locs, _, _ := PlanFiles([]string{"demo.appspot.com"}, nil, []string{"uploads/"})
 		before := f.count()
-		r, err := WriteStorage(context.Background(), storageConfig(s), FirebaseStorage, "", locs, 0)
+		r, err := WriteStorage(context.Background(), sess(storageConfig(s)), FirebaseStorage, "", locs, 0)
 		srv.Close()
 		if err != nil || len(r.Outcomes) != 2 || len(r.Written()) != c.written || len(r.Leftovers()) != c.leftovers {
 			t.Errorf("%s: %+v %v", c.name, r, err)
@@ -407,7 +407,7 @@ func TestWriteStorageSupabase(t *testing.T) {
 		s, _ := ParseStorage(srv.URL)
 		locs, _, _ := PlanFiles([]string{"files", "missing"}, nil, []string{"uploads/"})
 		before := f.count()
-		r, err := WriteStorage(context.Background(), storageConfig(s), SupabaseStorage, key, locs, 0)
+		r, err := WriteStorage(context.Background(), sess(storageConfig(s)), SupabaseStorage, key, locs, 0)
 		srv.Close()
 		if err != nil || len(r.Outcomes) != 4 || len(r.Written()) != c.written || len(r.Leftovers()) != c.leftovers || f.count()-before != c.leftovers {
 			t.Errorf("%s: %+v %v, objects %d -> %d", c.name, r, err, before, f.count())
@@ -451,7 +451,7 @@ func TestWriteStorageInterrupted(t *testing.T) {
 		return c.Err()
 	}
 	t.Cleanup(func() { sleep = old })
-	r, err := WriteStorage(ctx, storageConfig(s), FirebaseStorage, "", locs, 0)
+	r, err := WriteStorage(ctx, sess(storageConfig(s)), FirebaseStorage, "", locs, 0)
 	if err == nil || len(r.Outcomes) != 1 || !r.Outcomes[0].Written || r.Outcomes[0].Left || f.count() != 0 {
 		t.Fatalf("%+v %v, %d objects, %q", r, err, f.count(), f.got)
 	}
@@ -478,7 +478,7 @@ func TestWriteStorageFails(t *testing.T) {
 		{storageConfig(s), "", "", locs, "cannot tell"},
 		{storageConfig(s), FirebaseStorage, "", nil, "no bucket name"},
 	} {
-		if _, err := WriteStorage(context.Background(), c.cfg, c.kind, c.key, c.locs, 0); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := WriteStorage(context.Background(), sess(c.cfg), c.kind, c.key, c.locs, 0); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v", c.want, err)
 		}
 	}
@@ -486,7 +486,7 @@ func TestWriteStorageFails(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }))
 	defer srv.Close()
 	s, _ = ParseStorage(srv.URL)
-	r, err := WriteStorage(context.Background(), storageConfig(s), FirebaseStorage, "", locs, 0)
+	r, err := WriteStorage(context.Background(), sess(storageConfig(s)), FirebaseStorage, "", locs, 0)
 	if err == nil || !strings.Contains(err.Error(), "no answer this check can read") || r.Requests != 1 {
 		t.Errorf("%+v %v", r, err)
 	}

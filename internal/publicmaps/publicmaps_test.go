@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"slices"
@@ -21,6 +22,34 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
+// getter is a fake target: one GET's status and body, as egress.Get.
+type getter func(ctx context.Context, cfg egress.Config, path string, max int64) (int, []byte, error)
+
+// sleep and now, when set, are the probe session's clock.
+var (
+	sleep func(context.Context, time.Duration) error
+	now   func() time.Time
+)
+
+// probeSpecs runs ProbeSpecs on a session whose transport is get (nil:
+// the real one) and whose clock is sleep and now.
+func probeSpecs(ctx context.Context, get getter, cfg egress.Config, rate float64) (Probe, error) {
+	h := egress.Hooks{Sleep: sleep, Now: now}
+	if get != nil {
+		h.Send = func(ctx context.Context, cfg egress.Config, method, path string, _ http.Header, _ []byte, max int64) (*egress.Answer, error) {
+			if method != http.MethodGet {
+				return nil, fmt.Errorf("method %s", method)
+			}
+			status, b, err := get(ctx, cfg, path, max)
+			if status == 0 {
+				return nil, err
+			}
+			return &egress.Answer{Status: status, Body: b}, err
+		}
+	}
+	return ProbeSpecs(ctx, egress.NewSession(cfg, h), rate)
+}
+
 func cfgFor(t *testing.T) egress.Config {
 	t.Helper()
 	u, err := target.Parse("http://app.test:3000/")
@@ -32,7 +61,7 @@ func cfgFor(t *testing.T) egress.Config {
 
 // useSite serves path -> body with 200, 404 for the rest, and records
 // the paths asked for. A nil body is a target that does not answer.
-func useSite(t *testing.T, s map[string][]byte) (Getter, *[]string) {
+func useSite(t *testing.T, s map[string][]byte) (getter, *[]string) {
 	t.Helper()
 	var got []string
 	oldSleep, oldNow := sleep, now
@@ -68,7 +97,7 @@ func TestProbeSpecs(t *testing.T) {
 		"/api/swagger.json":       []byte("swagger: '2.0'\npaths: {}\n"),
 		openapi.SwaggerUIInitPath: script,
 	})
-	p, err := ProbeSpecs(context.Background(), get, cfgFor(t), 100)
+	p, err := probeSpecs(context.Background(), get, cfgFor(t), 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +136,7 @@ func TestProbeSpecsRate(t *testing.T) {
 	}
 	start := time.Now()
 	now = func() time.Time { return start }
-	if _, err := ProbeSpecs(context.Background(), get, cfgFor(t), 10); err != nil {
+	if _, err := probeSpecs(context.Background(), get, cfgFor(t), 10); err != nil {
 		t.Fatal(err)
 	}
 	if len(waits) != len(Paths())-1 {
@@ -127,7 +156,7 @@ func TestProbeSpecsCanceled(t *testing.T) {
 		cancel()
 		return ctx.Err()
 	}
-	if _, err := ProbeSpecs(ctx, get, cfgFor(t), 1); !errors.Is(err, context.Canceled) || len(*got) != 1 {
+	if _, err := probeSpecs(ctx, get, cfgFor(t), 1); !errors.Is(err, context.Canceled) || len(*got) != 1 {
 		t.Errorf("err %v, sent %v", err, *got)
 	}
 }
@@ -181,7 +210,7 @@ func TestProbeSpecsStopsWhenBlocked(t *testing.T) {
 		}
 		return 404, []byte("not found"), nil
 	}
-	p, err := ProbeSpecs(context.Background(), get, cfgFor(t), 10)
+	p, err := probeSpecs(context.Background(), get, cfgFor(t), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +251,7 @@ func TestProbeSpecsFailed(t *testing.T) {
 	old := sleep
 	sleep = func(context.Context, time.Duration) error { return nil }
 	t.Cleanup(func() { sleep = old })
-	p, err := ProbeSpecs(context.Background(), get, cfgFor(t), 100)
+	p, err := probeSpecs(context.Background(), get, cfgFor(t), 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +348,7 @@ func TestProbeSpecsRealRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := egress.Config{Target: u, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
-	p, err := ProbeSpecs(context.Background(), egress.Get, cfg, 0)
+	p, err := probeSpecs(context.Background(), nil, cfg, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +372,7 @@ func TestProbeSpecsInterrupt(t *testing.T) {
 			cancel()
 			return status, nil, fmt.Errorf("read: %w", context.Canceled)
 		}
-		p, err := ProbeSpecs(ctx, get, egress.Config{}, 0)
+		p, err := probeSpecs(ctx, get, egress.Config{}, 0)
 		if !errors.Is(err, context.Canceled) || len(p.Failed) != 0 || p.Requests != 0 || p.Tried != 1 {
 			t.Errorf("%s: err %v, probe %+v", name, err, p)
 		}
@@ -366,7 +395,7 @@ func TestProbeSpecsStopsAfterTimeout(t *testing.T) {
 	old := sleep
 	sleep = func(context.Context, time.Duration) error { return nil }
 	t.Cleanup(func() { sleep = old })
-	p, err := ProbeSpecs(context.Background(), get, cfgFor(t), 100)
+	p, err := probeSpecs(context.Background(), get, cfgFor(t), 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,7 +431,7 @@ func TestProbeSpecsLoginPage(t *testing.T) {
 	old := sleep
 	sleep = func(context.Context, time.Duration) error { return nil }
 	t.Cleanup(func() { sleep = old })
-	p, err := ProbeSpecs(context.Background(), get, cfgFor(t), 100)
+	p, err := probeSpecs(context.Background(), get, cfgFor(t), 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +459,7 @@ func TestProbeSpecsSpecWithLoginExample(t *testing.T) {
 	old := sleep
 	sleep = func(context.Context, time.Duration) error { return nil }
 	t.Cleanup(func() { sleep = old })
-	p, err := ProbeSpecs(context.Background(), get, cfgFor(t), 100)
+	p, err := probeSpecs(context.Background(), get, cfgFor(t), 100)
 	if err != nil {
 		t.Fatal(err)
 	}

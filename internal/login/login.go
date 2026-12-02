@@ -245,24 +245,6 @@ func (r Result) Summary(planned int) string {
 	return s
 }
 
-// send and sleep are replaced in tests.
-var (
-	send  = egress.SendHeader
-	sleep = func(ctx context.Context, d time.Duration) error {
-		t := time.NewTimer(d)
-		defer t.Stop()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-t.C:
-			return nil
-		}
-	}
-	// now is the clock the request pacing reads; tests fix it, so the
-	// waits they check do not depend on how fast the machine is.
-	now = time.Now
-)
-
 // SprayID and SprayName describe the spraying check (ADR 0055 item 6).
 const (
 	SprayID   = "login-spray"
@@ -291,9 +273,9 @@ func SprayUser(l *Login, i int) string {
 // the whole address can still hold when Spray starts, and its first
 // answer is then the limited one Check saw, not a normal one (measured
 // with Supabase Auth, 2026-11-23), so that answer counts as a limit.
-func Spray(ctx context.Context, cfg egress.Config, l *Login, attempts int, after Result) (Result, error) {
+func Spray(ctx context.Context, sess *egress.Session, l *Login, attempts int, after Result) (Result, error) {
 	password := wrongPassword()
-	return run(ctx, cfg, l, attempts, "", func(i int) (string, string) { return SprayUser(l, i+1), password }, after.limit, after.normal)
+	return run(ctx, sess, l, attempts, "", func(i int) (string, string) { return SprayUser(l, i+1), password }, after.limit, after.normal)
 }
 
 // Check sends one login with the account's right password, then attempts
@@ -305,13 +287,13 @@ func Spray(ctx context.Context, cfg egress.Config, l *Login, attempts int, after
 // answer at least 3 times slower than the baseline and at least 1 second
 // long count as a limit (owner decision 2026-11-20, ADR 0030, ADR 0062).
 // When the right password is answered like a wrong one, the check fails:
-// its logins may never reach the login code (ADR 0062). cfg must not be
+// its logins may never reach the login code (ADR 0062). sess must not be
 // for a deployed target.
-func Check(ctx context.Context, cfg egress.Config, l *Login, attempts int, right string) (Result, error) {
+func Check(ctx context.Context, sess *egress.Session, l *Login, attempts int, right string) (Result, error) {
 	if err := CheckPassword(right); err != nil {
 		return Result{}, err
 	}
-	return run(ctx, cfg, l, attempts, right, func(int) (string, string) { return l.User, wrongPassword() }, nil, nil)
+	return run(ctx, sess, l, attempts, right, func(int) (string, string) { return l.User, wrongPassword() }, nil, nil)
 }
 
 // attempt is what one login got.
@@ -331,18 +313,18 @@ type attempt struct {
 // reads the page, with no cookie, then sends its form with the cookies the
 // page set, as a browser with no JavaScript does (ADR 0062). Each login
 // starts with no cookie, so a limit kept only in a cookie is not counted.
-func (l *Login) try(ctx context.Context, cfg egress.Config, user, password string, wrong bool, r *Result) (*attempt, error) {
+func (l *Login) try(ctx context.Context, sess *egress.Session, user, password string, wrong bool, r *Result) (*attempt, error) {
 	if !l.Page {
 		r.Requests++
-		a, err := send(ctx, cfg, http.MethodPost, l.Path, http.Header{"Content-Type": {l.ContentType()}}, l.renderFor(user, password), MaxAnswer)
+		a, _, err := sess.Send(ctx, http.MethodPost, l.Path, http.Header{"Content-Type": {l.ContentType()}}, l.renderFor(user, password), MaxAnswer)
 		at := &attempt{a: a}
 		if err == nil && wrong {
-			err = l.follow(ctx, cfg, at, l.URL, l.Path, "", r)
+			err = l.follow(ctx, sess, at, l.URL, l.Path, "", r)
 		}
 		return at, err
 	}
 	r.Requests++
-	pa, err := send(ctx, cfg, http.MethodGet, l.Path, http.Header{"Accept": {"text/html,application/xhtml+xml"}}, nil, MaxAnswer)
+	pa, _, err := sess.Send(ctx, http.MethodGet, l.Path, http.Header{"Accept": {"text/html,application/xhtml+xml"}}, nil, MaxAnswer)
 	if err != nil {
 		return nil, err
 	}
@@ -355,12 +337,12 @@ func (l *Login) try(ctx context.Context, cfg egress.Config, user, password strin
 		return at, nil
 	}
 	h := http.Header{"Content-Type": {at.form.ContentType}, "Origin": {l.target.Origin()}, "Accept": {"text/html,application/xhtml+xml"}}
-	if c := webform.Cookies(pa.Header, l.target.Host, l.pageURL.Path, at.form.Path, now()); c != "" {
+	if c := webform.Cookies(pa.Header, l.target.Host, l.pageURL.Path, at.form.Path, sess.Now()); c != "" {
 		h.Set("Cookie", c)
 	}
 	r.Requests++
-	if at.a, err = send(ctx, cfg, http.MethodPost, at.form.Path, h, at.form.Body, MaxAnswer); err == nil && wrong {
-		err = l.follow(ctx, cfg, at, at.form.URL, at.form.Path, h.Get("Cookie"), r)
+	if at.a, _, err = sess.Send(ctx, http.MethodPost, at.form.Path, h, at.form.Body, MaxAnswer); err == nil && wrong {
+		err = l.follow(ctx, sess, at, at.form.URL, at.form.Path, h.Get("Cookie"), r)
 	}
 	return at, err
 }
@@ -372,8 +354,8 @@ func (l *Login) try(ctx context.Context, cfg egress.Config, user, password strin
 // wrong password: Rails 8's generated login and Laravel Breeze's (measured,
 // ADR 0062 item 4). A 307 or 308 is not followed: a browser would send the
 // login again.
-func (l *Login) follow(ctx context.Context, cfg egress.Config, at *attempt, from, fromPath, sent string, r *Result) error {
-	path, cookie, ok := webform.Next(l.target, at.a, from, fromPath, sent, now())
+func (l *Login) follow(ctx context.Context, sess *egress.Session, at *attempt, from, fromPath, sent string, r *Result) error {
+	path, cookie, ok := webform.Next(l.target, at.a, from, fromPath, sent, sess.Now())
 	if !ok {
 		return nil // not a redirect a browser follows with a GET, or not to the target
 	}
@@ -383,7 +365,7 @@ func (l *Login) follow(ctx context.Context, cfg egress.Config, at *attempt, from
 	}
 	r.Requests++
 	var err error
-	if at.next, err = send(ctx, cfg, http.MethodGet, path, h, nil, MaxAnswer); err == nil {
+	if at.next, _, err = sess.Send(ctx, http.MethodGet, path, h, nil, MaxAnswer); err == nil {
 		at.nextWords = ratelimit.LimitWords(at.next.Body)
 	}
 	return err
@@ -394,24 +376,14 @@ func (l *Login) follow(ctx context.Context, cfg egress.Config, at *attempt, from
 // Spray share it, so both read a limit the same way. When the first
 // wrong-password answer is of the kind limited, not normal, the limit
 // already holds.
-func run(ctx context.Context, cfg egress.Config, l *Login, attempts int, right string, next func(i int) (string, string), limited, normal *answerKind) (Result, error) {
+func run(ctx context.Context, sess *egress.Session, l *Login, attempts int, right string, next func(i int) (string, string), limited, normal *answerKind) (Result, error) {
 	if attempts < MinAttempts || attempts > MaxAttempts {
 		return Result{}, fmt.Errorf("attempts must be from %d to %d", MinAttempts, MaxAttempts)
 	}
-	if cfg.ReadOnly {
+	if sess.Config().ReadOnly {
 		return Result{}, errors.New("the login throttling check sends POST requests, which this target does not allow")
 	}
 	r := Result{URL: l.URL}
-	var last time.Time
-	pace := func() error {
-		if !last.IsZero() {
-			if err := sleep(ctx, Interval-now().Sub(last)); err != nil {
-				return err
-			}
-		}
-		last = now()
-		return nil
-	}
 	var base *egress.Answer
 	var baseWords, nextWords, pageWords []string
 	var rightShape webform.Shape
@@ -422,14 +394,14 @@ func run(ctx context.Context, cfg egress.Config, l *Login, attempts int, right s
 	for k := range total {
 		guard := right != "" && k == 0 // the right-password login
 		first := k == 0
-		if err := pace(); err != nil {
+		if err := sess.Pace(ctx, Interval); err != nil {
 			return r, err
 		}
 		user, password := l.User, right
 		if !guard {
 			user, password = next(r.Attempts)
 		}
-		at, err := l.try(ctx, cfg, user, password, !guard, &r)
+		at, err := l.try(ctx, sess, user, password, !guard, &r)
 		if err != nil {
 			if first {
 				return r, fmt.Errorf("the login %s did not answer: %w", l.noun(), err)

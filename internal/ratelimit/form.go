@@ -2,7 +2,6 @@ package ratelimit
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -10,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 	"github.com/Gobbuwu/SiegeKit/internal/webform"
 )
@@ -91,14 +91,14 @@ type shot struct {
 // as a browser with no JavaScript does. A reset's or sign-up's redirect
 // is followed once. r counts the page reads and redirects followed. An
 // answer longer than MaxAnswer still counts, as before.
-func (e *Endpoint) try(ctx context.Context, cfg egress.Config, wrong, name string, r *Result) (*shot, error) {
+func (e *Endpoint) try(ctx context.Context, sess *egress.Session, wrong, name string, r *Result) (*shot, error) {
 	s := &shot{}
 	method, path, h, body, from, sent := e.Method, e.Path, http.Header{}, e.bodyFor(wrong, name), e.URL, ""
 	if ct := e.ContentType(); ct != "" {
 		h.Set("Content-Type", ct)
 	}
 	if e.Form {
-		pa, err := send(ctx, cfg, http.MethodGet, e.Path, http.Header{"Accept": {htmlAccept}}, nil, MaxAnswer)
+		pa, _, err := sess.Send(ctx, http.MethodGet, e.Path, http.Header{"Accept": {htmlAccept}}, nil, MaxAnswer)
 		if err != nil {
 			return nil, err
 		}
@@ -112,19 +112,19 @@ func (e *Endpoint) try(ctx context.Context, cfg egress.Config, wrong, name strin
 		}
 		method, path, body, from = http.MethodPost, s.form.Path, s.form.Body, s.form.URL
 		h = http.Header{"Content-Type": {s.form.ContentType}, "Origin": {e.target.Origin()}, "Accept": {htmlAccept}}
-		if sent = webform.Cookies(pa.Header, e.target.Host, e.pageURL.Path, path, now()); sent != "" {
+		if sent = webform.Cookies(pa.Header, e.target.Host, e.pageURL.Path, path, sess.Now()); sent != "" {
 			h.Set("Cookie", sent)
 		}
 	}
-	a, err := send(ctx, cfg, method, path, h, body, MaxAnswer)
-	if a == nil || err != nil && !errors.Is(err, egress.ErrTooLarge) {
+	a, o, err := sess.Send(ctx, method, path, h, body, MaxAnswer)
+	if a == nil || err != nil && o != errkind.TooLarge {
 		return nil, err
 	}
 	s.a = a
 	if e.Page != Reset && e.Page != SignUp {
 		return s, nil
 	}
-	next, cookie, ok := webform.Next(e.target, a, from, path, sent, now())
+	next, cookie, ok := webform.Next(e.target, a, from, path, sent, sess.Now())
 	if !ok {
 		return s, nil
 	}
@@ -132,7 +132,7 @@ func (e *Endpoint) try(ctx context.Context, cfg egress.Config, wrong, name strin
 	if cookie != "" {
 		nh.Set("Cookie", cookie)
 	}
-	if s.next, err = send(ctx, cfg, http.MethodGet, next, nh, nil, MaxAnswer); s.next == nil || err != nil && !errors.Is(err, egress.ErrTooLarge) {
+	if s.next, o, err = sess.Send(ctx, http.MethodGet, next, nh, nil, MaxAnswer); s.next == nil || err != nil && o != errkind.TooLarge {
 		return nil, err
 	}
 	r.Reads++

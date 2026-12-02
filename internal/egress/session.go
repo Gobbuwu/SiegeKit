@@ -16,8 +16,11 @@ import (
 type Hooks struct {
 	Now   func() time.Time
 	Sleep func(ctx context.Context, d time.Duration) error
-	Send  func(ctx context.Context, cfg Config, method, path string, header http.Header, body []byte, max int64) (*Answer, error)
+	Send  Sender
 }
+
+// Sender sends one request as SendHeader does.
+type Sender func(ctx context.Context, cfg Config, method, path string, header http.Header, body []byte, max int64) (*Answer, error)
 
 func (c Hooks) now() time.Time {
 	if c.Now == nil {
