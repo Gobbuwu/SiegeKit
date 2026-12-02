@@ -59,7 +59,7 @@ func TestGitleaksConfig(t *testing.T) {
 		}
 
 		p, cfg := gitleaksRun(t, id, target)
-		if p.Status != report.Ran || p.Input != "Gitleaks' default rules and "+rules || len(p.RepoSettings) != 0 {
+		if p.Status() != report.Ran || p.Input() != "Gitleaks' default rules and "+rules || len(p.RepoSettings()) != 0 {
 			t.Errorf("%s without a repository config: %+v", id, p)
 		}
 		if cfg != gitleaksDefaults+"\n\n"+m.Run.GitleaksRules {
@@ -69,7 +69,7 @@ func TestGitleaksConfig(t *testing.T) {
 		own := "title = \"own\"\n[extend]\npath = \"/target/base.toml\"\n[[rules]]\nid = \"supabase-secret-key\"\nregex = '''sb_secret_[a-z]+'''\n"
 		write(t, target, ".gitleaks.toml", own)
 		p, cfg = gitleaksRun(t, id, target)
-		if p.Status != report.Ran || p.Input != "the rules in the repository's .gitleaks.toml and "+rules || !slices.Contains(p.RepoSettings, ".gitleaks.toml") {
+		if p.Status() != report.Ran || p.Input() != "the rules in the repository's .gitleaks.toml and "+rules || !slices.Contains(p.RepoSettings(), ".gitleaks.toml") {
 			t.Errorf("%s with a repository config: %+v", id, p)
 		}
 		if cfg != own+"\n\n"+m.Run.GitleaksRules {
@@ -122,14 +122,14 @@ func TestGitleaksConfigRefused(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p := r.Plugins[0]; p.Status != report.Failed || !strings.Contains(p.Reason, c.want) {
+		if p := r.Plugins[0]; p.Status() != report.Failed || !strings.Contains(p.Reason(), c.want) {
 			t.Errorf("%s: %+v, want %q", name, p, c.want)
 		}
 	}
 	// An id that only starts like SiegeKit's is another rule.
 	dir := t.TempDir()
 	write(t, dir, ".gitleaks.toml", "[[rules]]\nid = \"siegekit-supabase-secret-key-old\"\n")
-	if p, _ := gitleaksRun(t, "gitleaks", dir); p.Status != report.Ran {
+	if p, _ := gitleaksRun(t, "gitleaks", dir); p.Status() != report.Ran {
 		t.Errorf("longer id: %+v", p)
 	}
 }

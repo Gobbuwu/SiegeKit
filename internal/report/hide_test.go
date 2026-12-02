@@ -16,9 +16,9 @@ func TestHide(t *testing.T) {
 		SiegeKitVersion: "test", Target: "https://app.test/", Mode: "deployed",
 		Started: time.Unix(0, 0).UTC(), Finished: time.Unix(1, 0).UTC(),
 		Plugins: []PluginResult{{
-			ID: "nuclei", Family: "dast", Tool: "nuclei", Status: Ran, Findings: 1,
-			Reason: "answer echoed x-vercel-protection-bypass: " + secret, RefusedTo: []string{"GET " + secret},
-			Gaps: []Gap{{Path: secret}},
+			ID: "nuclei", Family: "dast", Tool: "nuclei", s: shown{Status: Ran, Findings: 1,
+				Reason: "answer echoed x-vercel-protection-bypass: " + secret, RefusedTo: []string{"GET " + secret},
+				Gaps: []Gap{{Path: secret}}},
 		}},
 		Findings: []findings.Finding{{
 			RuleID: "echo", Title: "Header echoed", Message: "request headers: " + secret + ", " + short, Severity: findings.Info,
@@ -49,8 +49,8 @@ func TestHide(t *testing.T) {
 	if r.Findings[0].Message != "request headers: [hidden], [hidden]" {
 		t.Errorf("message %q", r.Findings[0].Message)
 	}
-	if r.Plugins[0].Gaps[0].Path != "[hidden]" || r.Findings[0].Sources[0].RuleID != "[hidden]" {
-		t.Errorf("nested fields not hidden: %+v %+v", r.Plugins[0].Gaps, r.Findings[0].Sources)
+	if r.Plugins[0].Gaps()[0].Path != "[hidden]" || r.Findings[0].Sources[0].RuleID != "[hidden]" {
+		t.Errorf("nested fields not hidden: %+v %+v", r.Plugins[0].Gaps(), r.Findings[0].Sources)
 	}
 	if !r.Started.Equal(time.Unix(0, 0)) {
 		t.Error("time changed")

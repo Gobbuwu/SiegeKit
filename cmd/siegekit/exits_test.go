@@ -45,7 +45,7 @@ func TestScanURLHostBlockedMasksCredentials(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run([]string{"scan", "--only", "zap", "http://localhost:3000/"}, &out, &errb)
 	r := readRun(t)
-	if p := pluginByID(r, "zap"); code != report.ExitIncomplete || p.Stop != report.StopHostBlocked || p.Findings != 1 || len(r.Findings) != 1 {
+	if p := pluginByID(r, "zap"); code != report.ExitIncomplete || p.Stop() != report.StopHostBlocked || p.Findings() != 1 || len(r.Findings) != 1 {
 		t.Fatalf("exit %d, zap %+v, %d finding(s)\n%s%s", code, p, len(r.Findings), out.String(), errb.String())
 	}
 	if !strings.Contains(r.Findings[0].Message, "'sk_l") {
@@ -102,7 +102,7 @@ func TestScanURLServedSecretsCutShort(t *testing.T) {
 		run([]string{"scan", "--no-save", "--only", "served-secrets", "http://localhost:3000/"}, &out, &errb)
 		r := readRun(t)
 		p := pluginByID(r, "served-secrets")
-		if p.Stop != report.Stop(res.Stop) || p.Findings != 1 || len(r.Findings) != 1 || r.Findings[0].Location.URI != "start" || strings.Contains(r.Findings[0].Snippet, "0123456789") {
+		if p.Stop() != report.Stop(res.Stop) || p.Findings() != 1 || len(r.Findings) != 1 || r.Findings[0].Location.URI != "start" || strings.Contains(r.Findings[0].Snippet, "0123456789") {
 			t.Errorf("%s: %+v, findings %+v\n%s%s", name, p, r.Findings, out.String(), errb.String())
 		}
 	}
@@ -129,7 +129,7 @@ func TestScanURLServedSecretsCountsWhatItReports(t *testing.T) {
 	run([]string{"scan", "--no-save", "--only", "served-secrets", "http://localhost:3000/"}, &out, &errb)
 	r := readRun(t)
 	p := pluginByID(r, "served-secrets")
-	if p.Findings != 1 || len(r.Findings) != 1 || !strings.Contains(p.Reason, "the 1 finding(s) reported before the stop are kept") {
+	if p.Findings() != 1 || len(r.Findings) != 1 || !strings.Contains(p.Reason(), "the 1 finding(s) reported before the stop are kept") {
 		t.Errorf("%+v, findings %+v\n%s%s", p, r.Findings, out.String(), errb.String())
 	}
 }
@@ -155,7 +155,7 @@ func TestScanURLServedSecretsBlockSaidOnce(t *testing.T) {
 	r := readRun(t)
 	for _, id := range []string{"served-secrets", "public-maps"} {
 		p := pluginByID(r, id)
-		if p.Stop != report.StopHostBlocked || strings.Count(p.Reason, "the host stopped serving the app") != 1 {
+		if p.Stop() != report.StopHostBlocked || strings.Count(p.Reason(), "the host stopped serving the app") != 1 {
 			t.Errorf("%s: %+v\n%s%s", id, p, out.String(), errb.String())
 		}
 	}
@@ -195,7 +195,7 @@ func TestScanStoppedRunDoesEveryStep(t *testing.T) {
 			t.Fatalf("%s: report: %v\n%s%s", name, err, out.String(), errb.String())
 		}
 		p := pluginByID(r, "gitleaks")
-		if p.Stop != report.Stop(res.Stop) || p.Findings != 1 || p.Suppressed != 1 || !slices.Equal(p.RepoSettings, []string{".gitleaksignore"}) || p.IgnoreMarkers != 1 ||
+		if p.Stop() != report.Stop(res.Stop) || p.Findings() != 1 || p.Suppressed() != 1 || !slices.Equal(p.RepoSettings(), []string{".gitleaksignore"}) || p.IgnoreMarkers() != 1 ||
 			len(r.Findings) != 1 || !strings.HasSuffix(r.Findings[0].Message, checks.GitIgnoredNote) {
 			t.Errorf("%s: %+v, findings %+v", name, p, r.Findings)
 		}
@@ -234,7 +234,7 @@ func TestScanURLServedSecretsTakesTheWholeOutcome(t *testing.T) {
 		if blocked {
 			wantStop = report.StopHostBlocked
 		}
-		if p.Stop != wantStop || p.IgnoreMarkers != 1 || (blocked && !strings.Contains(p.Reason, "the tool was also cut short: stopped after 600 seconds, its time limit")) {
+		if p.Stop() != wantStop || p.IgnoreMarkers() != 1 || (blocked && !strings.Contains(p.Reason(), "the tool was also cut short: stopped after 600 seconds, its time limit")) {
 			t.Errorf("%s: %+v\n%s%s", name, p, out.String(), errb.String())
 		}
 	}

@@ -749,7 +749,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	}
 	// Plugins that do not run in this mode or on this system are reported,
 	// and their images are not offered for download.
-	unavailable := map[string]runner.Unavailable{}
+	unavailable := map[string]report.Unavailable{}
 	var runnable []*manifest.Manifest
 	for _, m := range selected {
 		if r := runner.ProfileReason(m, o.profile); r != "" && slices.Contains(o.only, m.ID) {
@@ -757,20 +757,20 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		}
 		switch r := runner.SkipReason(m, o.deployed); {
 		case r != "":
-			unavailable[m.ID] = runner.Skip(runner.SkipCause(m), r)
+			unavailable[m.ID] = report.Skip(runner.SkipCause(m), r)
 		case runner.ProfileReason(m, o.profile) != "":
-			unavailable[m.ID] = runner.Skip(report.CauseProfile, runner.ProfileReason(m, o.profile))
+			unavailable[m.ID] = report.Skip(report.CauseProfile, runner.ProfileReason(m, o.profile))
 		case hostOS != "linux":
-			unavailable[m.ID] = runner.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
+			unavailable[m.ID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
 		default:
 			runnable = append(runnable, m)
 		}
 	}
 	if servedSelected && hostOS != "linux" {
-		unavailable[served.ID] = runner.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
+		unavailable[served.ID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
 	}
 	if mapsSelected && hostOS != "linux" {
-		unavailable[publicmaps.ID] = runner.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
+		unavailable[publicmaps.ID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
 	}
 	// Active plugins need no tool data, but some need pinned files. The
 	// served-secrets check needs the Gitleaks image.
@@ -792,27 +792,27 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	if loginSelected {
 		switch {
 		case o.deployed:
-			unavailable[login.ID] = runner.Skip(report.CauseTargetMode, "runs only on local targets: deployed targets get only GET and HEAD requests until request limits are measured (M2.10)")
+			unavailable[login.ID] = report.Skip(report.CauseTargetMode, "runs only on local targets: deployed targets get only GET and HEAD requests until request limits are measured (M2.10)")
 		case runner.ProfileSkip(true, o.profile) != "":
-			unavailable[login.ID] = runner.Skip(report.CauseProfile, runner.ProfileSkip(true, o.profile))
+			unavailable[login.ID] = report.Skip(report.CauseProfile, runner.ProfileSkip(true, o.profile))
 		case lg == nil:
-			unavailable[login.ID] = runner.Skip(report.CauseNoInput, "no login was given: pass --login-url (or --login-page), --login-user and --login-body to test whether failed logins are limited")
+			unavailable[login.ID] = report.Skip(report.CauseNoInput, "no login was given: pass --login-url (or --login-page), --login-user and --login-body to test whether failed logins are limited")
 		case o.loginPassword == "":
-			unavailable[login.ID] = runner.Skip(report.CauseNoInput, "no password was given: set "+login.PasswordEnv+" to the test account's password; one login with it first shows that the check's logins reach the app's login code (ADR 0062)")
+			unavailable[login.ID] = report.Skip(report.CauseNoInput, "no password was given: set "+login.PasswordEnv+" to the test account's password; one login with it first shows that the check's logins reach the app's login code (ADR 0062)")
 		case hostOS != "linux":
-			unavailable[login.ID] = runner.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
+			unavailable[login.ID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
 		}
 	}
 	if rateSelected {
 		switch {
 		case o.deployed:
-			unavailable[ratelimit.ID] = runner.Skip(report.CauseTargetMode, "runs only on local targets until request limits are measured (M2.10)")
+			unavailable[ratelimit.ID] = report.Skip(report.CauseTargetMode, "runs only on local targets until request limits are measured (M2.10)")
 		case runner.ProfileSkip(true, o.profile) != "":
-			unavailable[ratelimit.ID] = runner.Skip(report.CauseProfile, runner.ProfileSkip(true, o.profile))
+			unavailable[ratelimit.ID] = report.Skip(report.CauseProfile, runner.ProfileSkip(true, o.profile))
 		case o.rateEndpoint == nil:
-			unavailable[ratelimit.ID] = runner.Skip(report.CauseNoInput, "no URL was given: pass --rate-limit-url (an expensive URL such as a search) to test whether its requests are limited")
+			unavailable[ratelimit.ID] = report.Skip(report.CauseNoInput, "no URL was given: pass --rate-limit-url (an expensive URL such as a search) to test whether its requests are limited")
 		case hostOS != "linux":
-			unavailable[ratelimit.ID] = runner.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
+			unavailable[ratelimit.ID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
 		}
 	}
 	// Spraying runs only after login-throttle, on the same login
@@ -821,15 +821,15 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		_, loginOff := unavailable[login.ID]
 		switch {
 		case o.deployed:
-			unavailable[login.SprayID] = runner.Skip(report.CauseTargetMode, "runs only on local targets: deployed targets get only GET and HEAD requests until request limits are measured (M2.10)")
+			unavailable[login.SprayID] = report.Skip(report.CauseTargetMode, "runs only on local targets: deployed targets get only GET and HEAD requests until request limits are measured (M2.10)")
 		case runner.ProfileSkip(true, o.profile) != "":
-			unavailable[login.SprayID] = runner.Skip(report.CauseProfile, runner.ProfileSkip(true, o.profile))
+			unavailable[login.SprayID] = report.Skip(report.CauseProfile, runner.ProfileSkip(true, o.profile))
 		case lg == nil:
-			unavailable[login.SprayID] = runner.Skip(report.CauseNoInput, "no login was given: pass --login-url (or --login-page), --login-user and --login-body; spraying runs when login-throttle sees a limit on that account")
+			unavailable[login.SprayID] = report.Skip(report.CauseNoInput, "no login was given: pass --login-url (or --login-page), --login-user and --login-body; spraying runs when login-throttle sees a limit on that account")
 		case !loginSelected || loginOff:
-			unavailable[login.SprayID] = runner.Skip(report.CauseNoInput, "runs only after login-throttle sees a limit on one account, and login-throttle does not run")
+			unavailable[login.SprayID] = report.Skip(report.CauseNoInput, "runs only after login-throttle sees a limit on one account, and login-throttle does not run")
 		case hostOS != "linux":
-			unavailable[login.SprayID] = runner.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
+			unavailable[login.SprayID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
 		}
 	}
 	for _, p := range ratelimit.Pages {
@@ -838,13 +838,13 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		}
 		switch {
 		case o.deployed:
-			unavailable[p.ID()] = runner.Skip(report.CauseTargetMode, "runs only on local targets until request limits are measured (M2.10)")
+			unavailable[p.ID()] = report.Skip(report.CauseTargetMode, "runs only on local targets until request limits are measured (M2.10)")
 		case runner.ProfileSkip(true, o.profile) != "":
-			unavailable[p.ID()] = runner.Skip(report.CauseProfile, runner.ProfileSkip(true, o.profile))
+			unavailable[p.ID()] = report.Skip(report.CauseProfile, runner.ProfileSkip(true, o.profile))
 		case o.pageEndpoints[p] == nil:
-			unavailable[p.ID()] = runner.Skip(report.CauseNoInput, o.pageReason(p))
+			unavailable[p.ID()] = report.Skip(report.CauseNoInput, o.pageReason(p))
 		case hostOS != "linux":
-			unavailable[p.ID()] = runner.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
+			unavailable[p.ID()] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
 		}
 	}
 	// The mail catcher is opened (one GET of Mailpit's version) only when
@@ -863,7 +863,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			cancel()
 			if err != nil {
 				for _, p := range mailPages {
-					unavailable[p.ID()] = runner.Fail("", fmt.Sprintf("%v; no request was sent to the %s", err, p.What()))
+					unavailable[p.ID()] = report.Fail("", fmt.Sprintf("%v; no request was sent to the %s", err, p.What()))
 				}
 			}
 			o.catcher = c
@@ -873,15 +873,15 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	if backendSelected {
 		switch {
 		case o.backend == nil:
-			unavailable[backend.ID] = runner.Skip(report.CauseNoInput, "no backend URL was given: pass --backend-url (the Supabase or Firebase Realtime Database URL the app reads from the browser) to test whether its data can be read with the app's public key")
+			unavailable[backend.ID] = report.Skip(report.CauseNoInput, "no backend URL was given: pass --backend-url (the Supabase or Firebase Realtime Database URL the app reads from the browser) to test whether its data can be read with the app's public key")
 		case hostOS != "linux":
-			unavailable[backend.ID] = runner.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
+			unavailable[backend.ID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
 		default:
 			rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			p, reason := planBackend(rctx, o.backend, mode)
 			cancel()
 			if reason != "" {
-				unavailable[backend.ID] = runner.Fail("", reason)
+				unavailable[backend.ID] = report.Fail("", reason)
 			}
 			bp = p
 		}
@@ -893,17 +893,17 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	if storageSelected {
 		switch {
 		case runner.ProfileSkip(true, o.profile) != "":
-			unavailable[backend.StorageID] = runner.Skip(report.CauseProfile, runner.ProfileSkip(true, o.profile))
+			unavailable[backend.StorageID] = report.Skip(report.CauseProfile, runner.ProfileSkip(true, o.profile))
 		case o.storage == nil:
-			unavailable[backend.StorageID] = runner.Skip(report.CauseNoInput, "off unless asked for, because it uploads files: pass --storage-url (the Supabase project URL, or https://firebasestorage.googleapis.com or a local emulator for Firebase) to test whether anyone can upload to the app's storage buckets")
+			unavailable[backend.StorageID] = report.Skip(report.CauseNoInput, "off unless asked for, because it uploads files: pass --storage-url (the Supabase project URL, or https://firebasestorage.googleapis.com or a local emulator for Firebase) to test whether anyone can upload to the app's storage buckets")
 		case hostOS != "linux":
-			unavailable[backend.StorageID] = runner.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
+			unavailable[backend.StorageID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
 		default:
 			rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			h, reason := planHost(rctx, o.storage.URL, o.storage.URL.Origin(), "storage", mode)
 			cancel()
 			if reason != "" {
-				unavailable[backend.StorageID] = runner.Fail("", reason)
+				unavailable[backend.StorageID] = report.Fail("", reason)
 			} else {
 				sp = &storagePlan{s: o.storage, host: h}
 			}
@@ -912,11 +912,11 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	if authzSelected {
 		switch {
 		case o.harRequests == nil:
-			unavailable[authz.ID] = runner.Skip(report.CauseNoInput, "no HAR file was given: pass --har (a browser recording made as test account A) and set "+authz.SessionEnv+" and "+authz.SessionEnvC+" to accounts B's and C's session headers to test access between accounts")
+			unavailable[authz.ID] = report.Skip(report.CauseNoInput, "no HAR file was given: pass --har (a browser recording made as test account A) and set "+authz.SessionEnv+" and "+authz.SessionEnvC+" to accounts B's and C's session headers to test access between accounts")
 		case len(o.harRequests.Requests) == 0:
-			unavailable[authz.ID] = runner.Skip(report.CauseNoInput, fmt.Sprintf("%s has no GET or HEAD request to replay (%d naming an action left out, ADR 0048); its %d request(s) go to zap-active (ADR 0047)", filepath.Base(o.har), o.harRequests.Action, len(o.harRequests.Recorded)))
+			unavailable[authz.ID] = report.Skip(report.CauseNoInput, fmt.Sprintf("%s has no GET or HEAD request to replay (%d naming an action left out, ADR 0048); its %d request(s) go to zap-active (ADR 0047)", filepath.Base(o.har), o.harRequests.Action, len(o.harRequests.Recorded)))
 		case hostOS != "linux":
-			unavailable[authz.ID] = runner.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
+			unavailable[authz.ID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
 		}
 	}
 	// Write replay changes data: local only, off unless asked for, and
@@ -924,15 +924,15 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	if writeSelected {
 		switch {
 		case o.deployed:
-			unavailable[authz.WriteID] = runner.Skip(report.CauseTargetMode, "changes data, so it runs only on local targets")
+			unavailable[authz.WriteID] = report.Skip(report.CauseTargetMode, "changes data, so it runs only on local targets")
 		case runner.ProfileSkip(true, o.profile) != "":
-			unavailable[authz.WriteID] = runner.Skip(report.CauseProfile, runner.ProfileSkip(true, o.profile))
+			unavailable[authz.WriteID] = report.Skip(report.CauseProfile, runner.ProfileSkip(true, o.profile))
 		case !o.replayWrites:
-			unavailable[authz.WriteID] = runner.Skip(report.CauseNoInput, "off unless asked for, because it changes data: pass --replay-writes with --har (recorded as test account A) to replay its POST, PUT, PATCH and DELETE requests as account B and with no login")
+			unavailable[authz.WriteID] = report.Skip(report.CauseNoInput, "off unless asked for, because it changes data: pass --replay-writes with --har (recorded as test account A) to replay its POST, PUT, PATCH and DELETE requests as account B and with no login")
 		case len(o.writes.Writes) == 0:
-			unavailable[authz.WriteID] = runner.Skip(report.CauseNoInput, fmt.Sprintf("%s has no POST, PUT, PATCH or DELETE request to replay (%d could log in, log out or lock an account out and are never replayed)", filepath.Base(o.har), o.writes.Lockout))
+			unavailable[authz.WriteID] = report.Skip(report.CauseNoInput, fmt.Sprintf("%s has no POST, PUT, PATCH or DELETE request to replay (%d could log in, log out or lock an account out and are never replayed)", filepath.Base(o.har), o.writes.Lockout))
 		case hostOS != "linux":
-			unavailable[authz.WriteID] = runner.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
+			unavailable[authz.WriteID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
 		}
 	}
 	limits := runner.LocalLimits
@@ -942,14 +942,15 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	var planned []string
 	var spec *openapi.Spec
 	noSpec := ""
-	var specRes specResult // what findSpec came to, when it ran
+	var specRes specResult    // what findSpec came to, when it ran
+	var specGaps []report.Gap // what --source could not show findSpec
 	fmt.Fprintf(stdout, "\nPlan: %s, %s mode, addresses %s.\n", u, mode, joinList(addrs))
 	if o.extraHeaders != nil {
 		fmt.Fprintf(stdout, "Every request to %s carries %s from %s (values hidden here and in the reports).\n", u.Origin(), strings.Join(headerNames(o.extraHeaders), ", "), egress.ExtraHeadersEnv)
 	}
 	for _, m := range selected {
 		if r, ok := unavailable[m.ID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", m.ID, r.Reason)
+			fmt.Fprintf(stdout, "  %-20s not run - %s\n", m.ID, r.Reason())
 			continue
 		}
 		planned = append(planned, m.ID)
@@ -957,7 +958,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	}
 	if loginSelected {
 		if r, ok := unavailable[login.ID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", login.ID, r.Reason)
+			fmt.Fprintf(stdout, "  %-20s not run - %s\n", login.ID, r.Reason())
 		} else {
 			planned = append(planned, login.ID)
 			fmt.Fprintf(stdout, "  %-20s siegekit %s: 1 login for %q with its password from %s, then %d with a random wrong password, %s, one per second; the account may be locked\n",
@@ -966,7 +967,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	}
 	if rateSelected {
 		if r, ok := unavailable[ratelimit.ID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", ratelimit.ID, r.Reason)
+			fmt.Fprintf(stdout, "  %-20s not run - %s\n", ratelimit.ID, r.Reason())
 		} else {
 			planned = append(planned, ratelimit.ID)
 			fmt.Fprintf(stdout, "  %-20s siegekit %s: up to %d requests %s %s, one per second, stopping at the first sign of a limit\n",
@@ -975,7 +976,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	}
 	if spraySelected {
 		if r, ok := unavailable[login.SprayID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", login.SprayID, r.Reason)
+			fmt.Fprintf(stdout, "  %-20s not run - %s\n", login.SprayID, r.Reason())
 		} else {
 			planned = append(planned, login.SprayID)
 			fmt.Fprintf(stdout, "  %-20s siegekit %s: only if login-throttle sees a limit, %d logins for invented user names (%s and on) with one wrong password, %s, one per second\n",
@@ -987,7 +988,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			continue
 		}
 		if r, ok := unavailable[p.ID()]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", p.ID(), r.Reason)
+			fmt.Fprintf(stdout, "  %-20s not run - %s\n", p.ID(), r.Reason())
 			continue
 		}
 		planned = append(planned, p.ID())
@@ -1004,7 +1005,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	}
 	if servedSelected {
 		if r, ok := unavailable[served.ID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", served.ID, r.Reason)
+			fmt.Fprintf(stdout, "  %-20s not run - %s\n", served.ID, r.Reason())
 		} else {
 			planned = append(planned, served.ID)
 			fmt.Fprintf(stdout, "  %-20s %s %s: GET the start page and up to %d same-origin scripts, styles, JSON files and source maps it links, then scan them for secrets\n",
@@ -1013,7 +1014,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	}
 	if mapsSelected {
 		if r, ok := unavailable[publicmaps.ID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", publicmaps.ID, r.Reason)
+			fmt.Fprintf(stdout, "  %-20s not run - %s\n", publicmaps.ID, r.Reason())
 		} else {
 			planned = append(planned, publicmaps.ID)
 			fmt.Fprintf(stdout, "  %-20s siegekit %s: GET %d paths where API specs are often served, and the source maps of the start page's scripts and styles; report each one served\n",
@@ -1022,7 +1023,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	}
 	if backendSelected {
 		if r, ok := unavailable[backend.ID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", backend.ID, r.Reason)
+			fmt.Fprintf(stdout, "  %-20s not run - %s\n", backend.ID, r.Reason())
 		} else {
 			planned = append(planned, backend.ID)
 			from := "table or path names from the app's scripts"
@@ -1046,7 +1047,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	}
 	if storageSelected {
 		if r, ok := unavailable[backend.StorageID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", backend.StorageID, r.Reason)
+			fmt.Fprintf(stdout, "  %-20s not run - %s\n", backend.StorageID, r.Reason())
 		} else {
 			planned = append(planned, backend.StorageID)
 			fmt.Fprintf(stdout, "  %-20s siegekit %s: upload one %d-byte text file to the root of each bucket and to folders named in the app's scripts at %s (%s), read it back and delete it, at most %d files; lists them and asks before the first upload\n",
@@ -1055,7 +1056,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	}
 	if authzSelected {
 		if r, ok := unavailable[authz.ID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", authz.ID, r.Reason)
+			fmt.Fprintf(stdout, "  %-20s not run - %s\n", authz.ID, r.Reason())
 		} else {
 			planned = append(planned, authz.ID)
 			who := "as account A, " + o.otherAccounts() + "with no login"
@@ -1079,7 +1080,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	}
 	if writeSelected {
 		if r, ok := unavailable[authz.WriteID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", authz.WriteID, r.Reason)
+			fmt.Fprintf(stdout, "  %-20s not run - %s\n", authz.WriteID, r.Reason())
 		} else {
 			planned = append(planned, authz.WriteID)
 			who := o.writeSenders()
@@ -1167,7 +1168,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		}
 		if reason != "" {
 			for _, id := range destructive {
-				unavailable[id] = runner.Skip(report.CauseNotConfirmed, reason)
+				unavailable[id] = report.Skip(report.CauseNotConfirmed, reason)
 				planned = slices.DeleteFunc(planned, func(p string) bool { return p == id })
 				fmt.Fprintf(stdout, "  %-20s not run - %s\n", id, reason)
 			}
@@ -1191,7 +1192,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			reason = fmt.Sprintf("the backend %s is not on this machine, so a person must type its host name in a terminal; run this command yourself (an AI assistant should ask you to). No flag skips this", o.backend.URL.Host)
 		}
 		if reason != "" {
-			unavailable[backend.ID] = runner.Skip(report.CauseNotConfirmed, reason)
+			unavailable[backend.ID] = report.Skip(report.CauseNotConfirmed, reason)
 			planned = slices.DeleteFunc(planned, func(p string) bool { return p == backend.ID })
 			fmt.Fprintf(stdout, "  %-20s not run - %s\n", backend.ID, reason)
 		}
@@ -1247,7 +1248,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		if reason != "" {
 			for _, id := range []string{authz.ID, authz.WriteID} {
 				if slices.Contains(planned, id) {
-					unavailable[id] = runner.Skip(report.CauseNotConfirmed, reason)
+					unavailable[id] = report.Skip(report.CauseNotConfirmed, reason)
 					planned = slices.DeleteFunc(planned, func(p string) bool { return p == id })
 					fmt.Fprintf(stdout, "  %-20s not run - %s\n", id, reason)
 				}
@@ -1282,7 +1283,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			reason = fmt.Sprintf("it changes data in the app, so a person must type %q in a terminal; run this command yourself (an AI assistant should ask you to). No flag skips this", changeTestData)
 		}
 		if reason != "" {
-			unavailable[authz.WriteID] = runner.Skip(report.CauseNotConfirmed, reason)
+			unavailable[authz.WriteID] = report.Skip(report.CauseNotConfirmed, reason)
 			planned = slices.DeleteFunc(planned, func(p string) bool { return p == authz.WriteID })
 			fmt.Fprintf(stdout, "  %-20s not run - %s\n", authz.WriteID, reason)
 		}
@@ -1343,15 +1344,19 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			specRes = findSpec(ctx, cfg, src, o.deployed, probeSpecs)
 			fmt.Fprintln(stdout, specRes.Line(needSpec))
 			spec, noSpec = specRes.Spec(), specRes.Missing(needSpec)
+			if src.spec == nil && src.path == "" {
+				// The spec was looked for in --source, if given.
+				specGaps = sourceGaps(o.repo)
+			}
 			if reason := specRes.Failed(); reason != "" {
 				for _, m := range selected {
 					// Only checks that would run: one skipped for another
 					// reason (a profile) stays skipped (fresh review round
 					// 3, PR #102).
 					if runner.UsesOpenAPI(m) && slices.Contains(planned, m.ID) {
-						unavailable[m.ID] = runner.Fail("", reason)
+						unavailable[m.ID] = report.Fail("", reason)
 						if probeBlock != nil {
-							unavailable[m.ID] = runner.Unavailable{Status: report.Failed, Stop: report.StopHostBlocked, Reason: reason}
+							unavailable[m.ID] = report.BlockedBefore(reason)
 						}
 					}
 				}
@@ -1361,97 +1366,106 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	// The login check runs first, so other tests' traffic cannot trip a
 	// limit it would then report (ADR 0030).
 	started := time.Now().UTC()
+	// Each check's finish holds its facts; its report line is rendered
+	// once, when the check is done (ADR 0077).
+	done := func(f *report.Finish) *report.PluginResult {
+		r := f.Done()
+		return &r
+	}
 	var loginResult *report.PluginResult
 	var loginFindings []findings.Finding
 	var loginRes login.Result
 	if loginSelected {
-		pr := report.PluginResult{ID: login.ID, Family: login.Family, Tool: "siegekit", Version: version}
+		f := report.NewFinish(login.ID, login.Family, "siegekit", version)
 		if r, ok := unavailable[login.ID]; ok {
-			pr.Status, pr.Cause, pr.Reason = r.Status, r.Cause, r.Reason
+			f.Unavailable(r)
 		} else if b := watch.Begin(ctx).Block(); b != nil {
-			pr, _ = runner.HostBlocked(pr, b, nil)
+			runner.HostBlocked(f, b, nil)
 		} else {
-			pr.Input = fmt.Sprintf("%s as %q", loginTarget(lg), lg.User)
+			f.SetInput(fmt.Sprintf("%s as %q", loginTarget(lg), lg.User))
 			fmt.Fprintf(stdout, "%s: sending 1 login with the right password, then %d with a wrong one, one per second.\n", login.ID, o.login.attempts)
 			res, err := loginCheck(ctx, egress.Config{Target: u, Addrs: addrs, Header: o.extraHeaders, VerifyTLS: o.deployed, Version: version, ReadOnly: o.deployed}, lg, o.login.attempts, o.loginPassword)
 			if ctx.Err() != nil {
 				return fail(errors.New("interrupted; no report written"))
 			}
-			pr.Requests = res.Requests
+			f.AddRequests(res.Requests)
 			if res.Form != "" {
-				pr.Input = fmt.Sprintf("the form on %s (POST %s, %s) as %q", lg.URL, res.URL, res.Form, lg.User)
+				f.SetInput(fmt.Sprintf("the form on %s (POST %s, %s) as %q", lg.URL, res.URL, res.Form, lg.User))
 			}
 			if err != nil {
-				pr.Status, pr.Reason = report.Failed, err.Error()
+				f.Fail("", err.Error())
 			} else {
 				loginFindings = login.Findings(lg, res, o.login.attempts)
 				loginRes = res
-				pr.Status, pr.Result, pr.Findings = report.Ran, res.Summary(o.login.attempts), len(loginFindings)
+				f.SetResult(res.Summary(o.login.attempts))
+				f.Ran(len(loginFindings))
 			}
 		}
-		loginResult = &pr
+		loginResult = done(f)
 	}
 	// Spraying runs right after, and only when login-throttle saw a
 	// limit on one account (ADR 0055 item 6).
 	var sprayResult *report.PluginResult
 	var sprayFindings []findings.Finding
 	if spraySelected {
-		pr := report.PluginResult{ID: login.SprayID, Family: login.Family, Tool: "siegekit", Version: version}
+		f := report.NewFinish(login.SprayID, login.Family, "siegekit", version)
 		r, off := unavailable[login.SprayID]
 		switch {
 		case off:
-			pr.Status, pr.Cause, pr.Reason = r.Status, r.Cause, r.Reason
-		case loginResult.Status != report.Ran:
-			pr.Status, pr.Cause, pr.Reason = report.Skipped, report.CauseNoInput, "runs only after login-throttle sees a limit on one account, and login-throttle did not finish"
+			f.Unavailable(r)
+		case loginResult.Status() != report.Ran:
+			f.Skip(report.CauseNoInput, "runs only after login-throttle sees a limit on one account, and login-throttle did not finish")
 		case !loginRes.Limited:
-			pr.Status, pr.Cause, pr.Reason = report.Skipped, report.CauseNoInput, "login-throttle saw no limit on one account, so many accounts from the same address cannot be limited either; nothing to add"
+			f.Skip(report.CauseNoInput, "login-throttle saw no limit on one account, so many accounts from the same address cannot be limited either; nothing to add")
 		default:
 			if b := watch.Begin(ctx).Block(); b != nil {
-				pr, _ = runner.HostBlocked(pr, b, nil)
+				runner.HostBlocked(f, b, nil)
 				break
 			}
-			pr.Input = fmt.Sprintf("%s as %s and on", loginTarget(lg), login.SprayUser(lg, 1))
+			f.SetInput(fmt.Sprintf("%s as %s and on", loginTarget(lg), login.SprayUser(lg, 1)))
 			fmt.Fprintf(stdout, "%s: sending %d logins for invented user names, one per second.\n", login.SprayID, o.login.attempts)
 			res, err := sprayCheck(ctx, egress.Config{Target: u, Addrs: addrs, Header: o.extraHeaders, VerifyTLS: o.deployed, Version: version, ReadOnly: o.deployed}, lg, o.login.attempts, loginRes)
 			if ctx.Err() != nil {
 				return fail(errors.New("interrupted; no report written"))
 			}
-			pr.Requests = res.Requests
+			f.AddRequests(res.Requests)
 			if err != nil {
-				pr.Status, pr.Reason = report.Failed, err.Error()
+				f.Fail("", err.Error())
 			} else {
 				sprayFindings = login.SprayFindings(lg, res, o.login.attempts)
-				pr.Status, pr.Result, pr.Findings = report.Ran, res.Summary(o.login.attempts), len(sprayFindings)
+				f.SetResult(res.Summary(o.login.attempts))
+				f.Ran(len(sprayFindings))
 			}
 		}
-		sprayResult = &pr
+		sprayResult = done(f)
 	}
 	// The rate-limit check runs next, before the other checks' traffic.
 	var rateResult *report.PluginResult
 	var rateFindings []findings.Finding
 	if rateSelected {
-		pr := report.PluginResult{ID: ratelimit.ID, Family: ratelimit.Family, Tool: "siegekit", Version: version}
+		f := report.NewFinish(ratelimit.ID, ratelimit.Family, "siegekit", version)
 		if r, ok := unavailable[ratelimit.ID]; ok {
-			pr.Status, pr.Cause, pr.Reason = r.Status, r.Cause, r.Reason
+			f.Unavailable(r)
 		} else if b := watch.Begin(ctx).Block(); b != nil {
-			pr, _ = runner.HostBlocked(pr, b, nil)
+			runner.HostBlocked(f, b, nil)
 		} else {
 			e := o.rateEndpoint
-			pr.Input = e.Method + " " + e.URL
+			f.SetInput(e.Method + " " + e.URL)
 			fmt.Fprintf(stdout, "%s: sending up to %d requests, one per second.\n", ratelimit.ID, o.rateLimit.requests)
 			res, err := rateLimitCheck(ctx, egress.Config{Target: u, Addrs: addrs, Header: o.extraHeaders, VerifyTLS: o.deployed, Version: version, ReadOnly: o.deployed}, e, o.rateLimit.requests)
 			if ctx.Err() != nil {
 				return fail(errors.New("interrupted; no report written"))
 			}
-			pr.Requests = res.Requests
+			f.AddRequests(res.Requests)
 			if err != nil {
-				pr.Status, pr.Reason = report.Failed, err.Error()
+				f.Fail("", err.Error())
 			} else {
 				rateFindings = ratelimit.Findings(e, res, o.rateLimit.requests)
-				pr.Status, pr.Result, pr.Findings = report.Ran, res.Summary(o.rateLimit.requests), len(rateFindings)
+				f.SetResult(res.Summary(o.rateLimit.requests))
+				f.Ran(len(rateFindings))
 			}
 		}
-		rateResult = &pr
+		rateResult = done(f)
 	}
 	// Then the reset, sign-up and code pages (ADR 0055).
 	var pageResults []*report.PluginResult
@@ -1460,14 +1474,14 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		if !pageSelected[p] {
 			continue
 		}
-		pr := report.PluginResult{ID: p.ID(), Family: ratelimit.Family, Tool: "siegekit", Version: version}
+		f := report.NewFinish(p.ID(), ratelimit.Family, "siegekit", version)
 		if r, ok := unavailable[p.ID()]; ok {
-			pr.Status, pr.Cause, pr.Reason = r.Status, r.Cause, r.Reason
+			f.Unavailable(r)
 		} else if b := watch.Begin(ctx).Block(); b != nil {
-			pr, _ = runner.HostBlocked(pr, b, nil)
+			runner.HostBlocked(f, b, nil)
 		} else {
 			e, n := o.pageEndpoints[p], ratelimit.DefaultRequests
-			pr.Input = pageInput(e)
+			input := pageInput(e)
 			fmt.Fprintf(stdout, "%s: sending up to %d requests to the %s, one per second.\n", p.ID(), n, p.What())
 			counted := o.catcher != nil && p != ratelimit.Code
 			var mark mailcatcher.Mark
@@ -1494,22 +1508,24 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			if ctx.Err() != nil {
 				return fail(errors.New("interrupted; no report written"))
 			}
-			pr.Requests = res.Requests + res.Reads
+			f.AddRequests(res.Requests + res.Reads)
 			if res.Form != "" {
-				pr.Input += ", " + res.Form
+				input += ", " + res.Form
 			}
 			if counted {
-				pr.Input += "; emails counted at " + o.catcher.String()
+				input += "; emails counted at " + o.catcher.String()
 			}
+			f.SetInput(input)
 			if err != nil {
-				pr.Status, pr.Reason = report.Failed, err.Error()+pageMade(p, res)
+				f.Fail("", err.Error()+pageMade(p, res))
 			} else {
 				fs := ratelimit.Findings(e, res, n)
 				pageFindings = append(pageFindings, fs...)
-				pr.Status, pr.Result, pr.Findings = report.Ran, res.Summary(n)+pageMade(p, res), len(fs)
+				f.SetResult(res.Summary(n) + pageMade(p, res))
+				f.Ran(len(fs))
 			}
 		}
-		pageResults = append(pageResults, &pr)
+		pageResults = append(pageResults, done(f))
 	}
 	// The start page and the files it links are fetched once, for the
 	// served-secrets, backend-live and public-maps checks.
@@ -1536,20 +1552,20 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	var servedResult *report.PluginResult
 	var servedFindings []findings.Finding
 	if servedSelected {
-		pr := report.PluginResult{ID: served.ID, Family: served.Family, Tool: gitleaks.Tool.Name, Version: gitleaks.Tool.Version}
+		f := report.NewFinish(served.ID, served.Family, gitleaks.Tool.Name, gitleaks.Tool.Version)
 		if r, ok := unavailable[served.ID]; ok {
-			pr.Status, pr.Cause, pr.Reason = r.Status, r.Cause, r.Reason
+			f.Unavailable(r)
 		} else {
 			fmt.Fprintf(stdout, "%s: scanning the start page and the files it links.\n", served.ID)
-			pr, servedFindings = runServed(ctx, ex, gitleaks, u.String(), col, rootsIn(dir).Files, pr)
+			f, servedFindings = runServed(ctx, ex, gitleaks, u.String(), col, rootsIn(dir).Files, f)
 			if col.block != nil {
-				pr, servedFindings = runner.HostBlocked(pr, col.block, servedFindings)
+				servedFindings = runner.HostBlocked(f, col.block, servedFindings)
 			}
 			if ctx.Err() != nil {
 				return fail(errors.New("interrupted; no report written"))
 			}
 		}
-		servedResult = &pr
+		servedResult = done(f)
 	}
 	// The fetches count once, as requests of the first check that ran
 	// that used them.
@@ -1557,9 +1573,9 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	var backendResult *report.PluginResult
 	var backendFindings []findings.Finding
 	if backendSelected {
-		pr := report.PluginResult{ID: backend.ID, Family: backend.Family, Tool: "siegekit", Version: version}
+		f := report.NewFinish(backend.ID, backend.Family, "siegekit", version)
 		if r, ok := unavailable[backend.ID]; ok {
-			pr.Status, pr.Cause, pr.Reason = r.Status, r.Cause, r.Reason
+			f.Unavailable(r)
 		} else {
 			// Fetches made only for this check count as its requests.
 			extra := 0
@@ -1570,25 +1586,25 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			if col.block != nil {
 				// Its input, the app's scripts, may be the host's page
 				// (ADR 0071): the backend is not contacted.
-				pr, _ = runner.HostBlocked(pr, col.block, nil)
-				pr.Requests = extra
+				runner.HostBlocked(f, col.block, nil)
+				f.AddRequests(extra)
 			} else {
 				fmt.Fprintf(stdout, "%s: reading %s.\n", backend.ID, o.backend)
-				pr, backendFindings = runBackend(ctx, bp, col, o.repo, o.supabaseKey, extra, pr)
+				backendFindings = runBackend(ctx, bp, col, o.repo, o.supabaseKey, extra, f)
 				if ctx.Err() != nil {
 					return fail(errors.New("interrupted; no report written"))
 				}
 			}
 		}
-		backendResult = &pr
+		backendResult = done(f)
 	}
 	// After backend-live, so a Supabase host typed there is not asked again.
 	var storageResult *report.PluginResult
 	var storageFindings []findings.Finding
 	if storageSelected {
-		pr := report.PluginResult{ID: backend.StorageID, Family: backend.StorageFamily, Tool: "siegekit", Version: version}
+		f := report.NewFinish(backend.StorageID, backend.StorageFamily, "siegekit", version)
 		if r, ok := unavailable[backend.StorageID]; ok {
-			pr.Status, pr.Cause, pr.Reason = r.Status, r.Cause, r.Reason
+			f.Unavailable(r)
 		} else {
 			extra := 0
 			if !collectCounted {
@@ -1597,11 +1613,11 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			collectCounted = true
 			if col.block != nil {
 				// As for backend-live: nothing is written to storage.
-				pr, _ = runner.HostBlocked(pr, col.block, nil)
-				pr.Requests = extra
+				runner.HostBlocked(f, col.block, nil)
+				f.AddRequests(extra)
 			} else {
 				var interrupted bool
-				pr, storageFindings, interrupted = o.runStorage(ctx, storageRun{
+				storageFindings, interrupted = o.runStorage(ctx, f, storageRun{
 					plan: sp, col: col, repo: o.repo, supabaseKey: o.supabaseKey, backendConfirmed: backendConfirmed,
 					auditLog: filepath.Join(dir, "audit.log"), mode: string(mode), env: env.String(), extraRequests: extra,
 				}, stdout)
@@ -1610,62 +1626,65 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 				}
 			}
 		}
-		storageResult = &pr
+		storageResult = done(f)
 	}
 	var mapsResult *report.PluginResult
 	var mapsFindings []findings.Finding
 	if mapsSelected {
-		pr := report.PluginResult{ID: publicmaps.ID, Family: publicmaps.Family, Tool: "siegekit", Version: version}
+		f := report.NewFinish(publicmaps.ID, publicmaps.Family, "siegekit", version)
 		if r, ok := unavailable[publicmaps.ID]; ok {
-			pr.Status, pr.Cause, pr.Reason = r.Status, r.Cause, r.Reason
+			f.Unavailable(r)
 		} else {
 			fmt.Fprintf(stdout, "%s: looking for served API specs and source maps.\n", publicmaps.ID)
 			p, err := probeSpecs()
 			if ctx.Err() != nil {
 				return fail(errors.New("interrupted; no report written"))
 			}
-			pr.Input = fmt.Sprintf("%d spec path(s) on %s, and the source maps of the files the start page %s links", len(publicmaps.Paths()), u.Origin(), u)
-			pr.Requests = p.Requests
-			p.Note(&pr)
+			f.SetInput(fmt.Sprintf("%d spec path(s) on %s, and the source maps of the files the start page %s links", len(publicmaps.Paths()), u.Origin(), u))
+			f.AddRequests(p.Requests)
+			p.Note(f)
 			if !collectCounted {
-				pr.Requests += col.res.Requests
+				f.AddRequests(col.res.Requests)
 				collectCounted = true
 			}
 			switch {
 			case probeBlock != nil:
-				pr, _ = runner.HostBlocked(pr, probeBlock, nil)
+				runner.HostBlocked(f, probeBlock, nil)
 			case col.block != nil:
-				pr, _ = runner.HostBlocked(pr, col.block, nil)
+				runner.HostBlocked(f, col.block, nil)
 			case err != nil:
-				pr.Status, pr.Reason = report.Failed, err.Error()
+				f.Fail("", err.Error())
 			case col.err != nil:
-				pr.Status, pr.Reason = report.Failed, "source maps not checked: "+col.err.Error()
+				f.Fail("", "source maps not checked: "+col.err.Error())
 			default:
 				mapsFindings = publicmaps.Findings(p, col.res)
-				pr.Status, pr.Result, pr.Findings = report.Ran, publicmaps.Summary(p, col.res), len(mapsFindings)
+				f.SetResult(publicmaps.Summary(p, col.res))
+				f.Ran(len(mapsFindings))
 			}
 		}
-		mapsResult = &pr
+		mapsResult = done(f)
 	}
 	var authzResult *report.PluginResult
 	var authzFindings []findings.Finding
 	if authzSelected {
-		pr := report.PluginResult{ID: authz.ID, Family: authz.Family, Tool: "siegekit", Version: version}
+		f := report.NewFinish(authz.ID, authz.Family, "siegekit", version)
 		if r, ok := unavailable[authz.ID]; ok {
-			pr.Status, pr.Cause, pr.Reason = r.Status, r.Cause, r.Reason
+			f.Unavailable(r)
 		} else {
 			o.harRequests.Sessions = []http.Header{o.sessionB, o.sessionC}
 			inSpec := addSpecRequests(o.harRequests, spec, o.codeRoutes(), o.deployed)
-			pr.Input = fmt.Sprintf("%s, %d request(s) recorded as account A", filepath.Base(o.har), len(o.harRequests.Requests)-o.harRequests.FromSpec-o.harRequests.FromSweep)
+			input := fmt.Sprintf("%s, %d request(s) recorded as account A", filepath.Base(o.har), len(o.harRequests.Requests)-o.harRequests.FromSpec-o.harRequests.FromSweep)
 			if o.harRequests.FromSpec > 0 {
-				pr.Input += fmt.Sprintf("; %d route(s) from the OpenAPI spec %s", o.harRequests.FromSpec, spec.Source)
+				input += fmt.Sprintf("; %d route(s) from the OpenAPI spec %s", o.harRequests.FromSpec, spec.Source)
 			}
 			if n := o.harRequests.FromSweep - o.harRequests.FromCodeSweep; n > 0 {
-				pr.Input += fmt.Sprintf("; %d route(s) swept from the OpenAPI spec %s with IDs from the HAR file", n, spec.Source)
+				input += fmt.Sprintf("; %d route(s) swept from the OpenAPI spec %s with IDs from the HAR file", n, spec.Source)
 			}
-			pr.Input += specRes.AuthzNote()
-			pr.Input += o.codeInput(inSpec)
-			pr.Input += o.accountsInput()
+			input += specRes.AuthzNote()
+			input += o.codeInput(inSpec)
+			input += o.accountsInput()
+			f.SetInput(input)
+			f.AddGaps(specGaps...)
 			var w *egress.Unit
 			if probeBlock == nil {
 				w = watch.Begin(ctx)
@@ -1673,64 +1692,65 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			switch {
 			case probeBlock != nil:
 				// The spec's routes could not be read (ADR 0071).
-				pr, _ = runner.HostBlocked(pr, probeBlock, nil)
+				runner.HostBlocked(f, probeBlock, nil)
 			case w.Block() != nil:
-				pr, _ = runner.HostBlocked(pr, w.Block(), nil)
+				runner.HostBlocked(f, w.Block(), nil)
 			default:
 				fmt.Fprintf(stdout, "%s: replaying %d request(s).\n", authz.ID, len(o.harRequests.Requests))
 				res, err := authzCheck(ctx, egress.Config{Target: u, Addrs: addrs, Header: o.extraHeaders, VerifyTLS: o.deployed, Local: !o.deployed, Version: version, ReadOnly: true, Watch: w}, o.harRequests.Requests, authz.Accounts{B: o.sessionB, C: o.sessionC}, limits.Rate)
 				if ctx.Err() != nil {
 					return fail(errors.New("interrupted; no report written"))
 				}
-				pr.Requests = res.Requests
+				f.AddRequests(res.Requests)
 				// A block ends the replay early; End below reports it and
 				// F2 drops what was read from the block page (ADR 0071).
 				if err != nil && !egress.IsBlocked(err) {
-					pr.Status, pr.Reason = report.Failed, err.Error()
+					f.Fail("", err.Error())
 				} else {
 					authzFindings = authz.Findings(u.Origin(), res, o.harUser)
-					pr.Status, pr.Result, pr.Findings = report.Ran, res.Summary(o.harRequests, o.harUser, authz.Count(res, o.harUser)), len(authzFindings)
+					f.SetResult(res.Summary(o.harRequests, o.harUser, authz.Count(res, o.harUser)))
+					f.Ran(len(authzFindings))
 				}
 				if b := w.End(ctx); b != nil {
-					pr, authzFindings = runner.HostBlocked(pr, b, authzFindings)
+					authzFindings = runner.HostBlocked(f, b, authzFindings)
 				}
 			}
 		}
-		authzResult = &pr
+		authzResult = done(f)
 	}
 	// After the read replay, so its answers are those A recorded (ADR 0049).
 	var writeResult *report.PluginResult
 	var writeFindings []findings.Finding
 	if writeSelected {
-		pr := report.PluginResult{ID: authz.WriteID, Family: authz.Family, Tool: "siegekit", Version: version}
+		f := report.NewFinish(authz.WriteID, authz.Family, "siegekit", version)
 		if r, ok := unavailable[authz.WriteID]; ok {
-			pr.Status, pr.Cause, pr.Reason = r.Status, r.Cause, r.Reason
+			f.Unavailable(r)
 		} else {
 			recorded, tried := o.writes.Recorded()
-			pr.Input = fmt.Sprintf("%s, %d write(s) recorded as account A, %d tried on A's objects", filepath.Base(o.har), recorded, tried)
-			pr.Input += o.accountsInput()
+			f.SetInput(fmt.Sprintf("%s, %d write(s) recorded as account A, %d tried on A's objects", filepath.Base(o.har), recorded, tried) + o.accountsInput())
 			w := watch.Begin(ctx)
 			if b := w.Block(); b != nil {
-				pr, _ = runner.HostBlocked(pr, b, nil)
+				runner.HostBlocked(f, b, nil)
 			} else {
 				fmt.Fprintf(stdout, "%s: replaying %d write(s).\n", authz.WriteID, len(o.writes.Writes))
 				res, err := writeCheck(ctx, egress.Config{Target: u, Addrs: addrs, Header: o.extraHeaders, Version: version, Watch: w}, o.writes.Writes, authz.Accounts{B: o.sessionB, C: o.sessionC}, o.harUser, limits.Rate, mode)
 				if ctx.Err() != nil {
 					return fail(errors.New("interrupted; no report written"))
 				}
-				pr.Requests = res.Requests
+				f.AddRequests(res.Requests)
 				if err != nil && !egress.IsBlocked(err) {
-					pr.Status, pr.Reason = report.Failed, err.Error()
+					f.Fail("", err.Error())
 				} else {
 					writeFindings = authz.WriteFindings(u.Origin(), res)
-					pr.Status, pr.Result, pr.Findings = report.Ran, res.WriteSummary(o.writes), len(writeFindings)
+					f.SetResult(res.WriteSummary(o.writes))
+					f.Ran(len(writeFindings))
 				}
 				if b := w.End(ctx); b != nil {
-					pr, writeFindings = runner.HostBlocked(pr, b, writeFindings)
+					writeFindings = runner.HostBlocked(f, b, writeFindings)
 				}
 			}
 		}
-		writeResult = &pr
+		writeResult = done(f)
 	}
 	var active runner.ActiveRunner
 	if e, ok := ex.(*sandbox.Engine); ok {
@@ -1747,7 +1767,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	run, err := runner.RunURL(ctx, active, selected, runner.URLOptions{
 		Version: version, Target: u, Addrs: addrs, Deployed: o.deployed, Limits: limits, Unavailable: unavailable,
 		FilesRoot: rootsIn(dir).Files, OpenAPI: spec, NoOpenAPI: noSpec, Environment: env,
-		Recorded: recordedRequests, RecordedFrom: filepath.Base(o.har), Header: o.extraHeaders, Watch: watch,
+		Recorded: recordedRequests, RecordedFrom: filepath.Base(o.har), Header: o.extraHeaders, Watch: watch, OpenAPIGaps: specGaps,
 	})
 	if errors.Is(err, context.Canceled) {
 		return fail(errors.New("interrupted; no report written"))
@@ -1781,33 +1801,37 @@ const servedTool = "gitleaks"
 
 // runServed runs Gitleaks over the fetched files like a source directory,
 // then places the findings at the URLs the files came from (ADR 0032).
-func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, start string, c *collected, filesRoot string, pr report.PluginResult) (report.PluginResult, []findings.Finding) {
-	pr.Input = "the start page " + start + " and the files it links"
-	pr.Requests = c.res.Requests
+func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, start string, c *collected, filesRoot string, f *report.Finish) (*report.Finish, []findings.Finding) {
+	input := "the start page " + start + " and the files it links"
+	f.SetInput(input)
+	f.AddRequests(c.res.Requests)
 	if c.err != nil {
-		pr.Status = report.Failed
 		if !egress.IsBlocked(c.err) || c.block == nil {
 			// A block is the caller's fact, added once by HostBlocked
 			// (ADR 0075).
-			pr.Outcome.Ended = c.err.Error()
+			f.Fail("", c.err.Error())
 		}
-		pr.Explain()
-		return pr, nil
+		return f, nil
 	}
-	pr.Result = c.res.Summary()
+	f.SetResult(c.res.Summary())
 	run, err := runner.Run(ctx, ex, []*manifest.Manifest{gl}, runner.Options{Version: version, TargetDir: c.files, WorkDir: c.work, FilesRoot: filesRoot})
 	if err != nil {
-		pr.Status, pr.Outcome.Ended = report.Failed, err.Error()
-		pr.Explain()
-		return pr, nil
+		f.Fail("", err.Error())
+		return f, nil
 	}
-	// Gitleaks' outcome whole, a run cut short included: only what names
+	// Gitleaks' finish whole, a run cut short included: only what names
 	// this check is its own (ADR 0075).
-	out := run.Plugins[0]
-	out.ID, out.Family, out.Input, out.Result, out.Requests = pr.ID, pr.Family, pr.Input, pr.Result, pr.Requests
+	out, ok := run.Plugins[0].Reopen()
+	if !ok { // runner.Run's lines always hold their facts; said, not a panic
+		f.Fail("", "SiegeKit bug: the gitleaks run's line has no facts")
+		return f, nil
+	}
+	out.Rename(served.ID, served.Family)
+	out.SetInput(input)
+	out.SetResult(c.res.Summary())
+	out.AddRequests(c.res.Requests)
 	fs := served.Findings(run.Findings, c.res)
-	out.Findings = len(fs)
-	out.Explain()
+	out.Keep(len(fs))
 	return out, fs
 }
 

@@ -22,7 +22,7 @@ func TestFailureSentence(t *testing.T) {
 	} {
 		r := &Run{}
 		for _, f := range c.f {
-			r.Plugins = append(r.Plugins, PluginResult{Status: Ran, Failures: f})
+			r.Plugins = append(r.Plugins, PluginResult{s: shown{Status: Ran, Failures: f}})
 		}
 		got := r.failureSentence()
 		if got != c.want {
@@ -57,14 +57,16 @@ func TestAddFailureEveryOutcome(t *testing.T) {
 		errkind.NoAnswer:    {Other: 1},
 	}
 	for o := errkind.Outcome(0); o < errkind.NumOutcomes; o++ {
-		var r PluginResult
-		r.AddFailure(o)
+		f := NewFinish("a", "", "", "")
+		f.Ran(0)
+		f.AddFailure(o)
+		r := f.Done()
 		w, counted := want[o]
 		switch {
-		case !counted && r.Failures != nil:
-			t.Errorf("outcome %d counted: %+v", o, *r.Failures)
-		case counted && (r.Failures == nil || *r.Failures != w):
-			t.Errorf("outcome %d: %+v, want %+v", o, r.Failures, w)
+		case !counted && r.Failures() != nil:
+			t.Errorf("outcome %d counted: %+v", o, *r.Failures())
+		case counted && (r.Failures() == nil || *r.Failures() != w):
+			t.Errorf("outcome %d: %+v, want %+v", o, r.Failures(), w)
 		}
 	}
 }

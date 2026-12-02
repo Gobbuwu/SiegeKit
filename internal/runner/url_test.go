@@ -72,7 +72,7 @@ func TestRunURL(t *testing.T) {
 		t.Fatalf("run %+v", r)
 	}
 	for _, p := range r.Plugins {
-		if p.Status != report.Ran || p.Requests != 5 || p.Refused != 1 || p.Findings != 1 {
+		if p.Status() != report.Ran || p.Requests() != 5 || p.Refused() != 1 || p.Findings() != 1 {
 			t.Errorf("plugin %+v", p)
 		}
 	}
@@ -95,7 +95,7 @@ func TestRunURL(t *testing.T) {
 		os.WriteFile(filepath.Join(sp.OutDir, "zap.json"), []byte(zapReport), 0o600)
 		return ok, nil
 	}, []*manifest.Manifest{zap, active}, opt)
-	if err != nil || r.Mode != "deployed" || r.Plugins[0].Status != report.Ran || r.Plugins[1].Status != report.Skipped || !strings.Contains(r.Plugins[1].Reason, "only on local targets") {
+	if err != nil || r.Mode != "deployed" || r.Plugins[0].Status() != report.Ran || r.Plugins[1].Status() != report.Skipped || !strings.Contains(r.Plugins[1].Reason(), "only on local targets") {
 		t.Errorf("deployed: %+v %v", r, err)
 	}
 
@@ -114,16 +114,16 @@ func TestRunURL(t *testing.T) {
 		r, err := RunURL(context.Background(), func(context.Context, sandbox.Spec, egress.Config) (*ActiveResult, error) {
 			return tc.res, tc.err
 		}, []*manifest.Manifest{zap}, urlOpts(t))
-		if err != nil || r.Plugins[0].Status != tc.want || !strings.Contains(r.Plugins[0].Reason, tc.why) || len(r.Findings) != 0 {
+		if err != nil || r.Plugins[0].Status() != tc.want || !strings.Contains(r.Plugins[0].Reason(), tc.why) || len(r.Findings) != 0 {
 			t.Errorf("%s: %+v %v", name, r.Plugins, err)
 		}
 	}
 
 	// Plugins missing a dependency are reported, not run.
 	opt = urlOpts(t)
-	opt.Unavailable = map[string]Unavailable{"zap": {Status: report.Skipped, Reason: "you declined"}}
+	opt.Unavailable = map[string]report.Unavailable{"zap": report.Skip("", "you declined")}
 	r, err = RunURL(context.Background(), nil, []*manifest.Manifest{zap}, opt)
-	if err != nil || r.Plugins[0].Status != report.Skipped {
+	if err != nil || r.Plugins[0].Status() != report.Skipped {
 		t.Errorf("unavailable: %+v %v", r, err)
 	}
 	if _, err := RunURL(context.Background(), nil, nil, URLOptions{}); err == nil {
@@ -206,7 +206,7 @@ func TestWordlist(t *testing.T) {
 			os.WriteFile(filepath.Join(sp.OutDir, "ffuf.json"), []byte(`{"results":[{"status":200,"length":3,"url":"http://app.test:8000/.env"}]}`), 0o600)
 			return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 1}}, nil
 		}, []*manifest.Manifest{m}, opt)
-		if err != nil || r.Plugins[0].Status != report.Ran || len(r.Findings) != 1 {
+		if err != nil || r.Plugins[0].Status() != report.Ran || len(r.Findings) != 1 {
 			t.Errorf("deployed %v: %+v %v", deployed, r, err)
 		}
 		if !bytes.Equal(got, want) {
@@ -228,7 +228,7 @@ func TestOpenAPISpec(t *testing.T) {
 	opt := urlOpts(t)
 	opt.NoOpenAPI = "none found at the default paths"
 	r, err := RunURL(context.Background(), never, []*manifest.Manifest{m}, opt)
-	if err != nil || r.Plugins[0].Status != report.Skipped || r.Plugins[0].Reason != opt.NoOpenAPI {
+	if err != nil || r.Plugins[0].Status() != report.Skipped || r.Plugins[0].Reason() != opt.NoOpenAPI {
 		t.Fatalf("%+v %v", r, err)
 	}
 	opt.OpenAPI = &openapi.Spec{Data: []byte(`{"openapi":"3.0.3","servers":[{"url":"/api/"}],"paths":{}}`), Format: "json", Source: "http://app.test:8000/openapi.json"}
@@ -255,12 +255,12 @@ func TestOpenAPISpec(t *testing.T) {
 		}
 		p := r.Plugins[0]
 		if exit == 2 {
-			if p.Status != report.Failed || !strings.Contains(p.Reason, "exited with code 2") {
+			if p.Status() != report.Failed || !strings.Contains(p.Reason(), "exited with code 2") {
 				t.Errorf("exit 2: %+v", p)
 			}
 			continue
 		}
-		if p.Status != report.Ran || p.Input != "OpenAPI spec http://app.test:8000/openapi.json" || len(r.Findings) != 1 || r.Findings[0].Location.URI != "http://app.test:8000/api/items/{id}" {
+		if p.Status() != report.Ran || p.Input() != "OpenAPI spec http://app.test:8000/openapi.json" || len(r.Findings) != 1 || r.Findings[0].Location.URI != "http://app.test:8000/api/items/{id}" {
 			t.Errorf("exit %d: %+v %+v", exit, p, r.Findings)
 		}
 	}
@@ -383,7 +383,7 @@ func TestRecordedRequests(t *testing.T) {
 	if withImport != 1 || without != 1 {
 		t.Errorf("runs %v", slices.Collect(maps.Keys(got)))
 	}
-	if p := r.Plugins[1]; p.ID != "zap-active" || p.Input != "3 recorded request(s) from a.har" || r.Plugins[0].Input != "" {
+	if p := r.Plugins[1]; p.ID != "zap-active" || p.Input() != "3 recorded request(s) from a.har" || r.Plugins[0].Input() != "" {
 		t.Errorf("plugins %+v", r.Plugins)
 	}
 
@@ -469,7 +469,7 @@ func TestRunURLHostBlocked(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := r.Plugins[0]
-		if p.Status != report.Failed || p.Stop != report.StopHostBlocked || !strings.Contains(p.Reason, tc.reason) || !strings.Contains(p.Reason, "; 2 finding(s) read from answers like the block page dropped; the 2 finding(s) reported before the stop are kept") || p.Findings != 2 {
+		if p.Status() != report.Failed || p.Stop() != report.StopHostBlocked || !strings.Contains(p.Reason(), tc.reason) || !strings.Contains(p.Reason(), "; 2 finding(s) read from answers like the block page dropped; the 2 finding(s) reported before the stop are kept") || p.Findings() != 2 {
 			t.Errorf("%s: %+v", name, p)
 		}
 		var uris []string
@@ -482,7 +482,7 @@ func TestRunURLHostBlocked(t *testing.T) {
 		}
 		// ZAP starts while the host still blocks: not run.
 		z := r.Plugins[1]
-		if ran != 1 || z.Status != report.Failed || z.Stop != report.StopHostBlocked || z.Requests != 0 || !strings.Contains(z.Reason, "stopped by SiegeKit: the host stopped serving the app before this check: the start page answered 403") {
+		if ran != 1 || z.Status() != report.Failed || z.Stop() != report.StopHostBlocked || z.Requests() != 0 || !strings.Contains(z.Reason(), "stopped by SiegeKit: the host stopped serving the app before this check: the start page answered 403") {
 			t.Errorf("%s: %d runs, zap %+v", name, ran, z)
 		}
 		want := int32(3) // before ffuf, after it, before ZAP
@@ -503,15 +503,15 @@ func TestRunURLHostBlocked(t *testing.T) {
 		os.WriteFile(filepath.Join(s.OutDir, "zap.json"), []byte(zapReport), 0o600)
 		return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 5}}, nil
 	}, []*manifest.Manifest{ffufM, zap}, opt)
-	if err != nil || r.Plugins[0].Status != report.Ran || r.Plugins[0].Findings != 4 || r.Plugins[1].Status != report.Ran || sp.fetches.Load() != 4 {
+	if err != nil || r.Plugins[0].Status() != report.Ran || r.Plugins[0].Findings() != 4 || r.Plugins[1].Status() != report.Ran || sp.fetches.Load() != 4 {
 		t.Errorf("no block: %+v %v, %d fetches", r.Plugins, err, sp.fetches.Load())
 	}
 
 	// A plugin whose input was cut short keeps the stop (the spec probe).
 	opt = urlOpts(t)
-	opt.Unavailable = map[string]Unavailable{"zap": {Status: report.Failed, Stop: report.StopHostBlocked, Reason: "stopped by SiegeKit: x"}}
+	opt.Unavailable = map[string]report.Unavailable{"zap": report.BlockedBefore("stopped by SiegeKit: x")}
 	r, err = RunURL(context.Background(), nil, []*manifest.Manifest{zap}, opt)
-	if err != nil || r.Plugins[0].Stop != report.StopHostBlocked {
+	if err != nil || r.Plugins[0].Stop() != report.StopHostBlocked {
 		t.Errorf("unavailable: %+v %v", r.Plugins, err)
 	}
 }
@@ -534,8 +534,10 @@ func TestHostBlockedAccessControl(t *testing.T) {
 		t.Fatalf("findings %+v", fs)
 	}
 	b := &egress.Block{Page: egress.Shape{Status: 403, Type: "text/html", Len: 24987}, Reason: "the host stopped serving the app"}
-	pr, kept := HostBlocked(report.PluginResult{ID: authz.ID}, b, fs)
-	if len(kept) != 1 || kept[0].Location.URI != "http://app.test/rest/basket/6" || pr.Findings != 1 || !strings.Contains(pr.Reason, "1 finding(s) read from answers like the block page dropped") {
+	f := report.NewFinish(authz.ID, "", "", "")
+	kept := HostBlocked(f, b, fs)
+	pr := f.Done()
+	if len(kept) != 1 || kept[0].Location.URI != "http://app.test/rest/basket/6" || pr.Findings() != 1 || !strings.Contains(pr.Reason(), "1 finding(s) read from answers like the block page dropped") {
 		t.Errorf("%+v %+v", pr, kept)
 	}
 }

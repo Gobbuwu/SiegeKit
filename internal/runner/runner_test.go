@@ -78,7 +78,7 @@ func TestRunConvertsReport(t *testing.T) {
 	if !s.InTarget || !slices.Contains(s.Args, ".") || slices.Contains(s.Args, "/target") || !slices.Contains(s.Args, "/out/gitleaks.sarif") {
 		t.Errorf("placeholders not substituted or not run from the repository: %v %v", s.InTarget, s.Args)
 	}
-	if len(r.Plugins) != 1 || r.Plugins[0].Status != report.Ran || r.Plugins[0].Findings != 1 {
+	if len(r.Plugins) != 1 || r.Plugins[0].Status() != report.Ran || r.Plugins[0].Findings() != 1 {
 		t.Fatalf("plugins %+v", r.Plugins)
 	}
 	got := r.Findings[0]
@@ -141,11 +141,11 @@ func TestRunRecordsFailures(t *testing.T) {
 				t.Fatal(err)
 			}
 			p := r.Plugins[0]
-			if p.Status != tc.status || !strings.Contains(p.Reason, tc.reason) {
-				t.Fatalf("got %s %q, want %s containing %q", p.Status, p.Reason, tc.status, tc.reason)
+			if p.Status() != tc.status || !strings.Contains(p.Reason(), tc.reason) {
+				t.Fatalf("got %s %q, want %s containing %q", p.Status(), p.Reason(), tc.status, tc.reason)
 			}
-			if strings.ContainsRune(p.Reason, 0x1b) {
-				t.Errorf("escape character kept in reason %q", p.Reason)
+			if strings.ContainsRune(p.Reason(), 0x1b) {
+				t.Errorf("escape character kept in reason %q", p.Reason())
 			}
 			if r.Complete() || r.ExitCode(findings.High, false) != report.ExitIncomplete {
 				t.Error("a failed plugin must make the run incomplete")
@@ -167,7 +167,7 @@ func TestRunContinuesAfterFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Plugins[0].Status != report.TimedOut || r.Plugins[1].Status != report.Ran || len(r.Findings) != 1 {
+	if r.Plugins[0].Status() != report.TimedOut || r.Plugins[1].Status() != report.Ran || len(r.Findings) != 1 {
 		t.Fatalf("got %+v", r.Plugins)
 	}
 }
@@ -338,13 +338,13 @@ func TestSelectAndRunBuiltinChecks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Plugins[0].Status != report.Ran || r.Plugins[0].Findings != 1 || r.Plugins[0].Tool != "siegekit" || r.Plugins[0].Version != o.Version {
+	if r.Plugins[0].Status() != report.Ran || r.Plugins[0].Findings() != 1 || r.Plugins[0].Tool != "siegekit" || r.Plugins[0].Version != o.Version {
 		t.Errorf("%+v", r.Plugins[0])
 	}
-	if r.Plugins[1].Status != report.Failed || r.Plugins[1].Reason != "boom" || r.Complete() {
+	if r.Plugins[1].Status() != report.Failed || r.Plugins[1].Reason() != "boom" || r.Complete() {
 		t.Errorf("%+v", r.Plugins[1])
 	}
-	if r.Plugins[2].Status != report.Ran || r.Plugins[2].Result != "nothing seen" {
+	if r.Plugins[2].Status() != report.Ran || r.Plugins[2].Result() != "nothing seen" {
 		t.Errorf("%+v", r.Plugins[2])
 	}
 }
@@ -364,7 +364,7 @@ func TestRunSkipsPluginWithoutMatchingFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := r.Plugins[0]
-	if p.Status != report.Skipped || p.Reason != "no files matching *.go" || len(f.specs) != 0 {
+	if p.Status() != report.Skipped || p.Reason() != "no files matching *.go" || len(f.specs) != 0 {
 		t.Fatalf("plugin %+v, %d runs", p, len(f.specs))
 	}
 	// A skipped plugin does not make the run incomplete.
@@ -378,7 +378,7 @@ func TestRunSkipsPluginWithoutMatchingFiles(t *testing.T) {
 	if r, err = Run(context.Background(), f, gosec, o); err != nil {
 		t.Fatal(err)
 	}
-	if r.Plugins[0].Status != report.Ran || len(f.specs) != 1 {
+	if r.Plugins[0].Status() != report.Ran || len(f.specs) != 1 {
 		t.Fatalf("plugin %+v, %d runs", r.Plugins[0], len(f.specs))
 	}
 }
@@ -394,12 +394,12 @@ func TestRunSkipsGitPluginOutsideRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := r.Plugins[0]; p.Status != report.Skipped || !strings.Contains(p.Reason, "not a git repository") || len(f.specs) != 0 {
+	if p := r.Plugins[0]; p.Status() != report.Skipped || !strings.Contains(p.Reason(), "not a git repository") || len(f.specs) != 0 {
 		t.Fatalf("plugin %+v, %d runs", p, len(f.specs))
 	}
 	// A .git file (worktree) is not enough: it points outside the target.
 	write(t, o.TargetDir, ".git", "gitdir: /elsewhere")
-	if r, _ = Run(context.Background(), f, m, o); r.Plugins[0].Status != report.Skipped {
+	if r, _ = Run(context.Background(), f, m, o); r.Plugins[0].Status() != report.Skipped {
 		t.Fatalf(".git file: %+v", r.Plugins[0])
 	}
 	o = opts(t)
@@ -407,7 +407,7 @@ func TestRunSkipsGitPluginOutsideRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, err = Run(context.Background(), f, m, o)
-	if err != nil || r.Plugins[0].Status != report.Ran || len(f.specs) != 1 {
+	if err != nil || r.Plugins[0].Status() != report.Ran || len(f.specs) != 1 {
 		t.Fatalf("in a repository: %+v %v", r.Plugins, err)
 	}
 	if env := f.specs[0].Env; env["GITLEAKS_CONFIG"] != sandbox.ConfigMountTOML || env["GIT_CONFIG_VALUE_0"] != sandbox.TargetMount {
@@ -463,7 +463,7 @@ func TestRunReportsRepoIgnores(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := r.Plugins[0]
-	if p.Status != report.Ran || p.Findings != 0 || p.Suppressed != 1 || !slices.Equal(p.RepoSettings, []string{".gitleaksignore"}) || p.IgnoreMarkers != 1 {
+	if p.Status() != report.Ran || p.Findings() != 0 || p.Suppressed() != 1 || !slices.Equal(p.RepoSettings(), []string{".gitleaksignore"}) || p.IgnoreMarkers() != 1 {
 		t.Errorf("plugin %+v", p)
 	}
 	if note := p.IgnoreNote(); !strings.Contains(note, "1 finding(s) suppressed") || !strings.Contains(note, ".gitleaksignore") || !strings.Contains(note, "1 line(s)") {
@@ -498,10 +498,10 @@ func TestRunMarksUnreadableFilesIncomplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	gl, bd := r.Plugins[0], r.Plugins[1]
-	if gl.Status != report.Failed || !strings.Contains(gl.Reason, "could not read 1 path(s): .env") || gl.Findings != 1 {
+	if gl.Status() != report.Failed || !strings.Contains(gl.Reason(), "could not read 1 path(s): .env") || gl.Findings() != 1 {
 		t.Errorf("gitleaks: %+v", gl)
 	}
-	if bd.Status != report.Ran { // bandit reads only *.py, which is readable
+	if bd.Status() != report.Ran { // bandit reads only *.py, which is readable
 		t.Errorf("bandit: %+v", bd)
 	}
 	if len(r.Findings) != 1 || r.Complete() {
@@ -520,7 +520,7 @@ func TestRunMarksUnreadableFilesIncomplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range r.Plugins {
-		if p.Status != report.Failed || !strings.Contains(p.Reason, "private/") {
+		if p.Status() != report.Failed || !strings.Contains(p.Reason(), "private/") {
 			t.Errorf("unreadable directory: %+v", p)
 		}
 	}
@@ -532,7 +532,7 @@ func TestRunMarksUnreadableFilesIncomplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range r.Plugins {
-		if p.Status != report.Ran {
+		if p.Status() != report.Ran {
 			t.Errorf("not root: %+v", p)
 		}
 	}
@@ -589,7 +589,7 @@ func TestRunGosecSkippedPackagesIncomplete(t *testing.T) {
 				t.Errorf("stdout file %q, stderr file %q", f.specs[0].StdoutFile, f.specs[0].StderrFile)
 			}
 			p := r.Plugins[0]
-			if p.Status != c.status || !strings.Contains(p.Reason, c.reason) || p.Findings != 1 || len(r.Findings) != 1 {
+			if p.Status() != c.status || !strings.Contains(p.Reason(), c.reason) || p.Findings() != 1 || len(r.Findings) != 1 {
 				t.Fatalf("plugin %+v, %d findings", p, len(r.Findings))
 			}
 			wantExit := report.ExitClean
@@ -654,11 +654,11 @@ func TestRunGosecGoModules(t *testing.T) {
 				t.Errorf("env %v, want %v", s.Env, want)
 			}
 			p := r.Plugins[0]
-			if p.Status != report.Failed || !strings.HasSuffix(p.Reason, "Findings in the other packages are kept. The Go module download was not done: you declined it.") {
-				t.Errorf("reason %q", p.Reason)
+			if p.Status() != report.Failed || !strings.HasSuffix(p.Reason(), "Findings in the other packages are kept. The Go module download was not done: you declined it.") {
+				t.Errorf("reason %q", p.Reason())
 			}
-			if withCache != strings.HasPrefix(p.Input, "Go modules from SiegeKit's shared module cache, read-only (2 KiB in ") {
-				t.Errorf("input %q", p.Input)
+			if withCache != strings.HasPrefix(p.Input(), "Go modules from SiegeKit's shared module cache, read-only (2 KiB in ") {
+				t.Errorf("input %q", p.Input())
 			}
 		})
 	}
@@ -728,11 +728,11 @@ func TestStoppedRunKeepsFindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := r.Plugins[0]
-	if p.Status != report.Failed || p.Stop != report.StopMemoryKill || p.Findings != 1 || len(r.Findings) != 1 || !strings.Contains(p.Reason, "1 finding(s) reported before the stop are kept") {
+	if p.Status() != report.Failed || p.Stop() != report.StopMemoryKill || p.Findings() != 1 || len(r.Findings) != 1 || !strings.Contains(p.Reason(), "1 finding(s) reported before the stop are kept") {
 		t.Fatalf("got %+v", p)
 	}
-	if p.Usage == nil || p.Usage.MemoryPeak != 900<<20 || p.Usage.MemoryLimit == 0 || p.Usage.ProcessLimit != 256 {
-		t.Fatalf("usage %+v", p.Usage)
+	if p.Usage() == nil || p.Usage().MemoryPeak != 900<<20 || p.Usage().MemoryLimit == 0 || p.Usage().ProcessLimit != 256 {
+		t.Fatalf("usage %+v", p.Usage())
 	}
 	if r.ExitCode(findings.Critical, false) != report.ExitIncomplete {
 		t.Error("a stopped check must make the run incomplete")

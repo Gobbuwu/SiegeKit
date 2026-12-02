@@ -105,16 +105,10 @@ func (p Probe) Unknown() []string {
 	return out
 }
 
-// Note adds p's failed requests to r: each listed as a gap, and those that
-// failed (errkind.Outcome.TargetFailed) counted by kind in r.Failures, so
+// Note adds p's failed requests to the check finish r: each listed as a gap, and those that
+// failed (errkind.Outcome.TargetFailed) counted by kind in its failures, so
 // the row and the headline show them (ADR 0076).
-func (p Probe) Note(r *report.PluginResult) {
-	if len(p.Failed) == 0 {
-		return
-	}
-	if r.Failures == nil {
-		r.Failures = &report.Failures{}
-	}
+func (p Probe) Note(r *report.Finish) {
 	for _, f := range p.Failed {
 		g := report.Gap{Cause: report.GapNoAnswer, Path: f.Path, Detail: fmt.Sprintf("the target answered %d", f.Status)}
 		if f.Err != nil {
@@ -123,11 +117,8 @@ func (p Probe) Note(r *report.PluginResult) {
 		if f.Outcome == errkind.TooLarge {
 			g.Cause = report.GapTooLarge
 		}
-		r.Failures.Add(f.Outcome)
+		r.AddFailure(f.Outcome)
 		r.AddGap(g)
-	}
-	if r.Failures.Empty() {
-		r.Failures = nil
 	}
 }
 

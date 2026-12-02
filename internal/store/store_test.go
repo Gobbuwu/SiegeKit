@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -63,7 +64,7 @@ func TestSaveLoadList(t *testing.T) {
 func TestCompareDoesNotCallUncheckedFindingsFixed(t *testing.T) {
 	prev := &report.Run{Findings: []findings.Finding{f("a", "semgrep"), f("b", "gitleaks"), f("c", "semgrep")}}
 	cur := &report.Run{
-		Plugins:  []report.PluginResult{{ID: "semgrep", Status: report.Ran}, {ID: "gitleaks", Status: report.Failed}},
+		Plugins:  []report.PluginResult{saved("semgrep", report.Ran, "", "", 0, 0), saved("gitleaks", report.Failed, "", "", 0, 0)},
 		Findings: []findings.Finding{f("c", "semgrep"), f("d", "semgrep")},
 	}
 	d := Compare(prev, cur)
@@ -90,7 +91,7 @@ func TestComparison(t *testing.T) {
 		Findings: []findings.Finding{f("a", "semgrep"), f("b", "gitleaks"), f("c", "semgrep")}}
 	cur := &report.Run{
 		SiegeKitVersion: "0.1",
-		Plugins:         []report.PluginResult{{ID: "semgrep", Status: report.Ran}, {ID: "gitleaks", Status: report.Failed}},
+		Plugins:         []report.PluginResult{saved("semgrep", report.Ran, "", "", 0, 0), saved("gitleaks", report.Failed, "", "", 0, 0)},
 		Findings:        []findings.Finding{f("c", "semgrep"), f("d", "semgrep")},
 	}
 	c := Comparison("id1", prev, cur)
@@ -126,16 +127,16 @@ func TestComparisonLeftOut(t *testing.T) {
 		notRechecked []string
 	}{
 		"left out by --only, --skip and --profile": {
-			plugins: []report.PluginResult{{ID: "zap-active", Status: report.Skipped, Cause: report.CauseProfile}},
+			plugins: []report.PluginResult{saved("zap-active", report.Skipped, report.CauseProfile, "", 0, 0)},
 			notRun:  []string{"only", "profile", "missing", "both"},
 		},
 		"a dependency is missing": {
-			plugins:      []report.PluginResult{{ID: "trivy", Status: report.Skipped, Cause: report.CauseMissingDependency}},
+			plugins:      []report.PluginResult{saved("trivy", report.Skipped, report.CauseMissingDependency, "", 0, 0)},
 			notRun:       []string{"only", "profile"},
 			notRechecked: []string{"missing", "both"},
 		},
 		"timed out": {
-			plugins:      []report.PluginResult{{ID: "gitleaks", Status: report.TimedOut}, {ID: "zap-active", Status: report.Skipped, Cause: report.CauseProfile}},
+			plugins:      []report.PluginResult{saved("gitleaks", report.TimedOut, "", "", 0, 0), saved("zap-active", report.Skipped, report.CauseProfile, "", 0, 0)},
 			notRun:       []string{"profile", "missing"},
 			notRechecked: []string{"only", "both"},
 		},
@@ -163,7 +164,7 @@ func TestComparisonLeftOut(t *testing.T) {
 	// They stay open: the next run that checks them reports them as still
 	// present or fixed, never as new.
 	run2 := &report.Run{Comparison: c}
-	if c2 := Comparison("id2", run2, &report.Run{Plugins: []report.PluginResult{{ID: "gitleaks", Status: report.Ran}}, Findings: []findings.Finding{both}}); len(c2.New) != 0 || c2.StillPresent != 1 || len(c2.Fixed) != 1 || len(c2.NotRun) != 2 {
+	if c2 := Comparison("id2", run2, &report.Run{Plugins: []report.PluginResult{saved("gitleaks", report.Ran, "", "", 0, 0)}, Findings: []findings.Finding{both}}); len(c2.New) != 0 || c2.StillPresent != 1 || len(c2.Fixed) != 1 || len(c2.NotRun) != 2 {
 		t.Errorf("next run: %+v", c2)
 	}
 }
@@ -197,24 +198,37 @@ func TestLatest(t *testing.T) {
 func TestComparisonCarriesNotRechecked(t *testing.T) {
 	x := f("x", "gitleaks")
 	run1 := &report.Run{Findings: []findings.Finding{x}}
-	run2 := &report.Run{Plugins: []report.PluginResult{{ID: "gitleaks", Status: report.Failed}}}
+	run2 := &report.Run{Plugins: []report.PluginResult{saved("gitleaks", report.Failed, "", "", 0, 0)}}
 	run2.Comparison = Comparison("r1", run1, run2)
 	if len(run2.Comparison.NotRechecked) != 1 {
 		t.Fatalf("run 2: %+v", run2.Comparison)
 	}
-	still := &report.Run{Plugins: []report.PluginResult{{ID: "gitleaks", Status: report.Ran}}, Findings: []findings.Finding{x}}
+	still := &report.Run{Plugins: []report.PluginResult{saved("gitleaks", report.Ran, "", "", 0, 0)}, Findings: []findings.Finding{x}}
 	if c := Comparison("r2", run2, still); len(c.New) != 0 || c.StillPresent != 1 {
 		t.Errorf("still present: %+v", c)
 	}
-	fixed := &report.Run{Plugins: []report.PluginResult{{ID: "gitleaks", Status: report.Ran}}}
+	fixed := &report.Run{Plugins: []report.PluginResult{saved("gitleaks", report.Ran, "", "", 0, 0)}}
 	if c := Comparison("r2", run2, fixed); len(c.Fixed) != 1 {
 		t.Errorf("fixed: %+v", c)
 	}
-	failedAgain := &report.Run{Plugins: []report.PluginResult{{ID: "gitleaks", Status: report.Failed}}}
+	failedAgain := &report.Run{Plugins: []report.PluginResult{saved("gitleaks", report.Failed, "", "", 0, 0)}}
 	if c := Comparison("r2", run2, failedAgain); len(c.NotRechecked) != 1 {
 		t.Errorf("failed again: %+v", c)
 	}
 	if n := (&report.Comparison{}).VersionNote("1.0"); !strings.Contains(n, "an unknown version") {
 		t.Errorf("note %q", n)
 	}
+}
+
+// saved is a report line as read from a saved run's report.json.
+func saved(id string, status report.Status, cause report.Cause, reason string, requests, found int) report.PluginResult {
+	b, err := json.Marshal(map[string]any{"id": id, "status": status, "cause": cause, "reason": reason, "requests": requests, "findings": found})
+	var p report.PluginResult
+	if err == nil {
+		err = json.Unmarshal(b, &p)
+	}
+	if err != nil {
+		panic(err)
+	}
+	return p
 }

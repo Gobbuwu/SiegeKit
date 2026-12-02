@@ -312,16 +312,10 @@ type Failed struct {
 	Outcome errkind.Outcome
 }
 
-// Note adds r's failed requests to pr: each listed as a gap, and those
+// Note adds r's failed requests to the check finish pr: each listed as a gap, and those
 // that failed (errkind.Outcome.TargetFailed) counted by kind in
-// pr.Failures, as public-maps does (ADR 0076).
-func (r Result) Note(pr *report.PluginResult) {
-	if len(r.Failed) == 0 {
-		return
-	}
-	if pr.Failures == nil {
-		pr.Failures = &report.Failures{}
-	}
+// the check's failures, as public-maps does (ADR 0076).
+func (r Result) Note(pr *report.Finish) {
 	for _, f := range r.Failed {
 		path, _, _ := strings.Cut(f.Path, "?")
 		g := report.Gap{Cause: report.GapNoAnswer, Path: path, Detail: fmt.Sprintf("the backend answered %d", f.Status)}
@@ -331,11 +325,8 @@ func (r Result) Note(pr *report.PluginResult) {
 		if f.Outcome == errkind.TooLarge {
 			g.Cause = report.GapTooLarge
 		}
-		pr.Failures.Add(f.Outcome)
+		pr.AddFailure(f.Outcome)
 		pr.AddGap(g)
-	}
-	if pr.Failures.Empty() {
-		pr.Failures = nil
 	}
 }
 

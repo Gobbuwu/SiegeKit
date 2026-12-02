@@ -148,38 +148,12 @@ type Options struct {
 	Checks      []checks.Check // built-in checks to run (ADR 0015)
 	// Unavailable records plugins that cannot run because a dependency is
 	// missing (ADR 0016), keyed by plugin ID. They are reported, not run.
-	Unavailable map[string]Unavailable
+	Unavailable map[string]report.Unavailable
 	// Notes say, by plugin ID, why an input a plugin can use is missing,
 	// such as a declined Go module download (ADR 0066). A note is added to
 	// the plugin's reason when a run that kept its findings did not run to
 	// the end (ADR 0075).
 	Notes map[string]string
-}
-
-// Unavailable is the reported outcome of a plugin that was not run.
-type Unavailable struct {
-	Status report.Status // report.Skipped or report.Failed
-	Cause  report.Cause  // required when skipped (ADR 0041)
-	Reason string
-	Stop   report.Stop // why a failed plugin's input was cut short, or ""
-}
-
-// Skip is a plugin skipped for cause, explained by reason.
-func Skip(cause report.Cause, reason string) Unavailable {
-	return Unavailable{Status: report.Skipped, Cause: cause, Reason: reason}
-}
-
-// Fail is a plugin that failed before it started; cause may be "".
-func Fail(cause report.Cause, reason string) Unavailable {
-	return Unavailable{Status: report.Failed, Cause: cause, Reason: reason}
-}
-
-// Result is u as the report of plugin m.
-func (u Unavailable) Result(m *manifest.Manifest) report.PluginResult {
-	return report.PluginResult{
-		ID: m.ID, Family: m.Family, Tool: m.Tool.Name, Version: m.Tool.Version,
-		Status: u.Status, Cause: u.Cause, Reason: u.Reason, Stop: u.Stop,
-	}
 }
 
 // getuid and getgid are replaced in tests.
@@ -281,7 +255,7 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		pr := report.PluginResult{ID: c.ID, Family: c.Family, Tool: "siegekit", Version: opt.Version}
+		f := report.NewFinish(c.ID, c.Family, "siegekit", opt.Version)
 		o, err := c.Run(ctx, opt.TargetDir)
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -289,23 +263,24 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 		var na checks.NotApplicable
 		switch {
 		case errors.As(err, &na):
-			pr.Status, pr.Cause, pr.Reason = report.Skipped, report.CauseNoFiles, na.Reason
+			f.Skip(report.CauseNoFiles, na.Reason)
 		case errors.Is(err, checks.ErrTooManyFiles):
 			// A cap reached: a run cut short (ADR 0067).
-			pr.Status, pr.Stop, pr.Reason = report.Failed, report.StopFileLimit, fmt.Sprintf("stopped at %d files and folders, the most SiegeKit's own checks read", checks.MaxFiles)
+			f.Stop(report.StopFileLimit, fmt.Sprintf("stopped at %d files and folders, the most SiegeKit's own checks read", checks.MaxFiles))
 		case err != nil:
-			pr.Status, pr.Reason = report.Failed, err.Error()
+			f.Fail("", err.Error())
 		default:
-			pr.Status, pr.Findings, pr.Result = report.Ran, len(o.Findings), o.Result
+			f.Ran(len(o.Findings))
+			f.SetResult(o.Result)
 			for _, g := range o.Gaps {
-				pr.AddGap(g)
+				f.AddGap(g)
 			}
 			// SiegeKit's own checks read every file they want, within
 			// limits that are named as gaps when reached.
-			pr.Completeness = report.Complete
+			f.MarkComplete()
 			all = append(all, o.Findings...)
 		}
-		run.Plugins = append(run.Plugins, pr)
+		run.Plugins = append(run.Plugins, f.Done())
 	}
 	var unread *unreadable
 	checked := false
@@ -320,11 +295,11 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 			}
 		}
 		if u, ok := opt.Unavailable[m.ID]; ok {
-			run.Plugins = append(run.Plugins, u.Result(m))
+			run.Plugins = append(run.Plugins, u.Result(m.ID, m.Family, m.Tool.Name, m.Tool.Version))
 			continue
 		}
-		pr, fs := runPlugin(ctx, ex, m, opt, work, unread)
-		run.Plugins = append(run.Plugins, pr)
+		f, fs := runPlugin(ctx, ex, m, opt, work, unread)
+		run.Plugins = append(run.Plugins, f.Done())
 		all = append(all, fs...)
 	}
 	if err := ctx.Err(); err != nil {
@@ -338,19 +313,17 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 	return run, nil
 }
 
-func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Options, work string, unread *unreadable) (result report.PluginResult, found []findings.Finding) {
-	pr := report.PluginResult{ID: m.ID, Family: m.Family, Tool: m.Tool.Name, Version: m.Tool.Version}
-	// Each step adds facts to the outcome; its reason is written from
-	// them once, as the run returns (ADR 0075).
-	defer func() { result.Explain() }()
-	fail := func(status report.Status, format string, a ...any) (report.PluginResult, []findings.Finding) {
-		pr.Status = status
-		pr.Outcome.Ended = fmt.Sprintf(format, a...)
-		return pr, nil
+func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Options, work string, unread *unreadable) (*report.Finish, []findings.Finding) {
+	// Each step adds facts to the finish; the caller renders its reason
+	// once, after every step, deferred ones included (ADR 0075, ADR 0077).
+	f := report.NewFinish(m.ID, m.Family, m.Tool.Name, m.Tool.Version)
+	fail := func(format string, a ...any) (*report.Finish, []findings.Finding) {
+		f.Fail("", fmt.Sprintf(format, a...))
+		return f, nil
 	}
-	skip := func(cause report.Cause, format string, a ...any) (report.PluginResult, []findings.Finding) {
-		pr.Cause = cause
-		return fail(report.Skipped, format, a...)
+	skip := func(cause report.Cause, format string, a ...any) (*report.Finish, []findings.Finding) {
+		f.Skip(cause, fmt.Sprintf(format, a...))
+		return f, nil
 	}
 	if m.Mode != "passive" {
 		return skip(report.CauseUnsupported, "%s plugins are not supported yet", m.Mode)
@@ -361,7 +334,7 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 		switch {
 		case errors.Is(err, checks.ErrTooManyFiles):
 		case err != nil:
-			return fail(report.Failed, "look for files to scan: %v", err)
+			return fail("look for files to scan: %v", err)
 		case !found:
 			return skip(report.CauseNoFiles, "no files matching %s", strings.Join(m.AppliesTo, ", "))
 		}
@@ -383,44 +356,47 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 		var err error
 		dataDir, warning, err = dataFor(opt.DataRoot, m, time.Now())
 		if err != nil {
-			return fail(report.Failed, "%v", err)
+			return fail("%v", err)
 		}
 		dataMount = m.Data.Mount
 	}
 	fileMounts, err := FileMounts(m, opt.FilesRoot)
 	if err != nil {
-		return fail(report.Failed, "%v", err)
+		return fail("%v", err)
 	}
 	cpus := min(m.Resources.CPUs, runtime.NumCPU())
 	args, err := substitute(m.Run.Args, cpus, dataMount)
 	if err != nil {
-		return fail(report.Failed, "%v", err)
+		return fail("%v", err)
 	}
 	out, err := os.MkdirTemp(work, m.ID+"-")
 	if err != nil {
-		return fail(report.Failed, "create output directory: %v", err)
+		return fail("create output directory: %v", err)
 	}
 	env, configFile := m.Run.Env, ""
 	if m.Run.GitleaksRules != "" {
-		env, configFile, pr.Input, err = gitleaksConfig(m, opt.TargetDir, work)
+		var input string
+		env, configFile, input, err = gitleaksConfig(m, opt.TargetDir, work)
 		if err != nil {
-			return fail(report.Failed, "%v", err)
+			return fail("%v", err)
 		}
+		f.SetInput(input)
 	}
 	var scratch string
 	if m.Run.GoModules {
 		var g goRun
 		g, err = goSetup(m, opt.DataRoot, work)
 		if err != nil {
-			return fail(report.Failed, "%v", err)
+			return fail("%v", err)
 		}
-		scratch, env, pr.Input = g.scratch, g.env, g.input
+		scratch, env = g.scratch, g.env
+		f.SetInput(g.input)
 		dataDir, dataMount = g.cache, g.cacheMount
 		// The scratch can hold gigabytes; it is deleted whatever the
 		// outcome, and a failure to delete it is reported.
 		defer func() {
 			if err := removeScratch(ex, image, scratch); err != nil {
-				result.Outcome.Notes = report.Add(result.Outcome.Notes, err.Error())
+				f.Note(err.Error())
 			}
 		}()
 	}
@@ -434,7 +410,7 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	}
 	res, err := ex.Run(ctx, spec)
 	if err == nil {
-		pr.Usage = usage(res, spec)
+		f.SetUsage(usage(res, spec))
 	}
 	// kept is set once the tool's report is read: every step about kept
 	// findings depends on that alone, never on the status (ADR 0075).
@@ -442,7 +418,7 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	var ignoreErr error
 	// keep reads the tool's findings and does every step they need. Every
 	// path that keeps them, a run cut short included, goes through it.
-	keep := func(pr *report.PluginResult) ([]findings.Finding, error) {
+	keep := func() ([]findings.Finding, error) {
 		var suppressed int
 		fs, err := readReport(filepath.Join(out, m.Output.File), m, &suppressed, reportContext{})
 		if err != nil {
@@ -459,91 +435,76 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 				}
 			}
 		}
-		pr.Suppressed = suppressed
-		ignoreErr = repoIgnores(ctx, pr, m, opt.TargetDir)
+		f.SetSuppressed(suppressed)
+		ignoreErr = repoIgnores(ctx, f, m, opt.TargetDir)
 		return fs, nil
 	}
 	var fs []findings.Finding
 	switch {
 	case err != nil:
-		return fail(report.Failed, "%v", err)
+		return fail("%v", err)
 	case res.Stop != "":
-		pr, fs = stopped(pr, res.Status, report.Stop(res.Stop), res.StopReason, keep)
+		fs = stopped(f, report.Stop(res.Stop), res.StopReason, keep)
 	case res.Status == sandbox.Failed:
-		return fail(report.Failed, "%s", lastLine(res.Stderr))
+		return fail("%s", lastLine(res.Stderr))
 	case res.ExitCode != 0 && !slices.Contains(m.Run.FindingsExitCodes, res.ExitCode):
 		// Built-in plugins exit 0, or with a code their manifest lists, when
 		// they find issues, so any other exit code means the tool failed.
-		return fail(report.Failed, "tool exited with code %d: %s", res.ExitCode, lastLine(res.Stderr))
+		return fail("tool exited with code %d: %s", res.ExitCode, lastLine(res.Stderr))
 	default:
 		var err error
-		if fs, err = keep(&pr); err != nil {
-			return fail(report.Failed, "%v", err)
+		if fs, err = keep(); err != nil {
+			return fail("%v", err)
 		}
-		pr.Status, pr.Findings = report.Ran, len(fs)
+		f.Ran(len(fs))
 		if o := m.Output.Stdout; o != nil {
 			// What the tool did not do (ADR 0040): its findings are kept, but
 			// the run is incomplete (exit code 4), as for unreadable files.
 			missed, err := notDone(filepath.Join(out, o.File), filepath.Join(out, o.StderrFile), o.Parser, opt.TargetDir)
 			switch {
 			case err != nil:
-				pr = incomplete(pr, err.Error())
+				f.Problem(err.Error())
 			case missed != "":
-				pr = incomplete(pr, missed)
+				f.Problem(missed)
 			default:
 				// The tool's own list of what it could not do was read and
 				// is empty (ADR 0040).
-				pr.Completeness = report.Complete
+				f.MarkComplete()
 			}
 		}
 	}
 	if !kept {
-		return pr, fs
+		return f, fs
 	}
 	// Every path that kept the tool's findings, whatever its status, ends
 	// here and gets every step, once (ADR 0075). A step that finds a
 	// problem marks the run incomplete (exit code 4) and never drops the
 	// findings.
 	if ignoreErr != nil {
-		pr = incomplete(pr, ignoreErr.Error())
+		f.Problem(ignoreErr.Error())
 	}
 	if unread.affects(m) {
-		pr = incomplete(pr, unread.reason())
+		f.Problem(unread.reason())
 	}
-	pr.Outcome.Input = opt.Notes[m.ID]
+	f.InputNote(opt.Notes[m.ID])
 	if warning != "" {
-		pr.Outcome.Notes = report.Add(pr.Outcome.Notes, warning)
+		f.Note(warning)
 	}
-	return pr, fs
+	return f, fs
 }
 
-// incomplete marks a run that kept its findings as incomplete for why: a
-// run that ran becomes failed, a stopped one keeps its status, and why is
-// added to its problems (ADR 0075).
-func incomplete(pr report.PluginResult, why string) report.PluginResult {
-	if pr.Status == report.Ran {
-		pr.Status = report.Failed
-	}
-	pr.Outcome.Problems = report.Add(pr.Outcome.Problems, why)
-	return pr
-}
-
-// stopped reports a run cut short (ADR 0067): failed, or timed out, with
+// stopped records a run cut short (ADR 0067): failed, or timed out, with
 // its typed stop, keeping the findings the tool wrote before the stop. read
 // gets them and does every step they need, as on a normal end (ADR 0075).
-func stopped(pr report.PluginResult, status sandbox.Status, stop report.Stop, reason string, read func(*report.PluginResult) ([]findings.Finding, error)) (report.PluginResult, []findings.Finding) {
-	pr.Status, pr.Stop = report.Failed, stop
-	pr.Outcome.Stops = report.Add(pr.Outcome.Stops, reason)
-	if status == sandbox.TimedOut {
-		pr.Status = report.TimedOut
-	}
-	fs, err := read(&pr)
+func stopped(f *report.Finish, stop report.Stop, reason string, read func() ([]findings.Finding, error)) []findings.Finding {
+	f.Stop(stop, reason)
+	fs, err := read()
 	if err != nil {
-		pr.Outcome.Lost = err.Error()
-		return pr, nil
+		f.Lost(err.Error())
+		return nil
 	}
-	pr.Findings = len(fs)
-	return pr, fs
+	f.Keep(len(fs))
+	return fs
 }
 
 // HostBlocked fails a check that the host stopped serving partway through
@@ -551,22 +512,19 @@ func stopped(pr report.PluginResult, status sandbox.Status, stop report.Stop, re
 // those read from any answer like the block page are dropped (F2); the
 // others were found before the block and are kept. Findings that carry no
 // answers, such as Nuclei's and ZAP's, cannot be told apart and are kept.
-func HostBlocked(pr report.PluginResult, b *egress.Block, fs []findings.Finding) (report.PluginResult, []findings.Finding) {
-	// Stops compose (ADR 0075): the block is added to the run's stops, so
-	// its reason leads and an earlier stop, such as the tool's own time
-	// limit, follows it with every other fact the run had.
-	pr.Status, pr.Stop = report.Failed, report.StopHostBlocked
-	pr.Outcome.Stops = report.Add(pr.Outcome.Stops, "stopped by SiegeKit: "+b.Reason)
+// Stops compose (ADR 0075): the block is added to the check's facts, so its
+// reason leads and every earlier fact, an error included (#107), follows.
+func HostBlocked(f *report.Finish, b *egress.Block, fs []findings.Finding) []findings.Finding {
+	f.Stop(report.StopHostBlocked, "stopped by SiegeKit: "+b.Reason)
 	kept := fs[:0:0]
-	for _, f := range fs {
-		if !slices.ContainsFunc(f.Answers, func(a findings.Answer) bool { return b.Matches(a.Status, a.Length) }) {
-			kept = append(kept, f)
+	for _, x := range fs {
+		if !slices.ContainsFunc(x.Answers, func(a findings.Answer) bool { return b.Matches(a.Status, a.Length) }) {
+			kept = append(kept, x)
 		}
 	}
-	pr.Outcome.Dropped += len(fs) - len(kept)
-	pr.Findings = len(kept)
-	pr.Explain()
-	return pr, kept
+	f.Drop(len(fs) - len(kept))
+	f.Keep(len(kept))
+	return kept
 }
 
 // usage is what a run's container used against its limits, or nil when
@@ -626,14 +584,14 @@ func notDone(path, logPath, parser, target string) (string, error) {
 // repoIgnores records what the scanned repository told the tool to ignore:
 // its settings files at the top level and the lines with the tool's ignore
 // comment (owner decision, 2026-11-19).
-func repoIgnores(ctx context.Context, pr *report.PluginResult, m *manifest.Manifest, root string) error {
+func repoIgnores(ctx context.Context, pr *report.Finish, m *manifest.Manifest, root string) error {
 	r := m.RepoIgnores
 	if r == nil {
 		return nil
 	}
 	for _, f := range r.Files {
 		if st, err := os.Lstat(filepath.Join(root, f)); err == nil && st.Mode().IsRegular() {
-			pr.RepoSettings = append(pr.RepoSettings, f)
+			pr.AddRepoSetting(f)
 		}
 	}
 	n, err := countMarker(ctx, root, r.Marker)
@@ -642,7 +600,7 @@ func repoIgnores(ctx context.Context, pr *report.PluginResult, m *manifest.Manif
 	} else if err != nil {
 		return fmt.Errorf("count %q comments: %w", r.Marker, err)
 	}
-	pr.IgnoreMarkers = n
+	pr.SetIgnoreMarkers(n)
 	return nil
 }
 

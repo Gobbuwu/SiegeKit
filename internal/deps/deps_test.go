@@ -79,8 +79,8 @@ func TestPlanAndInstall(t *testing.T) {
 	}
 	// Data was chosen but its image was not: nothing is downloaded and the
 	// reason names the image.
-	un, _, err := Install(context.Background(), e, noRun{t}, ds, ds[1:], Roots{Data: root}, func(d Dep) runner.Unavailable { return runner.Skip(report.CauseDeclined, "declined "+d.Name()) }, &out)
-	if err != nil || un["trivy"].Status != report.Skipped || un["trivy"].Reason != "declined trivy 0.76.2 container image" || un["trivy"].Cause != report.CauseDeclined || e.pulled != 0 {
+	un, _, err := Install(context.Background(), e, noRun{t}, ds, ds[1:], Roots{Data: root}, func(d Dep) report.Unavailable { return report.Skip(report.CauseDeclined, "declined "+d.Name()) }, &out)
+	if err != nil || un["trivy"].Status() != report.Skipped || un["trivy"].Reason() != "declined trivy 0.76.2 container image" || un["trivy"].Cause() != report.CauseDeclined || e.pulled != 0 {
 		t.Errorf("install %+v %v pulled %d", un, err, e.pulled)
 	}
 	// Data counts as installed only with its stamp.
@@ -232,11 +232,11 @@ func TestInstallPullsAndUpdates(t *testing.T) {
 		t.Fatalf("plan %+v %v", ds, err)
 	}
 	var out bytes.Buffer
-	never := func(Dep) runner.Unavailable { t.Error("everything was chosen"); return runner.Unavailable{} }
+	never := func(Dep) report.Unavailable { t.Error("everything was chosen"); return report.Unavailable{} }
 
 	// Everything chosen, data update fails: trivy fails, gitleaks is fine.
 	un, _, err := Install(context.Background(), e, dataRun{ok: false}, ds, ds, Roots{Data: root}, never, &out)
-	if err != nil || e.pulled != 2 || len(un) != 1 || un["trivy"].Status != report.Failed || un["trivy"].Cause != report.CauseMissingDependency || !strings.Contains(un["trivy"].Reason, "could not download data") {
+	if err != nil || e.pulled != 2 || len(un) != 1 || un["trivy"].Status() != report.Failed || un["trivy"].Cause() != report.CauseMissingDependency || !strings.Contains(un["trivy"].Reason(), "could not download data") {
 		t.Fatalf("install %+v %v pulled %d", un, err, e.pulled)
 	}
 	if !strings.Contains(out.String(), "Downloading trivy 0.76.2 container image...") || !strings.Contains(out.String(), "Downloading tool data") {
@@ -268,13 +268,13 @@ func TestInstallPullFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	un, _, err := Install(context.Background(), e, noRun{t}, ds, ds, Roots{Data: t.TempDir()}, func(Dep) runner.Unavailable { return runner.Unavailable{} }, &out)
+	un, _, err := Install(context.Background(), e, noRun{t}, ds, ds, Roots{Data: t.TempDir()}, func(Dep) report.Unavailable { return report.Unavailable{} }, &out)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Every user of a failed image fails; trivy's data is not attempted.
 	for _, id := range []string{"trivy", "gitleaks", "gitleaks-history"} {
-		if un[id].Status != report.Failed || !strings.Contains(un[id].Reason, "registry unreachable") {
+		if un[id].Status() != report.Failed || !strings.Contains(un[id].Reason(), "registry unreachable") {
 			t.Errorf("%s: %+v", id, un[id])
 		}
 	}
@@ -285,7 +285,7 @@ func TestInstallPullFailure(t *testing.T) {
 	// A cancelled run returns the context error, not a per-plugin failure.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, _, err := Install(ctx, e, noRun{t}, ds, ds, Roots{Data: t.TempDir()}, func(Dep) runner.Unavailable { return runner.Unavailable{} }, &out); !errors.Is(err, context.Canceled) {
+	if _, _, err := Install(ctx, e, noRun{t}, ds, ds, Roots{Data: t.TempDir()}, func(Dep) report.Unavailable { return report.Unavailable{} }, &out); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled: %v", err)
 	}
 }
@@ -293,7 +293,7 @@ func TestInstallPullFailure(t *testing.T) {
 func TestNoEngine(t *testing.T) {
 	ms := builtins(t, "trivy", "gitleaks")
 	un := NoEngine(ms, "no engine")
-	if len(un) != 2 || un["trivy"].Status != report.Skipped || un["gitleaks"].Reason != "no engine" || un["gitleaks"].Cause != report.CauseMissingDependency {
+	if len(un) != 2 || un["trivy"].Status() != report.Skipped || un["gitleaks"].Reason() != "no engine" || un["gitleaks"].Cause() != report.CauseMissingDependency {
 		t.Errorf("%+v", un)
 	}
 }
@@ -349,16 +349,16 @@ func TestFiles(t *testing.T) {
 		}
 		return nil
 	}
-	un, _, err := Install(context.Background(), e, noRun{t}, ds, missing[1:], Roots{Files: root}, func(d Dep) runner.Unavailable { return runner.Skip(report.CauseDeclined, "declined "+d.Name()) }, &out)
+	un, _, err := Install(context.Background(), e, noRun{t}, ds, missing[1:], Roots{Files: root}, func(d Dep) report.Unavailable { return report.Skip(report.CauseDeclined, "declined "+d.Name()) }, &out)
 	if err != nil || len(fetched) != 1 || fetched[0] != "tool" {
 		t.Fatalf("install %v fetched %v", err, fetched)
 	}
-	if un["p1"].Reason != "declined tool 1.0.0 file list.tar.gz" || un["p2"].Status != report.Skipped {
+	if un["p1"].Reason() != "declined tool 1.0.0 file list.tar.gz" || un["p2"].Status() != report.Skipped {
 		t.Errorf("unavailable %+v", un)
 	}
 	// All chosen, the binary fails: only p1 fails, with the reason.
 	un, _, err = Install(context.Background(), e, noRun{t}, ds, missing, Roots{Files: root}, nil, &out)
-	if err != nil || un["p1"].Status != report.Failed || !strings.Contains(un["p1"].Reason, "could not install tool 1.0.0 file tool: SHA-256 mismatch") {
+	if err != nil || un["p1"].Status() != report.Failed || !strings.Contains(un["p1"].Reason(), "could not install tool 1.0.0 file tool: SHA-256 mismatch") {
 		t.Errorf("install %+v %v", un, err)
 	}
 	if _, ok := un["p2"]; ok {
@@ -480,7 +480,7 @@ func TestGoModules(t *testing.T) {
 	if ds[1].Installed {
 		t.Fatal("counted as installed")
 	}
-	declined := func(d Dep) runner.Unavailable { return runner.Skip(report.CauseDeclined, "you declined "+d.Name()) }
+	declined := func(d Dep) report.Unavailable { return report.Skip(report.CauseDeclined, "you declined "+d.Name()) }
 	un, notes, err := Install(ctx, &eng{have: map[string]bool{image: true}}, g, ds, nil, roots, declined, &out)
 	if err != nil || len(un) != 0 || !strings.HasPrefix(notes["gosec"], "The Go module download was not done: you declined Go modules for gosec") {
 		t.Errorf("declined: %v %v %v", un, notes, err)
@@ -502,7 +502,7 @@ func TestGoModules(t *testing.T) {
 	ds = plan(&eng{have: map[string]bool{}}, g, roots)
 	g.specs = nil
 	un, notes, err = Install(ctx, &eng{have: map[string]bool{}}, g, ds, ds[1:], roots, declined, &out)
-	if err != nil || un["gosec"].Status != report.Skipped || len(notes) != 0 || len(g.specs) != 0 {
+	if err != nil || un["gosec"].Status() != report.Skipped || len(notes) != 0 || len(g.specs) != 0 {
 		t.Errorf("image declined: %v %v %v %d", un, notes, err, len(g.specs))
 	}
 }

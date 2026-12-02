@@ -10,7 +10,6 @@ import (
 	"html/template"
 	"io"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
@@ -79,65 +78,6 @@ func (c Cause) MissingDependency() bool {
 	return c == CauseMissingDependency || c == CauseDeclined
 }
 
-// PluginResult is the coverage record for one plugin (ADR 0009 item 2).
-type PluginResult struct {
-	ID      string `json:"id"`
-	Family  string `json:"family"`
-	Tool    string `json:"tool"`
-	Version string `json:"version"`
-	Status  Status `json:"status"`
-	Reason  string `json:"reason,omitempty"`
-	// Cause is set on every skipped check, and on a check that failed
-	// before it started when the cause is known (ADR 0041).
-	Cause    Cause `json:"cause,omitempty"`
-	Findings int   `json:"findings"`
-	// What the scanned repository told the tool to ignore (owner decision,
-	// 2026-11-19: obey it, but show it). Suppressed counts findings the tool
-	// reported as suppressed by comments in the code; RepoSettings lists the
-	// repository's own settings files the tool read; IgnoreMarkers counts
-	// lines carrying the tool's ignore comment, for tools that do not report
-	// what they suppressed.
-	Suppressed    int      `json:"suppressed,omitempty"`
-	RepoSettings  []string `json:"repoSettings,omitempty"`
-	IgnoreMarkers int      `json:"ignoreMarkers,omitempty"`
-	// Requests counts requests the target answered through the egress proxy
-	// in an active run; Refused counts requests and connections the proxy
-	// refused, and RefusedTo names them, each once and at most 20 (ADR 0018,
-	// ADR 0023).
-	Requests  int      `json:"requests,omitempty"`
-	Refused   int      `json:"refused,omitempty"`
-	RefusedTo []string `json:"refusedTo,omitempty"`
-	// Input names what the plugin tested from besides the target, such as
-	// the OpenAPI spec Schemathesis used (ADR 0028).
-	Input string `json:"input,omitempty"`
-	// Result says what a check saw when that is not a finding, such as
-	// "limited after 6 of 20 attempts" for the login throttling check
-	// (ADR 0030).
-	Result string `json:"result,omitempty"`
-	// Stop says, as a fixed word, why the check was cut short (ADR 0067,
-	// decision 1). The check is failed (timed-out for StopTimeLimit) and
-	// its findings up to the stop are kept, except for StopHostBlocked,
-	// which drops those read from the host's block page (ADR 0071).
-	Stop Stop `json:"stop,omitempty"`
-	// Outcome holds the facts a tool run's Reason is made from (ADR 0075).
-	// It is not saved.
-	Outcome Outcome `json:"-"`
-	// Gaps names what the check could not read, each with a typed cause
-	// (ADR 0067, decision 1); at most MaxGaps are listed and GapCount
-	// counts them all. Gaps do not change the exit code unless
-	// --require-complete is given.
-	Gaps     []Gap `json:"gaps,omitempty"`
-	GapCount int   `json:"gapCount,omitempty"`
-	// Completeness is set on every check that ran: whether it compared what
-	// it was given with what it checked (ADR 0067).
-	Completeness Completeness `json:"completeness,omitempty"`
-	// Usage is what the check's container used, as the waiter measured it.
-	Usage *Usage `json:"usage,omitempty"`
-	// Failures counts the check's failed requests by kind (ADR 0076); a
-	// failed step such as a cleanup is a note in Reason (Outcome.Notes).
-	Failures *Failures `json:"failures,omitempty"`
-}
-
 // Stop is why a check was cut short (ADR 0067).
 type Stop string
 
@@ -195,14 +135,6 @@ type Gap struct {
 // MaxGaps is how many gaps a check lists; GapCount counts the rest.
 const MaxGaps = 200
 
-// AddGap records g, listing it while fewer than MaxGaps are listed.
-func (p *PluginResult) AddGap(g Gap) {
-	p.GapCount++
-	if len(p.Gaps) < MaxGaps {
-		p.Gaps = append(p.Gaps, g)
-	}
-}
-
 // Usage is the program memory and processes a check's container used.
 type Usage struct {
 	// MemoryPeak is the highest program memory sampled every 0.2 s, in
@@ -211,43 +143,6 @@ type Usage struct {
 	MemoryLimit  int64 `json:"memoryLimit"`
 	ProcessPeak  int64 `json:"processPeak"`
 	ProcessLimit int64 `json:"processLimit"`
-}
-
-// GapNote says in one line what the check could not read, or "".
-func (p PluginResult) GapNote() string {
-	if p.GapCount == 0 {
-		return ""
-	}
-	const show = 5
-	var names []string
-	for _, g := range p.Gaps[:min(show, len(p.Gaps))] {
-		n := g.Path + " (" + string(g.Cause)
-		if g.Detail != "" {
-			n += ": " + g.Detail
-		}
-		names = append(names, n+")")
-	}
-	s := fmt.Sprintf("%d not checked: %s", p.GapCount, strings.Join(names, ", "))
-	if p.GapCount > len(names) {
-		s += fmt.Sprintf(" and %d more (all listed in report.json, up to %d)", p.GapCount-len(names), MaxGaps)
-	}
-	return s
-}
-
-// IgnoreNote says in one line what the repository told the tool to ignore,
-// or "" if nothing.
-func (p PluginResult) IgnoreNote() string {
-	var parts []string
-	if p.Suppressed > 0 {
-		parts = append(parts, fmt.Sprintf("%d finding(s) suppressed by comments in the code", p.Suppressed))
-	}
-	if len(p.RepoSettings) > 0 {
-		parts = append(parts, "obeys the repository's "+strings.Join(p.RepoSettings, ", ")+", which can hide findings")
-	}
-	if p.IgnoreMarkers > 0 {
-		parts = append(parts, fmt.Sprintf("%d line(s) carry an ignore comment", p.IgnoreMarkers))
-	}
-	return strings.Join(parts, "; ")
 }
 
 // Run is everything a report shows.
@@ -369,7 +264,7 @@ var NotTested = []string{
 // Complete reports whether every selected plugin ran to completion.
 func (r *Run) Complete() bool {
 	for _, p := range r.Plugins {
-		if p.Status == Failed || p.Status == TimedOut {
+		if p.s.Status == Failed || p.s.Status == TimedOut {
 			return false
 		}
 	}
@@ -380,27 +275,11 @@ func (r *Run) Complete() bool {
 func (r *Run) GapCount() int {
 	n := 0
 	for _, p := range r.Plugins {
-		if p.Status == Ran {
-			n += p.GapCount
+		if p.s.Status == Ran {
+			n += p.s.GapCount
 		}
 	}
 	return n
-}
-
-// MarkCompleteness sets each ran check's completeness that its runner left
-// unset: with gaps when it named any, otherwise not proven, so no check
-// is called complete without a signal (ADR 0067).
-func (r *Run) MarkCompleteness() {
-	for i, p := range r.Plugins {
-		switch {
-		case p.Status != Ran:
-			r.Plugins[i].Completeness = ""
-		case p.GapCount > 0:
-			r.Plugins[i].Completeness = WithGaps
-		case p.Completeness == "":
-			r.Plugins[i].Completeness = NotProven
-		}
-	}
 }
 
 // CheckCauses makes every skipped check without a valid cause failed, so a
@@ -409,9 +288,9 @@ func (r *Run) MarkCompleteness() {
 func (r *Run) CheckCauses() []string {
 	var bad []string
 	for i, p := range r.Plugins {
-		if p.Status == Skipped && !p.Cause.Valid() {
-			r.Plugins[i].Status = Failed
-			r.Plugins[i].Reason = fmt.Sprintf("SiegeKit bug: skipped with no valid cause (%q): %s", p.Cause, p.Reason)
+		if p.s.Status == Skipped && !p.s.Cause.Valid() {
+			r.Plugins[i].s.Status = Failed
+			r.Plugins[i].s.Reason = fmt.Sprintf("SiegeKit bug: skipped with no valid cause (%q): %s", p.s.Cause, p.s.Reason)
 			bad = append(bad, p.ID)
 		}
 	}
@@ -422,7 +301,7 @@ func (r *Run) CheckCauses() []string {
 func (r *Run) RanCount() int {
 	n := 0
 	for _, p := range r.Plugins {
-		if p.Status == Ran {
+		if p.s.Status == Ran {
 			n++
 		}
 	}
@@ -672,66 +551,3 @@ code,pre{font:13px ui-monospace,monospace;white-space:pre-wrap;word-break:break-
 </body>
 </html>
 `))
-
-// Outcome is what a tool run's reason says, kept as facts: each step of a
-// run adds its own and none reads or edits another's text, and Explain
-// renders Reason from them (ADR 0075).
-type Outcome struct {
-	Ended    string   // why the run ended before any finding was read (failed or skipped)
-	Stops    []string // why the run was cut short, in the order the stops came
-	Lost     string   // why a stopped run's report could not be read: no findings kept
-	Dropped  int      // findings dropped as read from a block page (ADR 0071)
-	Problems []string // what left the kept findings incomplete, in the order added
-	Input    string   // a missing input's note (ADR 0066), said unless the run ran to the end
-	Notes    []string // said last: old data, a failed cleanup
-}
-
-// Add returns list with v appended, never sharing list's array, so a copy
-// of a PluginResult can add facts without changing the original's.
-func Add(list []string, v string) []string {
-	return append(list[:len(list):len(list)], v)
-}
-
-// Explain sets Reason from Outcome and the kept findings' count: why the
-// run ended, the last stop first, then what left it incomplete, then the
-// notes, one sentence each.
-func (p *PluginResult) Explain() {
-	o := p.Outcome
-	head := o.Ended
-	if n := len(o.Stops); n > 0 {
-		head = o.Stops[n-1]
-		for i := n - 2; i >= 0; i-- {
-			head += "; the tool was also cut short: " + o.Stops[i]
-		}
-		if o.Ended != "" {
-			head += "; before that: " + o.Ended
-		}
-	}
-	if o.Dropped > 0 {
-		head += fmt.Sprintf("; %d finding(s) read from answers like the block page dropped", o.Dropped)
-	}
-	if len(o.Stops) > 0 {
-		switch {
-		case o.Lost != "":
-			head += "; no findings kept: " + o.Lost
-		case p.Findings > 0:
-			head += fmt.Sprintf("; the %d finding(s) reported before the stop are kept", p.Findings)
-		}
-	}
-	parts := append([]string{head}, o.Problems...)
-	if o.Input != "" && p.Status != Ran {
-		parts = append(parts, o.Input)
-	}
-	var said []string
-	for _, s := range append(parts, o.Notes...) {
-		if s = strings.TrimSpace(s); s == "" {
-			continue
-		}
-		// Each fact is its own sentence.
-		if n := len(said); n > 0 && !strings.HasSuffix(said[n-1], ".") {
-			said[n-1] += "."
-		}
-		said = append(said, s)
-	}
-	p.Reason = strings.Join(said, " ")
-}

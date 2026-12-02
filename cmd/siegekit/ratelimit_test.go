@@ -108,7 +108,7 @@ func TestScanURLRateLimit(t *testing.T) {
 	}
 	r := readReport()
 	p := r.Plugins[0]
-	if p.Status != report.Ran || p.Requests != 20 || p.Findings != 1 || p.Input != "GET http://localhost:3000/rest/products/search?q=apple" || p.Result != "no limit seen in 20 requests, all answered 200 with no rate-limit header" {
+	if p.Status() != report.Ran || p.Requests() != 20 || p.Findings() != 1 || p.Input() != "GET http://localhost:3000/rest/products/search?q=apple" || p.Result() != "no limit seen in 20 requests, all answered 200 with no rate-limit header" {
 		t.Errorf("plugin %+v", p)
 	}
 	var rf *findings.Finding
@@ -127,13 +127,13 @@ func TestScanURLRateLimit(t *testing.T) {
 	useData(t)
 	useRateLimit(t, ratelimit.Result{Requests: 1, Limited: true, Signal: "answered with a X-Ratelimit-Limit header, already at the first request"}, nil)
 	scan(false, "", append(slices.Clone(rateArgs), "--only", "rate-limit", "http://localhost:3000/")...)
-	if p := readReport().Plugins[0]; p.Status != report.Ran || p.Findings != 0 || !strings.HasPrefix(p.Result, "limit seen after 1 of 20 requests: ") {
+	if p := readReport().Plugins[0]; p.Status() != report.Ran || p.Findings() != 0 || !strings.HasPrefix(p.Result(), "limit seen after 1 of 20 requests: ") {
 		t.Errorf("limited: %+v", p)
 	}
 	useActive(t)
 	useData(t)
 	useRateLimit(t, ratelimit.Result{}, errors.New("the URL answered 404 to a GET"))
-	if code, _ := scan(false, "", append(slices.Clone(rateArgs), "--only", "rate-limit", "http://localhost:3000/")...); code != report.ExitIncomplete || readReport().Plugins[0].Status != report.Failed {
+	if code, _ := scan(false, "", append(slices.Clone(rateArgs), "--only", "rate-limit", "http://localhost:3000/")...); code != report.ExitIncomplete || readReport().Plugins[0].Status() != report.Failed {
 		t.Errorf("failed check: exit %d %+v", code, readReport().Plugins[0])
 	}
 
@@ -188,7 +188,7 @@ func TestScanURLRateLimit(t *testing.T) {
 	hostOS = "darwin"
 	scan(false, "", append(slices.Clone(rateArgs), "--only", "rate-limit", "http://localhost:3000/")...)
 	hostOS = "linux"
-	if len(*calls) != 0 || readReport().Plugins[0].Status != report.Failed {
+	if len(*calls) != 0 || readReport().Plugins[0].Status() != report.Failed {
 		t.Errorf("darwin: %+v", readReport().Plugins[0])
 	}
 
@@ -205,7 +205,7 @@ func TestScanURLRateLimit(t *testing.T) {
 	if code != exitOK || len(*calls) != 0 || !strings.Contains(out, "rate-limit           not run - runs only on local targets") {
 		t.Errorf("deployed: exit %d, %d checks\n%s", code, len(*calls), out)
 	}
-	if p := readReport().Plugins[0]; p.Status != report.Skipped || p.Requests != 0 {
+	if p := readReport().Plugins[0]; p.Status() != report.Skipped || p.Requests() != 0 {
 		t.Errorf("deployed: %+v", p)
 	}
 }

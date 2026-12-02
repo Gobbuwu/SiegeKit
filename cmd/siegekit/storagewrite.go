@@ -51,15 +51,17 @@ type storageRun struct {
 // upload, asks for the typed confirmations, writes the audit entry, and
 // then tests each location (ADR 0058). Nothing is sent to the storage
 // before the person typed the phrase. It returns interrupted when ctx
-// ended during the writes; the leftovers are printed first.
-func (o *urlScan) runStorage(ctx context.Context, r storageRun, stdout io.Writer) (pr report.PluginResult, fs []findings.Finding, interrupted bool) {
-	pr = report.PluginResult{ID: backend.StorageID, Family: backend.StorageFamily, Tool: "siegekit", Version: version, Requests: r.extraRequests}
-	failed := func(format string, a ...any) (report.PluginResult, []findings.Finding, bool) {
-		pr.Status, pr.Reason = report.Failed, fmt.Sprintf(format, a...)
-		return pr, nil, false
+// ended during the writes; the leftovers are printed first. Its facts go
+// to the check finish pr.
+func (o *urlScan) runStorage(ctx context.Context, pr *report.Finish, r storageRun, stdout io.Writer) (fs []findings.Finding, interrupted bool) {
+	pr.AddRequests(r.extraRequests)
+	pr.AddGaps(sourceGaps(r.repo)...)
+	failed := func(format string, a ...any) ([]findings.Finding, bool) {
+		pr.Fail("", fmt.Sprintf(format, a...))
+		return nil, false
 	}
 	p := r.plan
-	pr.Input = p.s.URL.Origin()
+	pr.SetInput(p.s.URL.Origin())
 	if r.col.err != nil {
 		return failed("the app's start page and scripts could not be fetched: %v", r.col.err)
 	}
@@ -114,10 +116,11 @@ func (o *urlScan) runStorage(ctx context.Context, r storageRun, stdout io.Writer
 			fromSource = len(r.repo.SupabaseBuckets) + len(r.repo.SupabaseFolders)
 		}
 	}
-	pr.Input = fmt.Sprintf("%s%s %s; %d bucket(s) and %d folder(s) from the app's scripts", sc.Kind, kindFrom, p.s.URL.Origin(), len(sc.Buckets), len(sc.Folders))
+	input := fmt.Sprintf("%s%s %s; %d bucket(s) and %d folder(s) from the app's scripts", sc.Kind, kindFrom, p.s.URL.Origin(), len(sc.Buckets), len(sc.Folders))
 	if r.repo != nil {
-		pr.Input += fmt.Sprintf(", %d name(s) from --source", fromSource)
+		input += fmt.Sprintf(", %d name(s) from --source", fromSource)
 	}
+	pr.SetInput(input)
 	if len(buckets) == 0 {
 		hint := ""
 		if sc.Kind == backend.SupabaseStorage {
@@ -129,7 +132,7 @@ func (o *urlScan) runStorage(ctx context.Context, r storageRun, stdout io.Writer
 		if key.key == "" {
 			return failed("%v; nothing was sent", backend.ErrNoKey)
 		}
-		pr.Input += key.input(r.supabaseKey)
+		pr.SetInput(input + key.input(r.supabaseKey))
 	}
 	locs, left, err := backend.PlanFiles(buckets, sc.Pairs, folders)
 	if err != nil {
@@ -137,9 +140,9 @@ func (o *urlScan) runStorage(ctx context.Context, r storageRun, stdout io.Writer
 	}
 	verification, confirmed, reason := o.confirmStorage(p, sc.Kind, locs, left, r.backendConfirmed, stdout)
 	if reason != "" {
-		pr.Status, pr.Cause, pr.Reason = report.Skipped, report.CauseNotConfirmed, reason
+		pr.Skip(report.CauseNotConfirmed, reason)
 		fmt.Fprintf(stdout, "  %-20s not run - %s\n", backend.StorageID, reason)
-		return pr, nil, false
+		return nil, false
 	}
 	// The storage is another host, so it gets its own entry (ADR 0037).
 	if err := audit.Append(r.auditLog, audit.Entry{
@@ -157,14 +160,14 @@ func (o *urlScan) runStorage(ctx context.Context, r storageRun, stdout io.Writer
 		// storage-write does not count its failed requests yet (ADR 0076
 		// item 4).
 		n, _, err := keyCheck(ctx, ro, key.key)
-		pr.Requests += n
+		pr.AddRequests(n)
 		if err != nil {
 			return failed("nothing was uploaded: %v", err)
 		}
 	}
 	fmt.Fprintf(stdout, "%s: uploading %d test file(s) to %s.\n", backend.StorageID, len(locs), p.s.URL.Origin())
 	res, err := storageWrite(ctx, cfg, sc.Kind, key.key, locs, left)
-	pr.Requests += res.Requests
+	pr.AddRequests(res.Requests)
 	if lo := res.Leftovers(); len(lo) > 0 {
 		fmt.Fprintf(stdout, "%s: %d test file(s) may still be there; delete them:\n", backend.StorageID, len(lo))
 		for _, l := range lo {
@@ -172,18 +175,20 @@ func (o *urlScan) runStorage(ctx context.Context, r storageRun, stdout io.Writer
 		}
 	}
 	if ctx.Err() != nil {
-		return pr, nil, true
+		return nil, true
 	}
 	if err != nil {
-		pr.Status, pr.Reason = report.Failed, err.Error()
+		// What was written before the error is part of why it failed.
+		why := err.Error()
 		if len(res.Outcomes) > 0 {
-			pr.Reason += "; " + res.Summary()
+			why += "; " + res.Summary()
 		}
-		return pr, nil, false
+		return failed("%s", why)
 	}
 	fs = backend.StorageFindings(p.s, res, key.from)
-	pr.Status, pr.Result, pr.Findings = report.Ran, res.Summary(), len(fs)
-	return pr, fs, false
+	pr.SetResult(res.Summary())
+	pr.Ran(len(fs))
+	return fs, false
 }
 
 // confirmStorage shows the files and asks, in a terminal only: the host

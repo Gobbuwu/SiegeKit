@@ -176,8 +176,8 @@ func TestScanURLSupabaseKey(t *testing.T) {
 	if c := (*calls)[0]; c.key != pub || c.kind != backend.Supabase || !slices.Equal(c.names, []string{"notes", "profiles"}) {
 		t.Errorf("call %+v", c)
 	}
-	if p := plugin(backend.ID); p.Status != report.Ran || p.Requests != 5 || p.Findings != 1 ||
-		p.Input != "Supabase https://abcdefghijklmnop.supabase.co/; 0 name(s) from the app's scripts, 2 from --source; public key from "+backend.KeyEnv {
+	if p := plugin(backend.ID); p.Status() != report.Ran || p.Requests() != 5 || p.Findings() != 1 ||
+		p.Input() != "Supabase https://abcdefghijklmnop.supabase.co/; 0 name(s) from the app's scripts, 2 from --source; public key from "+backend.KeyEnv {
 		t.Errorf("plugin %+v", p)
 	}
 	if m := messages(); !strings.Contains(m, "GET /rest/v1/notes?select=*&limit=1 "+envWith+" returned a row, so "+envAnyone+" can read this table.") || strings.Contains(m, "scripts") || strings.Contains(m, "loads the app") {
@@ -196,7 +196,7 @@ func TestScanURLSupabaseKey(t *testing.T) {
 	useData(t)
 	calls, keys = useBackend(t, backend.Result{}), useKeyCheck(t, errors.New("https://abcdefghijklmnop.supabase.co refused the key"))
 	scan(true, "abcdefghijklmnop.supabase.co\n", pub, f, "--backend-url", hostedBackend, "--source", repo, "--only", "backend-live", "http://localhost:3000/")
-	if p := plugin(backend.ID); len(*keys) != 1 || len(*calls) != 0 || p.Status != report.Failed || p.Reason != "https://abcdefghijklmnop.supabase.co refused the key" || p.Requests != 3 {
+	if p := plugin(backend.ID); len(*keys) != 1 || len(*calls) != 0 || p.Status() != report.Failed || p.Reason() != "https://abcdefghijklmnop.supabase.co refused the key" || p.Requests() != 3 {
 		t.Errorf("refused: %d calls %+v", len(*calls), p)
 	}
 
@@ -208,10 +208,11 @@ func TestScanURLSupabaseKey(t *testing.T) {
 		useData(t)
 		calls, keys = useBackend(t, backend.Result{}), useKeyOutcome(t, o, errors.New("the key could not be checked"))
 		scan(true, "abcdefghijklmnop.supabase.co\n", pub, f, "--backend-url", hostedBackend, "--source", repo, "--only", "backend-live", "http://localhost:3000/")
-		var want report.PluginResult
-		want.AddFailure(o)
+		wf := report.NewFinish(backend.ID, "", "", "")
+		wf.AddFailure(o)
+		want := wf.Done()
 		p := plugin(backend.ID)
-		if len(*keys) != 1 || len(*calls) != 0 || p.Status != report.Failed || (p.Failures == nil) != (want.Failures == nil) || p.Failures != nil && *p.Failures != *want.Failures {
+		if len(*keys) != 1 || len(*calls) != 0 || p.Status() != report.Failed || (p.Failures() == nil) != (want.Failures() == nil) || p.Failures() != nil && *p.Failures() != *want.Failures() {
 			t.Errorf("key check outcome %d: %d calls %+v", o, len(*calls), p)
 		}
 	}
@@ -231,7 +232,7 @@ func TestScanURLSupabaseKey(t *testing.T) {
 		useData(t)
 		calls, keys := useBackend(t, backend.Result{}), useKeyCheck(t, nil)
 		_, out := scan(c.tty, "abcdefghijklmnop.supabase.co\n", c.key, f, "--backend-url", hostedBackend, "--only", "backend-live", "http://localhost:3000/")
-		if p := plugin(backend.ID); len(*calls)+len(*keys) != 0 || !strings.Contains(out+p.Reason, c.want) {
+		if p := plugin(backend.ID); len(*calls)+len(*keys) != 0 || !strings.Contains(out+p.Reason(), c.want) {
 			t.Errorf("%+v: %d %d %+v", c, len(*calls), len(*keys), p)
 		}
 	}
@@ -242,8 +243,8 @@ func TestScanURLSupabaseKey(t *testing.T) {
 	useData(t)
 	calls, keys = useBackend(t, backend.Result{Tested: 2, Requests: 2, Empty: 2}), useKeyCheck(t, nil)
 	scan(true, "db.lan.test\n", pub, f, "--backend-url", "http://db.lan.test:8000", "--source", repo, "--only", "backend-live", "http://localhost:3000/")
-	if p := plugin(backend.ID); len(*keys) != 1 || len(*calls) != 1 || (*keys)[0].cfg.VerifyTLS || p.Status != report.Ran ||
-		!strings.HasPrefix(p.Input, "Supabase (from --source) http://db.lan.test:8000/;") {
+	if p := plugin(backend.ID); len(*keys) != 1 || len(*calls) != 1 || (*keys)[0].cfg.VerifyTLS || p.Status() != report.Ran ||
+		!strings.HasPrefix(p.Input(), "Supabase (from --source) http://db.lan.test:8000/;") {
 		t.Errorf("private host: %d %d %+v", len(*keys), len(*calls), p)
 	}
 
@@ -254,7 +255,7 @@ func TestScanURLSupabaseKey(t *testing.T) {
 	calls, keys = useBackend(t, backend.Result{Tested: 2, Requests: 2, Empty: 2}), useKeyCheck(t, nil)
 	code, out = scan(false, "", pub, f, "--backend-url", "http://127.0.0.1:54321", "--source", repo, "--only", "backend-live", "http://localhost:3000/")
 	if p := plugin(backend.ID); code != report.ExitClean || len(*keys) != 0 || len(*calls) != 1 || (*calls)[0].key != pub || (*calls)[0].kind != backend.Supabase ||
-		p.Input != "Supabase (from --source) http://127.0.0.1:54321/; 0 name(s) from the app's scripts, 2 from --source; public key from "+backend.KeyEnv || p.Requests != 4 {
+		p.Input() != "Supabase (from --source) http://127.0.0.1:54321/; 0 name(s) from the app's scripts, 2 from --source; public key from "+backend.KeyEnv || p.Requests() != 4 {
 		t.Errorf("loopback: exit %d %d %d %+v\n%s", code, len(*keys), len(*calls), p, out)
 	}
 
@@ -264,8 +265,8 @@ func TestScanURLSupabaseKey(t *testing.T) {
 	useData(t)
 	calls = useBackend(t, backend.Result{})
 	scan(false, "", pub, f, "--backend-url", "http://127.0.0.1:54321", "--only", "backend-live", "http://localhost:3000/")
-	if p := plugin(backend.ID); len(*calls) != 0 || p.Status != report.Failed ||
-		!strings.Contains(p.Reason, "the app's scripts name neither; pass --source with the app's repository (a supabase/ directory or firebase.json tells)") {
+	if p := plugin(backend.ID); len(*calls) != 0 || p.Status() != report.Failed ||
+		!strings.Contains(p.Reason(), "the app's scripts name neither; pass --source with the app's repository (a supabase/ directory or firebase.json tells)") {
 		t.Errorf("no --source: %+v", p)
 	}
 
@@ -276,7 +277,7 @@ func TestScanURLSupabaseKey(t *testing.T) {
 	calls, keys = useBackend(t, backend.Result{Kind: backend.Supabase, Tested: 2, Requests: 2, Empty: 1, Readable: []backend.Readable{{Name: "profiles", Columns: []string{"id"}}}}), useKeyCheck(t, nil)
 	scan(true, "abcdefghijklmnop.supabase.co\n", pub, f, "--backend-url", hostedBackend, "--only", "backend-live", "http://localhost:3000/")
 	if p := plugin(backend.ID); len(*keys) != 0 || len(*calls) != 1 || (*calls)[0].key != anonJWT() ||
-		!strings.HasSuffix(p.Input, "public key from 002-main.js ("+backend.KeyEnv+" not used: the app's scripts have a key)") {
+		!strings.HasSuffix(p.Input(), "public key from 002-main.js ("+backend.KeyEnv+" not used: the app's scripts have a key)") {
 		t.Errorf("scripts' key: %d %+v", len(*keys), p)
 	}
 	if m := messages(); !strings.Contains(m, "GET /rest/v1/profiles?select=*&limit=1 with the public key in the app's scripts (002-main.js) returned a row, so anyone who loads the app, which serves that key, can read this table.") || strings.Contains(m, backend.KeyEnv) {
@@ -294,8 +295,8 @@ func TestScanURLSupabaseKey(t *testing.T) {
 		(*stores)[0].kind != backend.SupabaseStorage || len((*stores)[0].locs) != 1 || (*stores)[0].locs[0].Bucket != "files" {
 		t.Fatalf("storage: exit %d %d %+v\n%s", code, len(*keys), *stores, out)
 	}
-	if p := plugin(backend.StorageID); p.Status != report.Ran || p.Requests != 7 ||
-		p.Input != "Supabase Storage https://abcdefghijklmnop.supabase.co; 0 bucket(s) and 0 folder(s) from the app's scripts, 1 name(s) from --source; public key from "+backend.KeyEnv {
+	if p := plugin(backend.StorageID); p.Status() != report.Ran || p.Requests() != 7 ||
+		p.Input() != "Supabase Storage https://abcdefghijklmnop.supabase.co; 0 bucket(s) and 0 folder(s) from the app's scripts, 1 name(s) from --source; public key from "+backend.KeyEnv {
 		t.Errorf("storage plugin %+v", p)
 	}
 	if m := messages(); !strings.Contains(m, "to files/siegekit-write-test-") || !strings.Contains(m, ".txt "+envWith+", so "+envAnyone+" can store files here") || strings.Contains(m, "scripts") || strings.Contains(m, "loads the app") {
@@ -310,7 +311,7 @@ func TestScanURLSupabaseKey(t *testing.T) {
 	useData(t)
 	stores, keys = useStorage(t), useKeyCheck(t, errors.New("refused the key"))
 	scan(true, "abcdefghijklmnop.supabase.co\nwrite test files\n", pub, f, "--storage-url", hostedBackend, "--source", repo, "--only", "storage-write", "http://localhost:3000/")
-	if p := plugin(backend.StorageID); len(*keys) != 1 || len(*stores) != 0 || p.Status != report.Failed || p.Reason != "nothing was uploaded: refused the key" {
+	if p := plugin(backend.StorageID); len(*keys) != 1 || len(*stores) != 0 || p.Status() != report.Failed || p.Reason() != "nothing was uploaded: refused the key" {
 		t.Errorf("storage refused: %+v", p)
 	}
 
@@ -319,7 +320,7 @@ func TestScanURLSupabaseKey(t *testing.T) {
 	useData(t)
 	stores, keys = useStorage(t), useKeyCheck(t, nil)
 	scan(true, "abcdefghijklmnop.supabase.co\nwrite test files\n", "", f, "--storage-url", hostedBackend, "--source", repo, "--only", "storage-write", "http://localhost:3000/")
-	if p := plugin(backend.StorageID); len(*keys)+len(*stores) != 0 || p.Status != report.Failed || !strings.Contains(p.Reason, "cannot tell it is this app's storage; nothing was sent to it. For an app that calls Supabase only from its server, set "+backend.KeyEnv) {
+	if p := plugin(backend.StorageID); len(*keys)+len(*stores) != 0 || p.Status() != report.Failed || !strings.Contains(p.Reason(), "cannot tell it is this app's storage; nothing was sent to it. For an app that calls Supabase only from its server, set "+backend.KeyEnv) {
 		t.Errorf("storage no key: %+v", p)
 	}
 
@@ -328,8 +329,8 @@ func TestScanURLSupabaseKey(t *testing.T) {
 	useData(t)
 	stores, keys = useStorage(t), useKeyCheck(t, nil)
 	scan(true, "write test files\n", pub, f, "--storage-url", "http://127.0.0.1:54321", "--source", repo, "--only", "storage-write", "http://localhost:3000/")
-	if p := plugin(backend.StorageID); len(*keys) != 0 || len(*stores) != 1 || (*stores)[0].key != pub || p.Status != report.Ran ||
-		!strings.HasPrefix(p.Input, "Supabase Storage (from --source) http://127.0.0.1:54321;") {
+	if p := plugin(backend.StorageID); len(*keys) != 0 || len(*stores) != 1 || (*stores)[0].key != pub || p.Status() != report.Ran ||
+		!strings.HasPrefix(p.Input(), "Supabase Storage (from --source) http://127.0.0.1:54321;") {
 		t.Errorf("storage loopback: %+v", p)
 	}
 }

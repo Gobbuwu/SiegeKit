@@ -409,15 +409,15 @@ func TestScanURLRunsActivePlugins(t *testing.T) {
 		t.Fatal(err)
 	}
 	var r report.Run
-	if err := json.Unmarshal(b, &r); err != nil || r.Target != "http://localhost:3000/app" || len(r.Findings) != 2 || r.Plugins[12].Requests != 3 || r.Plugins[10].ID != "access-control" || r.Plugins[10].Status != report.Skipped ||
-		r.Plugins[11].ID != "access-control-write" || r.Plugins[11].Status != report.Skipped || r.Plugins[11].Cause != report.CauseNoInput || !strings.Contains(r.Plugins[11].Reason, "--replay-writes") ||
-		r.Plugins[9].ID != "public-maps" || r.Plugins[9].Status != report.Ran || r.Plugins[9].Requests != len(publicmaps.Paths()) || r.Plugins[9].Findings != 1 ||
-		r.Plugins[8].ID != "storage-write" || r.Plugins[8].Status != report.Skipped || r.Plugins[8].Cause != report.CauseNoInput || !strings.Contains(r.Plugins[8].Reason, "--storage-url") ||
-		r.Plugins[7].ID != "backend-live" || r.Plugins[7].Status != report.Skipped || !strings.Contains(r.Plugins[7].Reason, "no backend URL was given") || r.Plugins[6].ID != "served-secrets" || r.Plugins[6].Status != report.Ran ||
-		r.Plugins[3].ID != "reset-limit" || r.Plugins[3].Status != report.Skipped || r.Plugins[3].Cause != report.CauseNoInput || !strings.Contains(r.Plugins[3].Reason, "--reset-url (or --reset-page) and --reset-body") ||
-		r.Plugins[4].ID != "signup-limit" || r.Plugins[4].Status != report.Skipped || r.Plugins[5].ID != "code-limit" || r.Plugins[5].Status != report.Skipped ||
-		r.Plugins[1].ID != "login-spray" || r.Plugins[1].Status != report.Skipped || r.Plugins[1].Cause != report.CauseNoInput ||
-		r.Plugins[2].ID != "rate-limit" || r.Plugins[2].Status != report.Skipped || !strings.Contains(r.Plugins[2].Reason, "no URL was given") || r.Plugins[0].ID != "login-throttle" || r.Plugins[0].Status != report.Skipped || !strings.Contains(r.Plugins[0].Reason, "no login was given") {
+	if err := json.Unmarshal(b, &r); err != nil || r.Target != "http://localhost:3000/app" || len(r.Findings) != 2 || r.Plugins[12].Requests() != 3 || r.Plugins[10].ID != "access-control" || r.Plugins[10].Status() != report.Skipped ||
+		r.Plugins[11].ID != "access-control-write" || r.Plugins[11].Status() != report.Skipped || r.Plugins[11].Cause() != report.CauseNoInput || !strings.Contains(r.Plugins[11].Reason(), "--replay-writes") ||
+		r.Plugins[9].ID != "public-maps" || r.Plugins[9].Status() != report.Ran || r.Plugins[9].Requests() != len(publicmaps.Paths()) || r.Plugins[9].Findings() != 1 ||
+		r.Plugins[8].ID != "storage-write" || r.Plugins[8].Status() != report.Skipped || r.Plugins[8].Cause() != report.CauseNoInput || !strings.Contains(r.Plugins[8].Reason(), "--storage-url") ||
+		r.Plugins[7].ID != "backend-live" || r.Plugins[7].Status() != report.Skipped || !strings.Contains(r.Plugins[7].Reason(), "no backend URL was given") || r.Plugins[6].ID != "served-secrets" || r.Plugins[6].Status() != report.Ran ||
+		r.Plugins[3].ID != "reset-limit" || r.Plugins[3].Status() != report.Skipped || r.Plugins[3].Cause() != report.CauseNoInput || !strings.Contains(r.Plugins[3].Reason(), "--reset-url (or --reset-page) and --reset-body") ||
+		r.Plugins[4].ID != "signup-limit" || r.Plugins[4].Status() != report.Skipped || r.Plugins[5].ID != "code-limit" || r.Plugins[5].Status() != report.Skipped ||
+		r.Plugins[1].ID != "login-spray" || r.Plugins[1].Status() != report.Skipped || r.Plugins[1].Cause() != report.CauseNoInput ||
+		r.Plugins[2].ID != "rate-limit" || r.Plugins[2].Status() != report.Skipped || !strings.Contains(r.Plugins[2].Reason(), "no URL was given") || r.Plugins[0].ID != "login-throttle" || r.Plugins[0].Status() != report.Skipped || !strings.Contains(r.Plugins[0].Reason(), "no login was given") {
 		t.Errorf("report %+v %v", r, err)
 	}
 	if f := r.Findings[0]; f.Location.URI != "http://localhost:3000/app" || !slices.Equal(f.CWEs, []string{"CWE-1021"}) || !strings.HasPrefix(f.HelpURI, "https://developer.mozilla.org/") {
@@ -476,7 +476,7 @@ func TestScanURLDestructiveNeedsConfirmation(t *testing.T) {
 				}
 				for _, p := range r.Plugins {
 					destructive := slices.Contains([]string{"nuclei-default-login", "nuclei-intrusive", "schemathesis", "zap-active"}, p.ID)
-					if destructive && (p.Status != report.Skipped || p.Reason == "") || !destructive && !slices.Contains([]string{"login-throttle", "login-spray", "rate-limit", "reset-limit", "signup-limit", "code-limit"}, p.ID) && p.ID != "access-control" && p.ID != "access-control-write" && p.ID != "backend-live" && p.ID != "storage-write" && p.Status != report.Ran {
+					if destructive && (p.Status() != report.Skipped || p.Reason() == "") || !destructive && !slices.Contains([]string{"login-throttle", "login-spray", "rate-limit", "reset-limit", "signup-limit", "code-limit"}, p.ID) && p.ID != "access-control" && p.ID != "access-control-write" && p.ID != "backend-live" && p.ID != "storage-write" && p.Status() != report.Ran {
 						t.Errorf("plugin %+v", p)
 					}
 				}
@@ -630,7 +630,7 @@ func TestScanURLOpenAPI(t *testing.T) {
 				t.Fatalf("report %+v %v", r, err)
 			}
 			p := r.Plugins[0]
-			if p.Status != tc.status || !strings.Contains(p.Input+p.Reason, tc.want) {
+			if p.Status() != tc.status || !strings.Contains(p.Input()+p.Reason(), tc.want) {
 				t.Errorf("plugin %+v, want %s with %q", p, tc.status, tc.want)
 			}
 			if tc.status != report.Ran {
@@ -682,13 +682,13 @@ func TestScanURLProfile(t *testing.T) {
 	}
 	for _, p := range r.Plugins {
 		if p.ID == "access-control" || p.ID == "backend-live" { // GET and HEAD only, so in the quick profile; skipped here for want of input
-			if p.Status != report.Skipped || !strings.Contains(p.Reason, "no HAR file") && !strings.Contains(p.Reason, "no backend URL") {
+			if p.Status() != report.Skipped || !strings.Contains(p.Reason(), "no HAR file") && !strings.Contains(p.Reason(), "no backend URL") {
 				t.Errorf("plugin %+v", p)
 			}
 			continue
 		}
 		quick := p.ID == "ffuf" || p.ID == "nuclei" || p.ID == "zap" || p.ID == "served-secrets" || p.ID == "public-maps"
-		if quick && p.Status != report.Ran || !quick && (p.Status != report.Skipped || !strings.Contains(p.Reason, "--profile quick")) {
+		if quick && p.Status() != report.Ran || !quick && (p.Status() != report.Skipped || !strings.Contains(p.Reason(), "--profile quick")) {
 			t.Errorf("plugin %+v", p)
 		}
 	}
@@ -795,7 +795,7 @@ func TestScanURLLogin(t *testing.T) {
 	}
 	r := readReport()
 	p := r.Plugins[0]
-	if p.Status != report.Ran || p.Requests != 8 || p.Findings != 1 || p.Input != `POST http://localhost:3000/rest/user/login as "tester"` || p.Result != "no limit seen in 20 attempts, all answered 401; the right password answered 200" {
+	if p.Status() != report.Ran || p.Requests() != 8 || p.Findings() != 1 || p.Input() != `POST http://localhost:3000/rest/user/login as "tester"` || p.Result() != "no limit seen in 20 attempts, all answered 401; the right password answered 200" {
 		t.Errorf("plugin %+v", p)
 	}
 	// The password is never written: not in the output, the report or the
@@ -827,13 +827,13 @@ func TestScanURLLogin(t *testing.T) {
 	useData(t)
 	useLogin(t, login.Result{Attempts: 4, Limited: true, Signal: "answered 429", Baseline: 401}, nil)
 	scan(false, "", append(slices.Clone(loginArgs), "--authorized-host", "localhost", "--only", "login-throttle", "http://localhost:3000/")...)
-	if p := readReport().Plugins[0]; p.Status != report.Ran || p.Findings != 0 || p.Result != "limited after 4 of 20 attempts: answered 429" {
+	if p := readReport().Plugins[0]; p.Status() != report.Ran || p.Findings() != 0 || p.Result() != "limited after 4 of 20 attempts: answered 429" {
 		t.Errorf("limited: %+v", p)
 	}
 	useActive(t)
 	useData(t)
 	useLogin(t, login.Result{}, errors.New("the login URL answered 404 to a POST; check --login-url"))
-	if code, _ := scan(false, "", append(slices.Clone(loginArgs), "--authorized-host", "localhost", "--only", "login-throttle", "http://localhost:3000/")...); code != report.ExitIncomplete || readReport().Plugins[0].Status != report.Failed {
+	if code, _ := scan(false, "", append(slices.Clone(loginArgs), "--authorized-host", "localhost", "--only", "login-throttle", "http://localhost:3000/")...); code != report.ExitIncomplete || readReport().Plugins[0].Status() != report.Failed {
 		t.Errorf("failed check: exit %d %+v", code, readReport().Plugins[0])
 	}
 
@@ -885,7 +885,7 @@ func TestScanURLLogin(t *testing.T) {
 	if code != exitOK || len(*calls) != 0 || !strings.Contains(out, "login-throttle       not run - runs only on local targets") {
 		t.Errorf("deployed: exit %d, %d checks\n%s", code, len(*calls), out)
 	}
-	if p := readReport().Plugins[0]; p.Status != report.Skipped || p.Requests != 0 {
+	if p := readReport().Plugins[0]; p.Status() != report.Skipped || p.Requests() != 0 {
 		t.Errorf("deployed: %+v", p)
 	}
 
@@ -896,7 +896,7 @@ func TestScanURLLogin(t *testing.T) {
 	calls = useLogin(t, login.Result{Attempts: 20, Baseline: 401}, nil)
 	os.Unsetenv(login.PasswordEnv)
 	code, out = scan(false, "", append(slices.Clone(loginArgs), "--authorized-host", "localhost", "--only", "login-throttle", "http://localhost:3000/")...)
-	if p := readReport().Plugins[0]; len(*calls) != 0 || p.Status != report.Skipped || p.Cause != report.CauseNoInput || !strings.Contains(p.Reason, "set SIEGEKIT_LOGIN_PASSWORD") {
+	if p := readReport().Plugins[0]; len(*calls) != 0 || p.Status() != report.Skipped || p.Cause() != report.CauseNoInput || !strings.Contains(p.Reason(), "set SIEGEKIT_LOGIN_PASSWORD") {
 		t.Errorf("no password: exit %d %+v\n%s", code, p, out)
 	}
 	for _, pw := range []string{"", "a\nb"} {
@@ -924,8 +924,8 @@ func TestScanURLLogin(t *testing.T) {
 	pageArgs := []string{"--login-page", "http://localhost:3000/login", "--login-user", "tester", "--login-body", "email={user}&password={password}", "--login-attempts", "20", "--authorized-host", "localhost", "--only", "login-throttle", "http://localhost:3000/"}
 	code, out = scan(false, "", pageArgs...)
 	p = readReport().Plugins[0]
-	if len(pages) != 1 || !pages[0].Page || pages[0].URL != "http://localhost:3000/login" || p.Requests != 16 ||
-		p.Input != `the form on http://localhost:3000/login (POST http://localhost:3000/login, multipart/form-data, button "Log in") as "tester"` ||
+	if len(pages) != 1 || !pages[0].Page || pages[0].URL != "http://localhost:3000/login" || p.Requests() != 16 ||
+		p.Input() != `the form on http://localhost:3000/login (POST http://localhost:3000/login, multipart/form-data, button "Log in") as "tester"` ||
 		!strings.Contains(out, "then 20 with a random wrong password, the form on http://localhost:3000/login, one per second") {
 		t.Errorf("--login-page: exit %d %+v\n%s", code, p, out)
 	}
@@ -960,9 +960,9 @@ func TestPublicMapsFailedPath(t *testing.T) {
 		t.Fatalf("exit %d, report %+v %v\n%s%s", code, r, err, out.String(), errb.String())
 	}
 	p := r.Plugins[0]
-	if p.Status != report.Ran || p.Failures == nil || p.Failures.ServerErrors != 1 || p.Failures.Requests() != 1 ||
-		p.GapCount != 1 || p.Gaps[0] != (report.Gap{Cause: report.GapNoAnswer, Path: "/swagger.json", Detail: "the target answered 503"}) {
-		t.Errorf("plugin %+v failures %+v", p, p.Failures)
+	if p.Status() != report.Ran || p.Failures() == nil || p.Failures().ServerErrors != 1 || p.Failures().Requests() != 1 ||
+		p.GapCount() != 1 || p.Gaps()[0] != (report.Gap{Cause: report.GapNoAnswer, Path: "/swagger.json", Detail: "the target answered 503"}) {
+		t.Errorf("plugin %+v failures %+v", p, p.Failures())
 	}
 	if h := r.Headline(); !strings.Contains(h, "1 request(s) in 1 check(s) got a server error (5xx) from the target or its backend.") || strings.Contains(h, "got no answer") {
 		t.Errorf("headline %q", h)

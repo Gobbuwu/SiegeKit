@@ -11,25 +11,13 @@ import (
 // is shown in the check's row and summed in the headline, so a run never
 // reads as clean while its requests failed (error-handling audit
 // 2026-11-29, ADR 0076). A failed step that is not a request, such as a
-// cleanup, is a note in the check's reason (Outcome.Notes).
+// cleanup, is a note in the check's reason (Finish.Note).
 type Failures struct {
 	ServerErrors int `json:"serverErrors,omitempty"` // answers with a 5xx status
 	Timeout      int `json:"timeout,omitempty"`      // no answer in time
 	ConnRefused  int `json:"connectionRefused,omitempty"`
 	Reset        int `json:"reset,omitempty"` // connection reset
 	Other        int `json:"other,omitempty"` // closed without an answer, or another error
-}
-
-// AddFailure counts one request of r's check by its outcome in
-// r.Failures, when it failed (a 5xx answer or no answer).
-func (r *PluginResult) AddFailure(o errkind.Outcome) {
-	if !o.TargetFailed() {
-		return
-	}
-	if r.Failures == nil {
-		r.Failures = &Failures{}
-	}
-	r.Failures.Add(o)
 }
 
 // Add counts one request by its outcome: a 5xx answer or no answer, by
@@ -101,12 +89,12 @@ func (f *Failures) String() string {
 func (r *Run) failureSentence() string {
 	var lost, lostChecks, five, fiveChecks int
 	for _, p := range r.Plugins {
-		if k := p.Failures.Unanswered(); k > 0 {
+		if k := p.s.Failures.Unanswered(); k > 0 {
 			lost += k
 			lostChecks++
 		}
-		if p.Failures != nil && p.Failures.ServerErrors > 0 {
-			five += p.Failures.ServerErrors
+		if p.s.Failures != nil && p.s.Failures.ServerErrors > 0 {
+			five += p.s.Failures.ServerErrors
 			fiveChecks++
 		}
 	}

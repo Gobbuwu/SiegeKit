@@ -13,7 +13,9 @@ import (
 // JSON, SARIF and HTML reports, the terminal summary and the saved run all
 // leave it out. SiegeKit uses it for the values of SIEGEKIT_EXTRA_HEADERS
 // (ADR 0070), which reach tool output when the target echoes request
-// headers. Empty values are ignored.
+// headers. Empty values are ignored. A type whose text is in unexported
+// fields hides it itself (hider); TestHideEveryField walks every field of
+// a run, exported or not, so a new one cannot escape.
 func (r *Run) Hide(values []string, label string) {
 	var pairs []string
 	vs := slices.Clone(values)
@@ -30,6 +32,20 @@ func (r *Run) Hide(values []string, label string) {
 	hide(reflect.ValueOf(r).Elem(), strings.NewReplacer(pairs...), pairs)
 }
 
+// hider is a type whose unexported fields hold report text, which
+// reflection cannot set from outside it.
+type hider interface {
+	hideUnexported(r *strings.Replacer, pairs []string)
+}
+
+// hideUnexported hides p's report line and the facts it was made from.
+func (p *PluginResult) hideUnexported(r *strings.Replacer, pairs []string) {
+	hide(reflect.ValueOf(&p.s).Elem(), r, pairs)
+	if p.f != nil {
+		hide(reflect.ValueOf(p.f).Elem(), r, pairs)
+	}
+}
+
 func hide(v reflect.Value, r *strings.Replacer, pairs []string) {
 	switch v.Kind() {
 	case reflect.Pointer:
@@ -44,6 +60,13 @@ func hide(v reflect.Value, r *strings.Replacer, pairs []string) {
 			v.Set(e)
 		}
 	case reflect.Struct:
+		// A type with unexported text hides it itself; its exported fields
+		// are walked as usual.
+		if v.CanAddr() && v.Addr().CanInterface() {
+			if h, ok := v.Addr().Interface().(hider); ok {
+				h.hideUnexported(r, pairs)
+			}
+		}
 		for i := range v.NumField() {
 			if f := v.Field(i); f.CanSet() {
 				hide(f, r, pairs)

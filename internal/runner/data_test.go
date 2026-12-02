@@ -105,7 +105,7 @@ func TestScanMountsDataReadOnly(t *testing.T) {
 		return &sandbox.Result{Status: sandbox.Completed}, os.WriteFile(filepath.Join(s.OutDir, "trivy.json"), []byte(doc), 0o644)
 	}}
 	r, err := Run(context.Background(), f, []*manifest.Manifest{m}, o)
-	if err != nil || r.Plugins[0].Status != report.Ran {
+	if err != nil || r.Plugins[0].Status() != report.Ran {
 		t.Fatalf("%+v %v", r.Plugins, err)
 	}
 }

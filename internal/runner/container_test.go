@@ -111,8 +111,8 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range r.Plugins {
-		if p.Status != report.Ran {
-			t.Fatalf("%s: %s %s", p.ID, p.Status, p.Reason)
+		if p.Status() != report.Ran {
+			t.Fatalf("%s: %s %s", p.ID, p.Status(), p.Reason())
 		}
 	}
 	var secret, root, vuln, py, gocode, firebase, supabase, envHistory, envIgnore bool
@@ -151,16 +151,16 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 		byID[p.ID] = p
 	}
 	for _, id := range []string{"bandit", "gosec", "checkov"} {
-		if byID[id].Suppressed < 1 {
+		if byID[id].Suppressed() < 1 {
 			t.Errorf("%s: planted suppression not counted: %+v", id, byID[id])
 		}
 	}
 	for _, id := range []string{"gitleaks", "gitleaks-history"} {
-		if p := byID[id]; !slices.Contains(p.RepoSettings, ".gitleaksignore") || p.IgnoreMarkers != 1 {
+		if p := byID[id]; !slices.Contains(p.RepoSettings(), ".gitleaksignore") || p.IgnoreMarkers() != 1 {
 			t.Errorf("%s: repository ignores not reported: %+v", id, p)
 		}
 	}
-	if p := byID["bandit"]; !slices.Contains(p.RepoSettings, ".bandit") {
+	if p := byID["bandit"]; !slices.Contains(p.RepoSettings(), ".bandit") {
 		t.Errorf("bandit: .bandit not reported: %+v", p)
 	}
 	if !secret || !root || !vuln || !py || !gocode || !firebase || !supabase || !envHistory || !envIgnore {

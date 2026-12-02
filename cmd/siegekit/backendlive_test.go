@@ -12,6 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Gobbuwu/SiegeKit/internal/authz"
+	"github.com/Gobbuwu/SiegeKit/internal/checks"
+
 	"github.com/Gobbuwu/SiegeKit/internal/audit"
 	"github.com/Gobbuwu/SiegeKit/internal/backend"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
@@ -143,7 +146,7 @@ func TestScanURLBackend(t *testing.T) {
 		e2.Target != "https://abcdefghijklmnop.supabase.co/" || e2.Verification != "typed backend host" || e2.Confirmed != "abcdefghijklmnop.supabase.co" || !slices.Equal(e2.Addresses, []string{"104.18.38.10"}) {
 		t.Errorf("audit %s %v", b, err)
 	}
-	if p := plugin(); p.Status != report.Ran || p.Findings != 1 || p.Requests != 4 || p.Input != "Supabase https://abcdefghijklmnop.supabase.co/; 1 name(s) from the app's scripts, 1 from --source; public key from 002-main.js" {
+	if p := plugin(); p.Status() != report.Ran || p.Findings() != 1 || p.Requests() != 4 || p.Input() != "Supabase https://abcdefghijklmnop.supabase.co/; 1 name(s) from the app's scripts, 1 from --source; public key from 002-main.js" {
 		t.Errorf("plugin %+v", p)
 	}
 
@@ -175,7 +178,7 @@ func TestScanURLBackend(t *testing.T) {
 	f.content = map[string]string{"002-main.js": `no backend here`}
 	calls = useBackend(t, backend.Result{})
 	scan(true, "abcdefghijklmnop.supabase.co\n", f, "--backend-url", hostedBackend, "--only", "backend-live", "http://localhost:3000/")
-	if p := plugin(); len(*calls) != 0 || p.Status != report.Failed || !strings.Contains(p.Reason, "does not appear in the app's start page or scripts") {
+	if p := plugin(); len(*calls) != 0 || p.Status() != report.Failed || !strings.Contains(p.Reason(), "does not appear in the app's start page or scripts") {
 		t.Errorf("not named: %d calls %+v", len(*calls), p)
 	}
 
@@ -190,7 +193,7 @@ func TestScanURLBackend(t *testing.T) {
 		!strings.Contains(out, "with the app's own public key for Supabase, with no login for Firebase;") {
 		t.Errorf("loopback: exit %d %+v\n%s", code, *calls, out)
 	}
-	if p := plugin(); p.Status != report.Ran || p.Requests != 1 || p.Result != "1 tables tested: 0 readable, 1 empty or protected by row-level security" {
+	if p := plugin(); p.Status() != report.Ran || p.Requests() != 1 || p.Result() != "1 tables tested: 0 readable, 1 empty or protected by row-level security" {
 		t.Errorf("loopback plugin %+v", p)
 	}
 	// A name with no usable answer is a gap, and a 5xx a failure, in the
@@ -198,7 +201,7 @@ func TestScanURLBackend(t *testing.T) {
 	useData(t)
 	useBackend(t, backend.Result{Tested: 2, Requests: 2, Empty: 1, Failed: []backend.Failed{{Name: "todos", Path: "/rest/v1/todos?select=*&limit=1", Status: 503, Outcome: errkind.ServerError}}})
 	scan(false, "", f, "--backend-url", "http://127.0.0.1:54321", "--only", "backend-live", "http://localhost:3000/")
-	if p := plugin(); p.Status != report.Ran || p.Failures == nil || p.Failures.ServerErrors != 1 || len(p.Gaps) != 1 || p.Gaps[0].Cause != report.GapNoAnswer || p.Gaps[0].Path != "/rest/v1/todos" || !strings.Contains(p.Result, "1 not tested (no usable answer)") {
+	if p := plugin(); p.Status() != report.Ran || p.Failures() == nil || p.Failures().ServerErrors != 1 || len(p.Gaps()) != 1 || p.Gaps()[0].Cause != report.GapNoAnswer || p.Gaps()[0].Path != "/rest/v1/todos" || !strings.Contains(p.Result(), "1 not tested (no usable answer)") {
 		t.Errorf("failed name: %+v", p)
 	}
 	// When no name got a usable answer the check fails, and keeps its
@@ -211,7 +214,7 @@ func TestScanURLBackend(t *testing.T) {
 	}
 	scan(false, "", f, "--backend-url", "http://127.0.0.1:54321", "--only", "backend-live", "http://localhost:3000/")
 	backendCheck = oldCheck
-	if p := plugin(); p.Status != report.Failed || p.Failures == nil || p.Failures.ServerErrors != 1 || len(p.Gaps) != 1 {
+	if p := plugin(); p.Status() != report.Failed || p.Failures() == nil || p.Failures().ServerErrors != 1 || len(p.Gaps()) != 1 {
 		t.Errorf("every name failed: %+v", p)
 	}
 
@@ -221,7 +224,7 @@ func TestScanURLBackend(t *testing.T) {
 	useData(t)
 	calls = useBackend(t, backend.Result{})
 	scan(false, "", f, "--backend-url", "http://metadata.test", "--only", "backend-live", "http://localhost:3000/")
-	if p := plugin(); len(*calls) != 0 || p.Status != report.Failed || !strings.Contains(p.Reason, "never tests") {
+	if p := plugin(); len(*calls) != 0 || p.Status() != report.Failed || !strings.Contains(p.Reason(), "never tests") {
 		t.Errorf("blocked: %+v", p)
 	}
 
@@ -249,7 +252,33 @@ func TestScanURLBackend(t *testing.T) {
 	}
 	code, out = scan(true, "abcdefghijklmnop.supabase.co\n", f, "--backend-url", hostedBackend, "--source", repo, "--only", "backend-live", "http://localhost:3000/")
 	servedCollect = collectFake
-	if p := plugin(); code != report.ExitIncomplete || len(*calls) != 0 || p.Stop != report.StopHostBlocked || p.Requests != 2 {
+	if p := plugin(); code != report.ExitIncomplete || len(*calls) != 0 || p.Stop() != report.StopHostBlocked || p.Requests() != 2 {
 		t.Errorf("blocked: exit %d, %d calls, %+v\n%s", code, len(*calls), p, out)
+	}
+	// What --source could not read is a gap of each check that read it:
+	// backend-live, and the checks that looked for their spec there (ADR
+	// 0077, plan 01 Q5).
+	big := bytes.Repeat([]byte("-- x\n"), checks.MaxFileSize/5+1)
+	if err := os.WriteFile(filepath.Join(repo, "supabase", "migrations", "big.sql"), big, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f = useActive(t)
+	useData(t)
+	f.served = map[string]string{}
+	useBackend(t, backend.Result{Tested: 2, Requests: 2})
+	useAuthz(t, authz.Result{Requests: 1}, nil)
+	t.Setenv(authz.SessionEnv, "Authorization: Bearer B")
+	code, out = scan(true, "abcdefghijklmnop.supabase.co\ntest accounts\n", f, "--backend-url", hostedBackend, "--source", repo, "--authorized-host", "localhost",
+		"--har", writeHAR(t, "http://localhost:3000/rest/basket/1"), "--only", "backend-live,schemathesis,access-control", "http://localhost:3000/")
+	r := readRun(t)
+	for _, id := range []string{backend.ID, "schemathesis", authz.ID} {
+		p := pluginByID(r, id)
+		if p.Status() != report.Ran || p.GapCount() != 1 || p.Completeness() != report.WithGaps {
+			t.Errorf("%s: exit %d, %+v\n%s", id, code, p, out)
+			continue
+		}
+		if g := p.Gaps()[0]; g.Cause != report.GapTooLarge || g.Path != "supabase/migrations/big.sql" || !strings.HasPrefix(g.Detail, "in --source") {
+			t.Errorf("%s: gap %+v", id, g)
+		}
 	}
 }
