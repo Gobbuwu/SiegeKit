@@ -96,7 +96,8 @@ func TestScanURLWriteReplay(t *testing.T) {
 	t.Setenv(authz.SessionEnv, "Authorization: Bearer B")
 	changed := authz.WriteResult{Requests: 9, Recreated: 2, CleanedUp: 1, BTested: true, Replays: []authz.WriteReplay{{
 		Write: authz.Write{Method: "PUT", Path: "/api/items/7"}, Who: authz.AsB, Sent: "/api/items/8", Recreated: true, Read: true,
-		Before: authz.Answer{Status: 200, Body: []byte(`{"qty":1}`)}, Answer: authz.Answer{Status: 200}, After: authz.Answer{Status: 200, Body: []byte(`{"qty":2}`)},
+		Before: authz.Answer{Status: 200, Body: []byte(`{"qty":1}`)}, Again: authz.Answer{Status: 200, Body: []byte(`{"qty":1}`)},
+		Answer: authz.Answer{Status: 200}, After: authz.Answer{Status: 200, Body: []byte(`{"qty":2}`)}, Settle: authz.Answer{Status: 200, Body: []byte(`{"qty":2}`)},
 	}}}
 
 	// Write replay is local only and needs a recording.

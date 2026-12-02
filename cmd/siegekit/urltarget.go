@@ -1678,7 +1678,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 				pr, _ = runner.HostBlocked(pr, w.Block(), nil)
 			default:
 				fmt.Fprintf(stdout, "%s: replaying %d request(s).\n", authz.ID, len(o.harRequests.Requests))
-				res, err := authzCheck(ctx, egress.Config{Target: u, Addrs: addrs, Header: o.extraHeaders, VerifyTLS: o.deployed, Version: version, ReadOnly: true, Watch: w}, o.harRequests.Requests, authz.Accounts{B: o.sessionB, C: o.sessionC}, limits.Rate)
+				res, err := authzCheck(ctx, egress.Config{Target: u, Addrs: addrs, Header: o.extraHeaders, VerifyTLS: o.deployed, Local: !o.deployed, Version: version, ReadOnly: true, Watch: w}, o.harRequests.Requests, authz.Accounts{B: o.sessionB, C: o.sessionC}, limits.Rate)
 				if ctx.Err() != nil {
 					return fail(errors.New("interrupted; no report written"))
 				}

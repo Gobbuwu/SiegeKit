@@ -5,9 +5,12 @@ package authz
 // as account A, as account B and with no login, on local targets only.
 // Before each replay it makes a fresh object of A's by sending A's
 // recorded create again, so the replay changes that copy and not the one
-// A recorded. A replay that answers 2xx is reported: high when it was a
-// PUT, PATCH or DELETE and A's own read of the same URL changed, medium
-// otherwise. It changes data in the app for real.
+// A recorded. Each replay is accepted (the app took it: ADR 0049 item 1,
+// and for a Server Action its outcome or A's read of its page, ADR 0074),
+// refused, or undetermined when the evidence is partial (ADR 0074 card
+// 8). An accepted replay is high when A's own read changed and medium
+// otherwise; an undetermined one is medium, to check by hand. It changes
+// data in the app for real.
 
 import (
 	"bytes"
@@ -16,8 +19,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -40,8 +46,8 @@ const (
 )
 
 // MaxWrites is how many recorded writes are replayed (ADR 0049 item 5).
-// With account B and no login, each replay is at most 4 requests (A's
-// create, A's read before, the write, A's read after): 400 at most.
+// Sent with no login, as C and as B, each replay is at most 15 requests
+// (ADR 0074 item 7 and card 9).
 const MaxWrites = 50
 
 // writeMethods are the recorded methods this check replays.
@@ -58,6 +64,21 @@ type Write struct {
 	Create *Create
 	// RecordedStatus is the answer A got in the recording.
 	RecordedStatus int
+	// RecordedRedirect and RecordedBody are a Server Action's recorded
+	// answer: its x-action-redirect header and its body, the outcome the
+	// replay's is compared with (Accepted, ADR 0074).
+	RecordedRedirect string
+	RecordedBody     []byte
+	// Action is the Next.js Server Action ID of the request (its
+	// Next-Action header), empty for other requests. Every Server Action
+	// of a page posts to the page's URL, so the ID tells them apart.
+	Action string
+	// PageRead is a recorded GET of a POST's own path, when the recording
+	// has one: the page a Server Action posts to. A reads it before and
+	// after the action, for when the action's outcome does not tell
+	// (Accepted).
+	PageRead       string
+	PageReadHeader http.Header
 	// CSRF: the write carries an anti-forgery token from A's session, in
 	// a header or the body. A refusal of B's or the no-login replay may
 	// come from that token, not from access control (ADR 0049).
@@ -99,7 +120,16 @@ type Step struct {
 // Label is the write as people read it: method and path, plus the
 // GraphQL mutation, since every GraphQL write shares one path.
 func (w Write) Label() string {
-	return w.Method + " " + opLabel(w.Path, w.GraphQL, w.RPC)
+	return w.Method + " " + w.op(w.Path)
+}
+
+// op is path with the write's operation: its GraphQL mutation, method
+// call or Server Action.
+func (w Write) op(path string) string {
+	if w.Action != "" {
+		return path + " (Server Action " + w.Action + ")"
+	}
+	return opLabel(path, w.GraphQL, w.RPC)
 }
 
 // Create is a recorded POST whose answer gave the ID a later write uses.
@@ -171,7 +201,8 @@ type harWriteEntry struct {
 		PostData *harPostBody `json:"postData"`
 	} `json:"request"`
 	Response struct {
-		Status  int `json:"status"`
+		Status  int         `json:"status"`
+		Headers []harHeader `json:"headers"`
 		Content struct {
 			MimeType string `json:"mimeType"`
 			Text     string `json:"text"`
@@ -284,7 +315,21 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 		if len(body) == 0 {
 			hd.Del("Content-Type")
 		}
-		wr := Write{Method: method, Path: p, Header: hd, Body: body, CSRF: carriesCSRF(hd, body), RecordedStatus: e.Response.Status}
+		wr := Write{Method: method, Path: p, Header: hd, Body: body, CSRF: carriesCSRF(hd, body), RecordedStatus: e.Response.Status,
+			Action: hd.Get("Next-Action")}
+		if wr.Action != "" {
+			for _, kv := range e.Response.Headers {
+				if http.CanonicalHeaderKey(kv.Name) == "X-Action-Redirect" {
+					wr.RecordedRedirect = kv.Value
+				}
+			}
+			wr.RecordedBody = []byte(e.Response.Content.Text)
+			if e.Response.Content.Encoding == "base64" {
+				if d, err := base64.StdEncoding.DecodeString(e.Response.Content.Text); err == nil {
+					wr.RecordedBody = d
+				}
+			}
+		}
 		if kind, name, fields, ok := graphQLOp(body); ok {
 			if kind != "mutation" {
 				w.GraphQLReads++
@@ -360,7 +405,10 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 				creates = append(creates, recordedCreate{index: i, c: Create{Path: p, Header: hd.Clone(), Body: body, RPC: wr.RPC != "", RPCMethod: wr.RPC}, ids: ids, client: client})
 			}
 		}
-		key := method + " " + p + " " + string(body)
+		// A Server Action names itself in its Next-Action header, not its
+		// body: two actions of one page called with the same arguments send
+		// the same body (the owner's fifth review of PR #99).
+		key := method + " " + p + " " + wr.Action + " " + string(body)
 		if seen[key] {
 			w.Duplicate++
 			continue
@@ -375,6 +423,9 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 	for j, k := range kept {
 		k.w.Create = findCreate(k.w, k.index, creates)
 		k.w.Steps, k.w.Parent, k.w.ParentHeader = stepsFor(k.w, k.index, kept[:j], reads)
+		if k.w.Method == http.MethodPost && k.w.Parent == "" {
+			k.w.PageRead, k.w.PageReadHeader = pageRead(k.w, reads)
+		}
 		w.Writes = append(w.Writes, k.w)
 	}
 	tries, over := triesFor(w.Writes, reads, creates)
@@ -644,31 +695,7 @@ func (w Write) withID(oldID, newID, noun string) Write {
 	out := w
 	out.Header = w.Header.Clone()
 	keep := w.replacer(oldID, noun)
-	p, q, hasQ := strings.Cut(w.Path, "?")
-	segs := strings.Split(p, "/")
-	nouns := segNouns(segs)
-	for i, seg := range segs {
-		if s, err := url.PathUnescape(seg); err == nil && s == oldID && keep(nouns[i]) {
-			segs[i] = url.PathEscape(newID)
-		}
-	}
-	out.Path = strings.Join(segs, "/")
-	if hasQ {
-		if vals, err := url.ParseQuery(q); err == nil {
-			changed := false
-			for k, vs := range vals {
-				for i, v := range vs {
-					if v == oldID && keep(nounOf(k)) {
-						vals[k][i], changed = newID, true
-					}
-				}
-			}
-			if changed {
-				q = vals.Encode()
-			}
-		}
-		out.Path += "?" + q
-	}
+	out.Path = pathWithID(w.Path, oldID, newID, keep)
 	ct := strings.ToLower(w.Header.Get("Content-Type"))
 	scope, encode, isJSON := idScope(w.Body)
 	switch {
@@ -701,6 +728,17 @@ func (w Write) withID(oldID, newID, noun string) Write {
 		}
 	}
 	return out
+}
+
+// pathWithID is p with oldID replaced by newID in its path segments and
+// query values, at the places keep allows (withID).
+func pathWithID(path, oldID, newID string, keep func(place string) bool) string {
+	// mapIDs reads every place the way hasID and controlPath do: a query
+	// pair that does not decode hides no other (fresh review round 2 of PR
+	// #105, R2-4).
+	return mapIDs(path, func(noun, v string) (string, bool) {
+		return newID, v == oldID && keep(noun)
+	})
 }
 
 // csrfWords mark an anti-forgery token in a header or field name, in any
@@ -821,13 +859,52 @@ type WriteReplay struct {
 	// object. RecreateFailed: it was sent and gave no ID, so the write
 	// used A's recorded object.
 	Recreated, RecreateFailed bool
-	// Read: A read ReadPath before and after: the same URL for a PUT,
-	// PATCH or DELETE, the object's recorded read for a POST with Steps.
-	// Noisy: A's two reads of that object before the POST differed, so a
-	// change after it proves nothing.
-	Read, Noisy           bool
-	ReadPath              string
-	Before, Answer, After Answer
+	// Read: A read ReadPath twice before and once after: the same URL for
+	// a PUT, PATCH or DELETE, the object's recorded read for a POST with
+	// Steps, the page of a Server Action. Noisy: A's two reads before
+	// (Before and Again) could not be compared (an error or another
+	// status), so a change after the write proves nothing; noise is the
+	// slots whose values differed between them (contentNoise, issue #95).
+	Read, Noisy                  bool
+	ReadPath                     string
+	Before, Again, Answer, After Answer
+	noise                        noiseSet
+	// Control is the control answer to ReadPath, read on a path with an
+	// ID (basis, ADR 0074 card 9).
+	Control Answer
+	// Settle: when After differs from Before, A reads ReadPath once more,
+	// and only a change that Settle shows too counts: a value that differs
+	// only on some answers (a render time, a "seconds ago") can match on
+	// the two reads before and still differ after (measured on Gitea's
+	// footer, issue #95).
+	Settle Answer
+	// Redirect is the write answer's x-action-redirect header and
+	// SetCookie whether it set a cookie (a Server Action's outcome,
+	// Accepted and cRefused).
+	Redirect  string
+	SetCookie bool
+	// Reads counts A's reads of ReadPath for this replay.
+	Reads int
+	// MethodCheck: what comparing a PUT, PATCH or DELETE's HTML answer
+	// with the page a GET of its URL gets as the same sender (Page, read
+	// twice to see its noise) proved (issue #95, ADR 0074 card 8).
+	MethodCheck methodCheck
+	// ReadNamesCopy: the copy was made and A's read path names it (its ID
+	// put in the way the write's path gets it). A read of a page that does
+	// not name the copy shows nothing about it staying unchanged (card 8).
+	ReadNamesCopy bool
+	// ReadSkipped: the page's URL names an action, so A's read of it is
+	// not sent (ADR 0048).
+	ReadSkipped bool
+	// Blocked: the write was sent and its answer was the block page that
+	// ended the check, so whether it took is not known.
+	Blocked   bool
+	Page      Answer
+	PageReads int
+	// pageBasis is what the method check's comparison rested on, and
+	// pageCompared whether its two GETs could be compared at all.
+	pageBasis    basis
+	pageCompared bool
 	// StepsSent counts A's earlier writes sent again before this replay.
 	StepsSent int
 	// NotSent says why this identity was not sent, or "".
@@ -888,11 +965,11 @@ func plainCreate(w Write, loginName string) bool {
 	return !found
 }
 
-// WriteCheck replays the writes as account C, with no login and as
-// account B (acc, each nil for none; without C, B goes before no login),
-// one request at a time, at most rate per second. C goes first, so nothing
-// B changes can make C's replay fail (ADR 0051). It changes data, so it runs only on local targets with a
-// configuration that allows writes (ADR 0049).
+// WriteCheck replays each write with no login, then as account C, then as
+// account B (acc, each nil for none), one request at a time, at most rate
+// per second (ADR 0074 item 5, amending ADR 0051). It changes data, so
+// it runs only on local targets with a configuration that allows writes
+// (ADR 0049).
 func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts, loginName string, rate float64, mode target.Mode) (WriteResult, error) {
 	if mode != target.Local {
 		return WriteResult{}, errors.New("the write replay runs only on local targets")
@@ -939,14 +1016,17 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 	for i, w := range ws {
 		// onRecorded names the account whose replay was accepted on A's
 		// recorded object, which it may have changed or deleted.
-		onRecorded := ""
+		onRecorded, onRecordedTook := "", ""
 		plain := plainCreate(w, loginName)
-		// With C, no login goes before B, so each write that C and no
-		// login were refused on shows whether C's session works (CWorks)
-		// even when B then changes A's recorded object (ADR 0051 item 4).
-		order := []string{AsB, AsNoLogin}
+		// No login goes first, then C, then B: no login is sent on every
+		// write, so each write sent as C pairs with one sent with no login
+		// and shows whether C's session works (CWorks), and an acceptance
+		// as C, which can change A's recorded object, never keeps the
+		// request with no login from being sent (issue #95). An acceptance
+		// with no login does not stop C and B.
+		order := []string{AsNoLogin, AsB}
 		if acc.C != nil {
-			order = []string{AsC, AsNoLogin, AsB}
+			order = []string{AsNoLogin, AsC, AsB}
 		}
 		for _, who := range order {
 			if who != AsNoLogin && (sessionOf[who] == nil || plain) {
@@ -982,7 +1062,7 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				rp.Sent = sw.Path
 			}
 			if !rp.Recreated && onRecorded != "" {
-				rp.NotSent = whoName(onRecorded) + "'s replay was accepted on account A's recorded object, which it may have changed or deleted"
+				rp.NotSent = whoName(onRecorded) + "'s replay " + onRecordedTook + " on account A's recorded object, which it may have changed or deleted"
 				res.Replays = append(res.Replays, rp)
 				continue
 			}
@@ -1002,24 +1082,37 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				rp.Read, rp.ReadPath = true, w.Parent
 				readHeader = w.ParentHeader.Clone()
 				readHeader.Del("Content-Type")
+			} else if w.Method == http.MethodPost && w.PageRead != "" && w.Action != "" {
+				rp.Read, rp.ReadPath = true, w.PageRead
+				readHeader = w.PageReadHeader.Clone()
+				readHeader.Del("Content-Type")
+			}
+			if rp.Read && rp.Recreated {
+				rp.ReadPath, rp.ReadNamesCopy = onCopy(w, copyID, rp.ReadPath)
 			}
 			if rp.Read && ActionReason(rp.ReadPath) != "" {
 				// A GET whose URL names an action is never sent (ADR 0048),
 				// so this replay can reach medium only.
-				rp.Read = false
+				rp.Read, rp.ReadSkipped = false, true
 			}
 			var err error
 			if rp.Read {
+				// Two reads before on every write that reads: a page can
+				// change on its own (a nonce, a render time), and only the
+				// slots that stayed the same can show a change.
+				// The control between them (observe, ADR 0074 item 15).
 				if rp.Before, err = do(http.MethodGet, rp.ReadPath, readHeader, nil); err != nil {
 					return res, err
 				}
-				if rp.ReadPath != sw.Path {
-					again, err := do(http.MethodGet, rp.ReadPath, readHeader, nil)
-					if err != nil {
-						return res, err
-					}
-					rp.Noisy = again.Status != rp.Before.Status || !bytes.Equal(again.Body, rp.Before.Body)
+				o, err := observe(rp.Before, rp.ReadPath, mode == target.Local, func(p string) (Answer, error) {
+					return do(http.MethodGet, p, readHeader, nil)
+				})
+				rp.Control, rp.Again = o.control, o.second
+				if err != nil {
+					return res, err
 				}
+				rp.Reads = 2
+				rp.noise, rp.Noisy = o.noise, !o.noiseOK
 			}
 			h := without(sw.Header, session)
 			for k, vs := range sessionOf[who] {
@@ -1057,32 +1150,90 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 				}
 			}
 			if rp.Answer, err = do(sw.Method, sw.Path, h, body); err != nil {
+				if egress.IsBlocked(err) { // the write was sent: keep it, undetermined
+					rp.Blocked = true
+					res.Replays = append(res.Replays, rp)
+				}
+				return res, err
+			}
+			// The write was sent: a stop on a later read keeps the replay, so
+			// the summary still lists what it may have changed (the
+			// independent review of PR #99).
+			sent := func(err error) (WriteResult, error) {
+				res.Replays = append(res.Replays, rp)
 				return res, err
 			}
 			rp.Location = lastHeader.Get("Location")
+			rp.Redirect = lastHeader.Get("X-Action-Redirect")
+			rp.SetCookie = len(lastHeader.Values("Set-Cookie")) > 0
 			if rp.Read && ok2xx(rp.Before) {
 				if rp.After, err = do(http.MethodGet, rp.ReadPath, readHeader, nil); err != nil {
-					return res, err
+					return sent(err)
 				}
+				rp.Reads++
+				if rp.afterRead() == readChanged {
+					if rp.Settle, err = do(http.MethodGet, rp.ReadPath, readHeader, nil); err != nil {
+						return sent(err)
+					}
+					rp.Reads++
+				}
+			}
+			// A PUT, PATCH or DELETE answered with an HTML page: the sender
+			// reads the URL twice, and the same page outside what differs
+			// between those two GETs means the app ignored the method
+			// (Next.js renders a page for any method, issue #95). Not when
+			// A's read changed: that is the proof, whatever the answer. Not
+			// for other answers: a JSON API that answers a PUT with the
+			// stored object, as its GET does, took the write.
+			if sw.Method != http.MethodPost && ok2xx(rp.Answer) && isPage(rp.Answer.Body) &&
+				ActionReason(sw.Path) == "" && rp.read() != readChanged {
+				gh := h.Clone()
+				gh.Del("Content-Type")
+				// Undetermined until compare proves either: a stop on these
+				// reads keeps the replay unclear, not accepted (fresh review
+				// round 1 of PR #103).
+				rp.MethodCheck = methodUnclear
+				if rp.Page, err = do(http.MethodGet, sw.Path, gh, nil); err != nil {
+					return sent(err)
+				}
+				// The sender's control between its two GETs (observe, ADR
+				// 0074 item 15).
+				o, err := observe(rp.Page, sw.Path, mode == target.Local, func(p string) (Answer, error) {
+					return do(http.MethodGet, p, gh, nil)
+				})
+				if err != nil {
+					return sent(err)
+				}
+				rp.PageReads = 2
+				// Compared both ways (compare): the same page means the
+				// method was ignored, another page means the write took,
+				// and anything partial is undetermined (ADR 0074 cards 8
+				// and 9).
+				e := eNone
+				rp.pageBasis, rp.pageCompared = o.basis(), o.noiseOK
+				if o.noiseOK {
+					e = compare(rp.Page, rp.Answer, rp.pageBasis)
+				}
+				rp.MethodCheck = map[evidence]methodCheck{eSame: methodIgnored, eChanged: methodOther, eNone: methodUnclear}[e]
 			}
 			// A deletes the copy it made, so A's create works again for the
 			// next replay on apps that refuse a second identical object
 			// (ADR 0049 item 2).
 			if rp.Recreated && strings.HasSuffix(pathOf(sw.Path), "/"+url.PathEscape(copyID)) &&
-				!(w.Method == http.MethodDelete && rp.Accepted()) {
+				!(w.Method == http.MethodDelete && rp.judge() == vAccepted) {
 				dh := sw.Header.Clone()
 				dh.Del("Content-Type")
 				ca, err := do(http.MethodDelete, pathOf(sw.Path), dh, nil)
 				if err != nil {
-					return res, err
+					return sent(err)
 				}
 				rp.CleanedUp = ok2xx(ca)
 				if rp.CleanedUp {
 					res.CleanedUp++
 				}
 			}
-			if who != AsNoLogin && !rp.Recreated && rp.Accepted() && (w.Method != http.MethodPost || hasID(w.Path)) {
-				onRecorded = who
+			if who != AsNoLogin && rp.changedRecorded() {
+				onRecorded, onRecordedTook = who, rp.tookText()
 			}
 			res.Replays = append(res.Replays, rp)
 		}
@@ -1129,14 +1280,272 @@ func newID(a Answer, field []string, rpc bool) (string, bool) {
 	return idValue(v)
 }
 
-// Accepted reports whether the app took the replayed write: a 2xx answer,
+// judge is the replay's verdict, decided here only. Accepted: a 2xx answer,
 // or a redirect when A's own recorded write was answered with a redirect
 // too and this one does not lead to a login page. Server-rendered forms
 // answer a successful write with 303 (4 of 13 Gitea web writes, measured
 // 2026-11-21, ADR 0049). A 2xx answer that reports a refusal inside is
 // not accepted: GraphQL errors, a "success" that is false, or a method
-// call's error (ADR 0050).
-func (r WriteReplay) Accepted() bool {
+// call's error (ADR 0050). A Next.js Server Action answers a refusal with
+// 200 and the form's state, so its outcome decides (issue #95, ADR 0074,
+// outcomeMatch): an outcome the same as A's recorded one, every value
+// compared exactly, is accepted; another status, redirect or an error (the
+// action threw) is refused. An outcome the same only after placeholders
+// is accepted when A's read of the page changed and is otherwise
+// undetermined: such a comparison never decides on its own (card 7). When
+// only the value differs, or A's recorded outcome says nothing or cannot
+// be read, A's read decides: a change that stays is accepted, none is
+// refused, and a read that proves nothing leaves the replay undetermined.
+func (r WriteReplay) judge() verdict {
+	if r.Blocked {
+		return vUndetermined // the write was sent and its answer was a block page
+	}
+	if r.MethodCheck == methodUnclear {
+		return vUndetermined
+	}
+	if !r.took() {
+		return vRefused
+	}
+	if r.Action == "" {
+		return vAccepted
+	}
+	switch r.outcomeMatch() {
+	case mOther:
+		return vRefused
+	case mSame:
+		return vAccepted
+	case mPartial:
+		// The same only where it was not compared exactly: A's read decides
+		// an acceptance, and nothing decides a refusal.
+		if r.read() == readChanged {
+			return vAccepted
+		}
+		return vUndetermined
+	}
+	switch r.read() {
+	case readChanged:
+		return vAccepted
+	case readUnchanged:
+		return vRefused
+	case readInconclusive:
+		return vUndetermined
+	}
+	panic("authz: unknown read result")
+}
+
+// match is what a Server Action replay's outcome and A's recorded one say
+// about each other: the one point where comparing them may decide.
+type match int
+
+const (
+	mNone    match = iota // nothing to compare: A's says nothing, or one cannot be read
+	mSame                 // the same, every value compared exactly and in full
+	mPartial              // the same only after placeholders (IDs, numbers, times, references)
+	mValue                // only the return value differs
+	mOther                // another status or redirect, or an error: refused
+)
+
+func (r WriteReplay) outcomeMatch() match {
+	po, ok := actionOutcome(r.Answer.Status, r.Redirect, r.Answer.Body)
+	if ok && po.err {
+		return mOther // the action threw
+	}
+	ro, rok := actionOutcome(r.RecordedStatus, r.RecordedRedirect, r.RecordedBody)
+	switch {
+	case !rok || ro.empty() || !ok:
+		return mNone
+	case ro.status != po.status:
+		return mOther
+	case ro.redirect != po.redirect || ro.err != po.err:
+		return mValue // only another status or the replay's own error refuses (ADR 0074 card 8)
+	case ro.value != po.value:
+		return mValue
+	case ro.raw != po.raw || ro.refs || po.refs:
+		return mPartial
+	}
+	return mSame
+}
+
+// verdict is what became of a replay. Every use of it handles all three
+// (TestVerdictConsumers), so an undetermined replay is never dropped as
+// refused or lifted as accepted (the independent review of PR #99 found
+// four paths that did).
+type verdict int
+
+const (
+	vRefused      verdict = iota
+	vAccepted             // reported: high when A's read changed, else medium
+	vUndetermined         // a Server Action's 2xx that may have been refused: medium
+	verdicts              // the number of verdicts, for the tests
+)
+
+// changedData reports whether the replay may have changed data: the
+// person resets it (ADR 0049 item 6), and a later sender meets another
+// state of A's recorded object.
+func (v verdict) changedData() bool {
+	switch v {
+	case vRefused:
+		return false
+	case vAccepted, vUndetermined:
+		return true
+	}
+	panic("authz: unknown verdict")
+}
+
+// tookText says what became of the replay, for a finding's message and
+// the summary.
+func (v verdict) tookText() string {
+	switch v {
+	case vRefused:
+		return "was refused"
+	case vAccepted:
+		return "was accepted"
+	case vUndetermined:
+		return "got a success answer that SiegeKit could not tell from a refusal"
+	}
+	panic("authz: unknown verdict")
+}
+
+// severityOf is the tier of a replay with verdict v whose A read gave rd
+// (ADR 0049 item 1, ADR 0074): high when accepted and A's read changed,
+// medium when accepted otherwise or undetermined, none when refused.
+func severityOf(v verdict, rd readResult) (findings.Severity, bool) {
+	switch v {
+	case vRefused:
+		return 0, false
+	case vAccepted:
+		if rd == readChanged {
+			return findings.High, true
+		}
+		return findings.Medium, true
+	case vUndetermined:
+		return findings.Medium, true
+	}
+	panic("authz: unknown verdict")
+}
+
+// readResult is what A's read of the page shows about a replay, decided
+// in one place (read) for the verdict, the severity and the method check.
+type readResult int
+
+const (
+	// readInconclusive: no read, reads before that cannot be compared or
+	// are not 2xx, a read after (or its settle read) not about the data
+	// (aboutData: anything but a 2xx, 400, 404 or 410, or a block that
+	// ended the check), or a settle read with another status than the read
+	// after.
+	readInconclusive readResult = iota
+	readUnchanged
+	readChanged
+	readResults // the number of results, for the tests
+)
+
+// afterRead compares only A's read after with the reads before: changed
+// here means A reads the page once more (Settle) before it counts.
+func (r WriteReplay) afterRead() readResult {
+	if !r.Read || r.Noisy || !ok2xx(r.Before) || !aboutData(r.After) {
+		return readInconclusive
+	}
+	switch compare(r.Before, r.After, r.basis()) {
+	case eChanged:
+		return readChanged
+	case eSame:
+		return r.unchanged()
+	}
+	return readInconclusive
+}
+
+// read is A's read of the page: a change counts when the settle read is
+// about the data, has the read after's status and shows the change too (a
+// value that differs on every read, such as a render time, does not stay).
+func (r WriteReplay) read() readResult {
+	if a := r.afterRead(); a != readChanged {
+		return a
+	}
+	if !aboutData(r.Settle) || r.Settle.Status != r.After.Status {
+		return readInconclusive
+	}
+	if contentChangeStayed(r.Before, r.After, r.Settle, r.noise) {
+		return readChanged
+	}
+	// The change did not stay: unchanged only when the settle read is the
+	// page before, compared exactly.
+	if compare(r.Before, r.Settle, r.basis()) == eSame {
+		return r.unchanged()
+	}
+	return readInconclusive
+}
+
+// unchanged is an exact "no change", unless A's read is of a page that
+// does not name the copy the write went to (card 8).
+func (r WriteReplay) unchanged() readResult {
+	if r.Recreated && !r.ReadNamesCopy {
+		return readInconclusive
+	}
+	return readUnchanged
+}
+
+// onCopy is A's read path p with the copy's ID put in place of the
+// recorded object's, at the places the write's own ID replacement uses
+// (withID), and whether p names the copy then. A PUT, PATCH or DELETE
+// reads its own path, which has the copy's ID already: it names the copy
+// when the recorded write's path named the object.
+func onCopy(w Write, copyID, p string) (string, bool) {
+	keep := w.replacer(w.Create.OldID, createNoun(*w.Create))
+	if q := pathWithID(w.Path, w.Create.OldID, copyID, keep); p == q && q != w.Path {
+		return p, true
+	}
+	q := pathWithID(p, w.Create.OldID, copyID, keep)
+	return q, q != p
+}
+
+// aboutData reports whether a read of A's page is an answer about its
+// data: a 2xx, or one of the 4xx answers that say what became of the
+// object, 404 and 410 (gone) and 400. A's read is the request that got a
+// 2xx twice before the write, so a 400 now is not a bad request but the
+// app's answer about the object: Juice Shop (revision 266448a, the gate's
+// image) gives C's PUT of A's address C's user ID (server.ts:482,
+// lib/insecurity.ts:178) and answers A's read of an address that is not
+// A's with 400 (routes/address.ts:18-22); measured: 200 twice before C's
+// PUT of /api/Addresss/10, 400 twice after it, and the same for B (gate
+// run 46294818214). Every other answer says something about A's request, not
+// the data, and proves nothing: a failed request, a redirect (often to a
+// login page), 401 and 407 (A's login), 403 (a block or a session check),
+// 429, any other 4xx, and a 5xx (the independent review of PR #99: two
+// 429s read as a change that stayed). An answer it leaves out makes the
+// replay undetermined at worst, never refused: the reads before are 2xx,
+// so such an answer was a change before.
+func aboutData(a Answer) bool {
+	if a.Err != "" {
+		return false
+	}
+	switch a.Status {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusGone:
+		return true
+	}
+	return a.Status >= 200 && a.Status < 300
+}
+
+// methodCheck is what the method check proved: not run (another method
+// or answer, or A's read changed), the same page as a GET (the app
+// ignored the method: refused), another page (the write took), or neither
+// (undetermined).
+type methodCheck int
+
+const (
+	methodNotChecked methodCheck = iota
+	methodIgnored
+	methodOther
+	methodUnclear
+)
+
+// took reports whether the answer itself says the write was taken: a 2xx
+// answer that reports no refusal inside, or a redirect as A got, and not a
+// page that ignored the method.
+func (r WriteReplay) took() bool {
+	if r.MethodCheck == methodIgnored {
+		return false
+	}
 	if ok2xx(r.Answer) {
 		if r.GraphQL != "" && graphQLRefused(r.Answer.Body) {
 			return false
@@ -1145,6 +1554,25 @@ func (r WriteReplay) Accepted() bool {
 	}
 	return r.Answer.Err == "" && r.Answer.Status >= 300 && r.Answer.Status < 400 &&
 		r.RecordedStatus >= 300 && r.RecordedStatus < 400 && !toLogin(r.Location) && !echoed(r.Location, r.Sent, r.Body)
+}
+
+// pageRead is the page a Server Action posts to, for the state rule: the
+// POST's own URL, query included, as Next.js posts to the browser's URL
+// (a ?tab= can show another part of the page; the independent review of
+// PR #99), when A's recording read that path (with A's headers of the
+// first such GET).
+func pageRead(w Write, reads []recordedRead) (string, http.Header) {
+	for _, rd := range reads {
+		// A page, not an RSC request of it (a Next.js prefetch is the
+		// route's skeleton and never changes).
+		if rd.path == pathOf(w.Path) && ActionReason(rd.path) == "" && rd.header.Get("Rsc") == "" {
+			if ActionReason(w.Path) == "" {
+				return w.Path, rd.header
+			}
+			return rd.path, rd.header
+		}
+	}
+	return "", nil
 }
 
 // echoed reports whether a redirect only goes where the request asked: its
@@ -1182,46 +1610,188 @@ func toLogin(loc string) bool {
 }
 
 // Severity is the replay's tier (ADR 0049 item 1), and false when it is
-// not reported: high when a PUT, PATCH or DELETE was accepted and A's read
-// of the same URL changed, medium for any other accepted (2xx) replay.
+// not reported: high when the write was accepted and A's read changed
+// outside its noise (a PUT, PATCH or DELETE's own URL, a POST's object that
+// A's earlier writes prepared, ADR 0054, or a Server Action's page), medium
+// for any other accepted replay and for an undetermined one (ADR 0074).
 func (r WriteReplay) Severity() (findings.Severity, bool) {
-	if r.NotSent != "" || !r.Accepted() {
+	if r.NotSent != "" {
 		return 0, false
 	}
-	if r.Read && !r.Noisy && ok2xx(r.Before) && r.After.Err == "" && r.After.Status != 0 &&
-		(r.After.Status != r.Before.Status || !bytes.Equal(r.After.Body, r.Before.Body)) {
-		return findings.High, true
-	}
-	return findings.Medium, true
+	return severityOf(r.judge(), r.read())
 }
 
 // cRefused reports whether C's replay was refused in a way that says
 // something about access: it was sent, got a clear answer (clearAnswer)
 // that was not accepted, and carried C's own CSRF token if the write needs
-// one (ADR 0051 item 3).
+// one (ADR 0051 item 3). A Server Action's undetermined replay is no
+// refusal, and neither is a refusal whose answer set a cookie: C's session
+// may have changed during the request, such as a refresh that failed and
+// logged it out (the owner's sixth review of PR #99).
 func (r WriteReplay) cRefused() bool {
-	return r.NotSent == "" && clearAnswer(r.Answer) && !r.Accepted() && (!r.CSRF || r.CSRFSwapped)
-}
-
-// CWorks reports whether C's session was seen to work in the write
-// replay: for one write sent both as C and with no login, C got an answer
-// a logged-out client does not (seenLoggedIn, ADR 0051 item 4).
-func (r WriteResult) CWorks() bool {
-	if !r.CTested {
+	if r.Action != "" && r.SetCookie {
 		return false
 	}
+	return r.NotSent == "" && clearAnswer(r.Answer) && r.judge() == vRefused && (!r.CSRF || r.CSRFSwapped)
+}
+
+// tookText says what became of the replay, for a finding's message.
+func (r WriteReplay) tookText() string {
+	if r.Blocked {
+		return "was sent, but its answer was the block page that ended the check, so SiegeKit could not tell whether it took"
+	}
+	return r.judge().tookText()
+}
+
+// undeterminedProof says why an undetermined replay could not be decided,
+// from its real cause (fresh review round 3 of PR #99).
+func (r WriteReplay) undeterminedProof() string {
+	if r.Blocked {
+		return "Its answer was replaced by the block page, so SiegeKit could not see what it did: it may have changed account A's data. Check it by hand."
+	}
+	if r.MethodCheck == methodUnclear {
+		var why string
+		switch {
+		case r.PageReads < 2:
+			why = "the GETs that compare it with that page were stopped"
+		case !r.pageCompared:
+			why = fmt.Sprintf("the two GETs of that page did not both get the same 2xx answer status (the first got %s)", answerText(r.Page))
+		case unseen(r.Page, r.Answer, r.pageBasis.noise):
+			why = "SiegeKit could not compare the two exactly (a part of the page differs on every read)"
+		default:
+			why = "nothing proved either way: " + r.pageBasis.noDataText()
+		}
+		return fmt.Sprintf("The %s got an HTML page, as a GET of its URL does, and %s, so the app may have ignored the method and refused nothing, or taken the write: check it by hand.", r.Method, why)
+	}
+	var what string
+	switch r.outcomeMatch() {
+	case mPartial:
+		what = "this one's answer matches account A's recorded answer only where SiegeKit could not compare it exactly (an ID, a number, a time or a reference to another part of the answer), so it may be the same success or a refusal"
+	case mValue:
+		what = "this one's redirect or return value differs from account A's recorded one, which may be the replay's own new object or value, or a refusal"
+	default:
+		what = "this one's answer says nothing about what it did (no redirect and no value, as in account A's recorded answer)"
+	}
+	seen := "proved nothing either way (" + r.readNote() + ")"
+	if r.read() == readUnchanged {
+		seen = "showed no change"
+	}
+	return "A Next.js Server Action answers a refusal with 200 too, and " + what + ", and account A's read of its page " + seen + ": it may have been refused. Check it by hand."
+}
+
+func (r WriteReplay) basis() basis {
+	return observation{path: r.ReadPath, first: r.Before, control: r.Control, second: r.Again, noise: r.noise, noiseOK: !r.Noisy}.basis()
+}
+
+// olderRule is the reads, on paths with no ID, that the older data rule
+// (basis) decided for this replay: A's read showing no change, and the
+// method check finding the page the same (ADR 0074 card 9).
+func (r WriteReplay) olderRule() []string {
+	var out []string
+	if r.Read && !hasID(r.ReadPath) && r.read() == readUnchanged {
+		out = append(out, "GET "+pathOf(r.ReadPath))
+	}
+	if r.MethodCheck == methodIgnored && r.pageBasis.noID {
+		out = append(out, "GET "+pathOf(r.Sent))
+	}
+	return out
+}
+
+// readNote says why A's read of the page proved nothing (readInconclusive).
+func (r WriteReplay) readNote() string {
+	switch {
+	case r.Blocked:
+		return "the write's own answer was a block page, which ended the check"
+	case r.ReadSkipped:
+		return "the page's URL names an action, so account A's read of it is not sent"
+	case !r.Read:
+		return "the recording has no read of the page the action posts to"
+	case r.Noisy || !ok2xx(r.Before):
+		return fmt.Sprintf("the two reads before the replay could not be compared (%s, then %s)", answerText(r.Before), answerText(r.Again))
+	case !aboutData(r.After):
+		return "the read after the replay got no answer about the data (" + answerText(r.After) + ")"
+	case compare(r.Before, r.After, r.basis()) == eNone && !unseen(r.Before, r.After, r.noise):
+		return r.basis().noDataText() + ", so the read proved nothing either way"
+	case compare(r.Before, r.After, r.basis()) == eNone:
+		return "the read after the replay showed, in a part of the page that differs between account A's own reads, a value neither of them showed, so SiegeKit could not tell a change from that part's noise"
+	case r.Recreated && !r.ReadNamesCopy && (compare(r.Before, r.After, r.basis()) == eSame || compare(r.Before, r.Settle, r.basis()) == eSame):
+		return "account A's read is of a page that does not name the copy the replay went to, so no change there says nothing about the copy"
+	default:
+		return fmt.Sprintf("the read after the replay changed, and the next read got another answer (%s, then %s)", answerText(r.After), answerText(r.Settle))
+	}
+}
+
+// changedRecorded reports whether the replay was accepted, or undetermined,
+// on account A's recorded object, which it may have changed or deleted: a
+// later sender meets another state of it.
+func (r WriteReplay) changedRecorded() bool {
+	return r.NotSent == "" && !r.Recreated && r.judge().changedData() && (r.Method != http.MethodPost || hasID(r.Path))
+}
+
+// noLoginChanged reports whether the request with no login, sent first,
+// was accepted on A's recorded object of write i: C and B then met another
+// state of it, so C's answer there says nothing about C's session or
+// access (the owner's fourth review of PR #99).
+func (r WriteResult) noLoginChanged(i int) bool {
+	for _, rp := range r.Replays {
+		if rp.Index == i && rp.Who == AsNoLogin && rp.changedRecorded() {
+			return true
+		}
+	}
+	return false
+}
+
+// pairs gives, for each write sent both as C and with no login on the same
+// state of A's object, C's answer and no login's.
+func (r WriteResult) pairs() [][2]Answer {
 	c := map[int]Answer{}
 	for _, rp := range r.Replays {
 		if rp.Who == AsC && rp.NotSent == "" {
 			c[rp.Index] = rp.Answer
 		}
 	}
+	var out [][2]Answer
 	for _, rp := range r.Replays {
-		if a, ok := c[rp.Index]; ok && rp.Who == AsNoLogin && rp.NotSent == "" && seenLoggedIn(a, rp.Answer) {
+		if a, ok := c[rp.Index]; ok && rp.Who == AsNoLogin && rp.NotSent == "" && !rp.changedRecorded() {
+			out = append(out, [2]Answer{a, rp.Answer})
+		}
+	}
+	return out
+}
+
+// CWorks reports whether C's session was seen to work in the write
+// replay: for one write sent both as C and with no login on the same state
+// of A's object, C got an answer a logged-out client does not
+// (seenLoggedIn, ADR 0051 item 4).
+func (r WriteResult) CWorks() bool {
+	if !r.CTested {
+		return false
+	}
+	for _, p := range r.pairs() {
+		if seenLoggedIn(p[0], p[1]) {
 			return true
 		}
 	}
 	return false
+}
+
+// cCompared reports whether any write was sent both as C and with no
+// login on the same state of A's object, so that CWorks had a pair to
+// compare.
+func (r WriteResult) cCompared() bool { return len(r.pairs()) > 0 }
+
+// cNote says why C's session was not seen to work: no write was sent both
+// as C and with no login, or every pair got the same status (issue #95).
+func (r WriteResult) cNote() string {
+	if !r.cCompared() {
+		for _, rp := range r.Replays {
+			if rp.Who == AsC && rp.NotSent == "" && r.noLoginChanged(rp.Index) {
+				return "account C was not compared with a request with no login: on every write sent both ways, the request with no login, sent first, was accepted on account A's recorded object and C met another state of it"
+			}
+		}
+		return "account C was not compared with a request with no login: no write was sent both ways"
+	}
+	return "account C got the same status as a request with no login on every write sent both ways, so its session may have expired (check " + SessionEnvC + ")"
 }
 
 // WriteFindings turns the accepted replays into findings at the recorded
@@ -1246,31 +1816,42 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 		_, cOK := rc.Severity()
 		alsoB := ""
 		switch {
-		case r.Who == AsB && hasC && cOK:
+		case r.Who == AsB && hasC && cOK && !(rc.judge() == vUndetermined && sev > mustSev(rc)):
 			continue // folded into C's finding below
 		case r.Who == AsC:
 			for _, rb := range res.Replays {
 				if rb.Who == AsB && rb.Index == r.Index {
-					if bSev, bOK := rb.Severity(); bOK {
-						alsoB = " Account B's replay was accepted too."
-						if bSev > sev {
+					if bSev, bOK := rb.Severity(); bOK && !(r.judge() == vUndetermined && bSev > sev) {
+						alsoB = " Account B's replay " + rb.tookText() + " as well."
+						if bSev > sev && r.judge() == vAccepted { // B's proof lifts only a C replay that was accepted
 							// B's replay showed the change; C's did not.
 							sev, r = bSev, rb
-							alsoB = " Account B's replay was accepted too, and the proof below is from B's replay; account C's replay was accepted, but SiegeKit could not see A's data change after it."
+							alsoB = " Account B's replay was accepted too, and the proof below is from B's replay; account C's replay " + rc.tookText() + ", but SiegeKit could not see A's data change after it."
 						}
 					}
 				}
 			}
 		}
 		pathOnly, _, _ := strings.Cut(r.Path, "?")
-		f := findings.Finding{Severity: sev, Location: findings.Location{URI: origin + pathOnly}, Family: Family, Answers: answered(r.Answer, r.Before, r.After)}
+		label := r.op(pathOnly)
+		// Each operation is its own finding: every Server Action of a page
+		// posts to the page's URL (issue #95).
+		f := findings.Finding{Severity: sev, Location: findings.Location{URI: origin + pathOnly}, Family: Family, Variant: actionVariant(r.Write),
+			Answers: answered(r.Answer, r.Before, r.Again, r.After, r.Settle)}
 		readOf := "the same URL"
-		if pathOf(r.ReadPath) != pathOf(r.Sent) {
-			readOf = pathOf(r.ReadPath) + ", which A's earlier recorded writes prepared and A read twice, the same both times, before the replay"
+		switch {
+		case r.Parent != "" && r.ReadPath == r.Parent:
+			readOf = pathOf(r.ReadPath) + ", which A's earlier recorded writes prepared"
+		case pathOf(r.ReadPath) != pathOf(r.Sent):
+			readOf = pathOf(r.ReadPath)
 		}
-		proof := fmt.Sprintf("Account A's read of %s changed (status %d, %d bytes before; status %d, %d bytes after).", readOf, r.Before.Status, len(r.Before.Body), r.After.Status, len(r.After.Body))
-		if sev != findings.High {
-			proof = "SiegeKit could not see account A's data change (only a PUT, PATCH or DELETE whose URL A can read is checked, or a POST on an object A's earlier writes prepared), and some apps allow this by design, such as a comment on a public item: check it by hand."
+		proof := fmt.Sprintf("Account A read %s twice before the replay and twice after: it changed (status %d, %d bytes before; status %d, %d bytes after), outside any part that differed between the two reads before, and the second read after showed the same.", readOf, r.Before.Status, len(r.Before.Body), r.After.Status, len(r.After.Body))
+		took := r.tookText()
+		switch {
+		case r.judge() == vUndetermined:
+			proof = r.undeterminedProof()
+		case sev != findings.High:
+			proof = "SiegeKit could not see account A's data change (only a write whose URL or object A can read is checked, and a value that differs between A's two reads before shows nothing), and some apps allow this by design, such as a comment on a public item: check it by hand."
 		}
 		how := "recorded as account A and sent"
 		if r.Tried {
@@ -1284,35 +1865,40 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 		if hasID(r.Path) {
 			cwe = "CWE-639"
 		}
-		label := opLabel(pathOnly, r.GraphQL, r.RPC)
 		switch {
 		case alsoB != "" || r.Who == AsC:
 			f.RuleID, f.Title, f.CWEs = "cross-account-write", "Another account can change this data", []string{cwe}
-			f.Message = fmt.Sprintf("%s %s, %s as account C (%s, an account outside every space account A shares) on %s, was accepted (status %d). Any logged-in account can likely change or delete account A's data: broken access control (OWASP API1 and API5).%s %s", r.Method, label, how, SessionEnvC, obj, rc.Answer.Status, alsoB, proof)
-		case r.Who == AsB && res.CTested && cWorks && hasC && rc.cRefused():
+			f.Message = fmt.Sprintf("%s %s, %s as account C (%s, an account outside every space account A shares) on %s, %s (status %d). Any logged-in account can likely change or delete account A's data: broken access control (OWASP API1 and API5).%s %s", r.Method, label, how, SessionEnvC, obj, rc.tookText(), rc.Answer.Status, alsoB, proof)
+		case r.Who == AsB && res.CTested && cWorks && hasC && rc.cRefused() && !res.noLoginChanged(r.Index):
 			f.Severity, f.RuleID, f.Title, f.CWEs = findings.Low, "b-only-write", "Only account B can change this data", []string{cwe}
-			f.Message = fmt.Sprintf("%s %s, %s as account B on %s, was accepted (status %d), while account C (%s, an account outside every space account A shares) was refused (status %d). B has access C lacks: expected if B is a member of a space A shares with it, such as a group, team, project or conversation; a flaw if B should not have it, such as a role or group the app trusts wrongly. Check it by hand. %s", r.Method, label, how, obj, r.Answer.Status, SessionEnvC, rc.Answer.Status, proof)
+			f.Message = fmt.Sprintf("%s %s, %s as account B on %s, %s (status %d), while account C (%s, an account outside every space account A shares) was refused (status %d). B has access C lacks: expected if B is a member of a space A shares with it, such as a group, team, project or conversation; a flaw if B should not have it, such as a role or group the app trusts wrongly. Check it by hand. %s", r.Method, label, how, obj, took, r.Answer.Status, SessionEnvC, rc.Answer.Status, proof)
 		case r.Who == AsB:
 			note := ""
 			if res.CTested {
 				switch {
 				case !cWorks:
-					note = " Account C was not compared: its session got the same status as a request with no login on every write, so it may have expired (check " + SessionEnvC + ")."
+					note = " Account C was not compared: " + res.cNote() + "."
 				case !hasC:
 					note = " Account C was not compared: this write was not sent as account C."
 				case rc.NotSent != "":
 					note = " Account C was not compared: " + rc.NotSent + "."
+				case res.noLoginChanged(r.Index):
+					note = " Account C was not compared: the request with no login, sent first, was accepted on account A's recorded object, so account C met another state of it."
 				case rc.CSRF && !rc.CSRFSwapped:
 					note = " Account C was not compared: no page gave account C its own CSRF token, so its refusal says nothing about access control."
+				case rc.judge() == vUndetermined:
+					note = " Account C's replay is reported on its own: it got a success answer that SiegeKit could not tell from a refusal."
+				case rc.Action != "" && rc.SetCookie:
+					note = " Account C was not compared: its answer set a cookie, so its session may have changed during the request (such as a refresh that logged it out) and its refusal says nothing about access control."
 				default:
 					note = fmt.Sprintf(" Account C was not compared: its replay got no clear answer (%s).", answerText(rc.Answer))
 				}
 			}
 			f.RuleID, f.Title, f.CWEs = "cross-account-write", "Another account can change this data", []string{cwe}
-			f.Message = fmt.Sprintf("%s %s, %s as account B on %s, was accepted (status %d). Account B can likely change or delete account A's data: broken access control (OWASP API1 and API5). %s%s", r.Method, label, how, obj, r.Answer.Status, proof, note)
+			f.Message = fmt.Sprintf("%s %s, %s as account B on %s, %s (status %d). Account B can likely change or delete account A's data: broken access control (OWASP API1 and API5). %s%s", r.Method, label, how, obj, took, r.Answer.Status, proof, note)
 		default:
 			f.RuleID, f.Title, f.CWEs = "no-login-write", "Data can be changed with no login", []string{"CWE-306"}
-			f.Message = fmt.Sprintf("%s %s, %s with no login on %s, was accepted (status %d). Anyone may be able to change this data: missing authentication (OWASP API2). %s", r.Method, label, how, obj, r.Answer.Status, proof)
+			f.Message = fmt.Sprintf("%s %s, %s with no login on %s, %s (status %d). Anyone may be able to change this data: missing authentication (OWASP API2). %s", r.Method, label, how, obj, took, r.Answer.Status, proof)
 		}
 		out = append(out, f)
 	}
@@ -1321,6 +1907,16 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 		out[i].ComputeFingerprint()
 	}
 	return out
+}
+
+// replayOf is the sent replay of write i as who, or nil.
+func (r WriteResult) replayOf(who string, i int) *WriteReplay {
+	for k := range r.Replays {
+		if rp := &r.Replays[k]; rp.Who == who && rp.Index == i && rp.NotSent == "" {
+			return rp
+		}
+	}
+	return nil
 }
 
 // WriteSummary says in one line what was replayed and what may have
@@ -1337,15 +1933,25 @@ func (r WriteResult) WriteSummary(w *Writes) string {
 			low++
 		}
 	}
-	var accepted, recreatedAt, notSent, recreateFailed []string
+	var acceptedOps, undeterminedOps, recreatedAt, notSent, notSentUndetermined, recreateFailed []string
 	for _, rp := range r.Replays {
 		if rp.NotSent != "" {
-			notSent = appendOnce(notSent, rp.Method+" "+pathOf(rp.Path))
+			op := rp.Method + " " + rp.op(pathOf(rp.Path))
+			if c := r.replayOf(AsC, rp.Index); c != nil && c.judge() == vUndetermined {
+				notSentUndetermined = appendOnce(notSentUndetermined, op)
+			} else {
+				notSent = appendOnce(notSent, op)
+			}
 			continue
 		}
 		sent++
-		if rp.Accepted() {
-			accepted = appendOnce(accepted, fmt.Sprintf("%s as %s", Write{Method: rp.Method, Path: pathOf(rp.Sent), GraphQL: rp.GraphQL, RPC: rp.RPC}.Label(), whoName(rp.Who)))
+		label := fmt.Sprintf("%s as %s", Write{Method: rp.Method, Path: pathOf(rp.Sent), GraphQL: rp.GraphQL, RPC: rp.RPC, Action: rp.Action}.Label(), whoName(rp.Who))
+		switch rp.judge() {
+		case vAccepted:
+			acceptedOps = appendOnce(acceptedOps, label)
+		case vUndetermined:
+			undeterminedOps = appendOnce(undeterminedOps, label)
+		case vRefused:
 		}
 		if rp.Recreated && rp.Create != nil {
 			recreatedAt = appendOnce(recreatedAt, "POST "+pathOf(rp.Create.Path))
@@ -1374,10 +1980,15 @@ func (r WriteResult) WriteSummary(w *Writes) string {
 	if r.CTested {
 		s += fmt.Sprintf(", %d low (accepted for account B only)", low)
 	}
-	if len(accepted) > 0 {
-		s += fmt.Sprintf("; %d accepted and may have changed data: %s", len(accepted), strings.Join(accepted, ", "))
+	if len(acceptedOps) > 0 {
+		s += fmt.Sprintf("; %d accepted and may have changed data: %s", len(acceptedOps), strings.Join(acceptedOps, ", "))
 	} else {
 		s += "; none was accepted"
+	}
+	if len(undeterminedOps) > 0 {
+		// Undetermined replays may have changed data too: the person resets
+		// what they touched as well (ADR 0049 item 6).
+		s += fmt.Sprintf("; %d got a success answer that SiegeKit could not tell from a refusal and may have changed data: %s", len(undeterminedOps), strings.Join(undeterminedOps, ", "))
 	}
 	if r.Recreated > 0 {
 		s += fmt.Sprintf("; %d object(s) made for account A", r.Recreated)
@@ -1392,6 +2003,17 @@ func (r WriteResult) WriteSummary(w *Writes) string {
 		s += fmt.Sprintf("; %d of account A's earlier recorded writes sent again first, to prepare the object of a later one", r.StepsSent)
 	}
 	var notes []string
+	var older []string
+	for _, rp := range r.Replays {
+		if rp.NotSent == "" {
+			for _, p := range rp.olderRule() {
+				older = appendOnce(older, p)
+			}
+		}
+	}
+	if len(older) > 0 {
+		notes = append(notes, olderRuleNote("the reads that showed no change after a write", older))
+	}
 	if len(recreateFailed) > 0 {
 		notes = append(notes, "A's create gave no new ID for "+strings.Join(recreateFailed, ", ")+", so A's recorded object was used")
 	}
@@ -1399,14 +2021,14 @@ func (r WriteResult) WriteSummary(w *Writes) string {
 		notes = append(notes, "not sent as "+accountsName(r)+" because they make a new object that names no ID or login: "+strings.Join(r.PlainCreates, ", "))
 	}
 	if len(notSent) > 0 {
-		if r.CTested {
-			notes = append(notes, "not sent to every account, because an earlier account's replay was accepted on A's recorded object: "+strings.Join(notSent, ", "))
-		} else {
-			notes = append(notes, "not tested with no login, because B's replay was accepted on A's recorded object: "+strings.Join(notSent, ", "))
-		}
+		// Only B can be left out: no login goes first and C second.
+		notes = append(notes, "not sent as account B, because account C's replay was accepted on A's recorded object: "+strings.Join(notSent, ", "))
+	}
+	if len(notSentUndetermined) > 0 {
+		notes = append(notes, "not sent as account B, because account C's replay got a success answer that SiegeKit could not tell from a refusal, on A's recorded object, which it may have changed: "+strings.Join(notSentUndetermined, ", "))
 	}
 	if r.CTested && !r.CWorks() && slices.ContainsFunc(r.Replays, func(rp WriteReplay) bool { return rp.Who == AsC && rp.NotSent == "" }) {
-		notes = append(notes, "account C got the same status as a request with no login on every write, so its session may have expired (check "+SessionEnvC+"); no finding of account B's was lowered")
+		notes = append(notes, r.cNote()+"; no finding of account B's was lowered")
 	}
 	if w != nil {
 		if w.Lockout > 0 {
@@ -1430,6 +2052,9 @@ func (r WriteResult) WriteSummary(w *Writes) string {
 	}
 	if stale > 0 {
 		notes = append(notes, fmt.Sprintf("%d write(s) were sent with account A's CSRF token because no page gave the sender one, so a refusal of them says nothing about access control", stale))
+	}
+	if len(notes) == 0 {
+		return s
 	}
 	return s + "; " + strings.Join(notes, "; ")
 }
@@ -1808,3 +2433,186 @@ func payloadRefused(v any, depth int) bool {
 	}
 	return false
 }
+
+// actionVariant tells apart the Server Actions of one page in a finding's
+// key (ADR 0074 item 7) by the names of the form fields they send, not by
+// their ID: Next.js makes new IDs on every clean build and at least every
+// 14 days (data-security.md in Next.js 16.4.6, measured), so a key with the
+// ID would show every Server Action finding as fixed and new after a
+// rebuild. Fields that carry an action's ID ($ACTION_...) are left out.
+// Actions that send the same fields, or no form, share a finding.
+func actionVariant(w Write) string {
+	if w.Action == "" {
+		return ""
+	}
+	var names []string
+	mt, params, _ := mime.ParseMediaType(w.Header.Get("Content-Type"))
+	switch mt {
+	case "multipart/form-data":
+		mr := multipart.NewReader(bytes.NewReader(w.Body), params["boundary"])
+		for {
+			p, err := mr.NextPart()
+			if err != nil {
+				break
+			}
+			names = append(names, p.FormName())
+			_, _ = io.Copy(io.Discard, p)
+		}
+	case "application/x-www-form-urlencoded":
+		vals, _ := url.ParseQuery(string(w.Body))
+		for k := range vals {
+			names = append(names, k)
+		}
+	}
+	names = slices.DeleteFunc(names, func(n string) bool { return n == "" || strings.Contains(n, "$ACTION_") })
+	slices.Sort(names)
+	names = slices.Compact(names)
+	if len(names) == 0 {
+		return "Server Action"
+	}
+	return "Server Action form " + strings.Join(names, ",")
+}
+
+// outcome is what a Next.js action handler says it did: its status, where
+// it redirected (path and query with ID-shaped parts as :id), the action's
+// return value (IDs as :id), and whether it answered an error.
+type outcome struct {
+	status          int
+	redirect, value string
+	err             bool
+	// raw is the redirect and value as answered, before placeholders;
+	// refs: the value holds a reference to another row of the answer.
+	raw  string
+	refs bool
+}
+
+// empty: the outcome says nothing about what the action did (no redirect,
+// no error and no value), as for an action that returns nothing.
+func (o outcome) empty() bool {
+	return o.redirect == "" && !o.err && (o.value == "" || o.value == `"$undefined"` || o.value == "null")
+}
+
+// actionOutcome reads a Server Action's answer: its status, its
+// x-action-redirect header ("URL;type") and its flight rows, whose row 0
+// names the row of the action's return value ("a": "$@<row>"), an E row
+// there being an error. ok is false when the answer cannot be read so.
+func actionOutcome(status int, redirect string, body []byte) (outcome, bool) {
+	o := outcome{status: status, raw: redirect + "\n"}
+	if redirect != "" {
+		u, typ, _ := strings.Cut(redirect, ";")
+		pu, err := url.Parse(u)
+		if err != nil {
+			return o, false
+		}
+		segs := strings.Split(pu.Path, "/")
+		for i, sg := range segs {
+			if isID(sg) {
+				segs[i] = ":id"
+			}
+		}
+		q := pu.Query()
+		keys := make([]string, 0, len(q))
+		for k := range q {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		var qs []string
+		for _, k := range keys {
+			for _, v := range q[k] {
+				if isID(v) {
+					v = ":id"
+				}
+				qs = append(qs, k+"="+v)
+			}
+		}
+		o.redirect = strings.Join(segs, "/") + "?" + strings.Join(qs, "&") + ";" + typ
+	}
+	rows := map[string]string{}
+	for _, ln := range strings.Split(string(body), "\n") {
+		if id, rest, ok := strings.Cut(ln, ":"); ok {
+			rows[id] = rest
+		}
+	}
+	var head map[string]any
+	if r0, ok := rows["0"]; ok && json.Unmarshal([]byte(r0), &head) != nil && o.redirect == "" {
+		return o, false
+	}
+	// An error counts only in the value slot: an E row elsewhere is a
+	// streamed part of the page, not the action's answer.
+	a, _ := head["a"].(string)
+	if !strings.HasPrefix(a, "$@") {
+		return o, true
+	}
+	val := rows[strings.TrimPrefix(a, "$@")]
+	if strings.HasPrefix(val, "E{") {
+		o.err = true
+		return o, true
+	}
+	if o.redirect == "" {
+		var v any
+		if json.Unmarshal([]byte(val), &v) != nil {
+			return o, false
+		}
+		o.raw += val
+		b, _ := json.Marshal(normValue(v, &o.refs))
+		o.value = string(b)
+	}
+	return o, true
+}
+
+// normValue puts a placeholder for every part of a value that differs
+// from call to call even when the action did the same thing: :id for an
+// ID-shaped string (the replay's own new object), :time for a timestamp,
+// :n for a non-zero number (a counter or a new row's number), also one
+// written as text, and :ref, setting *refs, for a reference to another row
+// of a React flight answer ("$2", "$@3"; React moves a string of 1,024 or
+// more characters to its own row so) or another value React encodes ("$D"
+// a Date, "$n" a BigInt). "$$" is a literal dollar, "$undefined" nothing.
+// Zero stays as it is: an action that refuses quietly often says so with a
+// zero count ({updated: 0}) where A's call changed one row. A value equal
+// to A's only after placeholders is never proof on its own (ADR 0074 card
+// 7): A's read decides.
+func normValue(v any, refs *bool) any {
+	switch x := v.(type) {
+	case float64:
+		if x != 0 {
+			return ":n"
+		}
+	case string:
+		if refs != nil && strings.HasPrefix(x, "$") && !strings.HasPrefix(x, "$$") && x != "$undefined" {
+			*refs = true
+			return ":ref"
+		}
+		if reNumText.MatchString(x) { // a number written as text takes the number rule
+			if strings.Trim(x, "0") == "" {
+				return v
+			}
+			return ":n"
+		}
+		if isID(x) {
+			return ":id"
+		}
+		if reTime.MatchString(x) {
+			return ":time"
+		}
+	case []any:
+		for i := range x {
+			x[i] = normValue(x[i], refs)
+		}
+	case map[string]any:
+		for k := range x {
+			x[k] = normValue(x[k], refs)
+		}
+	}
+	return v
+}
+
+// reTime matches an ISO 8601 date and time, as JavaScript's
+// Date.toISOString and most JSON encoders write one.
+var reTime = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$`)
+
+// reNumText matches a number written as text.
+var reNumText = regexp.MustCompile(`^[0-9]+$`)
+
+// mustSev is a reported replay's severity.
+func mustSev(r WriteReplay) findings.Severity { sev, _ := r.Severity(); return sev }

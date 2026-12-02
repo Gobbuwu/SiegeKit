@@ -40,8 +40,14 @@ type Config struct {
 	// VerifyTLS checks the target's certificate (deployed mode). Local mode
 	// accepts self-signed development certificates.
 	VerifyTLS bool
-	Rate      float64 // requests per second
-	Burst     int
+	// Local is the target's mode: true only for a local target. egress
+	// does not read it; a check that would send a request for an object
+	// the recording never showed (access-control's control read, an ID
+	// that should not exist) sends it only when Local is set, so the zero
+	// value never guesses IDs on a deployed target (ADR 0074 item 15).
+	Local bool
+	Rate  float64 // requests per second
+	Burst int
 	// MaxConns limits connections to the target, so at most that many
 	// requests are in flight. Idle connections from the tool hold no slot:
 	// a tool keeps idle keep-alive connections open, and while the proxy

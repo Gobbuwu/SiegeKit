@@ -258,8 +258,12 @@ func vulnApp() http.Handler {
 			http.Error(w, "log in first", http.StatusUnauthorized)
 			return
 		}
+		if r.PathValue("id") != "7" { // only order 7 exists: an unknown ID is not found
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"id":%q,"owner":"alice@shop.test","total":42}`, r.PathValue("id"))
+		fmt.Fprint(w, `{"id":"7","owner":"alice@shop.test","total":42}`)
 	})
 	mux.HandleFunc("GET /api/own-orders/{id}", func(w http.ResponseWriter, r *http.Request) {
 		switch vulnAccounts[r.Header.Get("Authorization")] {

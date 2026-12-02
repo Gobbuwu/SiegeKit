@@ -56,9 +56,14 @@ func TestAuthzFindsPlantedIssues(t *testing.T) {
 	if err != nil || len(h.Requests) != 7 || h.Static != 1 {
 		t.Fatalf("%+v %v", h, err)
 	}
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	res, err := authz.Check(context.Background(), cfg, h.Requests, authz.Accounts{B: http.Header{"Authorization": {"Bearer token-b"}}}, 100)
-	if err != nil || res.Requests != 21 {
+	// 21, and A's /api/my/orders again: B's answer has A's shape (the same
+	// slots, as many values each: another owner), so A's is read twice
+	// (ADR 0074 item 3); and the control of /api/orders/7 and /item?id=1,
+	// the paths with an ID whose answers match A's (card 9), each with A read
+	// again after it (fresh review round 1 of PR #105).
+	if err != nil || res.Requests != 26 {
 		t.Fatalf("%+v %v", res, err)
 	}
 	found := map[string]bool{}
@@ -106,7 +111,7 @@ func TestAuthzWriteFindsPlantedIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	// alice's recorded carts as the recording left them: 1 is still there.
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
 	if ans, err := egress.SendHeader(context.Background(), cfg, "POST", "/api/carts/", http.Header{"Authorization": {"Bearer token-a"}}, []byte("{}"), 1<<10); err != nil || ans.Status != 201 {
 		t.Fatal(ans, err)
 	}
