@@ -1049,8 +1049,16 @@ func TestToolClientDoesNotResend(t *testing.T) {
 					t.Fatalf("start page: %d %v", code, err)
 				}
 				c.Timeout = time.Second
-				if code, _, err := get(t, c, origin+"/next", nil); err == nil {
+				begin := time.Now()
+				code, _, err := get(t, c, origin+"/next", nil)
+				if err == nil {
 					t.Fatalf("the tool got an answer (%d)", code)
+				}
+				// Only the proxy's own timeout keeps the tool waiting for
+				// its own; a closed connection is passed on at once.
+				var ue *url.Error
+				if held := errors.As(err, &ue) && ue.Timeout(); held != (fail == "hangs") {
+					t.Errorf("tool's error %v after %v; want its own timeout only when the target hangs", err, time.Since(begin).Round(time.Millisecond))
 				}
 				time.Sleep(100 * time.Millisecond)
 				s := p.Stats()
