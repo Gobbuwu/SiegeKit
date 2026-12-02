@@ -246,8 +246,8 @@ jobs:
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
       - name: Start Juice Shop
         run: |
-          docker run -d --name juice-shop -p 127.0.0.1:3000:3000 \
-            docker.io/bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b
+          img=$(.github/gate/pull.sh docker bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b)
+          docker run -d --name juice-shop -p 127.0.0.1:3000:3000 "$img"
           for i in $(seq 1 60); do
             curl -sf -o /dev/null http://127.0.0.1:3000/ && exit 0
             sleep 2
@@ -435,8 +435,8 @@ jobs:
         # the web job's. The secret is new each run and masked in the log;
         # no step that runs curl reads it (Checkov CKV_GHA_3).
         run: |
-          docker run -d --name juice-shop -p 127.0.0.1:3001:3000 \
-            docker.io/bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b
+          img=$(.github/gate/pull.sh docker bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b)
+          docker run -d --name juice-shop -p 127.0.0.1:3001:3000 "$img"
           secret=$(openssl rand -hex 16)
           echo "::add-mask::$secret"
           printf '%s' "$secret" > "$RUNNER_TEMP/secret"
@@ -609,8 +609,8 @@ jobs:
       - name: Start Juice Shop
         # On 3001; the stand-in listens on 3000 for each scan.
         run: |
-          docker run -d --name juice-shop -p 127.0.0.1:3001:3000 \
-            docker.io/bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b
+          img=$(.github/gate/pull.sh docker bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b)
+          docker run -d --name juice-shop -p 127.0.0.1:3001:3000 "$img"
           for i in $(seq 1 60); do
             curl -sf -o /dev/null http://127.0.0.1:3001/ && exit 0
             sleep 2
@@ -816,13 +816,13 @@ jobs:
           if [ "$APP_ENGINE" = podman ]; then test "$(podman info --format '{{.Host.Security.Rootless}}')" = true; fi
           case "${{ matrix.app }}" in
             juice-shop)
-              "$APP_ENGINE" run -d --name app -p 127.0.0.1:3000:3000 \
-                docker.io/bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b
+              img=$(.github/gate/pull.sh "$APP_ENGINE" bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b)
+              "$APP_ENGINE" run -d --name app -p 127.0.0.1:3000:3000 "$img"
               base=http://127.0.0.1:3000 ;;
             gitea)
+              img=$(.github/gate/pull.sh "$APP_ENGINE" gitea/gitea@sha256:2edc102cbb636ae1ddac5fa0c715aa5b03079dee13ac6800b2cef6d4e912e718)
               "$APP_ENGINE" run -d --name app -p 127.0.0.1:3001:3000 -e GITEA__security__INSTALL_LOCK=true \
-                -e GITEA__database__DB_TYPE=sqlite3 -e GITEA__server__ROOT_URL=http://127.0.0.1:3001/ \
-                docker.io/gitea/gitea@sha256:2edc102cbb636ae1ddac5fa0c715aa5b03079dee13ac6800b2cef6d4e912e718
+                -e GITEA__database__DB_TYPE=sqlite3 -e GITEA__server__ROOT_URL=http://127.0.0.1:3001/ "$img"
               base=http://127.0.0.1:3001 ;;
           esac
           echo "BASE=$base" >> "$GITHUB_ENV"
@@ -1009,13 +1009,13 @@ jobs:
           set -euo pipefail
           if [ "$APP_ENGINE" = podman ]; then test "$(podman info --format '{{.Host.Security.Rootless}}')" = true; fi
           "$APP_ENGINE" network create mail
-          "$APP_ENGINE" run -d --name mailpit --network mail -p 127.0.0.1:8025:8025 \
-            docker.io/axllent/mailpit@sha256:e22dce5b36f93c77082e204a3942fb6b283b7896e057458400a4c88344c3df68
+          mp=$(.github/gate/pull.sh "$APP_ENGINE" axllent/mailpit@sha256:e22dce5b36f93c77082e204a3942fb6b283b7896e057458400a4c88344c3df68)
+          gt=$(.github/gate/pull.sh "$APP_ENGINE" gitea/gitea@sha256:2edc102cbb636ae1ddac5fa0c715aa5b03079dee13ac6800b2cef6d4e912e718)
+          "$APP_ENGINE" run -d --name mailpit --network mail -p 127.0.0.1:8025:8025 "$mp"
           "$APP_ENGINE" run -d --name app --network mail -p 127.0.0.1:3001:3000 -e GITEA__security__INSTALL_LOCK=true \
             -e GITEA__database__DB_TYPE=sqlite3 -e GITEA__server__ROOT_URL=http://127.0.0.1:3001/ \
             -e GITEA__mailer__ENABLED=true -e GITEA__mailer__PROTOCOL=smtp -e GITEA__mailer__SMTP_ADDR=mailpit \
-            -e GITEA__mailer__SMTP_PORT=1025 -e GITEA__mailer__FROM=gitea@siegekit.test -e GITEA__service__REGISTER_EMAIL_CONFIRM=true \
-            docker.io/gitea/gitea@sha256:2edc102cbb636ae1ddac5fa0c715aa5b03079dee13ac6800b2cef6d4e912e718
+            -e GITEA__mailer__SMTP_PORT=1025 -e GITEA__mailer__FROM=gitea@siegekit.test -e GITEA__service__REGISTER_EMAIL_CONFIRM=true "$gt"
           up=
           for i in $(seq 1 90); do
             if curl -sf -o /dev/null http://127.0.0.1:3001/ && curl -sf -o /dev/null http://127.0.0.1:8025/api/v1/info; then up=1; break; fi
@@ -1141,8 +1141,8 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$APP_ENGINE" = podman ]; then test "$(podman info --format '{{.Host.Security.Rootless}}')" = true; fi
-          "$APP_ENGINE" run -d --name app -p 127.0.0.1:3000:3000 \
-            docker.io/bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b
+          img=$(.github/gate/pull.sh "$APP_ENGINE" bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b)
+          "$APP_ENGINE" run -d --name app -p 127.0.0.1:3000:3000 "$img"
           for i in $(seq 1 60); do
             curl -sf -o /dev/null "$BASE/" && exit 0
             sleep 2

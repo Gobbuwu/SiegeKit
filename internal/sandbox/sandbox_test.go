@@ -7,12 +7,14 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -236,8 +238,9 @@ func TestHasImageAndPull(t *testing.T) {
 	if ok, err := e.HasImage(ctx, absent); ok || err != nil {
 		t.Errorf("absent image: %v %v", ok, err)
 	}
-	if err := e.Pull(ctx, absent); err == nil {
-		t.Error("pulling a digest that does not exist succeeded")
+	// Not repeated (ADR 0081): the engine's own words say not found.
+	if err := e.Pull(ctx, absent); err == nil || strings.Contains(err.Error(), "attempt") {
+		t.Errorf("pulling a digest that does not exist: %v", err)
 	}
 	for _, bad := range []string{"alpine:3.20", "docker.io/library/alpine:latest"} {
 		if _, err := e.HasImage(ctx, bad); err == nil {
@@ -247,6 +250,35 @@ func TestHasImageAndPull(t *testing.T) {
 			t.Errorf("Pull accepted unpinned %q", bad)
 		}
 	}
+}
+
+// TestPullRetriesRealEngine: a registry that drops every connection is
+// tried 4 times by the real engine's pull, whatever the engine prints
+// (ADR 0081).
+func TestPullRetriesRealEngine(t *testing.T) {
+	e := engine(t)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	old := pullWaits
+	pullWaits = []time.Duration{10 * time.Millisecond, 10 * time.Millisecond, 10 * time.Millisecond}
+	t.Cleanup(func() { pullWaits = old })
+	err = e.Pull(context.Background(), ln.Addr().String()+"/x/y@sha256:"+zeros)
+	if err == nil || !strings.Contains(err.Error(), "(attempt 4 of 4)") {
+		t.Errorf("err %v, want 4 attempts", err)
+	}
+	t.Log(err)
 }
 
 func run(t *testing.T, e *Engine, s Spec) *Result {
@@ -1094,20 +1126,219 @@ func TestCheckEnvGoProxy(t *testing.T) {
 	}
 }
 
-func TestTooManyPullsHint(t *testing.T) {
+func TestPullLimitHint(t *testing.T) {
 	// Engine output seen on 2026-11-24 in the development sandbox.
 	hub := `Error response from daemon: unknown: failed to resolve reference "docker.io/library/registry:2": unexpected status from HEAD request to https://registry-1.docker.io/v2/library/registry/manifests/2: 429 Too Many Requests`
-	if h := TooManyPullsHint("docker.io/aquasec/trivy@sha256:x", hub); !strings.Contains(h, "docker login") || !strings.Contains(h, "mirror.gcr.io") {
+	limited := func(img, out string) string {
+		if _, final, limit := pullAnswer(img, out); limit && final {
+			return pullLimitHint(img)
+		}
+		return ""
+	}
+	if h := limited("docker.io/aquasec/trivy@sha256:x", hub); !strings.Contains(h, "docker login") || !strings.Contains(h, "mirror.gcr.io") {
 		t.Errorf("Docker Hub hint: %q", h)
 	}
-	if h := TooManyPullsHint("docker.io/x@sha256:x", "toomanyrequests: You have reached your unauthenticated pull rate limit."); h == "" {
+	if h := limited("docker.io/x/y@sha256:x", "toomanyrequests: You have reached your unauthenticated pull rate limit."); h == "" {
 		t.Error("toomanyrequests not recognised")
 	}
-	if h := TooManyPullsHint("ghcr.io/x@sha256:x", hub); h == "" || strings.Contains(h, "docker login") {
+	if h := limited("ghcr.io/x/y@sha256:x", hub); h == "" || strings.Contains(h, "docker login") {
 		t.Errorf("other registry: %q", h)
 	}
-	if h := TooManyPullsHint("docker.io/x@sha256:x", "manifest unknown"); h != "" {
+	if h := limited("docker.io/x/y@sha256:x", "manifest unknown"); h != "" {
 		t.Errorf("unrelated error: %q", h)
+	}
+	// Podman's retry warning for a 429 before a final EOF: the answer is
+	// the EOF (second fresh review of PR #112).
+	if h := limited("docker.io/x/y@sha256:x", "time=\"t\" level=warning msg=\"Failed, retrying in 1s ... (1/3). Error: toomanyrequests: m\"\nError: initializing source docker://h/x/y: pinging container registry h: Get \"https://h/v2/\": EOF"); h != "" {
+		t.Errorf("warning taken as the answer: %q", h)
+	}
+}
+
+// TestLastLineHidesURLQueries: no URL query reaches an engine error.
+func TestLastLineHidesURLQueries(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{`Get "https://h/b?se=1&sig=S": EOF`, `Get "https://h/b?(query not shown)": EOF`},
+		{`Get http://h/b?sig=S: EOF`, `Get http://h/b?(query not shown) EOF`},
+		{`Get HTTPS://h/b?sig=S`, `Get HTTPS://h/b?(query not shown)`},
+		{`{"url":"https://h/b?sig=S#f"}`, `{"url":"https://h/b?(query not shown)"}`},
+		{`Get "https://h/b?sig=` + strings.Repeat("S", 400) + `"`, `Get "https://h/b?(query not shown)"`},
+	} {
+		if got := lastLine(c.in, nil); got != c.want || strings.Contains(got, "sig=") {
+			t.Errorf("lastLine(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// Engine output measured on 2026-12-02 (ADR 0081): Docker 29.9.3 and
+// Podman 4.9.3 (development sandbox, amd64, rootful) pulling an absent
+// digest, an absent repository and from a local registry that drops the
+// connection or answers 500, 429, 401 or 403; the gosec EOF is from CI (gate
+// run 46758733494) and the token timeout from gate run 46807226647.
+var (
+	pullTransient = []string{
+		`Error response from daemon: failed to copy: httpReadSeeker: failed open: failed to do request: Get "https://ghcr.io/v2/securego/gosec/blobs/sha256:c012d78a862fe59ae6789c91f982ea68a882c9c44bbde97013914458dcdd9c4c": EOF`,
+		`Error response from daemon: failed to resolve reference "docker.io/bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b": failed to authorize: failed to fetch oauth token: Post "https://auth.docker.io/token": net/http: TLS handshake timeout`,
+		`Error response from daemon: unknown: failed to resolve reference "127.0.0.1:5102/x/y@sha256:` + zeros + `": unexpected status from HEAD request to http://127.0.0.1:5102/v2/x/y/manifests/sha256:` + zeros + `: 500 Internal Server Error`,
+		`Error: initializing source docker://127.0.0.1:5201/x/y@sha256:` + zeros + `: pinging container registry 127.0.0.1:5201: Get "http://127.0.0.1:5201/v2/": EOF`,
+		`Error: initializing source docker://127.0.0.1:5202/x/y@sha256:` + zeros + `: pinging container registry 127.0.0.1:5202: received unexpected HTTP status: 500 Internal Server Error`,
+		`Error response from daemon: failed to resolve reference "127.0.0.1:5101/x/y@sha256:` + zeros + `": failed to do request: Head "https://127.0.0.1:5101/v2/x/y/manifests/sha256:` + zeros + `": EOF`,
+		// Docker's 403: only the registry's own message (here "m").
+		`Error response from daemon: error from registry: m`,
+		// A warning before the error does not decide it (fresh review of
+		// PR #112: a root-owned config.json after "sudo docker login").
+		"WARNING: Error loading config file: /home/u/.docker/config.json: open /home/u/.docker/config.json: permission denied\n" +
+			`Error response from daemon: failed to copy: httpReadSeeker: failed open: failed to do request: Get "https://ghcr.io/v2/securego/gosec/blobs/sha256:c012d78a862fe59ae6789c91f982ea68a882c9c44bbde97013914458dcdd9c4c": EOF`,
+	}
+	pullFinalOut = []string{
+		`Error response from daemon: failed to resolve reference "docker.io/library/alpine@sha256:` + zeros + `": docker.io/library/alpine@sha256:` + zeros + `: not found`,
+		`Error response from daemon: pull access denied for gobbuwu-no-such-repo-x1/none, repository does not exist or may require 'docker login'`,
+		`Error response from daemon: unknown: failed to resolve reference "127.0.0.1:5103/x/y@sha256:` + zeros + `": unexpected status from HEAD request to http://127.0.0.1:5103/v2/x/y/manifests/sha256:` + zeros + `: 429 Too Many Requests`,
+		`Error response from daemon: unknown: failed to resolve reference "127.0.0.1:5104/x/y@sha256:` + zeros + `": unexpected status from HEAD request to http://127.0.0.1:5104/v2/x/y/manifests/sha256:` + zeros + `: 401 Unauthorized`,
+		`Error: initializing source docker://alpine@sha256:` + zeros + `: reading manifest sha256:` + zeros + ` in docker.io/library/alpine: manifest unknown`,
+		`Error: initializing source docker://gobbuwu-no-such-repo-x1/none@sha256:` + zeros + `: reading manifest sha256:` + zeros + ` in docker.io/gobbuwu-no-such-repo-x1/none: requested access to the resource is denied`,
+		`Error: initializing source docker://127.0.0.1:5204/x/y@sha256:` + zeros + `: reading manifest sha256:` + zeros + ` in 127.0.0.1:5204/x/y: unauthorized: m`,
+		`Error: initializing source docker://127.0.0.1:5312/x/y@sha256:` + zeros + `: pinging container registry 127.0.0.1:5312: denied: m`,
+		// Podman's own retry warning for a 429; its final error line was
+		// not seen (Podman 4.9 kept retrying for over 200 s).
+		`time="2026-12-02T06:29:36Z" level=warning msg="Failed, retrying in 1s ... (1/3). Error: initializing source docker://127.0.0.1:5203/x/y@sha256:` + zeros + `: pinging container registry 127.0.0.1:5203: toomanyrequests: m"`,
+		// Not measured: a full disk ends the pull with the system's error,
+		// whose text is this.
+		"write /var/lib/docker/tmp/x: " + syscall.ENOSPC.Error(),
+	}
+)
+
+const zeros = "0000000000000000000000000000000000000000000000000000000000000000"
+
+func TestPullFinal(t *testing.T) {
+	img := "docker.io/library/alpine@sha256:" + zeros
+	pullFinal := func(img, o string) bool {
+		_, final, _ := pullAnswer(img, o)
+		return final
+	}
+	for _, o := range pullTransient {
+		if pullFinal(img, o) {
+			t.Errorf("transient taken as final: %s", o)
+		}
+	}
+	for _, o := range pullFinalOut {
+		if !pullFinal(img, o) || !pullFinal(img, strings.ToUpper(o)) {
+			t.Errorf("final taken as transient: %s", o)
+		}
+	}
+	// A repository named like a final word does not make a transient
+	// error final.
+	named := "ghcr.io/x/denied-not-found@sha256:" + zeros
+	if pullFinal(named, `Error response from daemon: Get "https://ghcr.io/v2/x/denied-not-found/blobs/sha256:`+zeros+`": EOF`) {
+		t.Error("the image's own name matched")
+	}
+}
+
+// TestPullHidesSignedURL: a blob download's signed URL in the engine's
+// error is shown without its query (seen 2026-12-02, GHCR blob redirect).
+func TestPullHidesSignedURL(t *testing.T) {
+	out := `Error response from daemon: failed to copy: httpReadSeeker: failed open: failed to do request: Get "https://pkg-containers.githubusercontent.com/ghcrblobs17/blobs/sha256:1a0b?se=2026-12-02T07%3A50%3A00Z&sig=SECRETSIG%3D&ske=2026-12-02": EOF`
+	e, _ := fakePuller(t, out, out, out, out)
+	err := e.Pull(context.Background(), testImage)
+	if err == nil || strings.Contains(err.Error(), "SECRETSIG") || strings.Contains(err.Error(), "se=") ||
+		!strings.Contains(err.Error(), `https://pkg-containers.githubusercontent.com/ghcrblobs17/blobs/sha256:1a0b?(query not shown)": EOF (attempt 4 of 4)`) {
+		t.Errorf("err %v", err)
+	}
+}
+
+// fakePuller is an engine whose pulls print the given answers in turn and
+// fail, except an empty answer, which succeeds. It counts its calls.
+func fakePuller(t *testing.T, answers ...string) (*Engine, func() int) {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\nn=$(($(cat " + dir + "/n 2>/dev/null || echo 0)+1))\necho $n > " + dir + "/n\n"
+	for i, a := range answers {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprint(i+1)), []byte(a), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script += "f=" + dir + "/$n\n[ -s \"$f\" ] || exit 0\ncat \"$f\" >&2\nexit 1\n"
+	bin := filepath.Join(dir, "engine")
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := pullWaits
+	pullWaits = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { pullWaits = old })
+	return &Engine{Bin: bin}, func() int {
+		b, _ := os.ReadFile(filepath.Join(dir, "n"))
+		var n int
+		fmt.Sscan(string(b), &n)
+		return n
+	}
+}
+
+func TestPullRetries(t *testing.T) {
+	eof := pullTransient[0]
+	for _, c := range []struct {
+		name    string
+		answers []string
+		calls   int
+		want    string // "" for success
+	}{
+		{"once", []string{eof, ""}, 2, ""},
+		{"three times", []string{eof, pullTransient[1], pullTransient[4], ""}, 4, ""},
+		{"always", []string{eof, eof, eof, eof, ""}, 4, "EOF (attempt 4 of 4)"},
+		{"not found", []string{pullFinalOut[0], ""}, 1, ": not found"},
+		{"rate limit", []string{pullFinalOut[2], ""}, 1, "docker login"},
+		{"final after transient", []string{eof, pullFinalOut[4], ""}, 2, "manifest unknown (attempt 2 of 4)"},
+		{"no output", []string{"\n", ""}, 2, ""},
+		{"limit warning then EOF", []string{"level=warning msg=\"Failed, retrying in 1s ... toomanyrequests: m\"\n" + pullTransient[3], pullTransient[3], pullTransient[3], pullTransient[3]}, 4, `5201/v2/": EOF (attempt 4 of 4)`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, calls := fakePuller(t, c.answers...)
+			err := e.Pull(context.Background(), testImage)
+			if n := calls(); n != c.calls {
+				t.Errorf("%d pulls, want %d", n, c.calls)
+			}
+			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+				t.Errorf("err %v, want %q", err, c.want)
+			}
+			if err != nil && strings.Contains(err.Error(), "limits downloads") != strings.Contains(c.want, "docker login") {
+				t.Errorf("pull-limit hint wrong: %v", err)
+			}
+		})
+	}
+}
+
+// TestPullStops: a pull the person stopped, during a wait, before it
+// starts or during a pull, ends at once and is not repeated.
+func TestPullStops(t *testing.T) {
+	e, calls := fakePuller(t, pullTransient[0], "")
+	pullWaits = []time.Duration{time.Hour}
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(200*time.Millisecond, cancel)
+	start := time.Now()
+	if err := e.Pull(ctx, testImage); !errors.Is(err, context.Canceled) {
+		t.Errorf("err %v", err)
+	}
+	if took := time.Since(start); took > 5*time.Second || calls() != 1 {
+		t.Errorf("took %s, %d pulls", took, calls())
+	}
+	ctx, cancel = context.WithCancel(context.Background())
+	cancel()
+	if err := e.Pull(ctx, testImage); !errors.Is(err, context.Canceled) || calls() != 1 {
+		t.Errorf("err %v, %d more pulls", err, calls()-1)
+	}
+	// During a pull: the engine is stopped and not started again.
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "engine")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho x >> "+dir+"/calls\nexec sleep 60\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel = context.WithCancel(context.Background())
+	time.AfterFunc(300*time.Millisecond, cancel)
+	start = time.Now()
+	if err := (&Engine{Bin: bin}).Pull(ctx, testImage); !errors.Is(err, context.Canceled) {
+		t.Errorf("err %v", err)
+	}
+	n, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	if took := time.Since(start); took > 10*time.Second || strings.Count(string(n), "x") != 1 {
+		t.Errorf("took %s, %d pulls", took, strings.Count(string(n), "x"))
 	}
 }
 
