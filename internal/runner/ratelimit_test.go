@@ -31,7 +31,7 @@ func TestRateLimitFindsPlantedIssue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := ratelimit.Check(context.Background(), cfg, e, n)
+	r, err := ratelimit.Check(context.Background(), egress.NewSession(cfg, egress.Hooks{}), e, n)
 	if err != nil || r.Limited || r.Requests != n || r.Baseline != 200 {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -50,7 +50,7 @@ func TestRateLimitFindsPlantedIssue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err = ratelimit.Check(context.Background(), cfg, e, n)
+	r, err = ratelimit.Check(context.Background(), egress.NewSession(cfg, egress.Hooks{}), e, n)
 	if err != nil || !r.Limited || r.Requests != 4 || r.Signal != "answered 429" || len(ratelimit.Findings(e, r, n)) != 0 {
 		t.Errorf("limited report: %+v %v", r, err)
 	}

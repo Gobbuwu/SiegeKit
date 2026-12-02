@@ -2,6 +2,7 @@ package urlcheck
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -55,9 +56,9 @@ func TestServedSecretsBlockSaidOnce(t *testing.T) {
 	var h *hostPage
 	var calls []rateCall
 	stub := rateLimit(ratelimit.Result{}, nil, &calls)
-	s := newScan(t, rateInputs(t), Deps{Collect: collect(startPage, nil, nil), RateLimitCheck: func(ctx context.Context, cfg egress.Config, e *ratelimit.Endpoint, n int) (ratelimit.Result, error) {
+	s := newScan(t, rateInputs(t), Deps{Collect: collect(startPage, nil, nil), RateLimitCheck: func(ctx context.Context, sess *egress.Session, e *ratelimit.Endpoint, n int) (ratelimit.Result, error) {
 		h.blocked.Store(true) // the host blocks during rate-limit, before served-secrets
-		return stub(ctx, cfg, e, n)
+		return stub(ctx, sess, e, n)
 	}}, ratelimit.ID, served.ID, "public-maps")
 	gitleaks(t, s, noLeaks)
 	h = watchHost(t, s)
@@ -79,9 +80,9 @@ func TestServedSecretsTakesTheWholeOutcome(t *testing.T) {
 	for name, blocked := range map[string]bool{"no block": false, "host blocked": true} {
 		var h *hostPage
 		fetch := collect(startPage, map[string]string{"001-page.html": "const k = 1 // gitleaks:allow\n"}, nil)
-		s := newScan(t, Inputs{}, Deps{Collect: func(ctx context.Context, cfg egress.Config, rate float64, dir string) (served.Result, error) {
+		s := newScan(t, Inputs{}, Deps{Collect: func(ctx context.Context, sess *egress.Session, rate float64, dir string) (served.Result, error) {
 			h.blocked.Store(blocked)
-			return fetch(ctx, cfg, rate, dir)
+			return fetch(ctx, sess, rate, dir)
 		}}, served.ID)
 		gitleaksStops(t, s, leaks, timeLimit)
 		h = watchHost(t, s)
@@ -101,11 +102,11 @@ func TestServedSecretsTakesTheWholeOutcome(t *testing.T) {
 // public-maps' row and headline and listed as a gap, not passed over
 // (error-handling audit 2026-11-29, ADR 0076).
 func TestPublicMapsFailedPath(t *testing.T) {
-	s := newScan(t, Inputs{}, Deps{Collect: collect(startPage, nil, nil), SpecGet: func(_ context.Context, _ egress.Config, p string, _ int64) (int, []byte, error) {
+	s := newScan(t, Inputs{}, Deps{Collect: collect(startPage, nil, nil), SpecSend: func(_ context.Context, _ egress.Config, _, p string, _ http.Header, _ []byte, _ int64) (*egress.Answer, error) {
 		if p == "/swagger.json" {
-			return 503, []byte("busy"), nil
+			return &egress.Answer{Status: 503, Body: []byte("busy")}, nil
 		}
-		return 404, []byte("not found"), nil
+		return &egress.Answer{Status: 404, Body: []byte("not found")}, nil
 	}}, "public-maps")
 	o := run(t, s)
 	p := o.get(t, "public-maps")

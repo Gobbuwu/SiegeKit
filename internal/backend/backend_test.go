@@ -137,6 +137,59 @@ type fakeAnswer struct {
 	err    error
 }
 
+// send, sleep and now, when set, are the transport and clock of the
+// sessions sess makes.
+var (
+	send  func(ctx context.Context, cfg egress.Config, method, path string, h http.Header, body []byte, max int64) (*egress.Answer, error)
+	sleep func(context.Context, time.Duration) error
+	now   func() time.Time
+)
+
+// sess is a session for cfg on send, sleep and now.
+func sess(cfg egress.Config) *egress.Session {
+	return egress.NewSession(cfg, egress.Hooks{Send: send, Sleep: sleep, Now: now})
+}
+
+// fixedClock makes now a clock that moves only by the waits and by each
+// request taking took, and returns the waits.
+func fixedClock(t *testing.T, took time.Duration) *[]time.Duration {
+	t.Helper()
+	clock := time.Unix(1000, 0)
+	var waits []time.Duration
+	oldSend, oldSleep, oldNow := send, sleep, now
+	t.Cleanup(func() { send, sleep, now = oldSend, oldSleep, oldNow })
+	inner := send
+	if inner == nil {
+		inner = egress.SendHeader
+	}
+	send = func(ctx context.Context, cfg egress.Config, method, path string, h http.Header, body []byte, max int64) (*egress.Answer, error) {
+		clock = clock.Add(took)
+		return inner(ctx, cfg, method, path, h, body, max)
+	}
+	sleep = func(_ context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		clock = clock.Add(d)
+		return nil
+	}
+	now = func() time.Time { return clock }
+	return &waits
+}
+
+// The backend's requests are paced from the previous request's start (ADR
+// 0082): a request that took 50 ms leaves 150 ms of the 200 ms Interval,
+// and the first does not wait.
+func TestCheckPace(t *testing.T) {
+	b, _ := Parse("https://abcdefghijklmnop.supabase.co")
+	useSend(t, map[string]fakeAnswer{})
+	waits := fixedClock(t, 50*time.Millisecond)
+	if _, err := Check(context.Background(), sess(config(b)), b, Supabase, "k", []string{"a", "b", "c"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(*waits, []time.Duration{150 * time.Millisecond, 150 * time.Millisecond}) {
+		t.Errorf("waits %v", *waits)
+	}
+}
+
 // useSend replaces send with answers by path and records the requests.
 func useSend(t *testing.T, answers map[string]fakeAnswer) *[]string {
 	t.Helper()
@@ -176,7 +229,7 @@ func TestCheckSupabase(t *testing.T) {
 		"/rest/v1/big?select=*&limit=1":      {200, `[`, egress.ErrTooLarge},
 		"/rest/v1/odd?select=*&limit=1":      {400, `{}`, nil},
 	})
-	r, err := Check(context.Background(), config(b), b, Supabase, key, []string{"big", "missing", "odd", "orders", "profiles", "secrets", "weird"}, 3)
+	r, err := Check(context.Background(), sess(config(b)), b, Supabase, key, []string{"big", "missing", "odd", "orders", "profiles", "secrets", "weird"}, 3)
 	if err != nil || r.Tested != 7 || r.Requests != 7 || len(r.Readable) != 2 || r.Empty != 1 || r.Denied != 1 || r.Missing != 1 || r.Errors != 1 || len(r.Failed) != 1 || r.Failed[0].Name != "weird" || r.Failed[0].Outcome != errkind.ServerError {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -202,7 +255,7 @@ func TestCheckSupabase(t *testing.T) {
 	}
 	// A publishable key is not a JWT, so it goes only in apikey.
 	got = useSend(t, map[string]fakeAnswer{"/rest/v1/t?select=*&limit=1": {200, `[]`, nil}})
-	if _, err := Check(context.Background(), config(b), b, Supabase, "sb_publishable_x", []string{"t"}, 0); err != nil || (*got)[0] != "/rest/v1/t?select=*&limit=1 sb_publishable_x " {
+	if _, err := Check(context.Background(), sess(config(b)), b, Supabase, "sb_publishable_x", []string{"t"}, 0); err != nil || (*got)[0] != "/rest/v1/t?select=*&limit=1 sb_publishable_x " {
 		t.Errorf("publishable: %v %q", err, *got)
 	}
 }
@@ -224,7 +277,7 @@ func TestCheckFirebase(t *testing.T) {
 		"/ignored.json?shallow=true&ns=demo":  {200, `{}`, nil},
 		"/ignored2.json?shallow=true&ns=demo": {200, `[]`, nil},
 	})
-	r, err := Check(context.Background(), config(b), b, Firebase, "", []string{"public", "users", "empty", "count", "a b/c", "missing", "offline", "notjson", "weird"}, 0)
+	r, err := Check(context.Background(), sess(config(b)), b, Firebase, "", []string{"public", "users", "empty", "count", "a b/c", "missing", "offline", "notjson", "weird"}, 0)
 	if err != nil || r.Tested != 10 || r.RootOpen || len(r.Readable) != 3 || r.Denied != 2 || r.Empty != 1 || r.Missing != 1 || r.Errors != 2 || len(r.Failed) != 1 || r.Failed[0].Name != "offline" {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -237,7 +290,7 @@ func TestCheckFirebase(t *testing.T) {
 	}
 	// An open root stops the check: everything under it is readable.
 	got = useSend(t, map[string]fakeAnswer{"/.json?shallow=true&ns=demo": {200, `{"users":true}`, nil}})
-	r, err = Check(context.Background(), config(b), b, Firebase, "", []string{"users", "x"}, 0)
+	r, err = Check(context.Background(), sess(config(b)), b, Firebase, "", []string{"users", "x"}, 0)
 	if err != nil || !r.RootOpen || len(*got) != 1 || r.Summary() != "the database root is readable without signing in" || Findings(b, r, "")[0].Location.URI != "http://127.0.0.1:9000/.json" {
 		t.Errorf("root: %+v %v %v", r, err, *got)
 	}
@@ -260,18 +313,18 @@ func TestCheckFails(t *testing.T) {
 		{"", "k", []string{"a"}, cfg, "cannot tell"},
 		{Supabase, "k", []string{"a"}, egress.Config{Target: b.URL}, "read-only"},
 	} {
-		if _, err := Check(context.Background(), c.cfg, b, c.kind, c.key, c.names, 0); err == nil || !strings.Contains(err.Error(), c.want) {
+		if _, err := Check(context.Background(), sess(c.cfg), b, c.kind, c.key, c.names, 0); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%+v: %v", c, err)
 		}
 	}
 	useSend(t, map[string]fakeAnswer{"/rest/v1/a?select=*&limit=1": {400, "", nil}, "/rest/v1/b?select=*&limit=1": {500, "", nil}})
-	if _, err := Check(context.Background(), cfg, b, Supabase, "k", []string{"a", "b"}, 0); err == nil || !strings.Contains(err.Error(), "no answer this check can read") {
+	if _, err := Check(context.Background(), sess(cfg), b, Supabase, "k", []string{"a", "b"}, 0); err == nil || !strings.Contains(err.Error(), "no answer this check can read") {
 		t.Errorf("all errors: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	sleep = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
-	if _, err := Check(ctx, cfg, b, Supabase, "k", []string{"a", "b"}, 0); !errors.Is(err, context.Canceled) {
+	if _, err := Check(ctx, sess(cfg), b, Supabase, "k", []string{"a", "b"}, 0); !errors.Is(err, context.Canceled) {
 		t.Errorf("canceled: %v", err)
 	}
 }
@@ -294,7 +347,7 @@ func TestCheckNoUsableAnswer(t *testing.T) {
 		"/rest/v1/hungup?select=*&limit=1":  {0, ``, errors.New("EOF")},
 	})
 	names := []string{"broke", "busy", "closed", "down", "huge", "hungup", "limited", "open", "slow"}
-	r, err := Check(context.Background(), config(b), b, Supabase, "k", names, 0)
+	r, err := Check(context.Background(), sess(config(b)), b, Supabase, "k", names, 0)
 	if err != nil || r.Tested != 9 || r.Requests != 5 || len(r.Readable) != 1 || r.Errors != 0 || len(r.Failed) != 8 {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -313,7 +366,7 @@ func TestCheckNoUsableAnswer(t *testing.T) {
 		t.Errorf("gaps %q, want %q", gaps, w)
 	}
 	// Every name without a usable answer: the check fails.
-	if _, err := Check(context.Background(), config(b), b, Supabase, "k", []string{"limited", "down"}, 0); err == nil || !strings.Contains(err.Error(), "no answer this check can read") {
+	if _, err := Check(context.Background(), sess(config(b)), b, Supabase, "k", []string{"limited", "down"}, 0); err == nil || !strings.Contains(err.Error(), "no answer this check can read") {
 		t.Errorf("all failed: %v", err)
 	}
 }
@@ -412,7 +465,7 @@ func TestCheckOverHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := Check(context.Background(), config(b), b, Supabase, key, []string{"nope", "private_notes", "profiles"}, 0)
+	r, err := Check(context.Background(), sess(config(b)), b, Supabase, key, []string{"nope", "private_notes", "profiles"}, 0)
 	if err != nil || r.Tested != 3 || r.Requests != 3 || r.Empty != 1 || r.Missing != 1 || len(r.Readable) != 1 ||
 		!slices.Equal(r.Readable[0].Columns, []string{"email", "id"}) {
 		t.Fatalf("supabase %+v %v", r, err)
@@ -439,7 +492,7 @@ func TestCheckOverHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err = Check(context.Background(), config(b), b, Firebase, "", []string{"public", "users"}, 0)
+	r, err = Check(context.Background(), sess(config(b)), b, Firebase, "", []string{"public", "users"}, 0)
 	if err != nil || r.Tested != 3 || r.Denied != 2 || len(r.Readable) != 1 || r.Readable[0].Children != 2 || r.RootOpen {
 		t.Fatalf("firebase %+v %v", r, err)
 	}
@@ -474,11 +527,11 @@ func TestInterruptIsNotABackendFailure(t *testing.T) {
 			return nil, fmt.Errorf("get: %w", context.Canceled)
 		}
 		sleep = func(context.Context, time.Duration) error { return nil }
-		r, err := Check(ctx, config(b), b, Supabase, key, []string{"notes", "orders"}, 0)
+		r, err := Check(ctx, sess(config(b)), b, Supabase, key, []string{"notes", "orders"}, 0)
 		if !errors.Is(err, context.Canceled) || len(r.Failed) != 0 || r.Requests != 0 {
 			t.Errorf("Check %s: err %v, failed %+v, requests %d", name, err, r.Failed, r.Requests)
 		}
-		n, o, err := KeyAccepted(ctx, config(b), key)
+		n, o, err := KeyAccepted(ctx, sess(config(b)), key)
 		if !errors.Is(err, context.Canceled) || o != errkind.ToolGaveUp || n != 0 {
 			t.Errorf("KeyAccepted %s: %d %v %v", name, n, o, err)
 		}

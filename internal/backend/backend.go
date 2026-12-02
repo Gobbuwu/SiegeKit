@@ -356,29 +356,14 @@ func (r Result) Summary() string {
 	return fmt.Sprintf("%d %s tested: %s", r.Tested-len(r.Failed), what, strings.Join(parts, ", "))
 }
 
-// send and sleep are replaced in tests.
-var (
-	send  = egress.SendHeader
-	sleep = func(ctx context.Context, d time.Duration) error {
-		t := time.NewTimer(d)
-		defer t.Stop()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-t.C:
-			return nil
-		}
-	}
-)
-
 // Check sends one GET per name, at most one per Interval, on a read-only
-// configuration. Supabase: GET /rest/v1/TABLE?select=*&limit=1 with the
+// session. Supabase: GET /rest/v1/TABLE?select=*&limit=1 with the
 // public key. Firebase: the root first, then each path, with
 // /PATH.json?shallow=true and no key; when the root is readable the paths
 // are not sent. It fails when the backend does not answer, or gives no
 // answer it can read.
-func Check(ctx context.Context, cfg egress.Config, b *Backend, kind Kind, key string, names []string, overLimit int) (Result, error) {
-	if !cfg.ReadOnly {
+func Check(ctx context.Context, sess *egress.Session, b *Backend, kind Kind, key string, names []string, overLimit int) (Result, error) {
+	if !sess.Config().ReadOnly {
 		return Result{}, errors.New("the backend check runs only on a read-only configuration")
 	}
 	r := Result{Kind: kind, OverLimit: overLimit}
@@ -399,14 +384,12 @@ func Check(ctx context.Context, cfg egress.Config, b *Backend, kind Kind, key st
 		return r, errors.New("no table names were found in the app's scripts; pass --source with the app's repository so they are read from its migrations")
 	}
 	var lastErr error
-	for i, n := range names {
-		if i > 0 {
-			if err := sleep(ctx, Interval); err != nil {
-				return r, err
-			}
+	for _, n := range names {
+		if err := sess.Pace(ctx, Interval); err != nil {
+			return r, err
 		}
 		p := RequestPath(kind, n, b.NS)
-		a, err := send(ctx, cfg, http.MethodGet, p, header, nil, MaxAnswer)
+		a, o, err := sess.Send(ctx, http.MethodGet, p, header, nil, MaxAnswer)
 		r.Tested++
 		if a == nil && ctx.Err() != nil {
 			return r, ctx.Err()
@@ -424,7 +407,6 @@ func Check(ctx context.Context, cfg egress.Config, b *Backend, kind Kind, key st
 		// "other answers".
 		// A request this check ended itself (an interrupt) is its own,
 		// not the backend's: no gap, no failure (owner review of PR #102).
-		o := errkind.OutcomeOf(errkind.Request{Status: status, Err: err, ToolClosed: ctx.Err() != nil})
 		if o == errkind.ToolGaveUp {
 			return r, ctx.Err()
 		}

@@ -148,7 +148,7 @@ func TestWatchBeginEnd(t *testing.T) {
 	}
 	a.after.Store(1)
 	a.n.Store(0)
-	if _, err := Send(ctx, cfg, http.MethodGet, "/x", "", nil, 1<<20); err != nil { // turns the block on
+	if _, err := SendHeader(ctx, cfg, http.MethodGet, "/x", nil, nil, 1<<20); err != nil { // turns the block on
 		t.Fatal(err)
 	}
 	u = w.Begin(ctx)
@@ -175,7 +175,7 @@ func TestWatchBeginEnd(t *testing.T) {
 	cfg2.Watch = u2
 	a2.after.Store(3)
 	for range 3 {
-		if _, err := Send(ctx, cfg2, http.MethodGet, "/x", "", nil, 1<<20); err != nil {
+		if _, err := SendHeader(ctx, cfg2, http.MethodGet, "/x", nil, nil, 1<<20); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -211,7 +211,7 @@ func TestWatchSendStops(t *testing.T) {
 	var last *Answer
 	sent := 0
 	for i := range 100 {
-		ans, err := Send(ctx, cfg, http.MethodGet, fmt.Sprintf("/p%d", i), "", nil, 1<<20)
+		ans, err := SendHeader(ctx, cfg, http.MethodGet, fmt.Sprintf("/p%d", i), nil, nil, 1<<20)
 		if err != nil {
 			got, last = err, ans
 			break
@@ -231,7 +231,7 @@ func TestWatchSendStops(t *testing.T) {
 		t.Errorf("%d block pages answered before the stop, want %d", n, StreakAnswers)
 	}
 	before := a.n.Load()
-	if _, err := Send(ctx, cfg, http.MethodGet, "/after", "", nil, 1<<20); !errors.As(err, &be) || a.n.Load() != before {
+	if _, err := SendHeader(ctx, cfg, http.MethodGet, "/after", nil, nil, 1<<20); !errors.As(err, &be) || a.n.Load() != before {
 		t.Errorf("a request was sent after the stop: %v", err)
 	}
 	// 20 not-found pages in a row cost one start-page fetch and no stop.
@@ -239,7 +239,7 @@ func TestWatchSendStops(t *testing.T) {
 	cfgB := b.config(t)
 	cfgB.Watch = NewWatch(cfgB).Begin(ctx)
 	for i := range 40 {
-		if _, err := Send(ctx, cfgB, http.MethodGet, fmt.Sprintf("/missing%d", i), "", nil, 1<<20); err != nil {
+		if _, err := SendHeader(ctx, cfgB, http.MethodGet, fmt.Sprintf("/missing%d", i), nil, nil, 1<<20); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -332,7 +332,7 @@ func TestWatchBlockLifts(t *testing.T) {
 	a.after.Store(5)
 	var err error
 	for i := 0; err == nil && i < 50; i++ {
-		_, err = Send(ctx, cfg, http.MethodGet, "/x", "", nil, 1<<20)
+		_, err = SendHeader(ctx, cfg, http.MethodGet, "/x", nil, nil, 1<<20)
 	}
 	if cfg.Watch.Block() == nil {
 		t.Fatalf("not stopped: %v", err)

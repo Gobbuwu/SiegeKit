@@ -87,19 +87,19 @@ func newScan(t *testing.T, in Inputs, d Deps, ids ...string) *Scan {
 		d.Resolver = fakeResolver{"localhost": "127.0.0.1"}
 	}
 	if d.LoginCheck == nil {
-		d.LoginCheck = func(context.Context, egress.Config, *login.Login, int, string) (login.Result, error) {
+		d.LoginCheck = func(context.Context, *egress.Session, *login.Login, int, string) (login.Result, error) {
 			unexpected("LoginCheck")
 			return login.Result{}, nil
 		}
 	}
 	if d.SprayCheck == nil {
-		d.SprayCheck = func(context.Context, egress.Config, *login.Login, int, login.Result) (login.Result, error) {
+		d.SprayCheck = func(context.Context, *egress.Session, *login.Login, int, login.Result) (login.Result, error) {
 			unexpected("SprayCheck")
 			return login.Result{}, nil
 		}
 	}
 	if d.RateLimitCheck == nil {
-		d.RateLimitCheck = func(context.Context, egress.Config, *ratelimit.Endpoint, int) (ratelimit.Result, error) {
+		d.RateLimitCheck = func(context.Context, *egress.Session, *ratelimit.Endpoint, int) (ratelimit.Result, error) {
 			unexpected("RateLimitCheck")
 			return ratelimit.Result{}, nil
 		}
@@ -111,30 +111,30 @@ func newScan(t *testing.T, in Inputs, d Deps, ids ...string) *Scan {
 		}
 	}
 	if d.Collect == nil {
-		d.Collect = func(context.Context, egress.Config, float64, string) (served.Result, error) {
+		d.Collect = func(context.Context, *egress.Session, float64, string) (served.Result, error) {
 			unexpected("Collect")
 			return served.Result{}, nil
 		}
 	}
-	if d.SpecGet == nil {
-		d.SpecGet = func(context.Context, egress.Config, string, int64) (int, []byte, error) {
-			return 404, []byte("not found"), nil
+	if d.SpecSend == nil {
+		d.SpecSend = func(context.Context, egress.Config, string, string, http.Header, []byte, int64) (*egress.Answer, error) {
+			return &egress.Answer{Status: 404, Body: []byte("not found")}, nil
 		}
 	}
 	if d.BackendCheck == nil {
-		d.BackendCheck = func(context.Context, egress.Config, *backend.Backend, backend.Kind, string, []string, int) (backend.Result, error) {
+		d.BackendCheck = func(context.Context, *egress.Session, *backend.Backend, backend.Kind, string, []string, int) (backend.Result, error) {
 			unexpected("BackendCheck")
 			return backend.Result{}, nil
 		}
 	}
 	if d.KeyCheck == nil {
-		d.KeyCheck = func(context.Context, egress.Config, string) (int, errkind.Outcome, error) {
+		d.KeyCheck = func(context.Context, *egress.Session, string) (int, errkind.Outcome, error) {
 			unexpected("KeyCheck")
 			return 0, 0, nil
 		}
 	}
 	if d.StorageWrite == nil {
-		d.StorageWrite = func(context.Context, egress.Config, backend.StorageKind, string, []backend.Location, int) (backend.StorageResult, error) {
+		d.StorageWrite = func(context.Context, *egress.Session, backend.StorageKind, string, []backend.Location, int) (backend.StorageResult, error) {
 			unexpected("StorageWrite")
 			return backend.StorageResult{}, nil
 		}
@@ -274,8 +274,9 @@ func (f execFunc) Run(ctx context.Context, s sandbox.Spec) (*sandbox.Result, err
 const noLeaks = `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks"}},"results":[]}]}`
 
 // collected writes files with the given bodies and returns res.
-func collect(res served.Result, bodies map[string]string, calls *[]egress.Config) func(context.Context, egress.Config, float64, string) (served.Result, error) {
-	return func(_ context.Context, cfg egress.Config, _ float64, dir string) (served.Result, error) {
+func collect(res served.Result, bodies map[string]string, calls *[]egress.Config) func(context.Context, *egress.Session, float64, string) (served.Result, error) {
+	return func(_ context.Context, sess *egress.Session, _ float64, dir string) (served.Result, error) {
+		cfg := sess.Config()
 		if calls != nil {
 			*calls = append(*calls, cfg)
 		}

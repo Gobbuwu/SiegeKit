@@ -22,7 +22,7 @@ func TestURLCheckInterrupted(t *testing.T) {
 	useData(t)
 	oldCheck := rateLimitCheck
 	t.Cleanup(func() { rateLimitCheck = oldCheck })
-	rateLimitCheck = func(ctx context.Context, _ egress.Config, _ *ratelimit.Endpoint, _ int) (ratelimit.Result, error) {
+	rateLimitCheck = func(ctx context.Context, _ *egress.Session, _ *ratelimit.Endpoint, _ int) (ratelimit.Result, error) {
 		if err := syscall.Kill(syscall.Getpid(), syscall.SIGINT); err != nil {
 			return ratelimit.Result{}, err
 		}

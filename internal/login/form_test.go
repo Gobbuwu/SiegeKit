@@ -131,7 +131,7 @@ func TestFormIgnoredLoginFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := Check(context.Background(), cfg, l, 5, right)
+	r, err := Check(context.Background(), sess(t, cfg), l, 5, right)
 	if err == nil || !strings.Contains(err.Error(), "were both answered 200") || !strings.Contains(err.Error(), "needs --login-page") || strings.Contains(err.Error(), right) {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -147,7 +147,7 @@ func TestFormLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := Check(context.Background(), cfg, l, 5, right)
+	r, err := Check(context.Background(), sess(t, cfg), l, 5, right)
 	if err != nil || r.Limited || r.Attempts != 5 || r.Requests != 17 || r.Baseline != 303 || r.Redirect != "/error?code=invalid_credentials" ||
 		r.Right != "answered 303 to / setting the cookies sb-auth-token" || r.Form != `multipart/form-data, button "Log in"` || r.URL != tu.Origin()+"/login" {
 		t.Fatalf("%+v %v", r, err)
@@ -174,14 +174,14 @@ func TestFormLogin(t *testing.T) {
 	a = &formApp{limit: 3}
 	tu, cfg = serveForm(t, a)
 	l, _ = ParsePage(tu.Origin()+"/login", "tester@shop.test", "email={user}&password={password}", tu)
-	r, err = Check(context.Background(), cfg, l, 10, right)
+	r, err = Check(context.Background(), sess(t, cfg), l, 10, right)
 	if err != nil || !r.Limited || r.Attempts != 4 || r.Signal != "redirected to /error?code=over_request_rate_limit instead of /error?code=invalid_credentials" {
 		t.Fatalf("%+v %v", r, err)
 	}
 	// A limit for the whole address still holds when spraying starts: its
 	// first answer is the limited one, and that is a limit, not a normal
 	// answer that later changes (measured with Supabase Auth, 2026-11-23).
-	sr, err := Spray(context.Background(), cfg, l, 10, r)
+	sr, err := Spray(context.Background(), sess(t, cfg), l, 10, r)
 	if err != nil || !sr.Limited || sr.Attempts != 1 || !strings.Contains(sr.Signal, "the answer that showed login-throttle's limit (answered 303 to /error?code=over_request_rate_limit)") || len(SprayFindings(l, sr, 10)) != 0 {
 		t.Fatalf("%+v %v", sr, err)
 	}
@@ -189,7 +189,7 @@ func TestFormLogin(t *testing.T) {
 	a = &formApp{}
 	tu, cfg = serveForm(t, a)
 	l, _ = ParsePage(tu.Origin()+"/login", "tester@shop.test", "email={user}&password={password}", tu)
-	r, err = Spray(context.Background(), cfg, l, 3, Result{})
+	r, err = Spray(context.Background(), sess(t, cfg), l, 3, Result{})
 	if err != nil || r.Limited || r.Attempts != 3 || r.Right != "" || a.posts[2].FormValue("email") != "siegekit-nobody-3@example.com" {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -240,7 +240,7 @@ func TestFormPageChanges(t *testing.T) {
 			a := &formApp{pageErr: c.pageErr, page: c.page}
 			tu, cfg := serveForm(t, a)
 			l, _ := ParsePage(tu.Origin()+"/login", "tester", "email={user}&password={password}", tu)
-			r, err := Check(context.Background(), cfg, l, 10, right)
+			r, err := Check(context.Background(), sess(t, cfg), l, 10, right)
 			if c.limited {
 				if err != nil || !r.Limited || !strings.Contains(r.Signal, c.want) {
 					t.Errorf("%+v %v", r, err)
@@ -314,22 +314,22 @@ func TestFormFlashLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := Check(context.Background(), cfg, l, 5, right)
+	r, err := Check(context.Background(), sess(t, cfg), l, 5, right)
 	if err != nil || r.Limited || r.Requests != 2+3*5 || a.follow != 5 || r.Redirect != tu.Origin()+"/session/new" {
 		t.Fatalf("no limit: %+v %v, %d follows", r, err, a.follow)
 	}
 	a.posts, a.follow, a.limit = 0, 0, 4
-	r, err = Check(context.Background(), cfg, l, 8, right)
+	r, err = Check(context.Background(), sess(t, cfg), l, 8, right)
 	if err != nil || !r.Limited || r.Attempts != 4 || r.Signal != `the page it redirected to has the limit word "too many"` || Findings(l, r, 8) != nil {
 		t.Fatalf("limit: %+v %v", r, err)
 	}
-	sr, err := Spray(context.Background(), cfg, l, 8, r)
+	sr, err := Spray(context.Background(), sess(t, cfg), l, 8, r)
 	if err != nil || !sr.Limited || sr.Attempts != 1 || !strings.Contains(sr.Signal, `the answer that showed login-throttle's limit (answered 302 to `+tu.Origin()+`/session/new setting the cookies flash, and the page it redirected to has the limit words "too many" and "try again later"), so the limit holds`) {
 		t.Fatalf("spray: %+v %v", sr, err)
 	}
 	// A limit that holds before the run, seen only after the redirect.
 	a.limit = 1 // every login from now on is limited, the right one too
-	r, err = Check(context.Background(), cfg, l, 8, right)
+	r, err = Check(context.Background(), sess(t, cfg), l, 8, right)
 	if err != nil || !r.Limited || r.Attempts != 1 || !strings.Contains(r.Signal, `redirected to has the limit word "too many", already at the first login`) {
 		t.Fatalf("already limited: %+v %v", r, err)
 	}
