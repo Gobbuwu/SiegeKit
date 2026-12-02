@@ -454,7 +454,7 @@ func goldenRepo(t *testing.T) string {
 }
 
 var (
-	reTempDir  = regexp.MustCompile(regexp.QuoteMeta(os.TempDir()) + `/[^/\s"]+/\d+`)
+	reTempDir  = regexp.MustCompile(regexp.QuoteMeta(filepath.Clean(os.TempDir())) + `/[^/\s"]+/\d+`) // Clean: macOS's TMPDIR ends in a slash
 	reHostPort = regexp.MustCompile(`(localhost|127\.0\.0\.1):(\d{5})`)
 	reEnvLine  = regexp.MustCompile(`(?m)^Environment: .*$`)
 	reTestFile = regexp.MustCompile(`siegekit-write-test-[0-9a-f]{16}`) // storage-write's random names
