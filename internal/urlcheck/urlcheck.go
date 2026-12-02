@@ -329,15 +329,15 @@ func (s *Scan) Tools() map[string]*manifest.Manifest {
 // and storage hosts, and opens the mail catcher when a check will use it.
 func (s *Scan) Prepare(ctx context.Context, tools map[string]report.Unavailable) {
 	for _, id := range planOrder {
-		c := byID(id)
-		if !s.selected[id] {
-			continue
+		if s.selected[id] {
+			if u, ok := tools[id]; ok {
+				s.unavailable[id] = u
+			} else if u, ok := byID(id).unavailable(ctx, s); ok {
+				s.unavailable[id] = u
+			}
 		}
-		if u, ok := tools[id]; ok {
-			s.unavailable[id] = u
-		} else if u, ok := c.unavailable(ctx, s); ok {
-			s.unavailable[id] = u
-		}
+		// After the page checks, whether code-limit is selected or not:
+		// openCatcher itself decides from reset-limit and signup-limit.
 		if id == ratelimit.CodeID {
 			s.openCatcher(ctx)
 		}

@@ -180,6 +180,15 @@ func TestURLChecksGolden(t *testing.T) {
 			t.Cleanup(func() { openCatcher = oldOpen })
 			return append(append([]string{"--mail-catcher", "http://localhost:8025"}, pageArgs...), site)
 		}},
+		{name: "pages-catcher-down-mail-only", tty: true, input: "yes\n", set: func(t *testing.T, g *goldenEnv) []string {
+			useRateLimit(t, pageRes, nil)
+			oldOpen := openCatcher
+			openCatcher = func(context.Context, target.Resolver, *target.URL, string) (*mailcatcher.Catcher, error) {
+				return nil, errors.New("the mail catcher http://localhost:8025 did not answer: connection refused")
+			}
+			t.Cleanup(func() { openCatcher = oldOpen })
+			return only("reset-limit,signup-limit", append([]string{"--mail-catcher", "http://localhost:8025"}, pageArgs...)...)
+		}},
 		{name: "pages-blocked-before", tty: true, input: "yes\n", set: func(t *testing.T, g *goldenEnv) []string {
 			useRateLimit(t, pageRes, nil)
 			stub := rateLimitCheck
