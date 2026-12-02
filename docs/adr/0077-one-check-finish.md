@@ -44,4 +44,4 @@ Environment: Claude cloud session, linux/amd64, go1.27.4, no container engine (f
 
 ## Unverified
 
-- That a real run returns a replay error that is not a block and then has `End` report a block (#107 on a real app). The test reproduces the whole path through the CLI with a real watch and a fake replay; a real app was not made to do it.
+- That a real run returns a replay error that is not a block and then has `End` report a block (#107 on a real app). The test reproduces the whole path through the CLI with a real watch and a fake replay; a real app was not made to do it. Accepted as unverified by name by the coordinator (owner's full-control rule), 2026-12-02 09:46Z, before merging PR #113.
