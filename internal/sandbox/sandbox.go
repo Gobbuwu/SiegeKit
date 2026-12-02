@@ -924,38 +924,100 @@ func parseInfo(engine, out string) (Info, error) {
 	return i, nil
 }
 
-// Pull downloads image, a reference pinned by digest.
+// pullWaits are the waits before a pull's second, third and fourth
+// attempts: ADR 0079's shape (curl --retry's default), ADR 0081. Tests
+// shorten them.
+var pullWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
+
+// Pull downloads image, a reference pinned by digest. It repeats the whole
+// pull when another attempt can change the answer (ADR 0081): a registry
+// that dropped the connection, timed out or answered 5xx. It never
+// repeats one that cannot (pullFinal) or a pull the person stopped. The
+// digest still decides what is installed: the engine checks it on every
+// attempt.
 func (e *Engine) Pull(ctx context.Context, image string) error {
 	if !reImage.MatchString(image) {
 		return fmt.Errorf("image %q must be pinned by digest", image)
 	}
-	cmd := e.command(ctx, bounded, "pull", "--quiet", image) // image is checked against reImage above
-	var out tailBuffer
-	cmd.Stdout, cmd.Stderr = io.Discard, &out
-	if err := cmd.Run(); err != nil {
-		msg := lastLine(out.String(), err)
-		return fmt.Errorf("download failed: %s%s", msg, TooManyPullsHint(image, out.String()))
+	for attempt := 1; ; attempt++ {
+		cmd := e.command(ctx, bounded, "pull", "--quiet", image) // image is checked against reImage above
+		var out tailBuffer
+		cmd.Stdout, cmd.Stderr = io.Discard, &out
+		err := cmd.Run()
+		if err == nil {
+			return nil
+		}
+		line, final, limit := pullAnswer(image, out.String())
+		msg := lastLine(line, err)
+		if attempt > 1 {
+			msg += fmt.Sprintf(" (attempt %d of %d)", attempt, len(pullWaits)+1)
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("download stopped: %s: %w", msg, context.Cause(ctx))
+		}
+		if attempt > len(pullWaits) || final {
+			if limit {
+				msg += pullLimitHint(image)
+			}
+			return fmt.Errorf("download failed: %s", msg)
+		}
+		t := time.NewTimer(pullWaits[attempt-1])
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return fmt.Errorf("download stopped: %s: %w", msg, context.Cause(ctx))
+		case <-t.C:
+		}
 	}
-	return nil
 }
 
-// TooManyPullsHint explains a registry's pull limit when engine output
-// says the registry refused with 429 Too Many Requests, and is "" otherwise
-// (ADR 0066, 7A). SiegeKit's pull already uses a sign-in stored with
-// "docker login" or "podman login" (measured on both engines).
-func TooManyPullsHint(image, output string) string {
-	o := strings.ToLower(output)
-	if !strings.Contains(o, "toomanyrequests") && !strings.Contains(o, "429 too many requests") && !strings.Contains(o, "pull rate limit") {
-		return ""
+// pullAnswer reads a failed pull's engine output once, for the repeat,
+// the hint and the message (ADR 0081): line is the engine's error, its
+// last non-empty line; a warning before it, such as Docker's "WARNING:
+// Error loading config file: ...: permission denied" or Podman's retry
+// warnings, says nothing about the answer. final is true when the line
+// says another pull cannot change it: the image is not there, the
+// registry refused the sign-in, its pull limit was reached (limit: hours,
+// ADR 0066 7A; each try spends more of it) or the disk is full. Words are
+// those Docker 29.9 and Podman 4.9 print (measured, ADR 0081) and the
+// disk-full error's text, matched in any case after the image's own path
+// is taken out, so a repository named like one of the words does not
+// match.
+func pullAnswer(image, output string) (line string, final, limit bool) {
+	lines := strings.Split(strings.TrimSpace(output), "\n")
+	line = strings.TrimSpace(lines[len(lines)-1])
+	o := strings.ToLower(line)
+	name, _, _ := strings.Cut(strings.ToLower(image), "@")
+	_, path, _ := strings.Cut(name, "/")
+	o = strings.ReplaceAll(o, path, "")
+	o = strings.ReplaceAll(o, strings.TrimPrefix(path, "library/"), "")
+	limit = strings.Contains(o, "toomanyrequests") || strings.Contains(o, "429 too many requests") || strings.Contains(o, "pull rate limit")
+	final = limit
+	for _, w := range []string{"not found", "manifest unknown", "unauthorized", "denied", "no space left on device"} {
+		final = final || strings.Contains(o, w)
 	}
+	return line, final, limit
+}
+
+// pullLimitHint explains a registry's pull limit (ADR 0066, 7A).
+// SiegeKit's pull already uses a sign-in stored with "docker login" or
+// "podman login" (measured on both engines).
+func pullLimitHint(image string) string {
 	if strings.HasPrefix(image, "docker.io/") {
 		return ". Docker Hub limits downloads per IP address (100 per hour without signing in, measured 2026-11-24), and a shared address (CI, a cloud machine) may have used them up. Sign in with 'docker login' or 'podman login' (200 per hour per account), or set a registry mirror for docker.io in your engine, such as https://mirror.gcr.io: Docker's registry-mirrors in daemon.json, Podman's registries.conf, or Colima's colima.yaml (see docs/network.md), then run SiegeKit again"
 	}
 	return ". The registry limits downloads: wait and run SiegeKit again, or set a mirror for it in your engine (see docs/network.md)"
 }
 
+// urlQuery is a URL's query in engine output. A registry's blob download
+// is redirected to a signed URL whose query holds the signature (GHCR:
+// pkg-containers.githubusercontent.com ...?se=...&sig=..., seen in a
+// failed pull's error, 2026-12-02), so the query is never shown (ADR 0081,
+// as ADR 0079 for files).
+var urlQuery = regexp.MustCompile(`(?i)(https?://[^\s"'<>?]*)\?[^\s"'<>]*`)
+
 // lastLine returns the last non-empty line of engine output, or err, without
-// control characters and cut to 300 bytes.
+// control characters or URL queries and cut to 300 bytes.
 func lastLine(s string, err error) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	l := strings.TrimSpace(lines[len(lines)-1])
@@ -968,6 +1030,7 @@ func lastLine(s string, err error) string {
 		}
 		return r
 	}, strings.ToValidUTF8(l, ""))
+	l = urlQuery.ReplaceAllString(l, "$1?(query not shown)")
 	if len(l) > 300 {
 		l = l[:300]
 	}

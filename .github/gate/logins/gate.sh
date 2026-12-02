@@ -28,23 +28,12 @@ E=$APP_ENGINE
 APP=http://127.0.0.1:3100
 AUTH=http://127.0.0.1:54331 # the gateway in front of Supabase Auth
 
-# Pinned images (resolved 2026-11-23); each digest is tried at Docker Hub
-# and mirror.gcr.io, which can each answer 429 to anonymous pulls.
+# Pinned images (resolved 2026-11-23), pulled with ../pull.sh.
 PG=supabase/postgres@sha256:d15ecf03474e4f5437002f3951f758b8fbfb182c3be311a998873c768ff53d37
 GT=supabase/gotrue@sha256:ba8c0c82c574756c835c696df2a2c698020cc408a42034013d3712e34de7964d # v2.198.0
 MP=axllent/mailpit@sha256:e22dce5b36f93c77082e204a3942fb6b283b7896e057458400a4c88344c3df68 # v1.27.11, the mail job's
 MAILPIT=http://127.0.0.1:8025/
-pull() {
-  local reg
-  for _ in 1 2 3; do
-    for reg in docker.io mirror.gcr.io; do
-      if $E pull -q "$reg/$1" >/dev/null 2>&1; then echo "$reg/$1"; return 0; fi
-    done
-    sleep 20
-  done
-  echo "pull failed: $1" >&2
-  return 1
-}
+pull() { "$REPO/.github/gate/pull.sh" "$E" "$1"; }
 
 # The test account. The password is made here and thrown away with the job.
 USER_EMAIL=gate-user@siegekit.test
