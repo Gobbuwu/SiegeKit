@@ -41,7 +41,7 @@ jobs:
           - { os: macos-latest }
     runs-on: ${{ matrix.os }}
     # Above the worst case of the steps' own limits (go test -timeout 30m,
-    # 17.5 minutes of fuzzing, the self-scan), so a hung test is ended by
+    # 18 minutes of fuzzing, the self-scan), so a hung test is ended by
     # Go with its goroutine dump, not by GitHub without one (full project
     # check F13).
     timeout-minutes: 60
@@ -115,6 +115,7 @@ jobs:
           go test -run='^$' -fuzz='^FuzzParseHAR$' -fuzztime=30s ./internal/authz
           go test -run='^$' -fuzz='^FuzzParseWrites$' -fuzztime=30s ./internal/authz
           go test -run='^$' -fuzz='^FuzzSweepRoutes$' -fuzztime=30s ./internal/authz
+          go test -run='^$' -fuzz='^FuzzContent$' -fuzztime=30s ./internal/authz
           go test -run='^$' -fuzz='^FuzzTokenizeJS$' -fuzztime=30s ./internal/coderoutes
           go test -run='^$' -fuzz='^FuzzGoRoutes$' -fuzztime=30s ./internal/coderoutes
           go test -run='^$' -fuzz='^FuzzParse$' -fuzztime=30s ./internal/ratelimit

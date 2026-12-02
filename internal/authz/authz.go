@@ -436,6 +436,9 @@ type Replay struct {
 	// compared with A's on a path with an ID (ADR 0074 card 9).
 	Control          Answer
 	BTested, CTested bool
+	// stopped: the check stopped (the host blocked it) during the control
+	// or A's read after it, so what they would have shown is not known.
+	stopped bool
 }
 
 // Result is what Check did.
@@ -576,6 +579,7 @@ func Check(ctx context.Context, cfg egress.Config, reqs []Request, acc Accounts,
 			rp.Control, rp.Again, rp.noise, rp.noiseOK = o.control, o.second, o.noise, o.noiseOK
 			if err != nil {
 				if egress.IsBlocked(err) { // every other answer was read: keep them
+					rp.stopped = true
 					res.Replays = append(res.Replays, rp)
 				}
 				return res, err
@@ -722,6 +726,8 @@ func (r Replay) undetermined(y Answer) string {
 	}
 	b := r.basis()
 	switch {
+	case r.stopped:
+		return "the check stopped before the control and A's read after it"
 	case !b.noID && !r.controlRead():
 		return "no control read on a deployed target"
 	case !b.noID && r.controlRead() && !clearAnswer(r.Control):

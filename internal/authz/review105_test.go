@@ -391,3 +391,54 @@ func TestFlightFramedRows(t *testing.T) {
 		}
 	}
 }
+
+// Merged-head review: an HTML tag's end is found in an ASCII-only lower
+// case copy, so a page that strings.ToLower would lengthen (invalid
+// bytes) or shorten ("İ") is cut in the right place and never panics.
+func TestHTMLEndTagBytes(t *testing.T) {
+	latin1 := ok("<p>menu</p><script>" + strings.Repeat("caf\xe9 ", 12) + "</script><p>end</p>")
+	if _, okNoise := contentNoise(latin1, latin1); !okNoise {
+		t.Error("latin-1 page not compared")
+	}
+	u := contentUnits(ok("<title>İzmir</title><p>hi</p>").Body)
+	if u[unit{"title:", "İzmir"}] != 1 {
+		t.Errorf("units %v", u)
+	}
+	for k := range u {
+		if k.value == "r" {
+			t.Errorf("stray unit %v", k)
+		}
+	}
+}
+
+// Merged-head review: a read whose control the check stopped before is
+// named as stopped, not as a deployed target.
+func TestStoppedControlNamed(t *testing.T) {
+	order := `{"id":7,"owner":"alice","total":12}`
+	r := reviewReplay("/api/orders/7", ok(order), ok(order), Answer{}, Answer{})
+	r.noise, r.noiseOK, r.stopped = nil, false, true
+	if got := r.undetermined(r.B); got != "the check stopped before the control and A's read after it" {
+		t.Errorf("reason %q", got)
+	}
+}
+
+// FuzzContent runs every answer the target sends through the comparison:
+// units, noise, the control's basis and compare never panic, whatever the
+// bytes (a crash here ends the whole scan; merged-head review of PR #105).
+func FuzzContent(f *testing.F) {
+	f.Add([]byte("<title>İzmir</title><script>caf\xe9</script>"), []byte(`{"id":"7"}`), "/a/7?q=%zz")
+	f.Add([]byte("0:{\"a\":\"$1\"}\n1:T5,hello2:[1]\n"), []byte("1:o3,\x00\n\x01"), "/y/3F2B8C1E-5D4A-4C3B-9A2E-1B0C9D8E7F6A")
+	f.Add([]byte("<script>self.__next_f.push([1,\"1:T3,abc\"])</script>"), []byte("<p>x</p>"), "/p/ffffffffffffffffe")
+	f.Fuzz(func(t *testing.T, a, b []byte, path string) {
+		x, y := Answer{Status: 200, Body: a}, Answer{Status: 200, Body: b}
+		o := observation{path: path, first: x, control: y, second: y}
+		o.noise, o.noiseOK = contentNoise(x, y)
+		bs := o.basis()
+		compare(x, y, bs)
+		bs.holdsData(x)
+		o.controlUsable()
+		controlPath(path)
+		shownRoute(path)
+		sameShape(x, y)
+	})
+}

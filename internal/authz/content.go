@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/Gobbuwu/SiegeKit/internal/htmltag"
 )
 
 // A unit is one thing an answer shows, in a slot: an HTML page's text
@@ -138,7 +140,10 @@ func htmlUnits(b []byte, u map[unit]int, shown map[string]bool) {
 		}
 		switch name {
 		case "script", "style", "template", "textarea", "title":
-			end := strings.Index(strings.ToLower(s), "</"+name)
+			// ASCII-only lower case keeps every byte where it is, so the
+			// index cuts s at the same place (strings.ToLower changes
+			// lengths: an invalid byte grows to 3, "İ" shrinks).
+			end := strings.Index(string(htmltag.Lower([]byte(s))), "</"+name)
 			if end < 0 {
 				end = len(s)
 			}
