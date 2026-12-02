@@ -27,7 +27,7 @@ Raising each package fixes one instance; the next advisory breaks `main` again, 
 3. **The split is checked on every run**, before any scan: each listed folder has tracked files (a renamed folder fails, so the list cannot go stale); the two copies hold every tracked file exactly once (compared with `git ls-tree`); and `go.mod` and `go.sum`, which ship, are in the `deps` copy.
 4. **Every scan must be complete.** Each report must show every selected check ran, or had no files of its language; `deps` and `fixtures` must show Trivy ran; exit codes other than 0 (and 3 for `fixtures`) fail. So a broken fixture scan fails CI rather than hiding advisories. CI checks each report's engine, Go version and architecture, as before.
 5. **The script takes no scan flags.** Extra `--only`, `--skip` or `--fail-on` flags would override its own (the last flag wins). A network that needs a CA file or proxy uses `SIEGEKIT_CA_FILE` and `SIEGEKIT_PROXY`.
-6. Trivy scans the tracked files as they are in the working tree (`git stash create`, with a fixed author because CI's checkout sets none; the commit is never stored; with no change it is `HEAD`), not untracked files. The script needs GNU tools (`realpath -m`, `find -printf`), as on CI's Linux runners; elsewhere it stops with an error before scanning.
+6. Trivy scans the tracked files as they are in the working tree (`git stash create`, with a fixed author because CI's checkout sets none; no ref is created; with no change it is `HEAD`), not untracked files. The script needs GNU tools (`realpath -m`, `find -printf`), as on CI's Linux runners; elsewhere it stops with an error before scanning.
 7. Warning text is escaped as GitHub's workflow commands require (`%`, CR and LF in the message; also `:` and `,` in properties), so advisory text from Trivy's database cannot start a workflow command of its own.
 
 ## Evidence
@@ -42,7 +42,7 @@ Locally, Claude's sandbox, linux/amd64, Docker 29.9.3 rootful, cgroup v1, SiegeK
 | The guards fail | A list entry with no tracked files (`.github/gone`): exit 1 with its message. A copy that drops `docs/`: "the two copies do not hold every tracked file exactly once". A shipped name not in `deps`: "… is not in the blocking dependency scan". |
 | Advisory text cannot inject a command | A report whose title holds `%0A`, a newline followed by `::error::` and a CR, and whose id and path hold `,` and `:`: one `::warning` line, with `%250A`, `%0A`, `%0D`, `%2C` and `%3A`. |
 
-CI on this PR: bandit and gosec in `code` on both engines and both architectures (see the PR and `docs/milestones/M2.md`).
+On CI, run [46797681923](https://github.com/Gobbuwu/SiegeKit/actions/runs/46797681923) (head 2cc88af, 2026-12-02, Go 1.27.4, cgroup v2), all four Linux `Test` jobs passed: rootless Podman 5.7.0 and Docker 29.4.2 rootful (amd64), rootless Podman 4.9.3 and Docker 28.0.4 rootful (arm64). On each: `deps` exit 0 with Trivy `ran` on the copy; `code` exit 0 with all 9 checks `ran` (bandit, gosec, checkov, gitleaks, gitleaks-history and the 3 built-in checks, 0 findings); `fixtures` exit 3 with the same 3 advisories, shown as 3 warning annotations per job (`storage/package-lock.json:7792` and `:8220`, read from the check runs' annotations). The gate workflow did not run: its path filter covers what changes scan behaviour, and this changes only how CI calls SiegeKit.
 
 ## Consequences
 

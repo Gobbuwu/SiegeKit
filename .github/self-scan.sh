@@ -34,7 +34,7 @@ bin=$(realpath "$1") out=$(realpath -m "$2")
 cd "$(git rev-parse --show-toplevel)"
 
 # A stash commit is only made when tracked files changed; it needs an
-# author, which CI's checkout does not set, and it is never stored.
+# author, which CI's checkout does not set, and no ref is created.
 rev=$(git -c user.name=self-scan -c user.email=self-scan@localhost stash create)
 rev=${rev:-HEAD}
 include=() exclude=()

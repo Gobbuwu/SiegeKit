@@ -79,7 +79,7 @@ Each significant design decision is recorded as a short ADR before code is writt
 | [0073](0073-rate-limit-login-wall.md) | `rate-limit` and the code page stop at a first redirect to a login page from a URL that is not one (issue #94); the login-page test is shared with access-control-write (amends 0036, 0055, 0049) | Accepted |
 | [0075](0075-redact-when-reading.md) | A tool's findings get every step on every exit path: credentials are masked when its report is read (`readReport`), and a local run cut short gets the same steps as one that ends (git-ignored note, suppressed count, ignore settings, unreadable files, input note, old data); served-secrets keeps a stopped Gitleaks run's findings and stop (amends 0007, 0067, 0071) | Accepted |
 | [0079](0079-download-retry.md) | A pinned file's download is retried when GitHub's answer can change: up to 4 attempts (waits 1, 2, 4 s) on transport or read errors and any status but 200, 403 and 404, never on a refused redirect, a cancel or a pin mismatch; one 30-minute limit; errors name hosts, never a signed URL (amends 0024) | Accepted |
-| [0080](0080-self-scan-test-targets.md) | The self-scan fails on SiegeKit's code and shipped dependencies; Trivy's advisories in the gate's test apps (`.github/gate/`, an explicit list) are warnings, and every run checks the split and that `go.mod`/`go.sum` are in the blocking scan |
+| [0080](0080-self-scan-test-targets.md) | The self-scan fails on SiegeKit's code and shipped dependencies; Trivy's advisories in the gate's test apps (`.github/gate/`, an explicit list) are warnings, and every run checks the split and that `go.mod`/`go.sum` are in the blocking scan (amends 0059) | Accepted |
 
 ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 
