@@ -402,7 +402,8 @@ func (s *Scan) Refuse(id, reason string) {
 // Run runs the selected checks in order and returns their results and
 // findings. It returns ErrInterrupted when the person interrupted the run.
 func (s *Scan) Run(ctx context.Context, w io.Writer) ([]report.PluginResult, []findings.Finding, error) {
-	defer s.col.cleanup()
+	// s.col is set during the run: read it when Run returns, not now.
+	defer func() { s.col.cleanup() }()
 	var results []report.PluginResult
 	var all []findings.Finding
 	for _, c := range checkList {

@@ -396,8 +396,13 @@ func TestURLChecksGolden(t *testing.T) {
 			args := append([]string{"scan", "--no-save"}, sc.set(t, g)...)
 			stdinIsTerminal = func() bool { return sc.tty }
 			stdin = strings.NewReader(sc.input)
+			tmp := t.TempDir() // every temporary file the scan makes must be gone at its end
+			t.Setenv("TMPDIR", tmp)
 			var out, errb bytes.Buffer
 			code := run(args, &out, &errb)
+			if left, err := os.ReadDir(tmp); err != nil || len(left) > 0 {
+				t.Errorf("temporary files left after the scan: %v %v", left, err)
+			}
 			got := goldenText(t, code, out.String(), errb.String(), data, sc.name == "all-checks")
 			file := filepath.Join(wd, "testdata", "golden", "urlcheck", sc.name+".golden")
 			if *updateGolden {
