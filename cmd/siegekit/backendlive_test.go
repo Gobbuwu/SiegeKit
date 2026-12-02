@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/audit"
 	"github.com/Gobbuwu/SiegeKit/internal/backend"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/served"
 )
@@ -190,6 +192,27 @@ func TestScanURLBackend(t *testing.T) {
 	}
 	if p := plugin(); p.Status != report.Ran || p.Requests != 1 || p.Result != "1 tables tested: 0 readable, 1 empty or protected by row-level security" {
 		t.Errorf("loopback plugin %+v", p)
+	}
+	// A name with no usable answer is a gap, and a 5xx a failure, in the
+	// check's row (ADR 0076; fresh review round 6, PR #102).
+	useData(t)
+	useBackend(t, backend.Result{Tested: 2, Requests: 2, Empty: 1, Failed: []backend.Failed{{Name: "todos", Path: "/rest/v1/todos?select=*&limit=1", Status: 503, Outcome: errkind.ServerError}}})
+	scan(false, "", f, "--backend-url", "http://127.0.0.1:54321", "--only", "backend-live", "http://localhost:3000/")
+	if p := plugin(); p.Status != report.Ran || p.Failures == nil || p.Failures.ServerErrors != 1 || len(p.Gaps) != 1 || p.Gaps[0].Cause != report.GapNoAnswer || p.Gaps[0].Path != "/rest/v1/todos" || !strings.Contains(p.Result, "1 not tested (no usable answer)") {
+		t.Errorf("failed name: %+v", p)
+	}
+	// When no name got a usable answer the check fails, and keeps its
+	// gaps and failures (fresh review round 7, PR #102).
+	useData(t)
+	useBackend(t, backend.Result{})
+	oldCheck := backendCheck
+	backendCheck = func(context.Context, egress.Config, *backend.Backend, backend.Kind, string, []string, int) (backend.Result, error) {
+		return backend.Result{Tested: 1, Requests: 1, Failed: []backend.Failed{{Name: "todos", Path: "/rest/v1/todos?select=*&limit=1", Status: 503, Outcome: errkind.ServerError}}}, errors.New("the backend gave no answer this check can read in 1 request(s)")
+	}
+	scan(false, "", f, "--backend-url", "http://127.0.0.1:54321", "--only", "backend-live", "http://localhost:3000/")
+	backendCheck = oldCheck
+	if p := plugin(); p.Status != report.Failed || p.Failures == nil || p.Failures.ServerErrors != 1 || len(p.Gaps) != 1 {
+		t.Errorf("every name failed: %+v", p)
 	}
 
 	// Addresses SiegeKit never tests, and a loopback backend with a

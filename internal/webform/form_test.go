@@ -220,3 +220,21 @@ func mustTarget(t *testing.T, raw string) *target.URL {
 	}
 	return u
 }
+
+func TestPagePassword(t *testing.T) {
+	for _, c := range []struct {
+		page string
+		want bool
+	}{
+		{`<form><input type=password name=p></form>`, true},
+		{`<input TYPE=" PASSWORD ">`, true}, // outside a form, as an SPA may render
+		{`<form><input type=text name=password></form>`, false},
+		{`<!-- <input type=password> -->`, false},
+		{`<script>"<input type=password>"</script>`, false},
+		{`<app-root></app-root>`, false},
+	} {
+		if got := Read([]byte(c.page)).Password(); got != c.want {
+			t.Errorf("%s: %v, want %v", c.page, got, c.want)
+		}
+	}
+}

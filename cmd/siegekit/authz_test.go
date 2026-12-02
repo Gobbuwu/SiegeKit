@@ -267,6 +267,35 @@ func TestScanURLAccessControl(t *testing.T) {
 		strings.Contains(out, "every GET route of the OpenAPI spec") { // no sweep on deployed targets (ADR 0052)
 		t.Errorf("deployed: exit %d %+v\n%s", code, *calls, out)
 	}
+	// A spec path that got no usable answer: the row says no spec routes
+	// were added and why (fresh review, PR #102: the row said nothing).
+	fs := useActive(t)
+	useData(t)
+	fs.served = map[string]string{"/openapi.json": answer503}
+	useAuthz(t, leak, nil)
+	if code, out := scan("--har", harFile, "--har-user", "alice", "--only", "access-control", "http://localhost:3000/"); code != report.ExitFindings ||
+		!strings.Contains(readReport().Plugins[0].Input, "; no routes from an OpenAPI spec: no OpenAPI spec was given with --openapi, none was found, and 1 of the 11 spec paths got no usable answer or were not probed, so one may be served there: /openapi.json") {
+		t.Errorf("exit %d, input %q\n%s", code, readReport().Plugins[0].Input, out)
+	}
+	// A check skipped by the profile stays skipped when the spec probe fails
+	// (fresh review round 3, PR #102: it became failed, exit 4).
+	fs = useActive(t)
+	useData(t)
+	fs.served = map[string]string{"/swagger.json": answer503}
+	useAuthz(t, leak, nil)
+	if code, out := scan("--har", harFile, "--har-user", "alice", "--profile", "quick", "http://localhost:3000/"); code == report.ExitIncomplete ||
+		!strings.Contains(out, "schemathesis") {
+		t.Errorf("exit %d\n%s", code, out)
+	} else {
+		b, _ := os.ReadFile(filepath.Join("siegekit-report", "report.json"))
+		var r report.Run
+		_ = json.Unmarshal(b, &r)
+		for _, p := range r.Plugins {
+			if p.ID == "schemathesis" && p.Status != report.Skipped {
+				t.Errorf("schemathesis %s: %s", p.Status, p.Reason)
+			}
+		}
+	}
 }
 
 // TestScanURLRecordedRequests checks ADR 0047: a recording's requests go to

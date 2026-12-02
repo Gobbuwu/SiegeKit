@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -503,5 +504,32 @@ func TestGoModules(t *testing.T) {
 	un, notes, err = Install(ctx, &eng{have: map[string]bool{}}, g, ds, ds[1:], roots, declined, &out)
 	if err != nil || un["gosec"].Status != report.Skipped || len(notes) != 0 || len(g.specs) != 0 {
 		t.Errorf("image declined: %v %v %v %d", un, notes, err, len(g.specs))
+	}
+}
+
+// timeoutSizer times out on every image and counts the calls.
+type timeoutSizer struct{ calls int }
+
+func (s *timeoutSizer) DownloadSize(context.Context, string, string) (int64, error) {
+	s.calls++
+	return 0, fmt.Errorf("get manifest: %w", context.DeadlineExceeded)
+}
+
+// TestAddSizesStopsAfterATimeout checks that a stalled registry costs one
+// request's time limit, not one per image (ADR 0076).
+func TestAddSizesStopsAfterATimeout(t *testing.T) {
+	ds := []Dep{{Kind: Image, Image: "a"}, {Kind: Image, Image: "b"}, {Kind: Image, Image: "c"}}
+	for i := range ds {
+		ds[i].Size = -1
+	}
+	s := &timeoutSizer{}
+	AddSizes(context.Background(), s, ds)
+	if s.calls != 1 {
+		t.Errorf("asked %d times after a timeout, want 1", s.calls)
+	}
+	for _, d := range ds {
+		if d.Size != -1 {
+			t.Errorf("%s: size %d, want -1 (unknown)", d.Image, d.Size)
+		}
 	}
 }

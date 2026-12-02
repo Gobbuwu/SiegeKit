@@ -33,11 +33,17 @@ import (
 type engine interface {
 	runner.Executor
 	deps.Engine
+	// Left returns the containers the engine could not remove (sandbox.Engine.Left).
+	Left() error
 }
+
+// opened are the engines this command found (prepare): leftBehind reads
+// them once, as the command exits by any path.
+var opened []engine
 
 // Replaced in tests.
 var (
-	newEngine            = func() (engine, error) { return sandbox.Detect() }
+	newEngine            = func(ctx context.Context) (engine, error) { return sandbox.Detect(ctx) }
 	sizer     deps.Sizer = &registry.Client{}
 	stdin     io.Reader  = os.Stdin
 	// stdinIsTerminal reports whether someone can answer a question.
@@ -544,6 +550,9 @@ func finish(run *report.Run, reportDir string, noSave bool, name string, thresho
 		if p.Stop != "" {
 			line += " (cut short: " + string(p.Stop) + ")"
 		}
+		if !p.Failures.Empty() {
+			line += " (failures: " + p.Failures.String() + ")"
+		}
 		if n := p.GapNote(); n != "" {
 			line += " (gaps: " + n + ")"
 		}
@@ -604,16 +613,10 @@ func prepare(ctx context.Context, selected []*manifest.Manifest, roots deps.Root
 	if len(selected) == 0 {
 		return nil, nil, nil, nil, nil
 	}
-	eng, err := newEngine()
-	if err != nil {
-		fmt.Fprintln(out, deps.EngineHelp(runtime.GOOS))
-		return nil, deps.NoEngine(selected, "no container engine (Docker or Podman) found"), nil, nil, nil
-	}
-	all, err := deps.Plan(ctx, eng, selected, roots)
-	if err == nil {
-		all, err = deps.PlanGo(ctx, eng, all, selected, roots)
-	}
-	if err != nil {
+	// An engine that is installed but does not work (it does not answer,
+	// or SIEGEKIT_ENGINE is wrong) is said with its error, never as "none
+	// found" (fresh review round 4, PR #102).
+	broken := func(err error) (engine, map[string]runner.Unavailable, map[string]bool, map[string]string, error) {
 		if ctx.Err() != nil {
 			return nil, nil, nil, nil, ctx.Err()
 		}
@@ -624,6 +627,22 @@ func prepare(ctx context.Context, selected []*manifest.Manifest, roots deps.Root
 			un[id] = u
 		}
 		return nil, un, nil, nil, nil
+	}
+	eng, err := newEngine(ctx)
+	if errors.Is(err, sandbox.ErrNoEngine) { // Detect returns it bare: its text is the reason
+		fmt.Fprintln(out, deps.EngineHelp(runtime.GOOS))
+		return nil, deps.NoEngine(selected, err.Error()), nil, nil, nil
+	}
+	if err != nil {
+		return broken(err)
+	}
+	opened = append(opened, eng)
+	all, err := deps.Plan(ctx, eng, selected, roots)
+	if err == nil {
+		all, err = deps.PlanGo(ctx, eng, all, selected, roots)
+	}
+	if err != nil {
+		return broken(err)
 	}
 	if c.data {
 		// Asked for explicitly: data is downloaded without a question.

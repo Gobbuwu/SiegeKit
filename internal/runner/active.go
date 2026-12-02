@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 
@@ -21,6 +22,10 @@ type ActiveResult struct {
 	// Block is set when the proxy stopped because the host stopped serving
 	// the app (ADR 0071); Stopped then holds its reason.
 	Block *egress.Block
+	// CleanupErr is set when the relay container, or the tool's container
+	// after the proxy stopped the run, could not be removed: it may still be
+	// running (ADR 0076).
+	CleanupErr error
 }
 
 // relayStarted is told the name of each relay container RunTargetOnly
@@ -29,11 +34,12 @@ type ActiveResult struct {
 var relayStarted = func(string) {}
 
 // RunTargetOnly runs s with no network except the egress proxy for cfg's
-// target (ADR 0018, ADR 0019). parent is a private directory for the
+// target (ADR 0018, ADR 0019). On an error after the proxy started, the
+// result still holds what the proxy counted. parent is a private directory for the
 // proxy's socket; it must be short enough for a Unix socket path. relayBin
 // is a static SiegeKit binary that runs the relay (ADR 0021), normally the
 // running one (os.Executable).
-func RunTargetOnly(ctx context.Context, e *sandbox.Engine, s sandbox.Spec, cfg egress.Config, parent, relayBin string) (*ActiveResult, error) {
+func RunTargetOnly(ctx context.Context, e *sandbox.Engine, s sandbox.Spec, cfg egress.Config, parent, relayBin string) (out *ActiveResult, err error) {
 	dir, err := os.MkdirTemp(parent, "egress-")
 	if err != nil {
 		return nil, err
@@ -61,10 +67,14 @@ func RunTargetOnly(ctx context.Context, e *sandbox.Engine, s sandbox.Spec, cfg e
 		_ = l.Close()
 		return nil, err
 	}
-	served := make(chan struct{})
+	// Serve returns before Close only when the proxy fails; the run is then
+	// stopped and reported, not left to find no target (ADR 0076).
+	served, serveErr := make(chan struct{}), make(chan error, 1)
 	go func() {
 		defer close(served)
-		_ = p.Serve(l)
+		if err := p.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErr <- err
+		}
 	}()
 	defer func() {
 		_ = p.Close()
@@ -82,7 +92,16 @@ func RunTargetOnly(ctx context.Context, e *sandbox.Engine, s sandbox.Spec, cfg e
 		return nil, err
 	}
 	relayStarted(relay)
-	defer e.StopRelay(relay)
+	defer func() {
+		// A relay that may still run is a failure to report, not to drop.
+		if rerr := e.StopRelay(relay); rerr != nil {
+			if out != nil {
+				out.CleanupErr = errors.Join(out.CleanupErr, rerr)
+			} else {
+				err = errors.Join(err, rerr)
+			}
+		}
+	}()
 	s.Relay = relay
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -91,18 +110,51 @@ func RunTargetOnly(ctx context.Context, e *sandbox.Engine, s sandbox.Spec, cfg e
 		select {
 		case <-p.Stopped():
 			cancel()
+		case <-served:
+			cancel()
 		case <-runCtx.Done():
 		}
 	}()
 	res, err := e.Run(runCtx, s)
-	out := &ActiveResult{Result: res, Stats: p.Stats(), Stopped: p.StopReason(), Block: p.Block()}
-	if out.Stopped != "" && errors.Is(err, context.Canceled) && ctx.Err() == nil {
-		// The proxy stopped the run: report it as a result, not an error.
+	var serr error
+	select {
+	case serr = <-serveErr:
+	default:
+	}
+	return finish(&ActiveResult{Result: res, Stats: p.Stats(), Stopped: p.StopReason(), Block: p.Block()}, err, serr, ctx.Err() != nil)
+}
+
+// finish is RunTargetOnly's one exit once the tool's run ended, so every
+// path keeps the same things (fresh reviews of PR #102 found a path that
+// dropped them, twice): the proxy's counts in out, and a tool container
+// that could not be removed in CleanupErr (sandbox.Run joins that error to
+// the cancel). runErr is the run's error, serveErr the proxy's failure to
+// serve, and callerDone whether the caller's own context ended.
+func finish(out *ActiveResult, runErr, serveErr error, callerDone bool) (*ActiveResult, error) {
+	out.CleanupErr = errors.Join(out.CleanupErr, withoutCanceled(runErr))
+	switch {
+	case serveErr != nil:
+		return out, fmt.Errorf("SiegeKit's egress proxy stopped serving, so the tool could not reach the target: %v", serveErr)
+	case out.Stopped != "" && errors.Is(runErr, context.Canceled) && !callerDone:
+		// The proxy stopped the run: a result, not an error.
 		out.Result = &sandbox.Result{Status: sandbox.Failed, ExitCode: -1}
 		return out, nil
 	}
-	if err != nil {
-		return nil, err
+	return out, runErr
+}
+
+// withoutCanceled returns the errors joined in err other than
+// context.Canceled, or nil.
+func withoutCanceled(err error) error {
+	j, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return nil
 	}
-	return out, nil
+	var rest []error
+	for _, e := range j.Unwrap() {
+		if !errors.Is(e, context.Canceled) {
+			rest = append(rest, e)
+		}
+	}
+	return errors.Join(rest...)
 }

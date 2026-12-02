@@ -105,7 +105,7 @@ func TestRunURL(t *testing.T) {
 		want report.Status
 		why  string
 	}{
-		"stopped":     {&ActiveResult{Result: &sandbox.Result{Status: sandbox.Failed, ExitCode: -1}, Stats: egress.Stats{Requests: 9}, Stopped: "3 server errors in a row"}, nil, report.Failed, "stopped by SiegeKit: 3 server errors"},
+		"stopped":     {&ActiveResult{Result: &sandbox.Result{Status: sandbox.Failed, ExitCode: -1}, Stats: egress.Stats{Requests: 9}, Stopped: "3 failed requests in a row"}, nil, report.Failed, "stopped by SiegeKit: 3 failed requests"},
 		"timed out":   {&ActiveResult{Result: &sandbox.Result{Status: sandbox.TimedOut, Stop: sandbox.StopTimeLimit, StopReason: "stopped after 30 seconds, its time limit"}, Stats: egress.Stats{Requests: 9}}, nil, report.TimedOut, "stopped after"},
 		"exit code":   {&ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed, ExitCode: 1, Stderr: "Automation plan failures"}, Stats: egress.Stats{Requests: 9}}, nil, report.Failed, "Automation plan failures"},
 		"no requests": {&ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}}, nil, report.Failed, "answered no request"},

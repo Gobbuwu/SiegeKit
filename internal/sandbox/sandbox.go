@@ -25,10 +25,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
 
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/relay"
 	"github.com/Gobbuwu/SiegeKit/internal/waiter"
 	"github.com/Gobbuwu/SiegeKit/internal/waiterbin"
@@ -223,6 +225,9 @@ func (r *Result) stopped(stop Stop, why string) {
 type Engine struct {
 	Bin    string // absolute path to docker or podman
 	Podman bool   // the CLI is Podman, even when it is installed as "docker"
+
+	mu   sync.Mutex
+	left []error // containers forceRemove could not remove (Left)
 }
 
 // EngineEnv names the environment variable that picks the engine when both
@@ -231,7 +236,7 @@ const EngineEnv = "SIEGEKIT_ENGINE"
 
 // Detect finds docker or podman on PATH, preferring Podman (rootless by
 // default), or the one named by SIEGEKIT_ENGINE.
-func Detect() (*Engine, error) {
+func Detect(ctx context.Context) (*Engine, error) {
 	names := []string{"podman", "docker"}
 	if v, ok := os.LookupEnv(EngineEnv); ok && v != "" {
 		if v != "podman" && v != "docker" {
@@ -241,24 +246,36 @@ func Detect() (*Engine, error) {
 	}
 	for _, name := range names {
 		if p, err := exec.LookPath(name); err == nil {
-			return &Engine{Bin: p, Podman: isPodman(p)}, nil
+			e := &Engine{Bin: p}
+			if e.Podman, err = e.isPodman(ctx); err != nil {
+				return nil, err
+			}
+			return e, nil
 		}
 	}
 	if len(names) == 1 {
+		// A setting that names a missing engine is said as itself, not
+		// as "none installed": the other one may be (fresh review round 5).
 		return nil, fmt.Errorf("%s=%s, but %s is not installed", EngineEnv, names[0], names[0])
 	}
-	return nil, errors.New("no container engine found: install Docker or Podman (see README)")
+	return nil, ErrNoEngine
 }
 
-// isPodman reports whether the engine CLI at bin is Podman. "podman
-// --version" prints "podman version X"; Docker prints "Docker version X".
-func isPodman(bin string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "--version") // #nosec G204 -- bin is the engine found on PATH; the argument is fixed
-	cmd.Env = minimalEnv()
+// isPodman reports whether the engine CLI is Podman. "podman --version"
+// prints "podman version X"; Docker prints "Docker version X". It is a
+// metadata call like the others (MetaLimit, ADR 0076), and a failure is
+// returned, not read as Docker: Podman's sandbox flags would be dropped
+// (fresh review round 3, PR #102). It runs under the command's context, so
+// an interrupt sent to SiegeKit alone ends it at once (owner review of PR
+// #102: it waited out the limit, 27 s measured).
+func (e *Engine) isPodman(ctx context.Context) (bool, error) {
+	cmd := e.command(ctx, MetaLimit, "--version")
+	defer cmd.cancel()
 	out, err := cmd.Output()
-	return err == nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(string(out))), "podman")
+	if err != nil {
+		return false, fmt.Errorf("%s --version: %w", e.Bin, cmd.failure(string(out), err))
+	}
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(string(out))), "podman"), nil
 }
 
 // sameOnEveryEngine adds the flags that make Podman's sandbox match
@@ -593,7 +610,7 @@ func (e *Engine) Run(ctx context.Context, s Spec) (*Result, error) {
 	}
 	runCtx, cancel := context.WithTimeout(ctx, s.Timeout)
 	defer cancel()
-	cmd := e.command(runCtx, args...) // args come from a validated Spec
+	cmd := e.command(runCtx, bounded, args...) // args come from a validated Spec
 	var stderr tailBuffer
 	cmd.Stdout = &stderr // tools that log to stdout are captured with stderr
 	cmd.Stderr = &stderr
@@ -766,11 +783,12 @@ func (e *Engine) entrypoint(ctx context.Context, image string) ([]string, error)
 	if !reImage.MatchString(image) {
 		return nil, fmt.Errorf("image %q must be pinned by digest", image)
 	}
-	cmd := e.command(ctx, "image", "inspect", "--format", "{{json .Config.Entrypoint}}", image) // image is checked against reImage above
+	cmd := e.command(ctx, MetaLimit, "image", "inspect", "--format", "{{json .Config.Entrypoint}}", image) // image is checked against reImage above
+	defer cmd.cancel()
 	var out, errOut tailBuffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("read the image's entrypoint: %s", lastLine(errOut.String(), err))
+		return nil, fmt.Errorf("read the image's entrypoint: %w", cmd.failure(errOut.String(), err))
 	}
 	var entry []string
 	if err := json.Unmarshal([]byte(strings.TrimSpace(out.String())), &entry); err != nil {
@@ -827,7 +845,8 @@ func (e *Engine) HasImage(ctx context.Context, image string) (bool, error) {
 	if !reImage.MatchString(image) {
 		return false, fmt.Errorf("image %q must be pinned by digest", image)
 	}
-	cmd := e.command(ctx, "image", "inspect", "--format", "{{.Id}}", image) // image is checked against reImage above
+	cmd := e.command(ctx, MetaLimit, "image", "inspect", "--format", "{{.Id}}", image) // image is checked against reImage above
+	defer cmd.cancel()
 	var out tailBuffer
 	cmd.Stdout, cmd.Stderr = io.Discard, &out
 	err := cmd.Run()
@@ -838,7 +857,7 @@ func (e *Engine) HasImage(ctx context.Context, image string) (bool, error) {
 	if errors.As(err, &exitErr) && isNoSuchImage(out.String()) {
 		return false, nil
 	}
-	return false, fmt.Errorf("container engine is not working: %s", lastLine(out.String(), err))
+	return false, fmt.Errorf("container engine is not working: %w", cmd.failure(out.String(), err))
 }
 
 // isNoSuchImage recognizes the "image not found" messages of Docker and
@@ -862,14 +881,15 @@ type Info struct {
 // Describe asks the engine what it is. Podman's format is tried first, so a
 // "docker" command that is really Podman (podman-docker) is named as Podman.
 func (e *Engine) Describe(ctx context.Context) (Info, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeoutCause(ctx, MetaLimit, errEngineLimit)
 	defer cancel()
 	info := func(format string) (string, error) {
-		cmd := e.command(ctx, "info", "--format", format)
+		cmd := e.command(ctx, MetaLimit, "info", "--format", format)
+		defer cmd.cancel()
 		var out, errOut tailBuffer
 		cmd.Stdout, cmd.Stderr = &out, &errOut
 		if err := cmd.Run(); err != nil {
-			return "", errors.New(lastLine(errOut.String(), err))
+			return "", cmd.failure(errOut.String(), err)
 		}
 		return strings.TrimSpace(out.String()), nil
 	}
@@ -878,7 +898,7 @@ func (e *Engine) Describe(ctx context.Context) (Info, error) {
 	}
 	out, err := info("{{.ServerVersion}}\t{{.CgroupVersion}}\t{{range .SecurityOptions}}{{.}},{{end}}")
 	if err != nil {
-		return Info{}, fmt.Errorf("container engine is not working: %v", err)
+		return Info{}, fmt.Errorf("container engine is not working: %w", err)
 	}
 	return parseInfo("docker", out)
 }
@@ -909,7 +929,7 @@ func (e *Engine) Pull(ctx context.Context, image string) error {
 	if !reImage.MatchString(image) {
 		return fmt.Errorf("image %q must be pinned by digest", image)
 	}
-	cmd := e.command(ctx, "pull", "--quiet", image) // image is checked against reImage above
+	cmd := e.command(ctx, bounded, "pull", "--quiet", image) // image is checked against reImage above
 	var out tailBuffer
 	cmd.Stdout, cmd.Stderr = io.Discard, &out
 	if err := cmd.Run(); err != nil {
@@ -954,17 +974,19 @@ func lastLine(s string, err error) string {
 	return l
 }
 
-// forceRemove removes a container and waits, up to 30 seconds, until the
+// forceRemove removes a container and waits, up to MetaLimit, until the
 // engine no longer lists it. "rm --force" can return while the container is
 // still listed, for example when the engine's own --rm cleanup is removing
 // it at the same moment, so removal is confirmed rather than assumed. A
 // container that may still run is an error: it can keep writing to the
 // folders mounted into it.
 func (e *Engine) forceRemove(name string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeoutCause(context.Background(), MetaLimit, errEngineLimit)
 	defer cancel()
 	for {
-		_ = e.command(ctx, "rm", "--force", name).Run() // name is generated by SiegeKit; listed confirms the result
+		rm := e.command(ctx, MetaLimit, "rm", "--force", name)
+		_ = rm.Run() // name is generated by SiegeKit; listed confirms the result
+		rm.cancel()
 		listed, err := e.listed(ctx, name)
 		if err == nil && !listed {
 			return nil
@@ -972,34 +994,104 @@ func (e *Engine) forceRemove(name string) error {
 		select {
 		case <-ctx.Done():
 			if err == nil {
-				err = errors.New("still listed after 30 seconds")
+				err = fmt.Errorf("still listed after %s: %w", MetaLimit, errkind.ErrTimeout)
 			}
-			return fmt.Errorf("SiegeKit could not remove container %s: %v", name, err)
+			err = fmt.Errorf("SiegeKit could not remove container %s: %w", name, err)
+			e.mu.Lock()
+			e.left = append(e.left, err)
+			e.mu.Unlock()
+			return err
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
 }
 
+// Left returns every container this engine could not remove (forceRemove,
+// the one place that removes them), joined, or nil. They may still run and
+// write to the folders mounted into them. The command reads it once, as it
+// exits, so every exit says them, an interrupt included (fresh review
+// round 4, PR #102; ADR 0076 item 7).
+func (e *Engine) Left() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return errors.Join(e.left...)
+}
+
+// ErrNoEngine is returned by Detect, as it is, when no engine is installed
+// and SIEGEKIT_ENGINE is not set. Any other error from Detect means an
+// engine cannot be used as set up (it does not answer, or the setting is
+// wrong), and is said with its own text.
+var ErrNoEngine = errors.New("no container engine (Docker or Podman) found")
+
 // listed reports whether the engine still lists the container name.
 func (e *Engine) listed(ctx context.Context, name string) (bool, error) {
 	var errOut tailBuffer
-	cmd := e.command(ctx, "ps", "--all", "--quiet", "--filter", "name=^"+name+"$")
+	cmd := e.command(ctx, MetaLimit, "ps", "--all", "--quiet", "--filter", "name=^"+name+"$")
+	defer cmd.cancel()
 	cmd.Stderr = &errOut
 	out, err := cmd.Output()
 	if err != nil {
-		return false, errors.New(lastLine(errOut.String(), err))
+		return false, cmd.failure(errOut.String(), err)
 	}
 	return len(bytes.TrimSpace(out)) > 0, nil
 }
 
-// command is an engine command. Every engine command gets the same
+// MetaLimit bounds every engine command that does not run a tool or
+// download an image: inspect, info, logs, ps, rm and the relay's "run -d".
+// With no limit, an engine that stopped answering held the scan for good
+// (measured 420 s and still waiting on both engines and both chips,
+// error-handling audit 2026-11-29, ADR 0076). Tests shorten it.
+var MetaLimit = 30 * time.Second
+
+// waitDelay is how long a killed engine command's output is still read.
+const waitDelay = 5 * time.Second
+
+// bounded marks a command whose time is limited by its caller: a tool's
+// run (Spec.Timeout) and a download (the person can stop it; a fixed limit
+// would cut real downloads on a slow link, ADR 0076).
+const bounded = 0
+
+// errEngineLimit is the cause of a context ended by MetaLimit: the
+// command's own, or one that bounds a few commands together (Describe,
+// forceRemove).
+var errEngineLimit = errors.New("engine time limit")
+
+// engineCmd is an engine command with its own time limit.
+type engineCmd struct {
+	*exec.Cmd
+	ctx    context.Context // the command's, ended by limit
+	limit  time.Duration
+	cancel context.CancelFunc
+}
+
+// command is an engine command, ended after limit (bounded: only by ctx).
+// Callers call cancel when done. Every engine command gets the same
 // environment: when "rm" and "ps" saw an XDG_DATA_HOME that "run" did not,
 // rootless Podman looked for the container in another store, did not find
 // it, and a timed-out container kept running (ADR 0066 build).
-func (e *Engine) command(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, e.Bin, args...) // #nosec G204 -- e.Bin is the engine found on PATH; callers validate args
-	cmd.Env = minimalEnv()
-	return cmd
+func (e *Engine) command(ctx context.Context, limit time.Duration, args ...string) *engineCmd {
+	c := &engineCmd{limit: limit, ctx: ctx, cancel: func() {}}
+	if limit > 0 {
+		c.ctx, c.cancel = context.WithTimeoutCause(ctx, limit, errEngineLimit)
+	}
+	c.Cmd = exec.CommandContext(c.ctx, e.Bin, args...) // #nosec G204 -- e.Bin is the engine found on PATH; callers validate args
+	c.Cmd.Env = minimalEnv()
+	if limit > 0 {
+		// Once the command is killed, a child it started that still holds
+		// its output must not hold the wait past the limit.
+		c.Cmd.WaitDelay = waitDelay
+	}
+	return c
+}
+
+// failure explains err from the command: a typed timeout when its own
+// limit ended it (the engine's output says nothing then, and the process
+// error is only "signal: killed"), otherwise the last line of out.
+func (c *engineCmd) failure(out string, err error) error {
+	if c.limit > 0 && errors.Is(context.Cause(c.ctx), errEngineLimit) {
+		return fmt.Errorf("the engine did not answer within %s: %w", c.limit, errkind.ErrTimeout)
+	}
+	return errors.New(lastLine(out, err))
 }
 
 func containerName() (string, error) {
@@ -1167,16 +1259,28 @@ func (e *Engine) StartRelay(ctx context.Context, dir, bin string) (string, error
 		relay.Command, fmt.Sprintf("127.0.0.1:%d", RelayPort), relayMount + "/" + RelaySocket,
 	}
 	args = e.sameOnEveryEngine(args)
-	cmd := e.command(ctx, args...) // fixed arguments; dir is checked above
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("start relay: %s", lastLine(string(out), err))
+	cmd := e.command(ctx, MetaLimit, args...) // fixed arguments; dir is checked above
+	out, err := cmd.CombinedOutput()
+	cmd.cancel()
+	if err != nil {
+		err = fmt.Errorf("start relay: %w", cmd.failure(string(out), err))
+		// The engine may have created the container before it failed or
+		// stopped answering: remove it, or say it may still run.
+		return "", errors.Join(err, e.forceRemove(name))
 	}
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		logs := e.command(ctx, "logs", name)
+	// The wait for the relay ends after 15 s, its "logs" calls included.
+	waitCtx, cancelWait := context.WithTimeout(ctx, 15*time.Second)
+	defer cancelWait()
+	var logsErr error // the last failed "logs" call, said if the wait ends
+	for waitCtx.Err() == nil {
+		logs := e.command(waitCtx, MetaLimit, "logs", name)
 		out, err := logs.CombinedOutput()
+		logs.cancel()
 		if err == nil && strings.Contains(string(out), "listening on") {
 			return name, nil
+		}
+		if err != nil && waitCtx.Err() == nil {
+			logsErr = logs.failure(string(out), err)
 		}
 		if ctx.Err() != nil {
 			break
@@ -1189,7 +1293,10 @@ func (e *Engine) StartRelay(ctx context.Context, dir, bin string) (string, error
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	return "", errors.New("the relay container did not start listening")
+	if logsErr != nil {
+		return "", fmt.Errorf("the relay container did not start listening within 15s; reading its log failed: %w", logsErr)
+	}
+	return "", errors.New("the relay container did not start listening within 15s")
 }
 
 // checkMountFile checks a file that is bind-mounted into the container: an
@@ -1205,11 +1312,12 @@ func checkMountFile(what, p string) error {
 	return nil
 }
 
-// StopRelay removes the relay container.
-func (e *Engine) StopRelay(name string) {
-	if reRelay.MatchString(name) {
-		_ = e.forceRemove(name) // runs deferred, after the active checks; nothing to report it to
+// StopRelay removes the relay container. An error means it may still run.
+func (e *Engine) StopRelay(name string) error {
+	if !reRelay.MatchString(name) {
+		return fmt.Errorf("%q is not a relay container", name)
 	}
+	return e.forceRemove(name)
 }
 
 var reEnvKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)

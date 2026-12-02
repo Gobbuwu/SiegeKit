@@ -154,7 +154,9 @@ func (o *urlScan) runStorage(ctx context.Context, r storageRun, stdout io.Writer
 	if key.from == backend.KeyEnv && p.host.remote {
 		ro := cfg
 		ro.ReadOnly = true
-		n, err := keyCheck(ctx, ro, key.key)
+		// storage-write does not count its failed requests yet (ADR 0076
+		// item 4).
+		n, _, err := keyCheck(ctx, ro, key.key)
 		pr.Requests += n
 		if err != nil {
 			return failed("nothing was uploaded: %v", err)

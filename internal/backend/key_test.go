@@ -3,11 +3,16 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 )
 
 func TestParseKey(t *testing.T) {
@@ -80,23 +85,37 @@ func TestKeyAccepted(t *testing.T) {
 		key      string
 		answer   fakeAnswer
 		requests int
+		outcome  errkind.Outcome
 		err      string
 	}{
-		{"accepted", pub, fakeAnswer{200, settingsBody, nil}, 1, ""},
-		{"accepted JWT", anon, fakeAnswer{200, settingsBody, nil}, 1, ""},
+		{"accepted", pub, fakeAnswer{200, settingsBody, nil}, 1, errkind.Answered, ""},
+		{"accepted JWT", anon, fakeAnswer{200, settingsBody, nil}, 1, errkind.Answered, ""},
 		// The gateway's answer to a key that is not the project's (measured: 401 "Unauthorized").
-		{"refused", pub, fakeAnswer{401, "Unauthorized", nil}, 1, "refused the key in SIEGEKIT_SUPABASE_KEY (GET /auth/v1/settings answered 401)"},
-		{"not found", pub, fakeAnswer{404, "", nil}, 1, "answered 404"},
+		{"refused", pub, fakeAnswer{401, "Unauthorized", nil}, 1, errkind.Answered, "refused the key in SIEGEKIT_SUPABASE_KEY (GET /auth/v1/settings answered 401)"},
+		{"not found", pub, fakeAnswer{404, "", nil}, 1, errkind.Answered, "answered 404"},
 		// A 200 that is not Supabase Auth's settings does not show the key was checked.
-		{"other 200", pub, fakeAnswer{200, `<html>app</html>`, nil}, 1, "did not answer with Supabase Auth's settings"},
-		{"empty object", pub, fakeAnswer{200, `{}`, nil}, 1, "did not answer with Supabase Auth's settings"},
-		{"too large", pub, fakeAnswer{200, settingsBody, errors.New("answer over the limit")}, 1, "did not answer with Supabase Auth's settings"},
-		{"no answer", pub, fakeAnswer{0, "", errors.New("connection refused")}, 0, "did not answer: connection refused"},
+		{"other 200", pub, fakeAnswer{200, `<html>app</html>`, nil}, 1, errkind.Answered, "did not answer with Supabase Auth's settings"},
+		{"empty object", pub, fakeAnswer{200, `{}`, nil}, 1, errkind.Answered, "did not answer with Supabase Auth's settings"},
+		{"no answer", pub, fakeAnswer{0, "", errors.New("connection refused")}, 0, errkind.NoAnswer, "did not answer: connection refused"},
+		{"timed out", pub, fakeAnswer{0, "", fmt.Errorf("dial: %w", context.DeadlineExceeded)}, 0, errkind.Timeout, "could not be checked"},
+		{"refused connection", pub, fakeAnswer{0, "", fmt.Errorf("dial: %w", syscall.ECONNREFUSED)}, 0, errkind.Refused, "could not be checked"},
+		// An answer that shows nothing about the key is not a refused key
+		// (fresh review round 7, PR #102), and its outcome is its own, not
+		// a 5xx (round 8).
+		{"too large", pub, fakeAnswer{200, settingsBody, fmt.Errorf("%w 10 bytes", egress.ErrTooLarge)}, 1, errkind.TooLarge, "could not be checked"},
+		{"429", pub, fakeAnswer{429, "", nil}, 1, errkind.TryAgain, "could not be checked: GET /auth/v1/settings on https://abcdefghijklmnop.supabase.co gave no usable answer (it answered 429)"},
+		{"408", pub, fakeAnswer{408, "", nil}, 1, errkind.TryAgain, "could not be checked"},
+		{"503", pub, fakeAnswer{503, "", nil}, 1, errkind.ServerError, "could not be checked"},
+		{"broke off", pub, fakeAnswer{200, `{"exter`, fmt.Errorf("read: %w", syscall.ECONNRESET)}, 0, errkind.Reset, "could not be checked"},
 	} {
 		got := useSend(t, map[string]fakeAnswer{SettingsPath: c.answer})
-		n, err := KeyAccepted(context.Background(), config(b), c.key)
+		n, o, err := KeyAccepted(context.Background(), config(b), c.key)
 		if n != c.requests || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
 			t.Errorf("%s: %d, %v", c.name, n, err)
+		}
+		// The outcome is the request's, for the check's failure count.
+		if o != c.outcome {
+			t.Errorf("%s: outcome %v, want %v", c.name, o, c.outcome)
 		}
 		auth := ""
 		if strings.HasPrefix(c.key, "eyJ") {
@@ -111,7 +130,7 @@ func TestKeyAccepted(t *testing.T) {
 	}
 	cfg := config(b)
 	cfg.ReadOnly = false
-	if _, err := KeyAccepted(context.Background(), cfg, pub); err == nil {
+	if _, _, err := KeyAccepted(context.Background(), cfg, pub); err == nil {
 		t.Error("a configuration that allows writes was used")
 	}
 }
@@ -136,10 +155,10 @@ func TestKeyAcceptedOverHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := KeyAccepted(context.Background(), config(b), key); n != 1 || err != nil {
+	if n, _, err := KeyAccepted(context.Background(), config(b), key); n != 1 || err != nil {
 		t.Errorf("accepted: %d %v", n, err)
 	}
-	if n, err := KeyAccepted(context.Background(), config(b), "sb_publishable_OtherProject_1"); n != 1 || err == nil {
+	if n, _, err := KeyAccepted(context.Background(), config(b), "sb_publishable_OtherProject_1"); n != 1 || err == nil {
 		t.Errorf("refused: %d %v", n, err)
 	}
 	if want := []string{"GET /auth/v1/settings", "GET /auth/v1/settings"}; !slices.Equal(got, want) {

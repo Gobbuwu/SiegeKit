@@ -7,6 +7,7 @@
 package egress
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -25,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
@@ -48,7 +50,12 @@ type Config struct {
 	// ADR 0026). The relay bounds the tool's open connections.
 	MaxConns        int
 	MaxServerErrors int // consecutive 5xx or upstream failures before stopping
-	Version         string
+	// Wait is how long the proxy waits for the target to accept a
+	// connection, finish the TLS handshake and send an answer head; zero
+	// means TargetWait. Only this clock decides that the target did not
+	// answer in time (ADR 0076 "Who ended a request").
+	Wait    time.Duration
+	Version string
 	// ReadOnly allows only GET and HEAD requests. Non-destructive plugins
 	// get it on deployed targets, so a tool default that submits forms
 	// cannot change data there (owner decision 2026-11-19, ADR 0023).
@@ -73,11 +80,23 @@ type Config struct {
 type Stats struct {
 	Requests     int // answered by the target
 	Refused      int // refused requests and connections
-	ServerErrors int // 5xx answers and failed upstream connections
+	ServerErrors int // answers with a 5xx status
+	// Unreached counts requests the target did not answer, by kind. A
+	// request the tool gave up on first (it closed the connection or its
+	// own time limit ended) is not counted: the target did not fail it
+	// (error-handling audit 2026-11-29, ADR 0076).
+	Unreached Unreached
 	// RefusedTo lists what was refused, such as "CONNECT other.test:443"
 	// or "POST app.test:8080 (only GET and HEAD)", each once, at most
 	// MaxRefusedTo entries.
 	RefusedTo []string
+}
+
+// Unreached counts requests the target did not answer, by kind
+// (errkind): it took too long, refused the connection, reset it, or closed
+// it without an answer (Other).
+type Unreached struct {
+	Timeout, Refused, Reset, Other int
 }
 
 // MaxRefusedTo caps Stats.RefusedTo.
@@ -139,10 +158,40 @@ func New(cfg Config) (*Proxy, error) {
 		}
 		p.ca, p.leaf = ca, leaf
 	}
-	p.transport = newTransport(cfg)
+	// The proxy's own clock decides a target timeout, below the tools' own
+	// timeouts: a tool's give-up is never counted, because its clock can
+	// include SiegeKit's own connection queue and its reason (its timeout,
+	// SiegeKit stopping or killing it, an interrupt) cannot be seen
+	// (ADR 0076 "Who ended a request"). Each pinned address gets the whole
+	// wait, so one that drops packets does not use up the next one's
+	// (fresh review round 10, PR #102).
+	wait := cfg.Wait
+	if wait <= 0 {
+		wait = TargetWait
+	}
+	dial := cfg.Dial
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	waited := cfg
+	waited.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(ctx, wait)
+		defer cancel()
+		return dial(ctx, network, addr)
+	}
+	p.transport = newTransport(waited)
+	p.transport.TLSHandshakeTimeout = wait
+	p.transport.ResponseHeaderTimeout = wait
 	p.ctx, p.cancel = context.WithCancel(context.Background())
 	return p, nil
 }
+
+// TargetWait is how long the proxy waits for the target by default: below
+// the 10 s that ffuf v2.3.0 (pkg/ffuf/optionsparser.go line 177) and
+// nuclei v3.11.1 (cmd/nuclei/main.go line 436, -timeout) wait by default,
+// so on a target that accepts requests and never answers the proxy's
+// timeout comes first and is counted.
+const TargetWait = 9 * time.Second
 
 // CACertPEM is the certificate the tool container trusts; nil for an http
 // target. The private key never leaves this process.
@@ -228,7 +277,7 @@ func Reachable(ctx context.Context, cfg Config) error {
 	addExtra(req.Header, cfg.Header)
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
-		return fmt.Errorf("the target did not answer: %w", err)
+		return fmt.Errorf("the target did not answer: %w", errkind.Wrap(err))
 	}
 	return resp.Body.Close()
 }
@@ -247,7 +296,7 @@ func Get(ctx context.Context, cfg Config, path string, max int64) (int, []byte, 
 }
 
 // ErrTooLarge is returned by Send when an answer is larger than its limit.
-var ErrTooLarge = errors.New("answer larger than")
+var ErrTooLarge = errkind.ErrTooLarge
 
 // Answer is the target's answer to one request sent by Send.
 type Answer struct {
@@ -313,7 +362,7 @@ func SendHeader(ctx context.Context, cfg Config, method, path string, header htt
 	start := time.Now()
 	resp, err := tr.RoundTrip(req)
 	if err != nil {
-		return nil, fmt.Errorf("the target did not answer: %w", err)
+		return nil, fmt.Errorf("the target did not answer: %w", errkind.Wrap(err))
 	}
 	defer resp.Body.Close()
 	a := &Answer{Status: resp.StatusCode, Header: resp.Header}
@@ -386,6 +435,16 @@ func (p *Proxy) Serve(l net.Listener) error {
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
+	// No connection from the tool is reused: the proxy closes the tool's
+	// connection with no answer when the target gave none, and a client
+	// sends a request again when a connection it reused closes before an
+	// answer (Go's net/http, in ffuf and nuclei, does for a GET). That
+	// would reach a failing target twice and count it twice (fresh review
+	// round 10, PR #102). Cost measured (linux/amd64, 4 cores, 8 requests
+	// in parallel): 16,352 to 10,218 requests a second over http and 3,537
+	// to 1,289 over https (a new tunnel and handshake each), far above the
+	// rate cap of 100.
+	p.srv.SetKeepAlivesEnabled(false)
 	srv, fl := p.srv, p.listener
 	p.mu.Unlock()
 	return srv.Serve(fl)
@@ -506,6 +565,7 @@ func (p *Proxy) tunnel(w http.ResponseWriter) {
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
+	inner.SetKeepAlivesEnabled(false) // as in Serve: no tool connection is reused
 	_ = inner.Serve(newOneConnListener(tc))
 }
 
@@ -528,6 +588,38 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 	if err := p.bucket.wait(r.Context()); err != nil {
 		return
 	}
+	// A request body the tool stops sending is the tool giving up, not the
+	// target failing (fresh review, PR #102).
+	body := &toolBody{}
+	if r.Body != nil && r.Body != http.NoBody {
+		body.ReadCloser, r.Body = r.Body, body
+	}
+	// The request is decided once, as it ends, from what only the
+	// transport and the two bodies know (fresh reviews of PR #102 found a
+	// fact missing from the hooks' merged error in rounds 1, 2, 4 and 5).
+	// The hooks add no facts. TestForwardDecidesOnce covers every way it
+	// ends.
+	way := &tried{rt: p.transport, tool: r.Context()}
+	sw := &switchWriter{ResponseWriter: w}
+	defer func() {
+		f, what := way.facts(sw)
+		f.ToolClosed, f.BodyFailed = r.Context().Err() != nil, body.failed() || sw.err != nil
+		o := errkind.OutcomeOf(f)
+		p.record(o, what)
+		if way.unanswered {
+			// As from the target itself, so the tool's own handling of a
+			// host that does not answer still works: on the proxy's own
+			// timeout the tool waits, as for a target that never answers,
+			// until its own timeout, since nuclei v3.11.1 skips such a host
+			// only on its own timeout and a closed connection (EOF) is not
+			// one (pkg/protocols/common/hosterrorscache, checkError);
+			// otherwise its connection closes with no answer.
+			if o == errkind.Timeout {
+				hold(r.Context(), p.ctx)
+			}
+			panic(http.ErrAbortHandler)
+		}
+	}()
 	t := p.cfg.Target
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -543,17 +635,12 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 			// client, in ffuf and Nuclei, asks for gzip by itself.
 			pr.Out.Header.Del("Accept-Encoding")
 		},
-		Transport: p.transport,
+		Transport: way,
 		ModifyResponse: func(resp *http.Response) error {
-			// Count only requests the target answered (an unreachable
-			// target counts none, so the plugin is reported as failed).
-			p.mu.Lock()
-			p.stats.Requests++
-			p.mu.Unlock()
-			p.result(resp.StatusCode >= 500, fmt.Sprintf("the target answered %s", resp.Status))
+			// An upgraded connection has no answer to measure.
 			if p.cfg.Watch != nil && resp.StatusCode != http.StatusSwitchingProtocols {
 				// The answer's shape is known once its body was copied to
-				// the tool (an upgraded connection has no answer to measure).
+				// the tool.
 				shape := Shape{Status: resp.StatusCode, Type: mediaType(resp.Header)}
 				resp.Body = &countingBody{ReadCloser: resp.Body, done: func(n int64, complete bool) {
 					shape.Len = n
@@ -567,28 +654,102 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 			}
 			return nil
 		},
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			p.result(true, "the target could not be reached: "+err.Error())
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			if way.sent && way.answer == nil {
+				// The target gave no answer: the tool gets none either
+				// (see the deferred decision above). A 502 is an answer
+				// to a tool.
+				way.unanswered = true
+				return
+			}
 			http.Error(w, "SiegeKit egress proxy: the target could not be reached", http.StatusBadGateway)
 		},
 		ErrorLog: log.New(io.Discard, "", 0),
 	}
-	rp.ServeHTTP(w, r)
+	rp.ServeHTTP(sw, r)
 }
 
-// result records one upstream outcome and stops the proxy after
-// MaxServerErrors failures in a row.
-func (p *Proxy) result(failed bool, what string) {
+// maxHold is the longest the proxy keeps a tool waiting after its own
+// timeout (TargetWait): the 60 s the proxy waited for an answer head
+// before ADR 0076. A tool that waits longer then gets its connection
+// closed.
+const maxHold = 60 * time.Second
+
+// hold waits until the tool gives up (tool ends), the proxy closes
+// (proxy ends), or maxHold passes.
+func hold(tool, proxy context.Context) {
+	t := time.NewTimer(maxHold)
+	defer t.Stop()
+	select {
+	case <-tool.Done():
+	case <-proxy.Done():
+	case <-t.C:
+	}
+}
+
+// switchWriter is the tool's side of one request. It records whether
+// ReverseProxy took the tool's connection over for a protocol switch,
+// which it does only once the target's 101 passed every one of its checks
+// (fresh review round 6, PR #102: a copy of those checks missed some). A
+// 101 with no switch is then the target's answer failing, and a takeover
+// that failed is the tool's side, not the target's.
+type switchWriter struct {
+	http.ResponseWriter
+	switched bool
+	err      error
+}
+
+func (w *switchWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	c, b, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err != nil {
+		w.err = err
+	} else {
+		w.switched = true
+	}
+	return c, b, err
+}
+
+// Unwrap gives http.NewResponseController the tool's ResponseWriter, so
+// flushing still reaches it.
+func (w *switchWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// record counts one upstream request by its outcome (errkind.OutcomeOf)
+// and moves the stop: MaxServerErrors requests in a row that the target
+// failed (5xx answers and requests it did not answer, ADR 0076) stop the
+// proxy. Requests counts only answers (an unreachable target counts none,
+// so the plugin is reported as failed). A request the tool gave up on, at
+// any point, or one never sent, is not the target's failure: not counted,
+// and the stop does not move either way. The proxy's own timeout
+// (Config.Wait) counts a target that never answers, so it still stops the
+// run.
+func (p *Proxy) record(o errkind.Outcome, what string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !failed {
+	if o == errkind.ToolGaveUp {
+		return
+	}
+	if o.Answer() {
+		p.stats.Requests++
+	}
+	switch o {
+	case errkind.ServerError:
+		p.stats.ServerErrors++
+	case errkind.Timeout:
+		p.stats.Unreached.Timeout++
+	case errkind.Refused:
+		p.stats.Unreached.Refused++
+	case errkind.Reset:
+		p.stats.Unreached.Reset++
+	case errkind.NoAnswer:
+		p.stats.Unreached.Other++
+	}
+	if !o.TargetFailed() {
 		p.consecutive = 0
 		return
 	}
-	p.stats.ServerErrors++
 	p.consecutive++
 	if p.consecutive >= p.cfg.MaxServerErrors && p.stopReason == "" {
-		p.stopReason = fmt.Sprintf("%d server errors in a row (last: %s)", p.consecutive, what)
+		p.stopReason = fmt.Sprintf("%d failed requests in a row (last: %s)", p.consecutive, what)
 		close(p.stop)
 	}
 }
@@ -764,4 +925,124 @@ func (b *bucket) wait(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
+}
+
+// toolBody is a request body that remembers whether reading it from the
+// tool failed.
+type toolBody struct {
+	io.ReadCloser
+	mu  sync.Mutex
+	err error
+}
+
+func (b *toolBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	// A read after the transport closed the body on its own failure
+	// (net/http transfer.go body.Read then returns ErrBodyReadAfterClose)
+	// is not the tool giving up.
+	if err != nil && err != io.EOF && !errors.Is(err, http.ErrBodyReadAfterClose) {
+		b.mu.Lock()
+		b.err = err
+		b.mu.Unlock()
+	}
+	return n, err
+}
+
+// targetBody is the target's answer as the proxy copies it to the tool. It
+// keeps the first read that failed, so an answer that broke off is decided
+// as one (forward).
+type targetBody struct {
+	io.ReadCloser
+	tool context.Context // the tool's request
+	mu   sync.Mutex
+	err  error
+}
+
+func (b *targetBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	// A read that failed because the tool left (its request ended, or the
+	// proxy closed the body when the tool stopped reading) is not the
+	// target's failure: the target answered (tools stop reading long
+	// answers on purpose, such as Nuclei at its size limit).
+	if err != nil && err != io.EOF && !errors.Is(err, http.ErrBodyReadAfterClose) && b.tool.Err() == nil {
+		b.mu.Lock()
+		if b.err == nil {
+			b.err = err
+		}
+		b.mu.Unlock()
+	}
+	return n, err
+}
+
+// failure is the read that failed, or nil; nil for no answer.
+func (b *targetBody) failure() error {
+	if b == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.err
+}
+
+// tried is one request's way to the target. It records what only the
+// transport knows: that the target was tried, and what it answered or the
+// error it gave. A request ReverseProxy refused before trying the target
+// (a malformed Upgrade, fresh review round 5) is the tool's, not the
+// target's.
+type tried struct {
+	rt     http.RoundTripper
+	tool   context.Context // the tool's request
+	sent   bool
+	answer *http.Response
+	err    error
+	body   *targetBody
+	// unanswered is set when the request was sent and the target gave no
+	// answer, so the tool gets none either.
+	unanswered bool
+}
+
+func (t *tried) RoundTrip(req *http.Request) (*http.Response, error) {
+	t.sent = true
+	resp, err := t.rt.RoundTrip(req)
+	if err != nil {
+		t.err = err
+		return nil, err
+	}
+	t.answer = resp
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		return resp, nil // the body is the connection: the proxy needs it as it is
+	}
+	t.body = &targetBody{ReadCloser: resp.Body, tool: t.tool}
+	resp.Body = t.body
+	return resp, nil
+}
+
+// facts are what the request came to, for errkind.OutcomeOf, and the words
+// for the stop's reason.
+func (t *tried) facts(sw *switchWriter) (errkind.Request, string) {
+	switch {
+	case !t.sent:
+		return errkind.Request{NotSent: true}, "the tool's request was not sent"
+	case t.answer == nil && t.tool.Err() != nil && errors.Is(t.err, context.Canceled):
+		return errkind.Request{Err: t.err}, "the tool gave up before the target answered"
+	case t.answer == nil:
+		return errkind.Request{Err: t.err}, "the target could not be reached: " + t.err.Error()
+	case t.answer.StatusCode == http.StatusSwitchingProtocols && !sw.switched && sw.err == nil:
+		err := errors.New("the target's switch to another protocol could not be used")
+		return errkind.Request{Status: t.answer.StatusCode, Err: err}, err.Error()
+	}
+	if err := t.body.failure(); err != nil {
+		return errkind.Request{Status: t.answer.StatusCode, Err: err}, "the target's answer broke off: " + err.Error()
+	}
+	return errkind.Request{Status: t.answer.StatusCode}, "the target answered " + t.answer.Status
+}
+
+// failed reports whether reading the body from the tool failed.
+func (b *toolBody) failed() bool {
+	if b.ReadCloser == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.err != nil
 }
