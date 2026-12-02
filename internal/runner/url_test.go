@@ -121,7 +121,7 @@ func TestRunURL(t *testing.T) {
 
 	// Plugins missing a dependency are reported, not run.
 	opt = urlOpts(t)
-	opt.Unavailable = map[string]report.Unavailable{"zap": report.Skip(report.CauseDeclined, "you declined")}
+	opt.Unavailable = map[string]report.Unavailable{"zap": report.Skip("", "you declined")}
 	r, err = RunURL(context.Background(), nil, []*manifest.Manifest{zap}, opt)
 	if err != nil || r.Plugins[0].Status() != report.Skipped {
 		t.Errorf("unavailable: %+v %v", r, err)

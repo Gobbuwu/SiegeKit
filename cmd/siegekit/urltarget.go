@@ -942,7 +942,8 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	var planned []string
 	var spec *openapi.Spec
 	noSpec := ""
-	var specRes specResult // what findSpec came to, when it ran
+	var specRes specResult    // what findSpec came to, when it ran
+	var specGaps []report.Gap // what --source could not show findSpec
 	fmt.Fprintf(stdout, "\nPlan: %s, %s mode, addresses %s.\n", u, mode, joinList(addrs))
 	if o.extraHeaders != nil {
 		fmt.Fprintf(stdout, "Every request to %s carries %s from %s (values hidden here and in the reports).\n", u.Origin(), strings.Join(headerNames(o.extraHeaders), ", "), egress.ExtraHeadersEnv)
@@ -1343,6 +1344,10 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			specRes = findSpec(ctx, cfg, src, o.deployed, probeSpecs)
 			fmt.Fprintln(stdout, specRes.Line(needSpec))
 			spec, noSpec = specRes.Spec(), specRes.Missing(needSpec)
+			if src.spec == nil && src.path == "" {
+				// The spec was looked for in --source, if given.
+				specGaps = sourceGaps(o.repo)
+			}
 			if reason := specRes.Failed(); reason != "" {
 				for _, m := range selected {
 					// Only checks that would run: one skipped for another
@@ -1679,6 +1684,9 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			input += o.codeInput(inSpec)
 			input += o.accountsInput()
 			f.SetInput(input)
+			for _, g := range specGaps {
+				f.AddGap(g)
+			}
 			var w *egress.Unit
 			if probeBlock == nil {
 				w = watch.Begin(ctx)
@@ -1761,7 +1769,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	run, err := runner.RunURL(ctx, active, selected, runner.URLOptions{
 		Version: version, Target: u, Addrs: addrs, Deployed: o.deployed, Limits: limits, Unavailable: unavailable,
 		FilesRoot: rootsIn(dir).Files, OpenAPI: spec, NoOpenAPI: noSpec, Environment: env,
-		Recorded: recordedRequests, RecordedFrom: filepath.Base(o.har), Header: o.extraHeaders, Watch: watch,
+		Recorded: recordedRequests, RecordedFrom: filepath.Base(o.har), Header: o.extraHeaders, Watch: watch, OpenAPIGaps: specGaps,
 	})
 	if errors.Is(err, context.Canceled) {
 		return fail(errors.New("interrupted; no report written"))

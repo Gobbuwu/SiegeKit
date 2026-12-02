@@ -66,6 +66,10 @@ type URLOptions struct {
 	// they are skipped, with NoOpenAPI as the reason (ADR 0028).
 	OpenAPI   *openapi.Spec
 	NoOpenAPI string
+	// OpenAPIGaps names what could not be read where the spec was looked
+	// for, such as files in --source too large to read; each plugin that
+	// tests from the spec carries them (ADR 0077).
+	OpenAPIGaps []report.Gap
 	// Recorded are the requests of the person's HAR file, for
 	// plugins with run.recordedRequests (ADR 0047); RecordedFrom names the file.
 	Recorded     []authz.RecordedRequest
@@ -194,6 +198,9 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		specFile = OpenAPIMount + "/" + name
 		rc.BasePath, rc.BaseKnown = openapi.BasePath(opt.OpenAPI.Data, opt.OpenAPI.Format)
 		f.SetInput("OpenAPI spec " + opt.OpenAPI.Source)
+		for _, g := range opt.OpenAPIGaps {
+			f.AddGap(g)
+		}
 	}
 	recorded := m.Run.Recorded && len(opt.Recorded) > 0
 	if recorded {

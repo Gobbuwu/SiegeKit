@@ -12,6 +12,7 @@ import (
 
 	"github.com/Gobbuwu/SiegeKit/internal/audit"
 	"github.com/Gobbuwu/SiegeKit/internal/backend"
+	"github.com/Gobbuwu/SiegeKit/internal/checks"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/served"
@@ -270,5 +271,17 @@ func TestScanURLStorage(t *testing.T) {
 	scan(true, "write test files\n", f, "--storage-url", "http://metadata.test", "--only", "storage-write", "http://localhost:3000/")
 	if p := plugin(); len(*calls) != 0 || p.Status() != report.Failed || !strings.Contains(p.Reason(), "never tests") {
 		t.Errorf("blocked: %+v", p)
+	}
+	// What --source could not read is a gap of the check (ADR 0077, plan
+	// 01 Q5).
+	if err := os.WriteFile(filepath.Join(repo, "big.rules"), bytes.Repeat([]byte("-- x\n"), checks.MaxFileSize/5+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f = useActive(t)
+	useData(t)
+	useStorage(t)
+	scan(true, "abcdefghijklmnop.supabase.co\nwrite test files\n", f, "--storage-url", hostedBackend, "--source", repo, "--only", "storage-write", "http://localhost:3000/")
+	if p := plugin(); p.Status() != report.Ran || p.GapCount() != 1 || p.Gaps()[0].Path != "big.rules" || p.Completeness() != report.WithGaps {
+		t.Errorf("source gaps: %+v", p)
 	}
 }

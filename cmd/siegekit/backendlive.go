@@ -148,6 +148,9 @@ func runBackend(ctx context.Context, p *backendPlan, c *collected, src *checks.S
 	}
 	pr.AddRequests(extraRequests)
 	pr.SetInput(p.b.String())
+	for _, g := range sourceGaps(src) {
+		pr.AddGap(g)
+	}
 	if c.err != nil {
 		return failed("the app's start page and scripts could not be fetched: %v", c.err)
 	}
@@ -281,6 +284,21 @@ func sourceHint(src *checks.Source) string {
 		return ", and --source has both a supabase/ directory and Firebase files"
 	}
 	return ", and --source has neither a supabase/ directory nor Firebase files"
+}
+
+// sourceGaps is what --source could not show: files too large and folders
+// too deep to read. Each check that reads the source carries them (ADR
+// 0077, plan 01 Q5).
+func sourceGaps(src *checks.Source) []report.Gap {
+	if src == nil {
+		return nil
+	}
+	out := make([]report.Gap, 0, len(src.Gaps))
+	for _, g := range src.Gaps {
+		g.Detail = strings.TrimSuffix("in --source: "+g.Detail, ": ")
+		out = append(out, g)
+	}
+	return out
 }
 
 // readSource reads --source before any request (answers 1a and 6a). The

@@ -12,6 +12,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Gobbuwu/SiegeKit/internal/authz"
+	"github.com/Gobbuwu/SiegeKit/internal/checks"
+
 	"github.com/Gobbuwu/SiegeKit/internal/audit"
 	"github.com/Gobbuwu/SiegeKit/internal/backend"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
@@ -251,5 +254,31 @@ func TestScanURLBackend(t *testing.T) {
 	servedCollect = collectFake
 	if p := plugin(); code != report.ExitIncomplete || len(*calls) != 0 || p.Stop() != report.StopHostBlocked || p.Requests() != 2 {
 		t.Errorf("blocked: exit %d, %d calls, %+v\n%s", code, len(*calls), p, out)
+	}
+	// What --source could not read is a gap of each check that read it:
+	// backend-live, and the checks that looked for their spec there (ADR
+	// 0077, plan 01 Q5).
+	big := bytes.Repeat([]byte("-- x\n"), checks.MaxFileSize/5+1)
+	if err := os.WriteFile(filepath.Join(repo, "supabase", "migrations", "big.sql"), big, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f = useActive(t)
+	useData(t)
+	f.served = map[string]string{}
+	useBackend(t, backend.Result{Tested: 2, Requests: 2})
+	useAuthz(t, authz.Result{Requests: 1}, nil)
+	t.Setenv(authz.SessionEnv, "Authorization: Bearer B")
+	code, out = scan(true, "abcdefghijklmnop.supabase.co\ntest accounts\n", f, "--backend-url", hostedBackend, "--source", repo, "--authorized-host", "localhost",
+		"--har", writeHAR(t, "http://localhost:3000/rest/basket/1"), "--only", "backend-live,schemathesis,access-control", "http://localhost:3000/")
+	r := readRun(t)
+	for _, id := range []string{backend.ID, "schemathesis", authz.ID} {
+		p := pluginByID(r, id)
+		if p.Status() != report.Ran || p.GapCount() != 1 || p.Completeness() != report.WithGaps {
+			t.Errorf("%s: exit %d, %+v\n%s", id, code, p, out)
+			continue
+		}
+		if g := p.Gaps()[0]; g.Cause != report.GapTooLarge || g.Path != "supabase/migrations/big.sql" || !strings.HasPrefix(g.Detail, "in --source") {
+			t.Errorf("%s: gap %+v", id, g)
+		}
 	}
 }
