@@ -1,0 +1,78 @@
+exit: 0
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  login-throttle       siegekit 0.0.0-dev: 1 login for "tester" with its password from SIEGEKIT_LOGIN_PASSWORD, then 20 with a random wrong password, POST http://localhost:3000/rest/user/login, one per second; the account may be locked
+  login-spray          siegekit 0.0.0-dev: only if login-throttle sees a limit, 20 logins for invented user names (siegekit-nobody-1 and on) with one wrong password, POST http://localhost:3000/rest/user/login, one per second
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+login-throttle can lock the test account "tester". login-spray may send up to 20 logins for invented user names. Type yes to run them: login-throttle: sending 1 login with the right password, then 20 with a wrong one, one per second.
+login-spray: sending 20 logins for invented user names, one per second.
+
+1 issue(s) found by the 2 check(s) that ran.
+
+  login-throttle       ran        0 finding(s) (tested from POST http://localhost:3000/rest/user/login as "tester") (result: limited after 5 of 20 attempts: 429 Too Many Requests) (not proven complete) (7 request(s) answered by the target, 0 refused by SiegeKit)
+  login-spray          ran        1 finding(s) (tested from POST http://localhost:3000/rest/user/login as siegekit-nobody-1 and on) (result: no limit seen in 20 attempts, all answered 401) (not proven complete) (20 request(s) answered by the target, 0 refused by SiegeKit)
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [
+    {
+      "cwes": [
+        "CWE-307"
+      ],
+      "family": "dast",
+      "fingerprint": "e4100989cc504e7f7252c6b101f8fe8c",
+      "location": {
+        "uri": "http://localhost:3000/rest/user/login"
+      },
+      "message": "The app limited failed logins for the one test account, but 20 logins for 20 different invented user names (siegekit-nobody-1 and on), one per second and all with the same wrong password, all got the same answer (401) with no slowdown, block or CAPTCHA. So the limit seen is per account: an attacker who tries one common password on many accounts (password spraying) can make at least 20 such guesses from one address. Many apps limit failed logins at 5 to 30, and NIST SP 800-63B allows at most 100 in a row for one account; SiegeKit does not see a limit set above 20 attempts. If the app has no such limit, also limit failed logins per client address, or across accounts.",
+      "ruleId": "spray-not-limited",
+      "severity": "medium",
+      "sources": [
+        {
+          "plugin": "login-spray",
+          "ruleId": "spray-not-limited"
+        }
+      ],
+      "title": "No limit seen in 20 failed logins across accounts"
+    }
+  ],
+  "mode": "local",
+  "plugins": [
+    {
+      "completeness": "not-proven",
+      "family": "dast",
+      "findings": 0,
+      "id": "login-throttle",
+      "input": "POST http://localhost:3000/rest/user/login as \"tester\"",
+      "requests": 7,
+      "result": "limited after 5 of 20 attempts: 429 Too Many Requests",
+      "status": "ran",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "completeness": "not-proven",
+      "family": "dast",
+      "findings": 1,
+      "id": "login-spray",
+      "input": "POST http://localhost:3000/rest/user/login as siegekit-nobody-1 and on",
+      "requests": 20,
+      "result": "no limit seen in 20 attempts, all answered 401",
+      "status": "ran",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}
+--- audit.log
+{"addresses":["127.0.0.1"],"confirmedHost":"localhost","mode":"local","plugins":["login-throttle","login-spray"],"siegekitVersion":"0.0.0-dev","target":"http://localhost:3000/","verification":"loopback + typed yes"}

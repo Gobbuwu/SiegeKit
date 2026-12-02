@@ -1,0 +1,42 @@
+exit: 0
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  rate-limit           siegekit 0.0.0-dev: up to 20 requests POST http://localhost:3000/api/search, one per second, stopping at the first sign of a limit
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+rate-limit sends up to 20 POST requests to http://localhost:3000/api/search, which can change data. Type yes to run them: rate-limit: sending up to 20 requests, one per second.
+
+No issues found by the 1 check(s) that ran. This does not mean the application is secure.
+
+  rate-limit           ran        0 finding(s) (tested from POST http://localhost:3000/api/search) (result: limit seen after 6 of 20 requests: 429 (limit 5)) (not proven complete) (6 request(s) answered by the target, 0 refused by SiegeKit)
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [],
+  "mode": "local",
+  "plugins": [
+    {
+      "completeness": "not-proven",
+      "family": "dast",
+      "findings": 0,
+      "id": "rate-limit",
+      "input": "POST http://localhost:3000/api/search",
+      "requests": 6,
+      "result": "limit seen after 6 of 20 requests: 429 (limit 5)",
+      "status": "ran",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}
+--- audit.log
+{"addresses":["127.0.0.1"],"confirmedHost":"localhost","mode":"local","plugins":["rate-limit"],"siegekitVersion":"0.0.0-dev","target":"http://localhost:3000/","verification":"loopback + typed yes"}

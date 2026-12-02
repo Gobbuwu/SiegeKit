@@ -1,0 +1,78 @@
+exit: 0
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Already installed (not downloaded again): zap 2.17.0 container image, alpine 3.24.4 container image (runs SiegeKit's relay for web tests).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  zap-active           zap 2.17.0: ZAP attack scan (local targets only)
+  access-control       siegekit 0.0.0-dev: replay 1 GET and HEAD request(s) from a.har as account A, as account C, as account B and with no login
+                       and every GET route of the OpenAPI spec, if one is given or found, filled with IDs from a.har (at most 500, ADR 0052)
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+zap-active send(s) attack payloads that can change or delete data in the app at http://localhost:3000/. Type yes to run them: access-control replays requests, and zap-active attacks 1 recorded request(s) with the sessions of accounts A (the HAR file's session), B (SIEGEKIT_SESSION_B) and C (SIEGEKIT_SESSION_C). Type "test accounts" to confirm they are test accounts you own, not a real person's:   zap-active           runs without the recorded requests - not confirmed: "test accounts" was not typed
+  access-control       not run - not confirmed: "test accounts" was not typed
+
+1 issue(s) found by the 1 check(s) that ran.
+
+  access-control       skipped    0 finding(s) - not confirmed: "test accounts" was not typed
+  zap-active           ran        1 finding(s) (not proven complete) (3 request(s) answered by the target, 0 refused by SiegeKit)
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [
+    {
+      "cwes": [
+        "CWE-1021"
+      ],
+      "family": "dast",
+      "fingerprint": "89e9095f08a5ec5567518eab126692ad",
+      "helpUri": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Frame-Options",
+      "location": {
+        "startLine": 1,
+        "uri": "http://localhost:3000/"
+      },
+      "message": "no X-Frame-Options",
+      "ruleId": "10020",
+      "severity": "medium",
+      "sources": [
+        {
+          "plugin": "zap-active",
+          "ruleId": "10020"
+        }
+      ],
+      "title": "Missing Anti-clickjacking Header"
+    }
+  ],
+  "mode": "local",
+  "plugins": [
+    {
+      "cause": "not-confirmed",
+      "family": "dast",
+      "findings": 0,
+      "id": "access-control",
+      "reason": "not confirmed: \"test accounts\" was not typed",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "completeness": "not-proven",
+      "family": "dast",
+      "findings": 1,
+      "id": "zap-active",
+      "requests": 3,
+      "status": "ran",
+      "tool": "zap",
+      "version": "2.17.0"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}
+--- audit.log
+{"addresses":["127.0.0.1"],"confirmedHost":"localhost","mode":"local","plugins":["zap-active"],"siegekitVersion":"0.0.0-dev","target":"http://localhost:3000/","verification":"loopback + typed yes"}

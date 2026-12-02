@@ -25,6 +25,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/runner"
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
 	"github.com/Gobbuwu/SiegeKit/internal/store"
+	"github.com/Gobbuwu/SiegeKit/internal/urlcheck"
 	"github.com/Gobbuwu/SiegeKit/plugins"
 )
 
@@ -50,7 +51,12 @@ var (
 	stdinIsTerminal = func() bool { return isTerminal(os.Stdin) }
 )
 
-const scanUsage = `Usage: siegekit scan [flags] DIR
+// scanUsage is the scan command's help. --profile's entry names the URL
+// checks --profile quick leaves out, from their declarations (plan 02,
+// Q18).
+var scanUsage = strings.Replace(scanUsageText, "{{profile}}", profileHelp(), 1)
+
+const scanUsageText = `Usage: siegekit scan [flags] DIR
        siegekit scan [--deployed] [--authorized-host HOST] URL
 
 Scans a source directory with the passive checks (no network, nothing is
@@ -90,11 +96,7 @@ Flags:
   --only a,b        run only these plugins or families (sast, sca,
                     secrets, iac, dast), for example --only secrets,trivy
   --skip a,b        do not run these plugins or families
-  --profile NAME    full (default) runs every check; quick leaves out the
-                    attack tests of URL scans (zap-active, nuclei-intrusive,
-                    nuclei-default-login, schemathesis, login-throttle,
-                    login-spray, rate-limit, reset-limit, signup-limit,
-                    code-limit);
+{{profile}}
                     ZAP's attack scan alone can take 30 minutes
   --fail-on LEVEL   exit 3 if a finding is at or above LEVEL
                     (critical, high, medium, low, info; default high)
@@ -766,6 +768,7 @@ func dataDir() (string, error) {
 // writeReports writes the three report formats into dir (mode 0700, files
 // 0600, because findings can point at secrets).
 func writeReports(dir string, run *report.Run) ([]string, error) {
+	run.NotTested = report.NotTested(urlcheck.NotTested())
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -796,4 +799,23 @@ func writeReports(dir string, run *report.Run) ([]string, error) {
 		paths = append(paths, p)
 	}
 	return paths, nil
+}
+
+// quickPlugins are the attack-test plugins --profile quick leaves out.
+var quickPlugins = []string{"zap-active", "nuclei-intrusive", "nuclei-default-login", "schemathesis"}
+
+// profileHelp is --profile's entry in the help, wrapped like the others.
+func profileHelp() string {
+	const indent = "                    "
+	words := strings.Fields("full (default) runs every check; quick leaves out the attack tests of URL scans (" +
+		strings.Join(slices.Concat(quickPlugins, urlcheck.QuickLeavesOut()), ", ") + ");")
+	lines := []string{"  --profile NAME    " + words[0]}
+	for _, w := range words[1:] {
+		if last := &lines[len(lines)-1]; len(*last)+1+len(w) <= 76 {
+			*last += " " + w
+		} else {
+			lines = append(lines, indent+w)
+		}
+	}
+	return strings.Join(lines, "\n")
 }

@@ -1,0 +1,181 @@
+exit: 4
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  nuclei-default-login not run - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  nuclei-intrusive     not run - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  schemathesis         not run - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  zap-active           not run - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  login-throttle       not run - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  rate-limit           not run - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  login-spray          not run - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  reset-limit          not run - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  signup-limit         not run - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  code-limit           not run - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  backend-live         not run - no backend URL was given: pass --backend-url (the Supabase or Firebase Realtime Database URL the app reads from the browser) to test whether its data can be read with the app's public key
+  storage-write        not run - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  access-control-write not run - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+
+No checks completed. Nothing was tested.
+
+  login-throttle       skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  login-spray          skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  rate-limit           skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  reset-limit          skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  signup-limit         skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  code-limit           skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  backend-live         skipped    0 finding(s) - no backend URL was given: pass --backend-url (the Supabase or Firebase Realtime Database URL the app reads from the browser) to test whether its data can be read with the app's public key
+  storage-write        skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  access-control-write skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  nuclei-default-login skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  nuclei-intrusive     skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  schemathesis         skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  zap-active           skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [],
+  "mode": "local",
+  "plugins": [
+    {
+      "cause": "profile",
+      "family": "dast",
+      "findings": 0,
+      "id": "login-throttle",
+      "reason": "not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "cause": "profile",
+      "family": "dast",
+      "findings": 0,
+      "id": "login-spray",
+      "reason": "not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "cause": "profile",
+      "family": "dast",
+      "findings": 0,
+      "id": "rate-limit",
+      "reason": "not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "cause": "profile",
+      "family": "dast",
+      "findings": 0,
+      "id": "reset-limit",
+      "reason": "not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "cause": "profile",
+      "family": "dast",
+      "findings": 0,
+      "id": "signup-limit",
+      "reason": "not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "cause": "profile",
+      "family": "dast",
+      "findings": 0,
+      "id": "code-limit",
+      "reason": "not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "cause": "no-input",
+      "family": "dast",
+      "findings": 0,
+      "id": "backend-live",
+      "reason": "no backend URL was given: pass --backend-url (the Supabase or Firebase Realtime Database URL the app reads from the browser) to test whether its data can be read with the app's public key",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "cause": "profile",
+      "family": "dast",
+      "findings": 0,
+      "id": "storage-write",
+      "reason": "not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "cause": "profile",
+      "family": "dast",
+      "findings": 0,
+      "id": "access-control-write",
+      "reason": "not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "cause": "profile",
+      "family": "dast",
+      "findings": 0,
+      "id": "nuclei-default-login",
+      "reason": "not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it",
+      "status": "skipped",
+      "tool": "nuclei",
+      "version": "3.11.1"
+    },
+    {
+      "cause": "profile",
+      "family": "dast",
+      "findings": 0,
+      "id": "nuclei-intrusive",
+      "reason": "not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it",
+      "status": "skipped",
+      "tool": "nuclei",
+      "version": "3.11.1"
+    },
+    {
+      "cause": "profile",
+      "family": "dast",
+      "findings": 0,
+      "id": "schemathesis",
+      "reason": "not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it",
+      "status": "skipped",
+      "tool": "schemathesis",
+      "version": "4.33.4"
+    },
+    {
+      "cause": "profile",
+      "family": "dast",
+      "findings": 0,
+      "id": "zap-active",
+      "reason": "not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it",
+      "status": "skipped",
+      "tool": "zap",
+      "version": "2.17.0"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}

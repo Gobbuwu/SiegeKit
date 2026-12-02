@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -38,6 +37,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
 	"github.com/Gobbuwu/SiegeKit/internal/served"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
+	"github.com/Gobbuwu/SiegeKit/internal/urlcheck"
 	"github.com/Gobbuwu/SiegeKit/internal/verify"
 	"github.com/Gobbuwu/SiegeKit/plugins"
 )
@@ -122,10 +122,8 @@ type urlScan struct {
 	// Read from the page flags, else from --har, before any request.
 	pageEndpoints map[ratelimit.Page]*ratelimit.Endpoint
 	harPages      ratelimit.HARPages
-	// Read from --mail-catcher before any request; opened when a reset or
-	// sign-up check will run.
+	// Read from --mail-catcher before any request.
 	catcherURL *target.URL
-	catcher    *mailcatcher.Catcher
 	// Read from --backend-url and --source before any request.
 	backend *backend.Backend
 	storage *backend.Storage
@@ -171,46 +169,6 @@ var rateLimitCheck = ratelimit.Check
 // --reset-page and --reset-body (ADR 0055, ADR 0069).
 type pageFlag struct{ url, page, body string }
 
-// pageReason says why a page check has no page to test.
-func (o urlScan) pageReason(p ratelimit.Page) string {
-	flags := fmt.Sprintf("pass %s and --%s-body", p.Flag(), p)
-	if p.PageFlag() != "" {
-		flags = fmt.Sprintf("pass %s (or %s) and --%s-body", p.Flag(), p.PageFlag(), p)
-	}
-	switch {
-	case o.harPages.Unusable[p] != "":
-		return fmt.Sprintf("the %s recorded in %s cannot be tested (%s); %s", p.What(), filepath.Base(o.har), o.harPages.Unusable[p], flags)
-	case o.har != "":
-		return fmt.Sprintf("no %s was given or found in %s: %s, or use that page while recording", p.What(), filepath.Base(o.har), flags)
-	}
-	return fmt.Sprintf("no %s was given: %s, or --har with a recording that uses it", p.What(), flags)
-}
-
-// pageInput says which page a check tested and where it came from.
-func pageInput(e *ratelimit.Endpoint) string {
-	if e.Form {
-		return fmt.Sprintf("POST of the form on %s (from %s)", e.URL, e.From)
-	}
-	if strings.HasPrefix(e.From, "--") {
-		return fmt.Sprintf("POST %s (from %s)", e.URL, e.From)
-	}
-	return fmt.Sprintf("POST %s (recorded in %s)", e.URL, e.From)
-}
-
-// pageMade says what a page check's requests may have made, so the person
-// knows what to clean up (design safety rule 6).
-func pageMade(p ratelimit.Page, r ratelimit.Result) string {
-	switch {
-	case r.Accepted == 0:
-		return ""
-	case p == ratelimit.SignUp:
-		return fmt.Sprintf("; %d answered below 400, so up to %d accounts may have been made, named siegekit-new-...", r.Accepted, r.Accepted)
-	case p == ratelimit.Reset && r.Mail == nil:
-		return fmt.Sprintf("; %d answered below 400, so the app may have sent up to %d emails or texts", r.Accepted, r.Accepted)
-	}
-	return ""
-}
-
 // openCatcher opens the mail catcher; tests replace it.
 var openCatcher = mailcatcher.Open
 
@@ -244,14 +202,6 @@ func (f loginFlags) check(attemptsSet bool) error {
 		return fmt.Errorf("--login-attempts must be from %d to %d", login.MinAttempts, login.MaxAttempts)
 	}
 	return nil
-}
-
-// loginTarget says where the logins go, for plans and reports.
-func loginTarget(lg *login.Login) string {
-	if lg.Page {
-		return "the form on " + lg.URL
-	}
-	return "POST " + lg.URL
 }
 
 // loginCheck runs the login throttling check; tests replace it.
@@ -682,8 +632,9 @@ func findSpec(ctx context.Context, cfg egress.Config, src specSource, deployed b
 	return specResult{state: specNone, reason: fmt.Sprintf("no OpenAPI spec was given with --openapi and none was found at %s", strings.Join(publicmaps.Paths(), ", "))}
 }
 
-// runURL selects the active plugins, asks before installing their images
-// (ADR 0016), prints the plan (ADR 0022), records the run in the audit log
+// runURL selects the active plugins and URL checks, asks before installing
+// their images (ADR 0016), prints the plan (ADR 0022), asks the person for
+// the confirmations the plan needs, records the run in the audit log
 // (ADR 0005) and runs it.
 func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.Mode, verification, confirmed string, o urlScan, src specSource, lg *login.Login, stdout, stderr io.Writer) int {
 	fail := func(err error) int {
@@ -694,50 +645,42 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	if err != nil {
 		return fail(err)
 	}
-	// SiegeKit's own login throttling and served-secrets checks are
-	// selected like plugins.
-	selected, own, err := runner.Select(all, []checks.Check{
-		{ID: login.ID, Name: login.Name, Family: login.Family, Targets: []string{"url"}},
-		{ID: login.SprayID, Name: login.SprayName, Family: login.Family, Targets: []string{"url"}},
-		{ID: ratelimit.ID, Name: ratelimit.Name, Family: ratelimit.Family, Targets: []string{"url"}},
-		{ID: ratelimit.ResetID, Name: ratelimit.Reset.Name(), Family: ratelimit.Family, Targets: []string{"url"}},
-		{ID: ratelimit.SignUpID, Name: ratelimit.SignUp.Name(), Family: ratelimit.Family, Targets: []string{"url"}},
-		{ID: ratelimit.CodeID, Name: ratelimit.Code.Name(), Family: ratelimit.Family, Targets: []string{"url"}},
-		{ID: served.ID, Name: served.Name, Family: served.Family, Targets: []string{"url"}},
-		{ID: publicmaps.ID, Name: publicmaps.Name, Family: publicmaps.Family, Targets: []string{"url"}},
-		{ID: backend.ID, Name: backend.Name, Family: backend.Family, Targets: []string{"url"}},
-		{ID: backend.StorageID, Name: backend.StorageName, Family: backend.StorageFamily, Targets: []string{"url"}},
-		{ID: authz.ID, Name: authz.Name, Family: authz.Family, Targets: []string{"url"}},
-		{ID: authz.WriteID, Name: authz.WriteName, Family: authz.Family, Targets: []string{"url"}},
-	}, "url", o.only, o.skip)
+	// SiegeKit's own URL checks are selected like plugins.
+	selected, own, err := runner.Select(all, urlcheck.Selectable(), "url", o.only, o.skip)
 	if err != nil {
 		return fail(err)
 	}
 	ownSelected := func(id string) bool {
 		return slices.ContainsFunc(own, func(c checks.Check) bool { return c.ID == id })
 	}
-	loginSelected, servedSelected, authzSelected := ownSelected(login.ID), ownSelected(served.ID), ownSelected(authz.ID)
-	writeSelected := ownSelected(authz.WriteID)
-	rateSelected, backendSelected, mapsSelected := ownSelected(ratelimit.ID), ownSelected(backend.ID), ownSelected(publicmaps.ID)
-	spraySelected, storageSelected := ownSelected(login.SprayID), ownSelected(backend.StorageID)
-	pageSelected := map[ratelimit.Page]bool{}
-	for _, p := range ratelimit.Pages {
-		pageSelected[p] = ownSelected(p.ID())
-	}
 	// The served-secrets check runs Gitleaks over the files it fetched
 	// (ADR 0032).
 	var gitleaks *manifest.Manifest
-	if servedSelected {
+	if ownSelected(served.ID) {
 		i := slices.IndexFunc(all, func(m *manifest.Manifest) bool { return m.ID == servedTool })
 		if i < 0 {
 			return fail(fmt.Errorf("built-in plugin %s is missing", servedTool))
 		}
 		gitleaks = all[i]
 	}
-	for _, id := range []string{login.ID, login.SprayID, ratelimit.ID, ratelimit.ResetID, ratelimit.SignUpID, ratelimit.CodeID, authz.WriteID, backend.StorageID} {
-		if ownSelected(id) && runner.ProfileSkip(true, o.profile) != "" && slices.Contains(o.only, id) {
-			return fail(fmt.Errorf("--only names %s, which --profile %s does not run", id, o.profile))
-		}
+	limits := runner.LocalLimits
+	if o.deployed {
+		limits = runner.DeployedLimits
+	}
+	urls := urlcheck.New(urlcheck.Inputs{
+		Target: u, Addrs: addrs, Mode: mode, Profile: o.profile, HostOS: hostOS, Version: version, Limits: limits, Header: o.extraHeaders,
+		Login: lg, LoginAttempts: o.login.attempts, LoginPassword: o.loginPassword,
+		RateEndpoint: o.rateEndpoint, RateRequests: o.rateLimit.requests, Pages: o.pageEndpoints, HARPages: o.harPages, CatcherURL: o.catcherURL,
+		Backend: o.backend, Storage: o.storage, SupabaseKey: o.supabaseKey, Source: o.source, Repo: o.repo, Code: o.code, CodeErr: o.codeErr,
+		HAR: o.har, HARUser: o.harUser, HARRequests: o.harRequests, SessionB: o.sessionB, SessionC: o.sessionC, ReplayWrites: o.replayWrites, Writes: o.writes,
+		Gitleaks: gitleaks,
+	}, urlcheck.Deps{
+		Resolver: resolver, LoginCheck: loginCheck, SprayCheck: sprayCheck, RateLimitCheck: rateLimitCheck, OpenCatcher: openCatcher,
+		Collect: servedCollect, SpecGet: specGet, BackendCheck: backendCheck, KeyCheck: keyCheck, StorageWrite: storageWrite,
+		AuthzCheck: authzCheck, WriteCheck: writeCheck, ConfirmStorage: o.confirmStorage,
+	}, ownSelected)
+	if id := urls.QuickSkipped(o.only); id != "" {
+		return fail(fmt.Errorf("--only names %s, which --profile %s does not run", id, o.profile))
 	}
 	dir, err := dataDir()
 	if err != nil {
@@ -747,6 +690,8 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fail(err)
 	}
+	auditLog := filepath.Join(dir, "audit.log")
+	urls.AuditLog = auditLog
 	// Plugins that do not run in this mode or on this system are reported,
 	// and their images are not offered for download.
 	unavailable := map[string]report.Unavailable{}
@@ -766,17 +711,14 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			runnable = append(runnable, m)
 		}
 	}
-	if servedSelected && hostOS != "linux" {
-		unavailable[served.ID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
-	}
-	if mapsSelected && hostOS != "linux" {
-		unavailable[publicmaps.ID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
-	}
-	// Active plugins need no tool data, but some need pinned files. The
-	// served-secrets check needs the Gitleaks image.
+	// Active plugins need no tool data, but some need pinned files. A URL
+	// check that runs a tool needs its image.
 	toPrepare := runnable
-	if servedSelected && hostOS == "linux" {
-		toPrepare = append(slices.Clip(runnable), gitleaks)
+	tools := urls.Tools()
+	for _, c := range urlcheck.Checks() {
+		if m, ok := tools[c.ID]; ok {
+			toPrepare = append(slices.Clip(toPrepare), m)
+		}
 	}
 	ex, un, _, _, err := prepare(ctx, toPrepare, deps.Roots{Files: rootsIn(dir).Files}, o.consent, stdout)
 	if err != nil {
@@ -784,161 +726,15 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	}
 	env := runner.Environment(ctx, ex)
 	fmt.Fprintf(stdout, "Environment: %s\n", env)
-	if u, ok := un[servedTool]; ok {
-		unavailable[served.ID] = u
-		delete(un, servedTool)
+	toolsOff := map[string]report.Unavailable{}
+	for id, m := range tools {
+		if u, ok := un[m.ID]; ok {
+			toolsOff[id] = u
+			delete(un, m.ID)
+		}
 	}
 	maps.Copy(unavailable, un)
-	if loginSelected {
-		switch {
-		case o.deployed:
-			unavailable[login.ID] = report.Skip(report.CauseTargetMode, "runs only on local targets: deployed targets get only GET and HEAD requests until request limits are measured (M2.10)")
-		case runner.ProfileSkip(true, o.profile) != "":
-			unavailable[login.ID] = report.Skip(report.CauseProfile, runner.ProfileSkip(true, o.profile))
-		case lg == nil:
-			unavailable[login.ID] = report.Skip(report.CauseNoInput, "no login was given: pass --login-url (or --login-page), --login-user and --login-body to test whether failed logins are limited")
-		case o.loginPassword == "":
-			unavailable[login.ID] = report.Skip(report.CauseNoInput, "no password was given: set "+login.PasswordEnv+" to the test account's password; one login with it first shows that the check's logins reach the app's login code (ADR 0062)")
-		case hostOS != "linux":
-			unavailable[login.ID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
-		}
-	}
-	if rateSelected {
-		switch {
-		case o.deployed:
-			unavailable[ratelimit.ID] = report.Skip(report.CauseTargetMode, "runs only on local targets until request limits are measured (M2.10)")
-		case runner.ProfileSkip(true, o.profile) != "":
-			unavailable[ratelimit.ID] = report.Skip(report.CauseProfile, runner.ProfileSkip(true, o.profile))
-		case o.rateEndpoint == nil:
-			unavailable[ratelimit.ID] = report.Skip(report.CauseNoInput, "no URL was given: pass --rate-limit-url (an expensive URL such as a search) to test whether its requests are limited")
-		case hostOS != "linux":
-			unavailable[ratelimit.ID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
-		}
-	}
-	// Spraying runs only after login-throttle, on the same login
-	// (ADR 0055 item 6).
-	if spraySelected {
-		_, loginOff := unavailable[login.ID]
-		switch {
-		case o.deployed:
-			unavailable[login.SprayID] = report.Skip(report.CauseTargetMode, "runs only on local targets: deployed targets get only GET and HEAD requests until request limits are measured (M2.10)")
-		case runner.ProfileSkip(true, o.profile) != "":
-			unavailable[login.SprayID] = report.Skip(report.CauseProfile, runner.ProfileSkip(true, o.profile))
-		case lg == nil:
-			unavailable[login.SprayID] = report.Skip(report.CauseNoInput, "no login was given: pass --login-url (or --login-page), --login-user and --login-body; spraying runs when login-throttle sees a limit on that account")
-		case !loginSelected || loginOff:
-			unavailable[login.SprayID] = report.Skip(report.CauseNoInput, "runs only after login-throttle sees a limit on one account, and login-throttle does not run")
-		case hostOS != "linux":
-			unavailable[login.SprayID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
-		}
-	}
-	for _, p := range ratelimit.Pages {
-		if !pageSelected[p] {
-			continue
-		}
-		switch {
-		case o.deployed:
-			unavailable[p.ID()] = report.Skip(report.CauseTargetMode, "runs only on local targets until request limits are measured (M2.10)")
-		case runner.ProfileSkip(true, o.profile) != "":
-			unavailable[p.ID()] = report.Skip(report.CauseProfile, runner.ProfileSkip(true, o.profile))
-		case o.pageEndpoints[p] == nil:
-			unavailable[p.ID()] = report.Skip(report.CauseNoInput, o.pageReason(p))
-		case hostOS != "linux":
-			unavailable[p.ID()] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
-		}
-	}
-	// The mail catcher is opened (one GET of Mailpit's version) only when
-	// a reset or sign-up check will run; one that does not answer fails
-	// them before they send anything (ADR 0056 item 2).
-	if o.catcherURL != nil {
-		var mailPages []ratelimit.Page
-		for _, p := range []ratelimit.Page{ratelimit.Reset, ratelimit.SignUp} {
-			if _, off := unavailable[p.ID()]; pageSelected[p] && !off {
-				mailPages = append(mailPages, p)
-			}
-		}
-		if len(mailPages) > 0 {
-			rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			c, err := openCatcher(rctx, resolver, o.catcherURL, version)
-			cancel()
-			if err != nil {
-				for _, p := range mailPages {
-					unavailable[p.ID()] = report.Fail("", fmt.Sprintf("%v; no request was sent to the %s", err, p.What()))
-				}
-			}
-			o.catcher = c
-		}
-	}
-	var bp *backendPlan
-	if backendSelected {
-		switch {
-		case o.backend == nil:
-			unavailable[backend.ID] = report.Skip(report.CauseNoInput, "no backend URL was given: pass --backend-url (the Supabase or Firebase Realtime Database URL the app reads from the browser) to test whether its data can be read with the app's public key")
-		case hostOS != "linux":
-			unavailable[backend.ID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
-		default:
-			rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			p, reason := planBackend(rctx, o.backend, mode)
-			cancel()
-			if reason != "" {
-				unavailable[backend.ID] = report.Fail("", reason)
-			}
-			bp = p
-		}
-	}
-	// The storage write test uploads files: local targets only (the
-	// --deployed refusal is in scan.go), off unless asked for, and left out
-	// of --profile quick (ADR 0058 items 1 and 2).
-	var sp *storagePlan
-	if storageSelected {
-		switch {
-		case runner.ProfileSkip(true, o.profile) != "":
-			unavailable[backend.StorageID] = report.Skip(report.CauseProfile, runner.ProfileSkip(true, o.profile))
-		case o.storage == nil:
-			unavailable[backend.StorageID] = report.Skip(report.CauseNoInput, "off unless asked for, because it uploads files: pass --storage-url (the Supabase project URL, or https://firebasestorage.googleapis.com or a local emulator for Firebase) to test whether anyone can upload to the app's storage buckets")
-		case hostOS != "linux":
-			unavailable[backend.StorageID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
-		default:
-			rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			h, reason := planHost(rctx, o.storage.URL, o.storage.URL.Origin(), "storage", mode)
-			cancel()
-			if reason != "" {
-				unavailable[backend.StorageID] = report.Fail("", reason)
-			} else {
-				sp = &storagePlan{s: o.storage, host: h}
-			}
-		}
-	}
-	if authzSelected {
-		switch {
-		case o.harRequests == nil:
-			unavailable[authz.ID] = report.Skip(report.CauseNoInput, "no HAR file was given: pass --har (a browser recording made as test account A) and set "+authz.SessionEnv+" and "+authz.SessionEnvC+" to accounts B's and C's session headers to test access between accounts")
-		case len(o.harRequests.Requests) == 0:
-			unavailable[authz.ID] = report.Skip(report.CauseNoInput, fmt.Sprintf("%s has no GET or HEAD request to replay (%d naming an action left out, ADR 0048); its %d request(s) go to zap-active (ADR 0047)", filepath.Base(o.har), o.harRequests.Action, len(o.harRequests.Recorded)))
-		case hostOS != "linux":
-			unavailable[authz.ID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
-		}
-	}
-	// Write replay changes data: local only, off unless asked for, and
-	// left out of --profile quick (ADR 0049 items 1 and 2).
-	if writeSelected {
-		switch {
-		case o.deployed:
-			unavailable[authz.WriteID] = report.Skip(report.CauseTargetMode, "changes data, so it runs only on local targets")
-		case runner.ProfileSkip(true, o.profile) != "":
-			unavailable[authz.WriteID] = report.Skip(report.CauseProfile, runner.ProfileSkip(true, o.profile))
-		case !o.replayWrites:
-			unavailable[authz.WriteID] = report.Skip(report.CauseNoInput, "off unless asked for, because it changes data: pass --replay-writes with --har (recorded as test account A) to replay its POST, PUT, PATCH and DELETE requests as account B and with no login")
-		case len(o.writes.Writes) == 0:
-			unavailable[authz.WriteID] = report.Skip(report.CauseNoInput, fmt.Sprintf("%s has no POST, PUT, PATCH or DELETE request to replay (%d could log in, log out or lock an account out and are never replayed)", filepath.Base(o.har), o.writes.Lockout))
-		case hostOS != "linux":
-			unavailable[authz.WriteID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
-		}
-	}
-	limits := runner.LocalLimits
-	if o.deployed {
-		limits = runner.DeployedLimits
-	}
+	urls.Prepare(ctx, toolsOff)
 	var planned []string
 	var spec *openapi.Spec
 	noSpec := ""
@@ -956,153 +752,38 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		planned = append(planned, m.ID)
 		fmt.Fprintf(stdout, "  %-20s %s %s: %s\n", m.ID, m.Tool.Name, m.Tool.Version, m.Name)
 	}
-	if loginSelected {
-		if r, ok := unavailable[login.ID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", login.ID, r.Reason())
-		} else {
-			planned = append(planned, login.ID)
-			fmt.Fprintf(stdout, "  %-20s siegekit %s: 1 login for %q with its password from %s, then %d with a random wrong password, %s, one per second; the account may be locked\n",
-				login.ID, version, lg.User, login.PasswordEnv, o.login.attempts, loginTarget(lg))
-		}
-	}
-	if rateSelected {
-		if r, ok := unavailable[ratelimit.ID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", ratelimit.ID, r.Reason())
-		} else {
-			planned = append(planned, ratelimit.ID)
-			fmt.Fprintf(stdout, "  %-20s siegekit %s: up to %d requests %s %s, one per second, stopping at the first sign of a limit\n",
-				ratelimit.ID, version, o.rateLimit.requests, o.rateEndpoint.Method, o.rateEndpoint.URL)
-		}
-	}
-	if spraySelected {
-		if r, ok := unavailable[login.SprayID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", login.SprayID, r.Reason())
-		} else {
-			planned = append(planned, login.SprayID)
-			fmt.Fprintf(stdout, "  %-20s siegekit %s: only if login-throttle sees a limit, %d logins for invented user names (%s and on) with one wrong password, %s, one per second\n",
-				login.SprayID, version, o.login.attempts, login.SprayUser(lg, 1), loginTarget(lg))
-		}
-	}
-	for _, p := range ratelimit.Pages {
-		if !pageSelected[p] {
-			continue
-		}
-		if r, ok := unavailable[p.ID()]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", p.ID(), r.Reason())
-			continue
-		}
-		planned = append(planned, p.ID())
-		e := o.pageEndpoints[p]
-		what := map[ratelimit.Page]string{ratelimit.Reset: "with wrong answers", ratelimit.SignUp: "each with a new user name (siegekit-new-...)", ratelimit.Code: "with wrong codes"}[p]
-		fmt.Fprintf(stdout, "  %-20s siegekit %s: up to %d requests %s, %s, one per second, stopping at the first sign of a limit\n",
-			p.ID(), version, ratelimit.DefaultRequests, pageInput(e), what)
-		if o.catcher != nil && p != ratelimit.Code {
-			fmt.Fprintf(stdout, "  %-20s then counts the emails that arrive at %s, waiting up to %s\n", "", o.catcher, mailcatcher.Max)
-		}
-		if n := o.harPages.More[p]; n > 0 && !strings.HasPrefix(e.From, "--") {
-			fmt.Fprintf(stdout, "  %-20s only the first of the %d %ss recorded is tested\n", "", n+1, p.What())
-		}
-	}
-	if servedSelected {
-		if r, ok := unavailable[served.ID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", served.ID, r.Reason())
-		} else {
-			planned = append(planned, served.ID)
-			fmt.Fprintf(stdout, "  %-20s %s %s: GET the start page and up to %d same-origin scripts, styles, JSON files and source maps it links, then scan them for secrets\n",
-				served.ID, gitleaks.Tool.Name, gitleaks.Tool.Version, served.MaxRequests-1)
-		}
-	}
-	if mapsSelected {
-		if r, ok := unavailable[publicmaps.ID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", publicmaps.ID, r.Reason())
-		} else {
-			planned = append(planned, publicmaps.ID)
-			fmt.Fprintf(stdout, "  %-20s siegekit %s: GET %d paths where API specs are often served, and the source maps of the start page's scripts and styles; report each one served\n",
-				publicmaps.ID, version, len(publicmaps.Paths()))
-		}
-	}
-	if backendSelected {
-		if r, ok := unavailable[backend.ID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", backend.ID, r.Reason())
-		} else {
-			planned = append(planned, backend.ID)
-			from := "table or path names from the app's scripts"
-			if o.repo != nil {
-				from += " and " + o.source
-			}
-			sbKey := "the app's own public key"
-			if o.supabaseKey != "" {
-				sbKey += " (" + backend.KeyEnv + " when the app's scripts have none)"
-			}
-			how := "with " + sbKey + " for Supabase, with no login for Firebase"
-			switch o.backend.Kind {
-			case backend.Supabase:
-				how = "with " + sbKey
-			case backend.Firebase:
-				how = "with no login"
-			}
-			fmt.Fprintf(stdout, "  %-20s siegekit %s: one GET (at most one row) per table or path at %s (%s), %s; %s\n",
-				backend.ID, version, o.backend, joinList(bp.addrs), how, from)
-		}
-	}
-	if storageSelected {
-		if r, ok := unavailable[backend.StorageID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", backend.StorageID, r.Reason())
-		} else {
-			planned = append(planned, backend.StorageID)
-			fmt.Fprintf(stdout, "  %-20s siegekit %s: upload one %d-byte text file to the root of each bucket and to folders named in the app's scripts at %s (%s), read it back and delete it, at most %d files; lists them and asks before the first upload\n",
-				backend.StorageID, version, len(backend.TestContent), o.storage.URL.Origin(), joinList(sp.host.addrs), backend.MaxFiles)
-		}
-	}
-	if authzSelected {
-		if r, ok := unavailable[authz.ID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", authz.ID, r.Reason())
-		} else {
-			planned = append(planned, authz.ID)
-			who := "as account A, " + o.otherAccounts() + "with no login"
-			if o.otherAccounts() == "" {
-				who = "as account A and with no login"
-			}
-			if note := o.accountsNotTested(); note != "" {
-				who += " (" + note + ")"
-			}
-			fmt.Fprintf(stdout, "  %-20s siegekit %s: replay %d GET and HEAD request(s) from %s %s\n",
-				authz.ID, version, len(o.harRequests.Requests), filepath.Base(o.har), who)
-			if !o.deployed {
-				fmt.Fprintf(stdout, "  %-20s and every GET route of the OpenAPI spec, if one is given or found, filled with IDs from %s (at most %d, ADR 0052)\n",
-					"", filepath.Base(o.har), authz.MaxSweep)
-				if routes := o.codeRoutes(); len(routes) > 0 {
-					fmt.Fprintf(stdout, "  %-20s and the %d GET route(s) found in the server code in %s, filled the same way (ADR 0053)\n",
-						"", len(routes), o.source)
-				}
-			}
-		}
-	}
-	if writeSelected {
-		if r, ok := unavailable[authz.WriteID]; ok {
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", authz.WriteID, r.Reason())
-		} else {
-			planned = append(planned, authz.WriteID)
-			who := o.writeSenders()
-			if note := o.accountsNotTested(); note != "" {
-				who += " (" + note + ")"
-			}
-			recorded, tried := o.writes.Recorded()
-			fmt.Fprintf(stdout, "  %-20s siegekit %s: replay %d POST, PUT, PATCH and DELETE request(s) from %s, and try %d PUT, PATCH or DELETE request(s) it did not make on account A's objects, %s, each on a copy of account A's object where the recording shows how A made it; this changes data\n",
-				authz.WriteID, version, recorded, filepath.Base(o.har), tried, who)
-		}
-	}
+	planned = append(planned, urls.Plan(stdout)...)
 	reach := strings.TrimSuffix(u.String(), u.Path)
-	if slices.Contains(planned, backend.ID) {
-		reach += " (and " + o.backend.URL.Origin() + " for backend-live)"
-	}
-	if slices.Contains(planned, backend.StorageID) {
-		reach += " (and " + o.storage.URL.Origin() + " for storage-write)"
+	for _, h := range urls.OtherHosts() {
+		reach += " (and " + h.Origin + " for " + h.ID + ")"
 	}
 	fmt.Fprintf(stdout, "Limits: at most %.0f requests per second, stop after %d failed requests in a row; only %s is reachable, and every request is labeled \"SiegeKit/%s\".\n",
 		limits.Rate, limits.MaxServerErrors, reach, version)
 	if mode == "deployed" {
 		fmt.Fprintln(stdout, "Only GET and HEAD requests are allowed. Some apps change data on a GET, so prefer a staging copy (ADR 0048).")
+	}
+	// refuse stops a planned plugin or URL check the person did not
+	// confirm.
+	refuse := func(id, reason string) {
+		if ownSelected(id) {
+			urls.Refuse(id, reason)
+		} else {
+			unavailable[id] = report.Skip(report.CauseNotConfirmed, reason)
+		}
+		planned = slices.DeleteFunc(planned, func(p string) bool { return p == id })
+		fmt.Fprintf(stdout, "  %-20s not run - %s\n", id, reason)
+	}
+	// needing lists the planned URL checks that need a confirmation of
+	// kind k, with the needs.
+	needing := func(k urlcheck.NeedKind) (ids []string, needs []urlcheck.Need) {
+		for _, id := range urls.Planned() {
+			for _, n := range urls.Needs(id) {
+				if n.Kind == k {
+					ids, needs = append(ids, id), append(needs, n)
+				}
+			}
+		}
+		return ids, needs
 	}
 	// ADR 0005: destructive checks run only after a person confirmed the
 	// run. Private and deployed targets were confirmed above; a loopback
@@ -1119,36 +800,12 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		if len(destructive) > 0 {
 			warn = append(warn, fmt.Sprintf("%s send(s) attack payloads that can change or delete data in the app at %s.", strings.Join(destructive, ", "), u))
 		}
-		// The login check can lock the test account (ADR 0010).
-		if slices.Contains(planned, login.ID) {
-			destructive = append(destructive, login.ID)
-			warn = append(warn, fmt.Sprintf("%s can lock the test account %q.", login.ID, lg.User))
-		}
-		// A POST can create data each time it is sent (ADR 0036).
-		if slices.Contains(planned, ratelimit.ID) && o.rateEndpoint.Method != http.MethodGet {
-			destructive = append(destructive, ratelimit.ID)
-			warn = append(warn, fmt.Sprintf("%s sends up to %d POST requests to %s, which can change data.", ratelimit.ID, o.rateLimit.requests, o.rateEndpoint.URL))
-		}
-		// The page checks make accounts and can send real emails or
-		// texts, and spraying sends logins (ADR 0055 item 8).
-		if slices.Contains(planned, login.SprayID) {
-			destructive = append(destructive, login.SprayID)
-			warn = append(warn, fmt.Sprintf("%s may send up to %d logins for invented user names.", login.SprayID, o.login.attempts))
-		}
-		for _, p := range ratelimit.Pages {
-			if !slices.Contains(planned, p.ID()) {
-				continue
-			}
-			destructive = append(destructive, p.ID())
-			n, to := ratelimit.DefaultRequests, o.pageEndpoints[p].URL
-			switch p {
-			case ratelimit.Reset:
-				warn = append(warn, fmt.Sprintf("%s sends up to %d password-reset requests to %s, so the app may send up to %d emails or texts to the address in them.", p.ID(), n, to, n))
-			case ratelimit.SignUp:
-				warn = append(warn, fmt.Sprintf("%s creates up to %d accounts at %s and may send up to %d emails or texts.", p.ID(), n, to, n))
-			case ratelimit.Code:
-				warn = append(warn, fmt.Sprintf("%s sends up to %d wrong codes to %s.", p.ID(), n, to))
-			}
+		// URL checks that can lock an account, create data or send emails
+		// (ADR 0010, ADR 0036, ADR 0055 item 8).
+		ids, needs := needing(urlcheck.ChangesData)
+		destructive = append(destructive, ids...)
+		for _, n := range needs {
+			warn = append(warn, n.Text)
 		}
 		reason := ""
 		switch {
@@ -1168,47 +825,45 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		}
 		if reason != "" {
 			for _, id := range destructive {
-				unavailable[id] = report.Skip(report.CauseNotConfirmed, reason)
-				planned = slices.DeleteFunc(planned, func(p string) bool { return p == id })
-				fmt.Fprintf(stdout, "  %-20s not run - %s\n", id, reason)
+				refuse(id, reason)
 			}
 		}
 	}
-	// A backend that is not on this machine is someone's hosted service:
-	// the person types its host name, and no flag skips that (answer 2a).
-	backendVerification, backendConfirmed := "loopback", ""
-	if slices.Contains(planned, backend.ID) && bp.remote {
+	// A URL check that reaches a host not on this machine, such as a
+	// hosted backend, is someone's service: the person types its host
+	// name, and no flag skips that (answer 2a).
+	hostVerification := map[string][2]string{}
+	ids, needs := needing(urlcheck.RemoteHost)
+	for i, n := range needs {
 		reason := ""
 		switch {
 		case stdinIsTerminal():
-			fmt.Fprintf(stdout, "%s reads data from %s, which is not on this machine. Type its host name (%s) to confirm it is this app's backend and you may test it: ", backend.ID, o.backend, o.backend.URL.Host)
+			fmt.Fprint(stdout, n.Text)
 			line, _ := o.in.ReadString('\n')
-			if target.Confirmed(o.backend.URL, line) {
-				backendVerification, backendConfirmed = "typed backend host", o.backend.URL.Host
+			if target.Confirmed(n.Host, line) {
+				hostVerification[ids[i]] = [2]string{"typed backend host", n.Host.Host}
+				urls.BackendConfirmed = n.Host.Host
 			} else {
-				reason = fmt.Sprintf("the typed host name did not match %q", o.backend.URL.Host)
+				reason = fmt.Sprintf("the typed host name did not match %q", n.Host.Host)
 			}
 		default:
-			reason = fmt.Sprintf("the backend %s is not on this machine, so a person must type its host name in a terminal; run this command yourself (an AI assistant should ask you to). No flag skips this", o.backend.URL.Host)
+			reason = n.NoTerminal
 		}
 		if reason != "" {
-			unavailable[backend.ID] = report.Skip(report.CauseNotConfirmed, reason)
-			planned = slices.DeleteFunc(planned, func(p string) bool { return p == backend.ID })
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", backend.ID, reason)
+			refuse(ids[i], reason)
 		}
 	}
-	// The access-control check replays account A's session and uses account
-	// B's, and zap-active attacks the HAR file's requests with A's
-	// session (ADR 0047), so a person types that they are test accounts
-	// (owner Q5, 2026-11-21, ADR 0035). No flag or environment variable
-	// skips this: an AI assistant cannot confirm it for the person.
-	authzPlanned := slices.Contains(planned, authz.ID)
-	writePlanned := slices.Contains(planned, authz.WriteID)
+	// The access checks replay account A's session and use account B's,
+	// and zap-active attacks the HAR file's requests with A's session
+	// (ADR 0047), so a person types that they are test accounts (owner Q5,
+	// 2026-11-21, ADR 0035). No flag or environment variable skips this:
+	// an AI assistant cannot confirm it for the person.
+	ids, needs = needing(urlcheck.TestAccounts)
 	recordedPlanned := slices.Contains(planned, zapActive) && o.harRequests != nil && len(o.harRequests.Recorded) > 0
 	var recordedRequests []authz.RecordedRequest
-	if authzPlanned || writePlanned || recordedPlanned {
+	if len(ids) > 0 || recordedPlanned {
 		accounts := "account A (the HAR file's session)"
-		if authzPlanned || writePlanned {
+		if len(ids) > 0 {
 			switch {
 			case o.sessionB != nil && o.sessionC != nil:
 				accounts = "accounts A (the HAR file's session), B (" + authz.SessionEnv + ") and C (" + authz.SessionEnvC + ")"
@@ -1219,11 +874,8 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			}
 		}
 		var who []string
-		if authzPlanned {
-			who = append(who, authz.ID+" replays requests")
-		}
-		if writePlanned {
-			who = append(who, authz.WriteID+" replays writes")
+		for _, n := range needs {
+			who = append(who, n.Text)
 		}
 		if recordedPlanned {
 			who = append(who, fmt.Sprintf("%s attacks %d recorded request(s)", zapActive, len(o.harRequests.Recorded)))
@@ -1246,85 +898,52 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			fmt.Fprintf(stdout, "  %-20s runs without the recorded requests - %s\n", zapActive, reason)
 		}
 		if reason != "" {
-			for _, id := range []string{authz.ID, authz.WriteID} {
-				if slices.Contains(planned, id) {
-					unavailable[id] = report.Skip(report.CauseNotConfirmed, reason)
-					planned = slices.DeleteFunc(planned, func(p string) bool { return p == id })
-					fmt.Fprintf(stdout, "  %-20s not run - %s\n", id, reason)
-				}
+			for _, id := range ids {
+				refuse(id, reason)
 			}
 		}
 	}
-	// Write replay changes data, so after "test accounts" the person reads
-	// the writes and types a second phrase (ADR 0049 item 3). No flag or
-	// environment variable skips it; a program that drives a
-	// pseudo-terminal can type it (ADR 0044).
-	if slices.Contains(planned, authz.WriteID) {
+	// A check that sends writes shows them, and the person types a second
+	// phrase (ADR 0049 item 3).
+	ids, needs = needing(urlcheck.WriteList)
+	for i, n := range needs {
 		reason := ""
 		switch {
 		case stdinIsTerminal():
-			fmt.Fprintf(stdout, "%s will send these %d request(s) to %s:\n", authz.WriteID, len(o.writes.Writes), u)
-			for _, w := range o.writes.Writes {
-				note := ""
-				if w.Tried {
-					note = " (not in the recording)"
-				}
-				if len(w.Steps) > 0 {
-					note += fmt.Sprintf(" (account A first sends %d of its earlier writes again)", len(w.Steps))
-				}
-				fmt.Fprintf(stdout, "  %s%s\n", w.Label(), note)
-			}
-			fmt.Fprintf(stdout, "Each is sent %s; where the recording shows how account A made the object, SiegeKit first makes a copy with A's request. Only what the recording did is tested, plus PUT, PATCH and DELETE on A's objects: record every kind of change the app has (create, edit and delete each kind of object, send each form, finish a purchase). This changes data in the app: use a throwaway database or a snapshot. Type %q to run them: ", o.writeSenders(), changeTestData)
+			fmt.Fprint(stdout, n.Text)
 			line, _ := o.in.ReadString('\n')
-			if strings.TrimSpace(line) != changeTestData {
-				reason = fmt.Sprintf("not confirmed: %q was not typed", changeTestData)
+			if strings.TrimSpace(line) != n.Phrase {
+				reason = fmt.Sprintf("not confirmed: %q was not typed", n.Phrase)
 			}
 		default:
-			reason = fmt.Sprintf("it changes data in the app, so a person must type %q in a terminal; run this command yourself (an AI assistant should ask you to). No flag skips this", changeTestData)
+			reason = n.NoTerminal
 		}
 		if reason != "" {
-			unavailable[authz.WriteID] = report.Skip(report.CauseNotConfirmed, reason)
-			planned = slices.DeleteFunc(planned, func(p string) bool { return p == authz.WriteID })
-			fmt.Fprintf(stdout, "  %-20s not run - %s\n", authz.WriteID, reason)
+			refuse(ids[i], reason)
 		}
 	}
-	// The spec paths are probed once, for the checks that use a spec
-	// and for public-maps (ADR 0046).
-	var probe *publicmaps.Probe
-	var probeErr error
 	// The run's watch on the host (ADR 0071), set once the target answered.
 	var watch *egress.Watch
-	// probeBlock is set when the host stopped serving the app during the
-	// spec probe: what the probe found cannot be told from the block.
-	var probeBlock *egress.Block
-	probeSpecs := func() (publicmaps.Probe, error) {
-		if probe == nil {
-			w := watch.Begin(ctx)
-			p, err := publicmaps.Probe{}, error(nil)
-			if probeBlock = w.Block(); probeBlock == nil {
-				p, err = publicmaps.ProbeSpecs(ctx, specGet, egress.Config{Target: u, Addrs: addrs, Header: o.extraHeaders, VerifyTLS: o.deployed, Version: version, ReadOnly: true, Watch: w}, limits.Rate)
-				probeBlock = w.End(ctx)
-			}
-			if probeBlock != nil {
-				p, err = publicmaps.Probe{Requests: p.Requests}, &egress.BlockedError{Block: probeBlock}
-			}
-			probe, probeErr = &p, err
-		}
-		return *probe, probeErr
-	}
 	if len(planned) > 0 {
-		if err := audit.Append(filepath.Join(dir, "audit.log"), audit.Entry{
+		if err := audit.Append(auditLog, audit.Entry{
 			Time: time.Now().UTC(), Version: version, Target: u.String(), Addresses: addrStrings(addrs),
 			Mode: string(mode), Verification: verification, Confirmed: confirmed, Plugins: planned, Environment: env.String(),
 			ExtraHeaders: headerNames(o.extraHeaders),
 		}); err != nil {
 			return fail(fmt.Errorf("no test was sent: %w", err))
 		}
-		// The backend is another host, so it gets its own entry (ADR 0037).
-		if slices.Contains(planned, backend.ID) {
-			if err := audit.Append(filepath.Join(dir, "audit.log"), audit.Entry{
-				Time: time.Now().UTC(), Version: version, Target: o.backend.String(), Addresses: addrStrings(bp.addrs),
-				Mode: string(mode), Verification: backendVerification, Confirmed: backendConfirmed, Plugins: []string{backend.ID}, Environment: env.String(),
+		// Another host a URL check reaches gets its own entry (ADR 0037).
+		for _, h := range urls.OtherHosts() {
+			if !h.AuditFirst {
+				continue
+			}
+			v, ok := hostVerification[h.ID]
+			if !ok {
+				v = [2]string{"loopback", ""}
+			}
+			if err := audit.Append(auditLog, audit.Entry{
+				Time: time.Now().UTC(), Version: version, Target: h.Target, Addresses: addrStrings(h.Addrs),
+				Mode: string(mode), Verification: v[0], Confirmed: v[1], Plugins: []string{h.ID}, Environment: env.String(),
 			}); err != nil {
 				return fail(fmt.Errorf("no test was sent: %w", err))
 			}
@@ -1335,18 +954,19 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			return fail(fmt.Errorf("%s: %w; no test was sent. Check that the app is running at this address", u, err))
 		}
 		watch = newWatch(cfg)
+		urls.Watch = watch
 		needSpec := slices.ContainsFunc(selected, func(m *manifest.Manifest) bool {
 			return slices.Contains(planned, m.ID) && runner.UsesOpenAPI(m)
 		})
 		// The access-control check adds the spec's routes when there is
 		// one (ADR 0035), but runs without.
 		if needSpec || slices.Contains(planned, authz.ID) {
-			specRes = findSpec(ctx, cfg, src, o.deployed, probeSpecs)
+			specRes = findSpec(ctx, cfg, src, o.deployed, urls.ProbeSpecs(ctx))
 			fmt.Fprintln(stdout, specRes.Line(needSpec))
 			spec, noSpec = specRes.Spec(), specRes.Missing(needSpec)
 			if src.spec == nil && src.path == "" {
 				// The spec was looked for in --source, if given.
-				specGaps = sourceGaps(o.repo)
+				specGaps = urlcheck.SourceGaps(o.repo)
 			}
 			if reason := specRes.Failed(); reason != "" {
 				for _, m := range selected {
@@ -1355,7 +975,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 					// 3, PR #102).
 					if runner.UsesOpenAPI(m) && slices.Contains(planned, m.ID) {
 						unavailable[m.ID] = report.Fail("", reason)
-						if probeBlock != nil {
+						if urls.ProbeBlock() != nil {
 							unavailable[m.ID] = report.BlockedBefore(reason)
 						}
 					}
@@ -1363,394 +983,14 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			}
 		}
 	}
-	// The login check runs first, so other tests' traffic cannot trip a
-	// limit it would then report (ADR 0030).
+	// The URL checks run first, so other tests' traffic cannot trip a
+	// limit they would then report (ADR 0030).
 	started := time.Now().UTC()
-	// Each check's finish holds its facts; its report line is rendered
-	// once, when the check is done (ADR 0077).
-	done := func(f *report.Finish) *report.PluginResult {
-		r := f.Done()
-		return &r
-	}
-	var loginResult *report.PluginResult
-	var loginFindings []findings.Finding
-	var loginRes login.Result
-	if loginSelected {
-		f := report.NewFinish(login.ID, login.Family, "siegekit", version)
-		if r, ok := unavailable[login.ID]; ok {
-			f.Unavailable(r)
-		} else if b := watch.Begin(ctx).Block(); b != nil {
-			runner.HostBlocked(f, b, nil)
-		} else {
-			f.SetInput(fmt.Sprintf("%s as %q", loginTarget(lg), lg.User))
-			fmt.Fprintf(stdout, "%s: sending 1 login with the right password, then %d with a wrong one, one per second.\n", login.ID, o.login.attempts)
-			res, err := loginCheck(ctx, egress.Config{Target: u, Addrs: addrs, Header: o.extraHeaders, VerifyTLS: o.deployed, Version: version, ReadOnly: o.deployed}, lg, o.login.attempts, o.loginPassword)
-			if ctx.Err() != nil {
-				return fail(errors.New("interrupted; no report written"))
-			}
-			f.AddRequests(res.Requests)
-			if res.Form != "" {
-				f.SetInput(fmt.Sprintf("the form on %s (POST %s, %s) as %q", lg.URL, res.URL, res.Form, lg.User))
-			}
-			if err != nil {
-				f.Fail("", err.Error())
-			} else {
-				loginFindings = login.Findings(lg, res, o.login.attempts)
-				loginRes = res
-				f.SetResult(res.Summary(o.login.attempts))
-				f.Ran(len(loginFindings))
-			}
-		}
-		loginResult = done(f)
-	}
-	// Spraying runs right after, and only when login-throttle saw a
-	// limit on one account (ADR 0055 item 6).
-	var sprayResult *report.PluginResult
-	var sprayFindings []findings.Finding
-	if spraySelected {
-		f := report.NewFinish(login.SprayID, login.Family, "siegekit", version)
-		r, off := unavailable[login.SprayID]
-		switch {
-		case off:
-			f.Unavailable(r)
-		case loginResult.Status() != report.Ran:
-			f.Skip(report.CauseNoInput, "runs only after login-throttle sees a limit on one account, and login-throttle did not finish")
-		case !loginRes.Limited:
-			f.Skip(report.CauseNoInput, "login-throttle saw no limit on one account, so many accounts from the same address cannot be limited either; nothing to add")
-		default:
-			if b := watch.Begin(ctx).Block(); b != nil {
-				runner.HostBlocked(f, b, nil)
-				break
-			}
-			f.SetInput(fmt.Sprintf("%s as %s and on", loginTarget(lg), login.SprayUser(lg, 1)))
-			fmt.Fprintf(stdout, "%s: sending %d logins for invented user names, one per second.\n", login.SprayID, o.login.attempts)
-			res, err := sprayCheck(ctx, egress.Config{Target: u, Addrs: addrs, Header: o.extraHeaders, VerifyTLS: o.deployed, Version: version, ReadOnly: o.deployed}, lg, o.login.attempts, loginRes)
-			if ctx.Err() != nil {
-				return fail(errors.New("interrupted; no report written"))
-			}
-			f.AddRequests(res.Requests)
-			if err != nil {
-				f.Fail("", err.Error())
-			} else {
-				sprayFindings = login.SprayFindings(lg, res, o.login.attempts)
-				f.SetResult(res.Summary(o.login.attempts))
-				f.Ran(len(sprayFindings))
-			}
-		}
-		sprayResult = done(f)
-	}
-	// The rate-limit check runs next, before the other checks' traffic.
-	var rateResult *report.PluginResult
-	var rateFindings []findings.Finding
-	if rateSelected {
-		f := report.NewFinish(ratelimit.ID, ratelimit.Family, "siegekit", version)
-		if r, ok := unavailable[ratelimit.ID]; ok {
-			f.Unavailable(r)
-		} else if b := watch.Begin(ctx).Block(); b != nil {
-			runner.HostBlocked(f, b, nil)
-		} else {
-			e := o.rateEndpoint
-			f.SetInput(e.Method + " " + e.URL)
-			fmt.Fprintf(stdout, "%s: sending up to %d requests, one per second.\n", ratelimit.ID, o.rateLimit.requests)
-			res, err := rateLimitCheck(ctx, egress.Config{Target: u, Addrs: addrs, Header: o.extraHeaders, VerifyTLS: o.deployed, Version: version, ReadOnly: o.deployed}, e, o.rateLimit.requests)
-			if ctx.Err() != nil {
-				return fail(errors.New("interrupted; no report written"))
-			}
-			f.AddRequests(res.Requests)
-			if err != nil {
-				f.Fail("", err.Error())
-			} else {
-				rateFindings = ratelimit.Findings(e, res, o.rateLimit.requests)
-				f.SetResult(res.Summary(o.rateLimit.requests))
-				f.Ran(len(rateFindings))
-			}
-		}
-		rateResult = done(f)
-	}
-	// Then the reset, sign-up and code pages (ADR 0055).
-	var pageResults []*report.PluginResult
-	var pageFindings []findings.Finding
-	for _, p := range ratelimit.Pages {
-		if !pageSelected[p] {
-			continue
-		}
-		f := report.NewFinish(p.ID(), ratelimit.Family, "siegekit", version)
-		if r, ok := unavailable[p.ID()]; ok {
-			f.Unavailable(r)
-		} else if b := watch.Begin(ctx).Block(); b != nil {
-			runner.HostBlocked(f, b, nil)
-		} else {
-			e, n := o.pageEndpoints[p], ratelimit.DefaultRequests
-			input := pageInput(e)
-			fmt.Fprintf(stdout, "%s: sending up to %d requests to the %s, one per second.\n", p.ID(), n, p.What())
-			counted := o.catcher != nil && p != ratelimit.Code
-			var mark mailcatcher.Mark
-			var markErr error
-			if counted {
-				mark, markErr = o.catcher.Mark(ctx)
-			}
-			var res ratelimit.Result
-			var err error
-			if markErr != nil {
-				err = fmt.Errorf("%v; no request was sent to the %s", markErr, p.What())
-			} else {
-				res, err = rateLimitCheck(ctx, egress.Config{Target: u, Addrs: addrs, Header: o.extraHeaders, VerifyTLS: o.deployed, Version: version, ReadOnly: o.deployed}, e, n)
-			}
-			if err == nil && counted && res.Accepted > 0 {
-				fmt.Fprintf(stdout, "%s: counting the emails at %s.\n", p.ID(), o.catcher)
-				t, cerr := o.catcher.Settle(ctx, mark, res.To)
-				if cerr != nil {
-					err = fmt.Errorf("the requests were sent, but %v", cerr)
-				} else {
-					res.Mail = &ratelimit.Mail{Catcher: o.catcher.URL.String(), Emails: t.Emails, Settled: t.Settled, Any: len(res.To) == 0}
-				}
-			}
-			if ctx.Err() != nil {
-				return fail(errors.New("interrupted; no report written"))
-			}
-			f.AddRequests(res.Requests + res.Reads)
-			if res.Form != "" {
-				input += ", " + res.Form
-			}
-			if counted {
-				input += "; emails counted at " + o.catcher.String()
-			}
-			f.SetInput(input)
-			if err != nil {
-				f.Fail("", err.Error()+pageMade(p, res))
-			} else {
-				fs := ratelimit.Findings(e, res, n)
-				pageFindings = append(pageFindings, fs...)
-				f.SetResult(res.Summary(n) + pageMade(p, res))
-				f.Ran(len(fs))
-			}
-		}
-		pageResults = append(pageResults, done(f))
-	}
-	// The start page and the files it links are fetched once, for the
-	// served-secrets, backend-live and public-maps checks.
-	_, servedOff := unavailable[served.ID]
-	_, backendOff := unavailable[backend.ID]
-	_, mapsOff := unavailable[publicmaps.ID]
-	_, storageOff := unavailable[backend.StorageID]
-	servedRuns, backendRuns, mapsRuns := servedSelected && !servedOff, backendSelected && !backendOff, mapsSelected && !mapsOff
-	storageRuns := storageSelected && !storageOff
-	var col *collected
-	if servedRuns || backendRuns || mapsRuns || storageRuns {
-		w := watch.Begin(ctx)
-		if b := w.Block(); b != nil {
-			col = &collected{err: &egress.BlockedError{Block: b}, block: b}
-		} else {
-			col = collect(ctx, egress.Config{Target: u, Addrs: addrs, Header: o.extraHeaders, VerifyTLS: o.deployed, Version: version, ReadOnly: true, Watch: w}, limits.Rate)
-			col.block = w.End(ctx)
-		}
-		defer col.cleanup()
-		if ctx.Err() != nil {
-			return fail(errors.New("interrupted; no report written"))
-		}
-	}
-	var servedResult *report.PluginResult
-	var servedFindings []findings.Finding
-	if servedSelected {
-		f := report.NewFinish(served.ID, served.Family, gitleaks.Tool.Name, gitleaks.Tool.Version)
-		if r, ok := unavailable[served.ID]; ok {
-			f.Unavailable(r)
-		} else {
-			fmt.Fprintf(stdout, "%s: scanning the start page and the files it links.\n", served.ID)
-			f, servedFindings = runServed(ctx, ex, gitleaks, u.String(), col, rootsIn(dir).Files, f)
-			if col.block != nil {
-				servedFindings = runner.HostBlocked(f, col.block, servedFindings)
-			}
-			if ctx.Err() != nil {
-				return fail(errors.New("interrupted; no report written"))
-			}
-		}
-		servedResult = done(f)
-	}
-	// The fetches count once, as requests of the first check that ran
-	// that used them.
-	collectCounted := servedRuns
-	var backendResult *report.PluginResult
-	var backendFindings []findings.Finding
-	if backendSelected {
-		f := report.NewFinish(backend.ID, backend.Family, "siegekit", version)
-		if r, ok := unavailable[backend.ID]; ok {
-			f.Unavailable(r)
-		} else {
-			// Fetches made only for this check count as its requests.
-			extra := 0
-			if !servedRuns {
-				extra = col.res.Requests
-			}
-			collectCounted = true
-			if col.block != nil {
-				// Its input, the app's scripts, may be the host's page
-				// (ADR 0071): the backend is not contacted.
-				runner.HostBlocked(f, col.block, nil)
-				f.AddRequests(extra)
-			} else {
-				fmt.Fprintf(stdout, "%s: reading %s.\n", backend.ID, o.backend)
-				backendFindings = runBackend(ctx, bp, col, o.repo, o.supabaseKey, extra, f)
-				if ctx.Err() != nil {
-					return fail(errors.New("interrupted; no report written"))
-				}
-			}
-		}
-		backendResult = done(f)
-	}
-	// After backend-live, so a Supabase host typed there is not asked again.
-	var storageResult *report.PluginResult
-	var storageFindings []findings.Finding
-	if storageSelected {
-		f := report.NewFinish(backend.StorageID, backend.StorageFamily, "siegekit", version)
-		if r, ok := unavailable[backend.StorageID]; ok {
-			f.Unavailable(r)
-		} else {
-			extra := 0
-			if !collectCounted {
-				extra = col.res.Requests
-			}
-			collectCounted = true
-			if col.block != nil {
-				// As for backend-live: nothing is written to storage.
-				runner.HostBlocked(f, col.block, nil)
-				f.AddRequests(extra)
-			} else {
-				var interrupted bool
-				storageFindings, interrupted = o.runStorage(ctx, f, storageRun{
-					plan: sp, col: col, repo: o.repo, supabaseKey: o.supabaseKey, backendConfirmed: backendConfirmed,
-					auditLog: filepath.Join(dir, "audit.log"), mode: string(mode), env: env.String(), extraRequests: extra,
-				}, stdout)
-				if interrupted || ctx.Err() != nil {
-					return fail(errors.New("interrupted; no report written"))
-				}
-			}
-		}
-		storageResult = done(f)
-	}
-	var mapsResult *report.PluginResult
-	var mapsFindings []findings.Finding
-	if mapsSelected {
-		f := report.NewFinish(publicmaps.ID, publicmaps.Family, "siegekit", version)
-		if r, ok := unavailable[publicmaps.ID]; ok {
-			f.Unavailable(r)
-		} else {
-			fmt.Fprintf(stdout, "%s: looking for served API specs and source maps.\n", publicmaps.ID)
-			p, err := probeSpecs()
-			if ctx.Err() != nil {
-				return fail(errors.New("interrupted; no report written"))
-			}
-			f.SetInput(fmt.Sprintf("%d spec path(s) on %s, and the source maps of the files the start page %s links", len(publicmaps.Paths()), u.Origin(), u))
-			f.AddRequests(p.Requests)
-			p.Note(f)
-			if !collectCounted {
-				f.AddRequests(col.res.Requests)
-				collectCounted = true
-			}
-			switch {
-			case probeBlock != nil:
-				runner.HostBlocked(f, probeBlock, nil)
-			case col.block != nil:
-				runner.HostBlocked(f, col.block, nil)
-			case err != nil:
-				f.Fail("", err.Error())
-			case col.err != nil:
-				f.Fail("", "source maps not checked: "+col.err.Error())
-			default:
-				mapsFindings = publicmaps.Findings(p, col.res)
-				f.SetResult(publicmaps.Summary(p, col.res))
-				f.Ran(len(mapsFindings))
-			}
-		}
-		mapsResult = done(f)
-	}
-	var authzResult *report.PluginResult
-	var authzFindings []findings.Finding
-	if authzSelected {
-		f := report.NewFinish(authz.ID, authz.Family, "siegekit", version)
-		if r, ok := unavailable[authz.ID]; ok {
-			f.Unavailable(r)
-		} else {
-			o.harRequests.Sessions = []http.Header{o.sessionB, o.sessionC}
-			inSpec := addSpecRequests(o.harRequests, spec, o.codeRoutes(), o.deployed)
-			input := fmt.Sprintf("%s, %d request(s) recorded as account A", filepath.Base(o.har), len(o.harRequests.Requests)-o.harRequests.FromSpec-o.harRequests.FromSweep)
-			if o.harRequests.FromSpec > 0 {
-				input += fmt.Sprintf("; %d route(s) from the OpenAPI spec %s", o.harRequests.FromSpec, spec.Source)
-			}
-			if n := o.harRequests.FromSweep - o.harRequests.FromCodeSweep; n > 0 {
-				input += fmt.Sprintf("; %d route(s) swept from the OpenAPI spec %s with IDs from the HAR file", n, spec.Source)
-			}
-			input += specRes.AuthzNote()
-			input += o.codeInput(inSpec)
-			input += o.accountsInput()
-			f.SetInput(input)
-			f.AddGaps(specGaps...)
-			var w *egress.Unit
-			if probeBlock == nil {
-				w = watch.Begin(ctx)
-			}
-			switch {
-			case probeBlock != nil:
-				// The spec's routes could not be read (ADR 0071).
-				runner.HostBlocked(f, probeBlock, nil)
-			case w.Block() != nil:
-				runner.HostBlocked(f, w.Block(), nil)
-			default:
-				fmt.Fprintf(stdout, "%s: replaying %d request(s).\n", authz.ID, len(o.harRequests.Requests))
-				res, err := authzCheck(ctx, egress.Config{Target: u, Addrs: addrs, Header: o.extraHeaders, VerifyTLS: o.deployed, Local: !o.deployed, Version: version, ReadOnly: true, Watch: w}, o.harRequests.Requests, authz.Accounts{B: o.sessionB, C: o.sessionC}, limits.Rate)
-				if ctx.Err() != nil {
-					return fail(errors.New("interrupted; no report written"))
-				}
-				f.AddRequests(res.Requests)
-				// A block ends the replay early; End below reports it and
-				// F2 drops what was read from the block page (ADR 0071).
-				if err != nil && !egress.IsBlocked(err) {
-					f.Fail("", err.Error())
-				} else {
-					authzFindings = authz.Findings(u.Origin(), res, o.harUser)
-					f.SetResult(res.Summary(o.harRequests, o.harUser, authz.Count(res, o.harUser)))
-					f.Ran(len(authzFindings))
-				}
-				if b := w.End(ctx); b != nil {
-					authzFindings = runner.HostBlocked(f, b, authzFindings)
-				}
-			}
-		}
-		authzResult = done(f)
-	}
-	// After the read replay, so its answers are those A recorded (ADR 0049).
-	var writeResult *report.PluginResult
-	var writeFindings []findings.Finding
-	if writeSelected {
-		f := report.NewFinish(authz.WriteID, authz.Family, "siegekit", version)
-		if r, ok := unavailable[authz.WriteID]; ok {
-			f.Unavailable(r)
-		} else {
-			recorded, tried := o.writes.Recorded()
-			f.SetInput(fmt.Sprintf("%s, %d write(s) recorded as account A, %d tried on A's objects", filepath.Base(o.har), recorded, tried) + o.accountsInput())
-			w := watch.Begin(ctx)
-			if b := w.Block(); b != nil {
-				runner.HostBlocked(f, b, nil)
-			} else {
-				fmt.Fprintf(stdout, "%s: replaying %d write(s).\n", authz.WriteID, len(o.writes.Writes))
-				res, err := writeCheck(ctx, egress.Config{Target: u, Addrs: addrs, Header: o.extraHeaders, Version: version, Watch: w}, o.writes.Writes, authz.Accounts{B: o.sessionB, C: o.sessionC}, o.harUser, limits.Rate, mode)
-				if ctx.Err() != nil {
-					return fail(errors.New("interrupted; no report written"))
-				}
-				f.AddRequests(res.Requests)
-				if err != nil && !egress.IsBlocked(err) {
-					f.Fail("", err.Error())
-				} else {
-					writeFindings = authz.WriteFindings(u.Origin(), res)
-					f.SetResult(res.WriteSummary(o.writes))
-					f.Ran(len(writeFindings))
-				}
-				if b := w.End(ctx); b != nil {
-					writeFindings = runner.HostBlocked(f, b, writeFindings)
-				}
-			}
-		}
-		writeResult = done(f)
+	urls.Executor, urls.Env, urls.FilesRoot = ex, env.String(), rootsIn(dir).Files
+	urls.Spec, urls.SpecNote, urls.SpecGaps = spec, specRes.AuthzNote(), specGaps
+	first, firstFindings, err := urls.Run(ctx, stdout)
+	if err != nil {
+		return fail(err)
 	}
 	var active runner.ActiveRunner
 	if e, ok := ex.(*sandbox.Engine); ok {
@@ -1770,21 +1010,15 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		Recorded: recordedRequests, RecordedFrom: filepath.Base(o.har), Header: o.extraHeaders, Watch: watch, OpenAPIGaps: specGaps,
 	})
 	if errors.Is(err, context.Canceled) {
-		return fail(errors.New("interrupted; no report written"))
+		return fail(urlcheck.ErrInterrupted)
 	}
 	if err != nil {
 		return fail(err)
 	}
-	var first []report.PluginResult
-	for _, pr := range slices.Concat([]*report.PluginResult{loginResult, sprayResult, rateResult}, pageResults, []*report.PluginResult{servedResult, backendResult, storageResult, mapsResult, authzResult, writeResult}) {
-		if pr != nil {
-			first = append(first, *pr)
-		}
-	}
 	if len(first) > 0 {
 		run.Started = started
 		run.Plugins = append(first, run.Plugins...)
-		if run.Findings = findings.Dedupe(slices.Concat(loginFindings, sprayFindings, rateFindings, pageFindings, servedFindings, backendFindings, storageFindings, mapsFindings, authzFindings, writeFindings, run.Findings)); run.Findings == nil {
+		if run.Findings = findings.Dedupe(slices.Concat(firstFindings, run.Findings)); run.Findings == nil {
 			run.Findings = []findings.Finding{}
 		}
 	}
@@ -1799,104 +1033,9 @@ const zapActive = "zap-active"
 // servedTool is the plugin that reads the served files (ADR 0032).
 const servedTool = "gitleaks"
 
-// runServed runs Gitleaks over the fetched files like a source directory,
-// then places the findings at the URLs the files came from (ADR 0032).
-func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, start string, c *collected, filesRoot string, f *report.Finish) (*report.Finish, []findings.Finding) {
-	input := "the start page " + start + " and the files it links"
-	f.SetInput(input)
-	f.AddRequests(c.res.Requests)
-	if c.err != nil {
-		if !egress.IsBlocked(c.err) || c.block == nil {
-			// A block is the caller's fact, added once by HostBlocked
-			// (ADR 0075).
-			f.Fail("", c.err.Error())
-		}
-		return f, nil
-	}
-	f.SetResult(c.res.Summary())
-	run, err := runner.Run(ctx, ex, []*manifest.Manifest{gl}, runner.Options{Version: version, TargetDir: c.files, WorkDir: c.work, FilesRoot: filesRoot})
-	if err != nil {
-		f.Fail("", err.Error())
-		return f, nil
-	}
-	// Gitleaks' finish whole, a run cut short included: only what names
-	// this check is its own (ADR 0075).
-	out, ok := run.Plugins[0].Reopen()
-	if !ok { // runner.Run's lines always hold their facts; said, not a panic
-		f.Fail("", "SiegeKit bug: the gitleaks run's line has no facts")
-		return f, nil
-	}
-	out.Rename(served.ID, served.Family)
-	out.SetInput(input)
-	out.SetResult(c.res.Summary())
-	out.AddRequests(c.res.Requests)
-	fs := served.Findings(run.Findings, c.res)
-	out.Keep(len(fs))
-	return out, fs
-}
-
-// testAccounts is what a person types to confirm that the access-control
-// check's accounts are test accounts.
+// testAccounts is what a person types to confirm that the access checks'
+// accounts are test accounts.
 const testAccounts = "test accounts"
-
-// changeTestData is what a person types before access-control-write
-// changes data (ADR 0049 item 3).
-const changeTestData = "change test data"
-
-// otherAccounts names the accounts besides A that the replays use, as
-// "as account C, as account B and " (C first, ADR 0051), or "".
-func (o *urlScan) otherAccounts() string {
-	s := ""
-	if o.sessionC != nil {
-		s += "as account C, "
-	}
-	if o.sessionB != nil {
-		s += "as account B, "
-	}
-	if s != "" {
-		s = strings.TrimSuffix(s, ", ") + " and "
-	}
-	return s
-}
-
-// writeSenders names the write replay's senders in the order they send
-// (ADR 0051 item 2).
-func (o *urlScan) writeSenders() string {
-	switch {
-	case o.sessionC != nil && o.sessionB != nil:
-		return "as account C, with no login and as account B"
-	case o.sessionC != nil:
-		return "as account C and with no login"
-	case o.sessionB != nil:
-		return "as account B and with no login"
-	}
-	return "with no login"
-}
-
-// accountsNotTested says which session variables are not set, or "".
-func (o *urlScan) accountsNotTested() string {
-	switch {
-	case o.sessionB == nil && o.sessionC == nil:
-		return authz.SessionEnv + " and " + authz.SessionEnvC + " not set: accounts B and C are not tested"
-	case o.sessionB == nil:
-		return authz.SessionEnv + " not set: account B is not tested"
-	case o.sessionC == nil:
-		return authz.SessionEnvC + " not set: account C, an account outside A's shared spaces, is not tested"
-	}
-	return ""
-}
-
-// accountsInput names the session variables given, for the report.
-func (o *urlScan) accountsInput() string {
-	s := ""
-	if o.sessionB != nil {
-		s += "; account B from " + authz.SessionEnv
-	}
-	if o.sessionC != nil {
-		s += "; account C from " + authz.SessionEnvC
-	}
-	return s
-}
 
 // authzCheck replays the HAR's requests; tests replace it.
 var authzCheck = authz.Check
@@ -1947,108 +1086,4 @@ func joinAddrs(d target.Decision) string {
 		s[i] = a.String()
 	}
 	return strings.Join(s, ", ")
-}
-
-// addSpecRequests adds the spec's routes to the requests access-control
-// replays: its GET routes without parameters on every target (ADR 0035),
-// and on local targets the route sweep, every GET route filled from the
-// IDs A's recording showed (ADR 0052).
-//
-// On local targets it then sweeps the routes read from the server code
-// (ADR 0053), filled the same way, leaving out those the spec already
-// has: the spec says which parameters are required, the code does not.
-// It returns how many code routes the spec already had.
-func addSpecRequests(h *authz.HAR, spec *openapi.Spec, code []authz.SpecRoute, deployed bool) (inSpec int) {
-	specPaths := map[string]bool{}
-	if spec != nil {
-		base, _ := openapi.BasePath(spec.Data, spec.Format)
-		h.AddSpecRoutes(authz.SpecRoutes(spec.Data, spec.Format), base)
-		if !deployed {
-			sw := authz.SweepRoutes(spec.Data, spec.Format)
-			for _, rt := range sw {
-				specPaths[routeShape(base+rt.Path)] = true
-			}
-			h.AddSweepRoutes(sw, base)
-		}
-	}
-	if deployed || len(code) == 0 {
-		return 0
-	}
-	var rest []authz.SpecRoute
-	for _, rt := range code {
-		if specPaths[routeShape(rt.Path)] {
-			inSpec++
-			continue
-		}
-		rest = append(rest, rt)
-	}
-	h.AddSweepRoutes(rest, "")
-	return inSpec
-}
-
-var rePathName = regexp.MustCompile(`\{[^{}/]*\}`)
-
-// routeShape is a route path with its parameter names left out and no
-// trailing slash, so /rooms/{rid} in the code and /rooms/{roomId} in the
-// spec are the same route.
-func routeShape(p string) string {
-	p = rePathName.ReplaceAllString(p, "{}")
-	if len(p) > 1 {
-		p = strings.TrimSuffix(p, "/")
-	}
-	return p
-}
-
-// codeRoutes returns the routes read from --source, or nil.
-func (o *urlScan) codeRoutes() []authz.SpecRoute {
-	if o.code == nil || o.codeErr != nil {
-		return nil
-	}
-	return o.code.Routes
-}
-
-// codeInput describes what was read from the server code, for the
-// report's input line.
-func (o *urlScan) codeInput(inSpec int) string {
-	if o.code == nil {
-		return ""
-	}
-	if o.codeErr != nil {
-		return fmt.Sprintf("; no routes read from the server code in %s (%v)", o.source, o.codeErr)
-	}
-	c := o.code
-	var kinds []string
-	for _, k := range []string{coderoutes.KindGo, coderoutes.KindRocketChat, coderoutes.KindExpress} {
-		if c.Found[k] > 0 {
-			kinds = append(kinds, fmt.Sprintf("%s %d", k, c.Found[k]))
-		}
-	}
-	s := fmt.Sprintf("; server code in %s: %d file(s) read, %d GET route(s) found", o.source, c.Files, len(c.Routes))
-	if len(kinds) > 0 {
-		s += " (" + strings.Join(kinds, ", ") + ")"
-	}
-	if inSpec > 0 {
-		s += fmt.Sprintf(", %d of them also in the OpenAPI spec and swept from it", inSpec)
-	}
-	s += fmt.Sprintf(", %d request(s) swept from them with IDs from the HAR file", o.harRequests.FromCodeSweep)
-	var left []string
-	if c.Unresolved > 0 {
-		left = append(left, fmt.Sprintf("%d route(s) whose path the code builds at run time, as a wildcard or by mounting a router (not swept)", c.Unresolved))
-	}
-	if c.TooBig > 0 {
-		left = append(left, fmt.Sprintf("%d file(s) over the size or count limits (not read)", c.TooBig))
-	}
-	if c.TooDeep > 0 {
-		left = append(left, fmt.Sprintf("%d folder(s) deeper than %d levels (not read)", c.TooDeep, checks.MaxDepth))
-	}
-	if c.Unparsed > 0 {
-		left = append(left, fmt.Sprintf("%d Go file(s) that did not parse", c.Unparsed))
-	}
-	if c.Truncated {
-		left = append(left, "the Go code was too large to follow to the end, so routes may be missing")
-	}
-	if len(left) > 0 {
-		s += "; " + strings.Join(left, "; ")
-	}
-	return s
 }

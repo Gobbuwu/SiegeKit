@@ -1,0 +1,49 @@
+exit: 4
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  login-throttle       not run - no login was given: pass --login-url (or --login-page), --login-user and --login-body to test whether failed logins are limited
+  login-spray          not run - no login was given: pass --login-url (or --login-page), --login-user and --login-body; spraying runs when login-throttle sees a limit on that account
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+
+No checks completed. Nothing was tested.
+
+  login-throttle       skipped    0 finding(s) - no login was given: pass --login-url (or --login-page), --login-user and --login-body to test whether failed logins are limited
+  login-spray          skipped    0 finding(s) - no login was given: pass --login-url (or --login-page), --login-user and --login-body; spraying runs when login-throttle sees a limit on that account
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [],
+  "mode": "local",
+  "plugins": [
+    {
+      "cause": "no-input",
+      "family": "dast",
+      "findings": 0,
+      "id": "login-throttle",
+      "reason": "no login was given: pass --login-url (or --login-page), --login-user and --login-body to test whether failed logins are limited",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "cause": "no-input",
+      "family": "dast",
+      "findings": 0,
+      "id": "login-spray",
+      "reason": "no login was given: pass --login-url (or --login-page), --login-user and --login-body; spraying runs when login-throttle sees a limit on that account",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}

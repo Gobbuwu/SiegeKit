@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"slices"
 	"sort"
 	"time"
 
@@ -159,6 +160,9 @@ type Run struct {
 	// Environment names where the run happened (ADR 0038): results from one
 	// container engine, mode or cgroup version do not carry over to another.
 	Environment *Environment `json:"environment,omitempty"`
+	// NotTested is the HTML report's list of what was not tested; the
+	// writer of the reports sets it (NotTested).
+	NotTested []string `json:"-"`
 }
 
 // Environment is the machine and container engine of a run.
@@ -244,21 +248,28 @@ func (c *Comparison) VersionNote(current string) string {
 	return fmt.Sprintf("The previous run used SiegeKit %s, this one %s: some changes may come from the upgrade, not from the target.", prev, current)
 }
 
-// NotTested lists what automated checks cannot cover (ADR 0009 item 3).
-// Every report shows it.
-var NotTested = []string{
+// notTested lists what automated checks cannot cover, but for the URL
+// checks' own sentences.
+var notTested = []string{
 	// Keep this list true for the current version. Update the web and
 	// language lines when Opengrep (M2.9) lands.
-	"The running application, unless you scanned its URL: a directory scan only reads files. A URL scan crawls the app with ZAP and runs ZAP's passive checks, runs Nuclei's templates for known issues, exposed files and misconfigurations, and asks for common paths with ffuf. Attack tests (ZAP's attack scan, Nuclei's intrusive and default-login templates, Schemathesis's API tests) run only on local targets; deployed targets get only GET and HEAD requests until request limits are measured. ZAP's crawler follows HTML links, so pages that a single-page app builds in JavaScript are mostly not reached. Nuclei runs only its HTTP templates (its TCP, DNS, SSL and JavaScript templates cannot pass SiegeKit's proxy), without out-of-band callbacks (so blind flaws such as blind SSRF are not found), and without its denial-of-service, fuzzing and brute-force templates; its default-login templates, which try each vendor's documented factory logins once, run only on local targets. ffuf guesses 4,751 common paths on local targets but only 210 on deployed targets, so exposed files with other names are missed there. Schemathesis tests an API only with an OpenAPI or Swagger 2.0 spec, given with --openapi or found at one of 11 common paths; APIs without one are not tested by it, and its random inputs can miss bugs. The login throttling check runs only on local targets and only with a login given by --login-url, --login-user and --login-body; it does not see a limit set above the number of attempts it sends (20 by default), one per IP address, or one across many accounts. The rate-limit check runs only on local targets, on one URL given by --rate-limit-url that answers without a login; it does not see a limit set above the number of requests it sends (20 by default), one per IP address, one that only slows answers, or one that shows no 429 or 503 and no rate-limit header. ZAP's attack scan sends request bodies (XML, JSON, forms) only for the requests of a --har recording, so XML external entities (XXE) and flaws in writes the recording does not hold are not tested, and SAML is not tested. The public-maps check looks for an API spec only at 11 common paths (a spec elsewhere, Swagger UI mounted elsewhere than /api-docs and GraphQL schemas are not found) and for the source maps of the files the start page links. The served-secrets check scans for keys only the start page and the same-origin scripts, styles, JSON files and source maps it links (at most 200 requests, 10 MiB each), with Gitleaks' rules: scripts loaded later by other scripts, other pages, files on other origins such as CDNs, inline source maps and files behind a login are not scanned. sqlmap and Nikto are planned for M2.",
+	"The running application, unless you scanned its URL: a directory scan only reads files. A URL scan crawls the app with ZAP and runs ZAP's passive checks, runs Nuclei's templates for known issues, exposed files and misconfigurations, and asks for common paths with ffuf. Attack tests (ZAP's attack scan, Nuclei's intrusive and default-login templates, Schemathesis's API tests) run only on local targets; deployed targets get only GET and HEAD requests until request limits are measured. ZAP's crawler follows HTML links, so pages that a single-page app builds in JavaScript are mostly not reached. Nuclei runs only its HTTP templates (its TCP, DNS, SSL and JavaScript templates cannot pass SiegeKit's proxy), without out-of-band callbacks (so blind flaws such as blind SSRF are not found), and without its denial-of-service, fuzzing and brute-force templates; its default-login templates, which try each vendor's documented factory logins once, run only on local targets. ffuf guesses 4,751 common paths on local targets but only 210 on deployed targets, so exposed files with other names are missed there. Schemathesis tests an API only with an OpenAPI or Swagger 2.0 spec, given with --openapi or found at one of 11 common paths; APIs without one are not tested by it, and its random inputs can miss bugs. ZAP's attack scan sends request bodies (XML, JSON, forms) only for the requests of a --har recording, so XML external entities (XXE) and flaws in writes the recording does not hold are not tested, and SAML is not tested. sqlmap and Nikto are planned for M2.",
 	"The source code, unless you scanned its directory: a URL scan only sends requests to the running app.",
 	"Code in languages without an analyzer: Python (bandit) and Go (gosec) code is analyzed; JavaScript, TypeScript and other languages are not yet (planned for M2). Secrets, dependencies and configuration files are checked in any language.",
 	"Dependency and version-control folders in SiegeKit's own repository checks (backend-rules, dotenv-gitignore, weak-passwords): they do not read .git, node_modules, vendor, .venv, venv or __pycache__. Text files over 1 MiB and folders deeper than 40 levels are not read either; each check names those in its gaps.",
 	"Development dependencies in pnpm lockfiles older than version 9: Trivy leaves them out of its results, so their vulnerabilities are not reported. In npm, Yarn, Bun and uv lockfiles development dependencies are scanned and a finding says when the package is one (measured); other lockfile formats were not measured.",
-	"Access control: whether every request checks that this user may access this record. The access-control check (URL scans with --har) replays only the GET and HEAD requests of a browser recording made as one test account, plus OpenAPI routes without path parameters, as a second account and with no login; it reports an answer only when the second account gets exactly the first account's answer while a request with no login is refused, or when a request with no login gets the first account's answer with its login name in it, or a JSON answer with a field named like a password, hash, secret, key or token that holds a value. It does not test pages the recording did not reach, other IDs than the recorded ones, changes (POST, PUT, PATCH, DELETE), answers that differ on every request, secrets given only to logged-in accounts, or data readable with no login that neither names the first account nor has a field named like a secret. Without --har, access control is not tested.",
 	"Business logic: skipping steps, replaying actions, tampering with prices or limits.",
 	"Authentication and session design decisions that need human judgement.",
 	"Code paths the tools did not reach: pages behind logins that were not configured, endpoints missing from specs, code without fuzz harnesses.",
 	"Systems that were not scanned: cloud accounts, third-party services, infrastructure outside the target.",
+}
+
+// NotTested lists what automated checks cannot cover (ADR 0009 item 3):
+// the general entries, with the sentences of SiegeKit's URL checks, each
+// declared by its check (plan 02, Q18), after the first. Every report
+// shows it.
+func NotTested(urlChecks []string) []string {
+	return slices.Concat(notTested[:1], urlChecks, notTested[1:])
 }
 
 // Complete reports whether every selected plugin ran to completion.
@@ -480,7 +491,7 @@ func WriteHTML(w io.Writer, r *Run) error {
 		"Complete":    r.Complete(),
 		"Gaps":        r.GapCount(),
 		"Plugins":     plugins,
-		"NotTested":   NotTested,
+		"NotTested":   r.NotTested,
 		"Counts": []struct {
 			Name string
 			N    int

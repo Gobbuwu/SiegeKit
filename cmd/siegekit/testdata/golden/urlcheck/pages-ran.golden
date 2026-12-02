@@ -1,0 +1,93 @@
+exit: 0
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  reset-limit          siegekit 0.0.0-dev: up to 20 requests POST http://localhost:3000/rest/user/reset-password (from --reset-url), with wrong answers, one per second, stopping at the first sign of a limit
+  signup-limit         siegekit 0.0.0-dev: up to 20 requests POST http://localhost:3000/api/Users (from --signup-url), each with a new user name (siegekit-new-...), one per second, stopping at the first sign of a limit
+  code-limit           siegekit 0.0.0-dev: up to 20 requests POST http://localhost:3000/rest/2fa/verify (from --code-url), with wrong codes, one per second, stopping at the first sign of a limit
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+reset-limit sends up to 20 password-reset requests to http://localhost:3000/rest/user/reset-password, so the app may send up to 20 emails or texts to the address in them. signup-limit creates up to 20 accounts at http://localhost:3000/api/Users and may send up to 20 emails or texts. code-limit sends up to 20 wrong codes to http://localhost:3000/rest/2fa/verify. Type yes to run them: reset-limit: sending up to 20 requests to the password-reset page, one per second.
+signup-limit: sending up to 20 requests to the sign-up page, one per second.
+code-limit: sending up to 20 requests to the verification-code page (second factor), one per second.
+
+1 issue(s) found by the 3 check(s) that ran.
+
+  reset-limit          ran        0 finding(s) (tested from POST http://localhost:3000/rest/user/reset-password (from --reset-url)) (result: no limit seen in 20 requests, all answered 200 with no rate-limit header; 20 answered below 400, so the app may have sent up to 20 emails or texts) (not proven complete) (20 request(s) answered by the target, 0 refused by SiegeKit)
+  signup-limit         ran        0 finding(s) (tested from POST http://localhost:3000/api/Users (from --signup-url)) (result: no limit seen in 20 requests, all answered 200 with no rate-limit header; 20 answered below 400, so up to 20 accounts may have been made, named siegekit-new-...) (not proven complete) (20 request(s) answered by the target, 0 refused by SiegeKit)
+  code-limit           ran        1 finding(s) (tested from POST http://localhost:3000/rest/2fa/verify (from --code-url)) (result: no limit seen in 20 requests, all answered 200 with no rate-limit header) (not proven complete) (20 request(s) answered by the target, 0 refused by SiegeKit)
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [
+    {
+      "cwes": [
+        "CWE-307"
+      ],
+      "family": "dast",
+      "fingerprint": "694284eb411d67d35d593f1f6086170b",
+      "location": {
+        "uri": "http://localhost:3000/rest/2fa/verify"
+      },
+      "message": "20 wrong codes sent to this verification-code page, one per second, all answered 200, with no 429 or 503 answer, no rate-limit header and no change of answer, so an attacker who has the password can make at least 20 guesses at the second factor. NIST SP 800-63B allows at most 100 failed attempts in a row; SiegeKit does not see a limit set above 20 requests or one per IP address. If there is no limit, lock the login or ask for a new code after a few wrong codes.",
+      "ruleId": "code-not-limited",
+      "severity": "medium",
+      "sources": [
+        {
+          "plugin": "code-limit",
+          "ruleId": "code-not-limited"
+        }
+      ],
+      "title": "No limit seen in 20 wrong verification codes"
+    }
+  ],
+  "mode": "local",
+  "plugins": [
+    {
+      "completeness": "not-proven",
+      "family": "dast",
+      "findings": 0,
+      "id": "reset-limit",
+      "input": "POST http://localhost:3000/rest/user/reset-password (from --reset-url)",
+      "requests": 20,
+      "result": "no limit seen in 20 requests, all answered 200 with no rate-limit header; 20 answered below 400, so the app may have sent up to 20 emails or texts",
+      "status": "ran",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "completeness": "not-proven",
+      "family": "dast",
+      "findings": 0,
+      "id": "signup-limit",
+      "input": "POST http://localhost:3000/api/Users (from --signup-url)",
+      "requests": 20,
+      "result": "no limit seen in 20 requests, all answered 200 with no rate-limit header; 20 answered below 400, so up to 20 accounts may have been made, named siegekit-new-...",
+      "status": "ran",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "completeness": "not-proven",
+      "family": "dast",
+      "findings": 1,
+      "id": "code-limit",
+      "input": "POST http://localhost:3000/rest/2fa/verify (from --code-url)",
+      "requests": 20,
+      "result": "no limit seen in 20 requests, all answered 200 with no rate-limit header",
+      "status": "ran",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}
+--- audit.log
+{"addresses":["127.0.0.1"],"confirmedHost":"localhost","mode":"local","plugins":["reset-limit","signup-limit","code-limit"],"siegekitVersion":"0.0.0-dev","target":"http://localhost:3000/","verification":"loopback + typed yes"}

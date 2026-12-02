@@ -1,0 +1,54 @@
+exit: 4
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  backend-live         siegekit 0.0.0-dev: one GET (at most one row) per table or path at http://127.0.0.1:<port>/ (127.0.0.1), with the app's own public key for Supabase, with no login for Firebase; table or path names from the app's scripts
+  storage-write        siegekit 0.0.0-dev: upload one 36-byte text file to the root of each bucket and to folders named in the app's scripts at http://127.0.0.1:<port> (127.0.0.1), read it back and delete it, at most 5 files; lists them and asks before the first upload
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 (and http://127.0.0.1:<port> for backend-live) (and http://127.0.0.1:<port> for storage-write) is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+
+No checks completed. Nothing was tested.
+This run is incomplete: at least one check failed, timed out or was cut short.
+
+  backend-live         failed     0 finding(s) - stopped by SiegeKit: the host stopped serving the app during this check: after it, the start page answered 403 (text/plain, 25000 bytes); at the run's first check it answered 200 (cut short: host-blocked) (2 request(s) answered by the target, 0 refused by SiegeKit)
+  storage-write        failed     0 finding(s) - stopped by SiegeKit: the host stopped serving the app during this check: after it, the start page answered 403 (text/plain, 25000 bytes); at the run's first check it answered 200 (cut short: host-blocked)
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [],
+  "mode": "local",
+  "plugins": [
+    {
+      "family": "dast",
+      "findings": 0,
+      "id": "backend-live",
+      "reason": "stopped by SiegeKit: the host stopped serving the app during this check: after it, the start page answered 403 (text/plain, 25000 bytes); at the run's first check it answered 200",
+      "requests": 2,
+      "status": "failed",
+      "stop": "host-blocked",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "family": "dast",
+      "findings": 0,
+      "id": "storage-write",
+      "reason": "stopped by SiegeKit: the host stopped serving the app during this check: after it, the start page answered 403 (text/plain, 25000 bytes); at the run's first check it answered 200",
+      "status": "failed",
+      "stop": "host-blocked",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}
+--- audit.log
+{"addresses":["127.0.0.1"],"mode":"local","plugins":["backend-live","storage-write"],"siegekitVersion":"0.0.0-dev","target":"http://localhost:3000/","verification":"loopback"}
+{"addresses":["127.0.0.1"],"mode":"local","plugins":["backend-live"],"siegekitVersion":"0.0.0-dev","target":"http://127.0.0.1:<port>/","verification":"loopback"}

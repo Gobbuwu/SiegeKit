@@ -1,0 +1,203 @@
+exit: 0
+--- stdout
+Usage: siegekit scan [flags] DIR
+       siegekit scan [--deployed] [--authorized-host HOST] URL
+
+Scans a source directory with the passive checks (no network, nothing is
+executed from DIR). Reports are written to --report-dir.
+
+A URL target is checked against the target rules (ADR 0005) first: this
+machine is allowed, a private network address needs you to type its host
+name (or pass it with --authorized-host), and public systems need --deployed
+and proof that you control them. SiegeKit then prints the plan, records the
+run in its audit log, checks with one GET that the target answers, and runs
+the web tests: ZAP's crawler and passive checks, and on local targets only,
+ZAP's attack scan, which can change data. On this machine the attack scan
+asks you to type yes first (or pass --authorized-host with the target's
+host); --yes does not count. Every request goes through SiegeKit's egress
+proxy, which reaches only the target's own address. Web tests run on Linux
+only for now.
+
+With --deployed, SiegeKit gives you a token for the host the first time and
+checks it at the start of every run: publish it at
+/.well-known/siegekit-verify.txt on the target's origin, or as a DNS TXT
+record on _siegekit-verify.HOST. There is no flag to skip this check, and
+the host name must then be typed in a terminal (--authorized-host is only
+for private addresses), so a script or AI assistant cannot confirm a live
+system on its own.
+
+For a preview behind its host's login (such as Vercel Authentication),
+set SIEGEKIT_EXTRA_HEADERS to the host's bypass header, one "Name: value"
+per line, such as "x-vercel-protection-bypass: SECRET". SiegeKit sends it
+on every request to the target, the proof-of-control fetch included, and
+never to another host. Values are hidden in the reports and never printed.
+It refuses, before any request, an empty value or one under 8 characters,
+Host, User-Agent, Content-Type and the connection headers, Cookie,
+Authorization and other login headers, and plain http with --deployed.
+See docs/protected-previews.md.
+
+Flags:
+  --only a,b        run only these plugins or families (sast, sca,
+                    secrets, iac, dast), for example --only secrets,trivy
+  --skip a,b        do not run these plugins or families
+  --profile NAME    full (default) runs every check; quick leaves out the
+                    attack tests of URL scans (zap-active, nuclei-intrusive,
+                    nuclei-default-login, schemathesis, login-throttle,
+                    login-spray, rate-limit, reset-limit, signup-limit,
+                    code-limit, storage-write, access-control-write);
+                    ZAP's attack scan alone can take 30 minutes
+  --fail-on LEVEL   exit 3 if a finding is at or above LEVEL
+                    (critical, high, medium, low, info; default high)
+  --report-dir DIR  where to write report.html, report.json and report.sarif
+                    (default ./siegekit-report)
+  --no-save         do not keep a copy of the run for later comparison
+  --update          refresh downloaded tool data first (network access)
+  --yes             install missing dependencies without asking (for CI)
+  --no-install      install nothing; tests that need a missing dependency
+                    are skipped. The install question also offers the
+                    target's Go modules for gosec, downloaded from
+                    proxy.golang.org (which sees their names and versions)
+                    in a container that gets only copies of the go.mod,
+                    go.sum, go.work and go.work.sum files; modules matching
+                    GOPRIVATE or GONOPROXY are never requested
+  --ca-file FILE    a PEM file of extra CA certificates for the containers
+                    that download (tool data, Go modules), for networks
+                    with TLS inspection; default $SIEGEKIT_CA_FILE
+  --proxy URL       http(s)://host:port of a proxy for those containers,
+                    with no password; default $SIEGEKIT_PROXY. It must be
+                    reachable from a container: not 127.0.0.1 on Linux
+                    (under Colima, host.docker.internal reaches the Mac)
+  --deployed        test a public system you control (proof required)
+  --authorized-host HOST
+                    confirm without a terminal that you are authorized to
+                    test HOST; must match the URL's host exactly
+                    (private addresses only, not --deployed)
+  --require-all     treat tests skipped for a missing or declined dependency
+                    as an incomplete run (exit code 4 unless there are
+                    findings); tests left out by the mode, the profile, a
+                    missing input or the target's files do not count
+  --require-complete
+                    treat files or items a check could not read (the "gaps"
+                    each check names) as an incomplete run (exit code 4
+                    unless there are findings); without it they are named
+                    but do not change the exit code. A check cut short
+                    always makes the run incomplete
+  --openapi FILE_OR_URL
+                    the API's OpenAPI or Swagger 2.0 spec (JSON or YAML) for
+                    Schemathesis and access-control (on local targets every
+                    GET route, filled with IDs from --har); a URL must be on
+                    the target's origin. Without it, SiegeKit looks at
+                    common spec paths on local targets (one GET each)
+  --login-url URL   the app's login endpoint, on the target's origin, for
+                    the login throttling check (local targets only)
+  --login-page URL  instead of --login-url: the page with the login form
+                    (a Next.js Server Action, or a form with a CSRF token).
+                    Before each login SiegeKit reads the page and sends its
+                    form as a browser without JavaScript does
+  --login-user NAME a test account you own; the check may lock it. Its
+                    password goes in SIEGEKIT_LOGIN_PASSWORD: one login with
+                    it first shows that the check's logins reach the app
+  --login-body TEMPLATE
+                    the POST body, with {user} and {password}: JSON if it
+                    starts with {, otherwise a form, for example
+                    '{"email":"{user}","password":"{password}"}'. With
+                    --login-page, the form's fields to fill in, such as
+                    'email={user}&password={password}'
+  --login-attempts N
+                    logins to send with a random wrong password, one per
+                    second (default 20, at most 50)
+  --har FILE        a browser recording (HAR file) made while using the app
+                    as test account A, for the access-control check: its
+                    GET and HEAD requests are replayed as A, as account C
+                    (an account outside every space A shares; session
+                    headers in SIEGEKIT_SESSION_C), as account B (session
+                    headers in SIEGEKIT_SESSION_B, one "Name: value" per
+                    line) and with no login
+  --har-user NAME   account A's login name, as it appears in the app's
+                    answers; reports A's data readable with no login
+  --replay-writes   also replay the HAR file's POST, PUT, PATCH and DELETE
+                    requests as accounts C and B and with no login
+                    (access-control-write, local targets only). It changes
+                    data in the app: use a throwaway database or a
+                    snapshot. A person types "change test data" first.
+                    It also tries PUT, PATCH and DELETE on A's objects.
+                    Record every kind of change the app has (create,
+                    edit and delete each kind of object, send each form,
+                    finish a purchase): what A never did is not tested
+  --rate-limit-url URL
+                    an expensive URL on the target's origin, such as a
+                    search, for the rate-limit check (local targets only);
+                    it may have a query
+  --rate-limit-body BODY
+                    send a POST with this body instead of a GET: JSON if it
+                    starts with { or [, otherwise a form
+  --rate-limit-requests N
+                    requests to send, one per second, stopping at the first
+                    sign of a limit (default 20, at most 50)
+  --reset-url URL, --reset-body BODY
+  --signup-url URL, --signup-body BODY
+  --code-url URL, --code-body BODY
+                    a password-reset, sign-up or verification-code (second
+                    factor) page, for the reset-limit, signup-limit and
+                    code-limit checks (local targets only): 20 POSTs, one
+                    per second. In the body, {wrong} is filled with a new
+                    wrong answer or code each time (required on a code
+                    page), and {new} with a new user name (required on a
+                    sign-up page: up to 20 accounts are made). Without
+                    these flags, the pages are taken from --har when the
+                    recording used them
+  --reset-page URL, --signup-page URL
+                    instead of --reset-url or --signup-url: the page with
+                    the form (a Next.js Server Action, or a form with a
+                    CSRF token). Before each request SiegeKit reads the
+                    page and sends its form as a browser without
+                    JavaScript does; the body names the fields to fill in,
+                    such as 'email={new}%40example.com&password=...'
+  --mail-catcher URL
+                    a local Mailpit (its web address, such as
+                    http://127.0.0.1:8025/) that the app sends its mail
+                    to: reset-limit and signup-limit count the emails that
+                    arrive there for the addresses they sent, and a reset
+                    that answers the same each time but sends fewer emails
+                    than requests counts as limited. SiegeKit only reads
+                    Mailpit's list of messages
+  --backend-url URL the Supabase or Firebase Realtime Database URL the app
+                    reads from the browser, for the backend-live check: one
+                    GET per table or path with the app's own public key.
+                    A backend that is not on this machine must appear in
+                    the app's scripts, and you type its host name in a
+                    terminal; no flag skips that. An app that calls
+                    Supabase only from its server serves no key: set
+                    SIEGEKIT_SUPABASE_KEY to the project's anon or
+                    publishable key (never a secret or service_role key).
+                    On a host not on this machine the project must accept
+                    it (one GET of /auth/v1/settings first), and then the
+                    scripts need not name the host
+  --storage-url URL the app's file storage, for the storage-write test
+                    (local targets only): the Supabase project URL, or
+                    https://firebasestorage.googleapis.com or a local
+                    emulator for Firebase. Uploads one 36-byte text file to
+                    the root of each bucket named in the app's scripts and
+                    to folders named there (at most 5 files), reads it back
+                    and deletes it, with the app's public key. You type
+                    "write test files" after reading the list, and the host
+                    name (the bucket name for hosted Firebase) when the
+                    storage is not on this machine; no flag skips that. A
+                    file whose delete is refused stays and is listed.
+                    SIEGEKIT_SUPABASE_KEY works as for --backend-url
+  --source DIR      the app's repository: whether it uses Supabase (a
+                    supabase/ directory) or Firebase (firebase.json or a
+                    rules file) when the app's scripts do not say, table
+                    names from its Supabase migrations, paths from
+                    database.rules.json, and an
+                    OpenAPI file for Schemathesis when the app serves none,
+                    and on local targets the GET routes of its server code
+                    (Go routers, Rocket.Chat REST API, Express) for the
+                    access-control route sweep (read locally, nothing is
+                    sent but the swept requests to the target)
+
+Before installing a missing dependency (a tool's container image or its
+data), SiegeKit lists it with its size and the tests that need it and asks.
+Without a terminal and without --yes, nothing is installed. Declined
+dependencies skip the tests that need them; the report lists them.
+--- stderr

@@ -1,0 +1,63 @@
+exit: 0
+--- stdout
+Target http://localhost:3000/ resolves to 127.0.0.1 (local mode).
+Target allowed (loopback).
+Environment: <env>
+
+Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
+  rate-limit           siegekit 0.0.0-dev: up to 20 requests GET http://localhost:3000/rest/products/search?q=apple, one per second, stopping at the first sign of a limit
+Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
+rate-limit: sending up to 20 requests, one per second.
+
+1 issue(s) found by the 1 check(s) that ran.
+
+  rate-limit           ran        1 finding(s) (tested from GET http://localhost:3000/rest/products/search?q=apple) (result: no limit seen in 20 requests, all answered 200 with no rate-limit header) (not proven complete) (20 request(s) answered by the target, 0 refused by SiegeKit)
+
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
+--- stderr
+--- report.json
+{
+  "findings": [
+    {
+      "cwes": [
+        "CWE-770"
+      ],
+      "family": "dast",
+      "fingerprint": "6f6ea72bc75794ac6b12caa625765b39",
+      "location": {
+        "uri": "http://localhost:3000/rest/products/search"
+      },
+      "message": "20 GET requests to this URL, one per second, all answered 200, with no 429 or 503 answer and no rate-limit header (RateLimit-*, X-RateLimit-*, Retry-After), so anyone can call it at least 20 times in a row. If this URL is expensive (a search, a report, an AI call) and has no limit, anyone can run up load or cost: limit it per client. SiegeKit does not see a limit set above 20 requests, one that only slows answers, or one that shows no header and no 429 or 503. Check that this is the URL you meant: an app that answers every unknown page (a single-page app) shows no limit there either.",
+      "ruleId": "rate-not-limited",
+      "severity": "low",
+      "sources": [
+        {
+          "plugin": "rate-limit",
+          "ruleId": "rate-not-limited"
+        }
+      ],
+      "title": "No rate limit seen in 20 requests"
+    }
+  ],
+  "mode": "local",
+  "plugins": [
+    {
+      "completeness": "not-proven",
+      "family": "dast",
+      "findings": 1,
+      "id": "rate-limit",
+      "input": "GET http://localhost:3000/rest/products/search?q=apple",
+      "requests": 20,
+      "result": "no limit seen in 20 requests, all answered 200 with no rate-limit header",
+      "status": "ran",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    }
+  ],
+  "schemaVersion": 1,
+  "siegekitVersion": "0.0.0-dev",
+  "target": "http://localhost:3000/"
+}
+--- audit.log
+{"addresses":["127.0.0.1"],"mode":"local","plugins":["rate-limit"],"siegekitVersion":"0.0.0-dev","target":"http://localhost:3000/","verification":"loopback"}
