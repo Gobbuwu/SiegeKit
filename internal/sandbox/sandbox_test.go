@@ -1203,6 +1203,18 @@ func TestPullFinal(t *testing.T) {
 	}
 }
 
+// TestPullHidesSignedURL: a blob download's signed URL in the engine's
+// error is shown without its query (seen 2026-12-02, GHCR blob redirect).
+func TestPullHidesSignedURL(t *testing.T) {
+	out := `Error response from daemon: failed to copy: httpReadSeeker: failed open: failed to do request: Get "https://pkg-containers.githubusercontent.com/ghcrblobs17/blobs/sha256:1a0b?se=2026-12-02T07%3A50%3A00Z&sig=SECRETSIG%3D&ske=2026-12-02": EOF`
+	e, _ := fakePuller(t, out, out, out, out)
+	err := e.Pull(context.Background(), testImage)
+	if err == nil || strings.Contains(err.Error(), "SECRETSIG") || strings.Contains(err.Error(), "se=") ||
+		!strings.Contains(err.Error(), `https://pkg-containers.githubusercontent.com/ghcrblobs17/blobs/sha256:1a0b?(query not shown)": EOF (attempt 4 of 4)`) {
+		t.Errorf("err %v", err)
+	}
+}
+
 // fakePuller is an engine whose pulls print the given answers in turn and
 // fail, except an empty answer, which succeeds. It counts its calls.
 func fakePuller(t *testing.T, answers ...string) (*Engine, func() int) {

@@ -1014,8 +1014,15 @@ func TooManyPullsHint(image, output string) string {
 	return ". The registry limits downloads: wait and run SiegeKit again, or set a mirror for it in your engine (see docs/network.md)"
 }
 
+// urlQuery is a URL's query in engine output. A registry's blob download
+// is redirected to a signed URL whose query holds the signature (GHCR:
+// pkg-containers.githubusercontent.com ...?se=...&sig=..., seen in a
+// failed pull's error, 2026-12-02), so the query is never shown (ADR 0081,
+// as ADR 0079 for files).
+var urlQuery = regexp.MustCompile(`(https?://[^\s"'<>?]*)\?[^\s"'<>]*`)
+
 // lastLine returns the last non-empty line of engine output, or err, without
-// control characters and cut to 300 bytes.
+// control characters or URL queries and cut to 300 bytes.
 func lastLine(s string, err error) string {
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	l := strings.TrimSpace(lines[len(lines)-1])
@@ -1028,6 +1035,7 @@ func lastLine(s string, err error) string {
 		}
 		return r
 	}, strings.ToValidUTF8(l, ""))
+	l = urlQuery.ReplaceAllString(l, "$1?(query not shown)")
 	if len(l) > 300 {
 		l = l[:300]
 	}
