@@ -173,3 +173,123 @@ func TestAccessControl(t *testing.T) {
 		t.Errorf("no GET: %+v", p)
 	}
 }
+
+type writeCall struct {
+	cfg       egress.Config
+	ws        []authz.Write
+	b, c      http.Header
+	loginName string
+	rate      float64
+	mode      target.Mode
+}
+
+func writeFake(res authz.WriteResult, calls *[]writeCall) func(context.Context, egress.Config, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error) {
+	return func(_ context.Context, cfg egress.Config, ws []authz.Write, acc authz.Accounts, loginName string, rate float64, mode target.Mode) (authz.WriteResult, error) {
+		*calls = append(*calls, writeCall{cfg, ws, acc.B, acc.C, loginName, rate, mode})
+		return res, nil
+	}
+}
+
+// writesInputs are a recording with one read, A's create of item 7, its
+// change, and a logout that is never replayed.
+func writesInputs(t *testing.T) Inputs {
+	t.Helper()
+	a := []map[string]string{{"name": "Authorization", "value": "Bearer A"}, {"name": "Content-Type", "value": "application/json"}}
+	entries := []map[string]any{
+		{"request": map[string]any{"method": "GET", "url": "http://localhost:3000/api/items", "headers": a}},
+		{"request": map[string]any{"method": "POST", "url": "http://localhost:3000/api/items/", "headers": a, "postData": map[string]any{"mimeType": "application/json", "text": `{"product":1}`}},
+			"response": map[string]any{"status": 201, "content": map[string]any{"text": `{"data":{"id":7}}`}}},
+		{"request": map[string]any{"method": "PUT", "url": "http://localhost:3000/api/items/7", "headers": a, "postData": map[string]any{"mimeType": "application/json", "text": `{"qty":2}`}}},
+		{"request": map[string]any{"method": "POST", "url": "http://localhost:3000/logout", "headers": a}},
+	}
+	b, err := json.Marshal(map[string]any{"log": map[string]any{"entries": entries}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := harInputs(t, mustURL(t, site), b)
+	if in.Writes, err = authz.ParseWrites(b, in.Target); err != nil {
+		t.Fatal(err)
+	}
+	in.SessionB = session("Bearer B")
+	return in
+}
+
+func TestWriteReplay(t *testing.T) {
+	changed := authz.WriteResult{Requests: 9, Recreated: 2, CleanedUp: 1, BTested: true, Replays: []authz.WriteReplay{{
+		Write: authz.Write{Method: "PUT", Path: "/api/items/7"}, Who: authz.AsB, Sent: "/api/items/8", Recreated: true, Read: true,
+		Before: authz.Answer{Status: 200, Body: []byte(`{"qty":1}`)}, Again: authz.Answer{Status: 200, Body: []byte(`{"qty":1}`)},
+		Answer: authz.Answer{Status: 200}, After: authz.Answer{Status: 200, Body: []byte(`{"qty":2}`)}, Settle: authz.Answer{Status: 200, Body: []byte(`{"qty":2}`)},
+	}}}
+	var calls []writeCall
+	newWrites := func(in Inputs) *Scan {
+		calls = nil
+		return newScan(t, in, Deps{WriteCheck: writeFake(changed, &calls)}, authz.WriteID)
+	}
+
+	// Without --replay-writes the check is off and needs nothing, whatever
+	// the recording holds.
+	s := newWrites(writesInputs(t))
+	o := run(t, s)
+	if p := o.get(t, authz.WriteID); len(calls) != 0 || !strings.Contains(o.out, "access-control-write not run - off unless asked for") || p.Status() != report.Skipped || p.Cause() != report.CauseNoInput || len(s.Needs(authz.WriteID)) != 0 {
+		t.Errorf("off: %+v\n%s", p, o.out)
+	}
+
+	// Asked for: it needs the test accounts and the listed writes typed;
+	// then the writes go with a configuration that allows them, in local
+	// mode, as B, and the change is a high finding.
+	in := writesInputs(t)
+	in.ReplayWrites, in.HARUser = true, "alice"
+	s = newWrites(in)
+	s.Prepare(t.Context(), nil)
+	needs := s.Needs(authz.WriteID)
+	var list *Need
+	for i := range needs {
+		if needs[i].Kind == WriteList {
+			list = &needs[i]
+		}
+	}
+	if len(needs) != 2 || needs[0].Kind != TestAccounts || list == nil || list.Phrase != "change test data" ||
+		!strings.Contains(list.Text, "access-control-write will send these 4 request(s) to http://localhost:3000/:\n  POST /api/items/\n  PUT /api/items/7\n  PATCH /api/items/7 (not in the recording)\n  DELETE /api/items/7 (not in the recording)\n") ||
+		strings.Contains(list.Text, "  POST /logout\n") {
+		t.Fatalf("needs %+v", needs)
+	}
+	o = run(t, s)
+	if len(calls) != 1 ||
+		!strings.Contains(o.out, "access-control-write siegekit 0.0.0-dev: replay 2 POST, PUT, PATCH and DELETE request(s) from a.har, and try 2 PUT, PATCH or DELETE request(s) it did not make on account A's objects, as account B and with no login") {
+		t.Fatalf("%d calls\n%s", len(calls), o.out)
+	}
+	c := calls[0]
+	if c.cfg.ReadOnly || c.cfg.VerifyTLS || c.mode != target.Local || c.rate != 100 || c.loginName != "alice" || c.b.Get("Authorization") != "Bearer B" || len(c.ws) != 4 || c.ws[1].Create == nil || c.ws[1].Create.OldID != "7" {
+		t.Errorf("call %+v", c)
+	}
+	p := o.get(t, authz.WriteID)
+	if p.Status() != report.Ran || p.Requests() != 9 || p.Findings() != 1 || p.Input() != "a.har, 2 write(s) recorded as account A, 2 tried on A's objects; account B from SIEGEKIT_SESSION_B" ||
+		!strings.Contains(p.Result(), "1 not replayed because they could log in, log out or lock an account out: POST /logout") || !strings.Contains(p.Result(), "PUT /api/items/8 as account B") {
+		t.Errorf("plugin %+v", p)
+	}
+	if len(o.fs) != 1 || o.fs[0].RuleID != "cross-account-write" || o.fs[0].Severity != findings.High || o.fs[0].Location.URI != "http://localhost:3000/api/items/7" {
+		t.Errorf("findings %+v", o.fs)
+	}
+
+	// With account C (ADR 0051): C goes first, and the plan, the listing
+	// and the input name it.
+	in = writesInputs(t)
+	in.ReplayWrites, in.SessionC = true, session("Bearer C")
+	s = newWrites(in)
+	s.Prepare(t.Context(), nil)
+	needs = s.Needs(authz.WriteID)
+	o = run(t, s)
+	if len(calls) != 1 || calls[0].c.Get("Authorization") != "Bearer C" || calls[0].b.Get("Authorization") != "Bearer B" ||
+		!strings.Contains(o.out, "on account A's objects, as account C, with no login and as account B, each on a copy") ||
+		len(needs) != 2 || !strings.Contains(needs[1].Text, "Each is sent as account C, with no login and as account B; where") ||
+		!strings.HasSuffix(o.get(t, authz.WriteID).Input(), "; account B from SIEGEKIT_SESSION_B; account C from SIEGEKIT_SESSION_C") {
+		t.Errorf("C: %d calls %+v\n%s", len(calls), needs, o.out)
+	}
+
+	// --profile quick leaves it out.
+	in = writesInputs(t)
+	in.ReplayWrites, in.Profile = true, "quick"
+	if p := run(t, newWrites(in)).get(t, authz.WriteID); len(calls) != 0 || p.Cause() != report.CauseProfile {
+		t.Errorf("quick: %+v", p)
+	}
+}

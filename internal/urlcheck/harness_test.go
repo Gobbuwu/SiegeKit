@@ -67,6 +67,9 @@ func newScan(t *testing.T, in Inputs, d Deps, ids ...string) *Scan {
 	if in.Addrs == nil {
 		in.Addrs = []netip.Addr{netip.MustParseAddr("127.0.0.1")}
 	}
+	if in.Mode == "" {
+		in.Mode = target.Local
+	}
 	if in.HostOS == "" {
 		in.HostOS = "linux"
 	}
