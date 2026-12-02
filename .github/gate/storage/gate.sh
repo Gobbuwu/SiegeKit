@@ -27,8 +27,7 @@ H=$(cd "$(dirname "$0")" && pwd)
 E=$APP_ENGINE
 APP=http://127.0.0.1:8080/
 
-# Pinned images (resolved 2026-11-23). Docker Hub and mirror.gcr.io can each
-# answer 429 to anonymous pulls, so each digest is tried at both.
+# Pinned images (resolved 2026-11-23), pulled with ../pull.sh.
 JRE=library/eclipse-temurin@sha256:d77e090ae1f6970c047b443c6f0a6c1358b0426d44432bb5a7753408cd43de0d
 PG=supabase/postgres@sha256:d15ecf03474e4f5437002f3951f758b8fbfb182c3be311a998873c768ff53d37
 ST=supabase/storage-api@sha256:8a211c1024d661aafee98178d26a2da8d1f43d0b9cddb76b0d6445bee70acdaa
@@ -42,17 +41,7 @@ ENVOY_FILES="envoy.yaml:3697f23b0be9ec5b829f937c600eb9b878f1f778ab510b42ad5e4f14
 cds.yaml:9f2df9e1355cbeda3ecca809bffca9ed439bb18a66b82ca07caf97e27c34c291
 lds.template.yaml:a99cebcc882f5da41baa94a8a632d7ac9e7ad7e0074685267095f1af6e6535fc
 docker-entrypoint.sh:8a0c9503764de32ba39e0d81e73629457b13ec42ef19897e30e4918c996d0508"
-pull() {
-  local reg
-  for _ in 1 2 3; do
-    for reg in docker.io mirror.gcr.io; do
-      if $E pull -q "$reg/$1" >/dev/null 2>&1; then echo "$reg/$1"; return 0; fi
-    done
-    sleep 20
-  done
-  echo "pull failed: $1" >&2
-  return 1
-}
+pull() { "$REPO/.github/gate/pull.sh" "$E" "$1"; }
 
 # Every port the gate listens on is below Linux's ephemeral range (32768 to
 # 60999 by default): a port in it can already be the local port of an
