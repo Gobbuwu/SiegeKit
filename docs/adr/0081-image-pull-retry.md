@@ -44,6 +44,8 @@ Docker made several requests per pull (HTTPS, then HTTP for a local registry); P
 - `TestPullHidesSignedURL`: that signed URL in a failed pull's error is shown without its query on every attempt.
 - `.github/gate/pull.sh`: pulled a pinned Alpine from Docker Hub and refused an unpinned `alpine:3` (development sandbox, Docker 29.9.3). The gate runs it in every job that starts an app.
 
+Accepted as unverified by the coordinator, by name (2026-12-02 08:30Z): Podman's final error line for a 429 (so that Podman does not repeat a pull limit); GHCR's and Docker Hub's real 403 texts; the cause of PR #102's re-run gate job (firebase, Docker, arm64).
+
 ## Consequences
 
 - A dropped connection, a timed-out token request or a 5xx during a first scan no longer leaves checks "not run".
