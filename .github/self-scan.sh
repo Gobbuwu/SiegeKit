@@ -19,6 +19,7 @@
 # the three runs must still be complete, so a broken scan always fails.
 # Trivy scans the tracked files as they are in the working tree (git stash
 # create), not untracked ones.
+# Linux only (GNU realpath and find), like CI's self-scan.
 set -euo pipefail
 
 # Test targets: folders whose dependency files belong to the gate's test

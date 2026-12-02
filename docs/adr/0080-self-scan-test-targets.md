@@ -7,7 +7,7 @@
 
 ## Context
 
-CI's step "Scan SiegeKit itself" ran `siegekit scan --fail-on info .` on the whole repository, and any finding failed the four required Linux `Test` jobs (owner decision, 2026-11-19). Of the checks it runs, only Trivy uses data that changes without a change to SiegeKit: its advisory database is downloaded at each run (`--update`; `plugins/trivy/plugin.json` is the only manifest with a `data` block). So a new advisory in any lockfile of the repository fails every branch at once.
+CI's step "Scan SiegeKit itself" ran `siegekit scan --fail-on info .` on the whole repository, and any finding failed the four required Linux `Test` jobs (owner decision, 2026-11-19). Of the checks it runs, only Trivy uses data that changes without a change to SiegeKit: its advisory database is downloaded at each run (`--update`; `plugins/trivy/plugin.json` is the only manifest with a `data` block, and every plugin that scans a repository has `"network": "none"`, read from `plugins/*/plugin.json` on 2026-12-02). So a new advisory in any lockfile of the repository fails every branch at once.
 
 The repository's only lockfiles other than `go.mod`/`go.sum` are the gate's test apps: `.github/gate/package-lock.json`, `.github/gate/logins/package-lock.json` and `.github/gate/storage/package-lock.json` (firebase-tools and its ~690 packages, ADR 0059). They pin what the gate tests against; none of it is built into SiegeKit or its releases. This broke `main` twice:
 
@@ -27,7 +27,7 @@ Raising each package fixes one instance; the next advisory breaks `main` again, 
 3. **The split is checked on every run**, before any scan: each listed folder has tracked files (a renamed folder fails, so the list cannot go stale); the two copies hold every tracked file exactly once (compared with `git ls-tree`); and `go.mod` and `go.sum`, which ship, are in the `deps` copy.
 4. **Every scan must be complete.** Each report must show every selected check ran, or had no files of its language; `deps` and `fixtures` must show Trivy ran; exit codes other than 0 (and 3 for `fixtures`) fail. So a broken fixture scan fails CI rather than hiding advisories. CI checks each report's engine, Go version and architecture, as before.
 5. **The script takes no scan flags.** Extra `--only`, `--skip` or `--fail-on` flags would override its own (the last flag wins). A network that needs a CA file or proxy uses `SIEGEKIT_CA_FILE` and `SIEGEKIT_PROXY`.
-6. Trivy scans the tracked files as they are in the working tree (`git stash create`, with a fixed author because CI's checkout sets none; the commit is never stored), not untracked files. CI's checkout is clean, so there it is `HEAD`.
+6. Trivy scans the tracked files as they are in the working tree (`git stash create`, with a fixed author because CI's checkout sets none; the commit is never stored; with no change it is `HEAD`), not untracked files. The script needs GNU tools (`realpath -m`, `find -printf`), as on CI's Linux runners; elsewhere it stops with an error before scanning.
 7. Warning text is escaped as GitHub's workflow commands require (`%`, CR and LF in the message; also `:` and `,` in properties), so advisory text from Trivy's database cannot start a workflow command of its own.
 
 ## Evidence
