@@ -149,7 +149,7 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	defer func() { result.Explain() }()
 	fail := func(status report.Status, format string, a ...any) (report.PluginResult, []findings.Finding) {
 		pr.Status = status
-		pr.Outcome.Ended = fmt.Sprintf(format, a...)
+		pr.Finish.Ended = fmt.Sprintf(format, a...)
 		return pr, nil
 	}
 	skip := func(cause report.Cause, format string, a ...any) (report.PluginResult, []findings.Finding) {
@@ -261,7 +261,7 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 			pr.Failures = f
 		}
 		if res.CleanupErr != nil {
-			pr.Outcome.Notes = report.Add(pr.Outcome.Notes, "cleanup failed, a container may still be running: "+res.CleanupErr.Error())
+			pr.Finish.Notes = report.Add(pr.Finish.Notes, "cleanup failed, a container may still be running: "+res.CleanupErr.Error())
 		}
 	}
 	if err != nil {
@@ -280,11 +280,11 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	switch {
 	case blocked != nil:
 		if res.Stop != "" {
-			pr.Outcome.Stops = report.Add(pr.Outcome.Stops, res.StopReason)
+			pr.Finish.Stops = report.Add(pr.Finish.Stops, res.StopReason)
 		}
 		fs, err := readFindings(&pr)
 		if err != nil {
-			pr.Outcome.Lost = err.Error()
+			pr.Finish.Lost = err.Error()
 		}
 		return HostBlocked(pr, blocked, fs)
 	case res.Stopped != "":

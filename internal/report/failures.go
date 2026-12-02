@@ -11,7 +11,7 @@ import (
 // is shown in the check's row and summed in the headline, so a run never
 // reads as clean while its requests failed (error-handling audit
 // 2026-11-29, ADR 0076). A failed step that is not a request, such as a
-// cleanup, is a note in the check's reason (Outcome.Notes).
+// cleanup, is a note in the check's reason (Finish.Notes).
 type Failures struct {
 	ServerErrors int `json:"serverErrors,omitempty"` // answers with a 5xx status
 	Timeout      int `json:"timeout,omitempty"`      // no answer in time

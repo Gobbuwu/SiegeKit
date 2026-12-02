@@ -1789,7 +1789,7 @@ func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, s
 		if !egress.IsBlocked(c.err) || c.block == nil {
 			// A block is the caller's fact, added once by HostBlocked
 			// (ADR 0075).
-			pr.Outcome.Ended = c.err.Error()
+			pr.Finish.Ended = c.err.Error()
 		}
 		pr.Explain()
 		return pr, nil
@@ -1797,7 +1797,7 @@ func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, s
 	pr.Result = c.res.Summary()
 	run, err := runner.Run(ctx, ex, []*manifest.Manifest{gl}, runner.Options{Version: version, TargetDir: c.files, WorkDir: c.work, FilesRoot: filesRoot})
 	if err != nil {
-		pr.Status, pr.Outcome.Ended = report.Failed, err.Error()
+		pr.Status, pr.Finish.Ended = report.Failed, err.Error()
 		pr.Explain()
 		return pr, nil
 	}

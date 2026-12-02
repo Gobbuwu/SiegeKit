@@ -345,7 +345,7 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	defer func() { result.Explain() }()
 	fail := func(status report.Status, format string, a ...any) (report.PluginResult, []findings.Finding) {
 		pr.Status = status
-		pr.Outcome.Ended = fmt.Sprintf(format, a...)
+		pr.Finish.Ended = fmt.Sprintf(format, a...)
 		return pr, nil
 	}
 	skip := func(cause report.Cause, format string, a ...any) (report.PluginResult, []findings.Finding) {
@@ -420,7 +420,7 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 		// outcome, and a failure to delete it is reported.
 		defer func() {
 			if err := removeScratch(ex, image, scratch); err != nil {
-				result.Outcome.Notes = report.Add(result.Outcome.Notes, err.Error())
+				result.Finish.Notes = report.Add(result.Finish.Notes, err.Error())
 			}
 		}()
 	}
@@ -510,9 +510,9 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	if unread.affects(m) {
 		pr = incomplete(pr, unread.reason())
 	}
-	pr.Outcome.Input = opt.Notes[m.ID]
+	pr.Finish.Input = opt.Notes[m.ID]
 	if warning != "" {
-		pr.Outcome.Notes = report.Add(pr.Outcome.Notes, warning)
+		pr.Finish.Notes = report.Add(pr.Finish.Notes, warning)
 	}
 	return pr, fs
 }
@@ -524,7 +524,7 @@ func incomplete(pr report.PluginResult, why string) report.PluginResult {
 	if pr.Status == report.Ran {
 		pr.Status = report.Failed
 	}
-	pr.Outcome.Problems = report.Add(pr.Outcome.Problems, why)
+	pr.Finish.Problems = report.Add(pr.Finish.Problems, why)
 	return pr
 }
 
@@ -533,13 +533,13 @@ func incomplete(pr report.PluginResult, why string) report.PluginResult {
 // gets them and does every step they need, as on a normal end (ADR 0075).
 func stopped(pr report.PluginResult, status sandbox.Status, stop report.Stop, reason string, read func(*report.PluginResult) ([]findings.Finding, error)) (report.PluginResult, []findings.Finding) {
 	pr.Status, pr.Stop = report.Failed, stop
-	pr.Outcome.Stops = report.Add(pr.Outcome.Stops, reason)
+	pr.Finish.Stops = report.Add(pr.Finish.Stops, reason)
 	if status == sandbox.TimedOut {
 		pr.Status = report.TimedOut
 	}
 	fs, err := read(&pr)
 	if err != nil {
-		pr.Outcome.Lost = err.Error()
+		pr.Finish.Lost = err.Error()
 		return pr, nil
 	}
 	pr.Findings = len(fs)
@@ -556,14 +556,14 @@ func HostBlocked(pr report.PluginResult, b *egress.Block, fs []findings.Finding)
 	// its reason leads and an earlier stop, such as the tool's own time
 	// limit, follows it with every other fact the run had.
 	pr.Status, pr.Stop = report.Failed, report.StopHostBlocked
-	pr.Outcome.Stops = report.Add(pr.Outcome.Stops, "stopped by SiegeKit: "+b.Reason)
+	pr.Finish.Stops = report.Add(pr.Finish.Stops, "stopped by SiegeKit: "+b.Reason)
 	kept := fs[:0:0]
 	for _, f := range fs {
 		if !slices.ContainsFunc(f.Answers, func(a findings.Answer) bool { return b.Matches(a.Status, a.Length) }) {
 			kept = append(kept, f)
 		}
 	}
-	pr.Outcome.Dropped += len(fs) - len(kept)
+	pr.Finish.Dropped += len(fs) - len(kept)
 	pr.Findings = len(kept)
 	pr.Explain()
 	return pr, kept

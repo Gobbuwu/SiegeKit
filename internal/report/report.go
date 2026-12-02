@@ -119,9 +119,9 @@ type PluginResult struct {
 	// its findings up to the stop are kept, except for StopHostBlocked,
 	// which drops those read from the host's block page (ADR 0071).
 	Stop Stop `json:"stop,omitempty"`
-	// Outcome holds the facts a tool run's Reason is made from (ADR 0075).
-	// It is not saved.
-	Outcome Outcome `json:"-"`
+	// Finish holds the facts a tool run's Reason is made from (ADR 0075):
+	// the check finish. It is not saved.
+	Finish Finish `json:"-"`
 	// Gaps names what the check could not read, each with a typed cause
 	// (ADR 0067, decision 1); at most MaxGaps are listed and GapCount
 	// counts them all. Gaps do not change the exit code unless
@@ -134,7 +134,7 @@ type PluginResult struct {
 	// Usage is what the check's container used, as the waiter measured it.
 	Usage *Usage `json:"usage,omitempty"`
 	// Failures counts the check's failed requests by kind (ADR 0076); a
-	// failed step such as a cleanup is a note in Reason (Outcome.Notes).
+	// failed step such as a cleanup is a note in Reason (Finish.Notes).
 	Failures *Failures `json:"failures,omitempty"`
 }
 
@@ -673,10 +673,11 @@ code,pre{font:13px ui-monospace,monospace;white-space:pre-wrap;word-break:break-
 </html>
 `))
 
-// Outcome is what a tool run's reason says, kept as facts: each step of a
-// run adds its own and none reads or edits another's text, and Explain
-// renders Reason from them (ADR 0075).
-type Outcome struct {
+// Finish is the check finish: what a tool run's reason says, kept as
+// facts. Each step of a run adds its own and none reads or edits another's
+// text, and Explain renders Reason from them (ADR 0075). It is not
+// errkind.Outcome, the request outcome of one request (GLOSSARY.md).
+type Finish struct {
 	Ended    string   // why the run ended before any finding was read (failed or skipped)
 	Stops    []string // why the run was cut short, in the order the stops came
 	Lost     string   // why a stopped run's report could not be read: no findings kept
@@ -692,11 +693,11 @@ func Add(list []string, v string) []string {
 	return append(list[:len(list):len(list)], v)
 }
 
-// Explain sets Reason from Outcome and the kept findings' count: why the
+// Explain sets Reason from Finish and the kept findings' count: why the
 // run ended, the last stop first, then what left it incomplete, then the
 // notes, one sentence each.
 func (p *PluginResult) Explain() {
-	o := p.Outcome
+	o := p.Finish
 	head := o.Ended
 	if n := len(o.Stops); n > 0 {
 		head = o.Stops[n-1]
