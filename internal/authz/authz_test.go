@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -241,7 +242,7 @@ func TestCheck(t *testing.T) {
 	srv, seen := app(t)
 	waits := noSleep(t)
 	tu := mustTarget(t, srv.URL+"/")
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	var es []entry
 	for _, p := range []string{"/rest/basket/1", "/api/Users", "/rest/user/whoami", "/api/Cards", "/api/Products", "/profile", "/api/public-users", "/assets/i18n/de.json", "/api/settings", "/api/me/settings", "/down"} {
 		es = append(es, entry{"GET", srv.URL + p})
@@ -255,11 +256,18 @@ func TestCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 10 requests answered A with 2xx and were sent three times; /down once.
-	if res.ATried != 11 || res.AFailed != 1 || res.Requests != 31 || len(*seen) != 31 || res.BRefused != 0 || !res.BTested {
+	// 10 requests answered A with 2xx and were sent three times; /down once;
+	// /rest/user/whoami once more as A, because B's answer lines up with
+	// A's word by word (Replay.Again, issue #95); and the control of
+	// /rest/basket/1 (an ID swapped for one that does not exist), the one
+	// path with an ID whose answers are compared (ADR 0074 card 9).
+	if res.ATried != 11 || res.AFailed != 1 || res.Requests != 34 || len(*seen) != 34 || res.BRefused != 0 || !res.BTested {
 		t.Errorf("%+v", res)
 	}
-	if len(*waits) != 30 || (*waits)[0] != 100*time.Millisecond {
+	if !slices.Contains(*seen, "GET /rest/basket/987654321 alice@x.test kept") {
+		t.Errorf("no control read: %q", *seen)
+	}
+	if len(*waits) != 33 || (*waits)[0] != 100*time.Millisecond {
 		t.Errorf("waits %v", *waits)
 	}
 	// A's own headers stay for B and no login; only the session changes.
@@ -285,7 +293,7 @@ func TestCheck(t *testing.T) {
 	if c := Count(res, "alice@x.test"); c != (Counts{Cross: 3, NoLogin: 1, Secrets: 1}) {
 		t.Errorf("count %+v", c)
 	}
-	if s := res.Summary(h, "alice@x.test", Count(res, "alice@x.test")); s != "replayed 11 request(s) from the HAR file: 3 readable by account B; account C not tested (SIEGEKIT_SESSION_C not set), 1 readable with no login, 1 with secret fields for no login; 1 did not answer account A with 2xx and were not sent further" {
+	if s := res.Summary(h, "alice@x.test", Count(res, "alice@x.test")); s != "replayed 11 request(s) from the HAR file: 3 readable by account B; account C not tested (SIEGEKIT_SESSION_C not set), 1 readable with no login, 1 with secret fields for no login; 1 did not answer account A with 2xx and were not sent further; the findings on 3 route(s) with no ID in the URL rest on the older data rule (values the app chose, as there is no control answer for an ID that does not exist), which can take values the framework writes for account A's data; check them by hand: GET /api/Users, GET /profile, GET /api/me/settings" {
 		t.Errorf("summary %q", s)
 	}
 	// Without --har-user, no-login reads are not reported.
@@ -301,7 +309,7 @@ func TestCheckWithoutB(t *testing.T) {
 	srv, seen := app(t)
 	noSleep(t)
 	tu := mustTarget(t, srv.URL+"/")
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	h, err := ParseHAR(har(t, []entry{{"GET", srv.URL + "/rest/basket/1"}, {"GET", srv.URL + "/profile"}}, map[string]string{"Authorization": "Bearer A"}), tu)
 	if err != nil {
 		t.Fatal(err)
@@ -323,7 +331,7 @@ func TestCheckBRefused(t *testing.T) {
 	srv, _ := app(t)
 	noSleep(t)
 	tu := mustTarget(t, srv.URL+"/")
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	h, _ := ParseHAR(har(t, []entry{{"GET", srv.URL + "/rest/basket/1"}}, map[string]string{"Authorization": "Bearer A"}), tu)
 	res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer expired"}}}, 10)
 	if err != nil || res.BRefused != 1 {
@@ -338,7 +346,7 @@ func TestCheckBRefused(t *testing.T) {
 }
 
 func TestCheckRefusesWritableConfig(t *testing.T) {
-	if _, err := Check(context.Background(), egress.Config{}, []Request{{Method: "GET", Path: "/"}}, Accounts{}, 1); err == nil || !strings.Contains(err.Error(), "read-only") {
+	if _, err := Check(context.Background(), egress.Config{Local: true}, []Request{{Method: "GET", Path: "/"}}, Accounts{}, 1); err == nil || !strings.Contains(err.Error(), "read-only") {
 		t.Errorf("%v", err)
 	}
 }
@@ -346,7 +354,7 @@ func TestCheckRefusesWritableConfig(t *testing.T) {
 func TestCheckStopsWhenCancelled(t *testing.T) {
 	srv, _ := app(t)
 	tu := mustTarget(t, srv.URL+"/")
-	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	ctx, cancel := context.WithCancel(context.Background())
 	old := sleep
 	sleep = func(context.Context, time.Duration) error { cancel(); return context.Canceled }
@@ -536,5 +544,117 @@ func TestParseHARRecorded(t *testing.T) {
 	data, _ = json.Marshal(many)
 	if h, err := ParseHAR(data, tu); err != nil || len(h.Recorded) != MaxRecorded || h.RecordedOverLimit != 3 {
 		t.Errorf("limit: %d %d %v", len(h.Recorded), h.RecordedOverLimit, err)
+	}
+}
+
+// TestCheckPrefetch: a Next.js router prefetch of a route's loading
+// boundary (Next-Router-Prefetch: 1) is the same for every account and is
+// not compared; a runtime prefetch (2) and an RSC request are (issue #96).
+func TestCheckPrefetch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			http.Redirect(w, r, "/login", http.StatusTemporaryRedirect)
+			return
+		}
+		fmt.Fprintf(w, `0:{"b":"build","tree":["w",{"children":["__PAGE__",{}]}],"q":%q}`, r.URL.RawQuery)
+	}))
+	defer srv.Close()
+	noSleep(t)
+	tu := mustTarget(t, srv.URL+"/")
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	var f harFile
+	for q, pf := range map[string]string{"_rsc=a": "1", "_rsc=b": "2", "_rsc=c": ""} {
+		var x harEntry
+		x.Request.Method, x.Request.URL = "GET", srv.URL+"/w?"+q
+		x.Request.Headers = []harHeader{{"Authorization", "Bearer A"}, {"RSC", "1"}}
+		if pf != "" {
+			x.Request.Headers = append(x.Request.Headers, harHeader{"Next-Router-Prefetch", pf})
+		}
+		f.Log.Entries = append(f.Log.Entries, x)
+	}
+	b, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := ParseHAR(b, tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := Check(context.Background(), cfg, h.Requests, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range res.Replays {
+		if r.Outsider() {
+			got = append(got, r.Path)
+		}
+	}
+	slices.Sort(got)
+	if want := []string{"/w?_rsc=b", "/w?_rsc=c"}; !slices.Equal(got, want) {
+		t.Errorf("read by C: %q, want %q", got, want)
+	}
+	if s := res.Summary(h, "", Count(res, "")); !strings.Contains(s, "; 1 Next.js router prefetch(es) (Next-Router-Prefetch: 1) not compared") {
+		t.Errorf("summary %q", s)
+	}
+}
+
+// TestCheckShuffledRows: an answer whose rows come in another order on
+// every request differs from A's own second answer in its data words. B's
+// own rows, in the same shape, are not A's data: only random-looking words
+// (a nonce, an ID) may differ from A's answer (the owner's review of PR
+// #99). A nonce that differs is still noise.
+func TestCheckShuffledRows(t *testing.T) {
+	// Rows of names, and rows made only of IDs (the owner's fifth review
+	// of PR #99): an ID looks random, so only the reordering of A's own
+	// rows between its two reads shows that the rows are data.
+	for _, kind := range []string{"names", "ids"} {
+		accounts := map[string][]string{"Bearer A": {"apple", "pear", "plum"}, "Bearer B": {"grape", "lime", "kiwi"}}
+		if kind == "ids" {
+			accounts = map[string][]string{
+				"Bearer A": {"0b6f2c1e-4a8d-4c3e-9f71-2d5a8b9c0e11", "7c1d9e2f-3b4a-4d5c-8e6f-1a2b3c4d5e6f", "e4a1b2c3-d5e6-4f70-8192-a3b4c5d6e7f8"},
+				"Bearer B": {"5f0e1d2c-3b4a-4958-8776-655443322110", "9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d", "c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f"},
+			}
+		}
+		var mu sync.Mutex
+		n := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			n++
+			rows := accounts[r.Header.Get("Authorization")]
+			if rows == nil {
+				http.Error(w, "log in", http.StatusUnauthorized)
+				return
+			}
+			if n%2 == 0 {
+				rows = []string{rows[2], rows[0], rows[1]}
+			}
+			if r.URL.Path == "/nonce" {
+				rows = accounts["Bearer A"] // A's rows for everyone: a leak
+			}
+			fmt.Fprintf(w, `<!DOCTYPE html><script nonce="Kq%020dZw=="></script><ul><li>%s</li><li>%s</li><li>%s</li></ul>`, n, rows[0], rows[1], rows[2])
+		}))
+		noSleep(t)
+		tu := mustTarget(t, srv.URL+"/")
+		cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+		h, err := ParseHAR(har(t, []entry{{"GET", srv.URL + "/rows"}, {"GET", srv.URL + "/nonce"}}, map[string]string{"Authorization": "Bearer A"}), tu)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, 10)
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, r := range res.Replays {
+			if r.CrossAccount() {
+				got = append(got, r.Path)
+			}
+		}
+		if want := []string{"/nonce"}; !slices.Equal(got, want) {
+			t.Errorf("%s: read by B: %q, want %q", kind, got, want)
+		}
 	}
 }

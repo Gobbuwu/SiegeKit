@@ -1,9 +1,12 @@
 package authz
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -24,6 +27,7 @@ type writeEntry struct {
 	status                  int
 	answer                  string
 	headers                 map[string]string
+	answerHeaders           map[string]string
 }
 
 func writeHAR(t *testing.T, es []writeEntry) []byte {
@@ -43,12 +47,16 @@ func writeHAR(t *testing.T, es []writeEntry) []byte {
 			hs = append(hs, hdr{k, v})
 		}
 		req := map[string]any{"method": e.method, "url": e.url, "headers": hs}
+		var ahs []hdr
+		for k, v := range e.answerHeaders {
+			ahs = append(ahs, hdr{k, v})
+		}
 		if e.body != "" || e.mime != "" {
 			req["postData"] = map[string]any{"mimeType": e.mime, "text": e.body}
 		}
 		f.Log.Entries = append(f.Log.Entries, map[string]any{
 			"request":  req,
-			"response": map[string]any{"status": e.status, "content": map[string]any{"mimeType": "application/json", "text": e.answer}},
+			"response": map[string]any{"status": e.status, "headers": ahs, "content": map[string]any{"mimeType": "application/json", "text": e.answer}},
 		})
 	}
 	b, err := json.Marshal(f)
@@ -452,10 +460,10 @@ func TestWriteCheck(t *testing.T) {
 		}
 	}
 	// B fetched its own CSRF token for the form and changed A's
-	// organisation (a redirect, as A's recorded write got), so the request
-	// with no login is not sent on that recorded object.
+	// organisation (a redirect, as A's recorded write got); the request
+	// with no login went first and was sent to the login page.
 	for _, r := range res.Replays {
-		if pathOf(r.Path) == "/orgs/3/settings" && (r.Who == AsB && (!r.CSRFSwapped || r.Answer.Status != http.StatusSeeOther || !r.Accepted()) || r.Who == AsNoLogin && r.NotSent == "") {
+		if pathOf(r.Path) == "/orgs/3/settings" && (r.Who == AsB && (!r.CSRFSwapped || r.Answer.Status != http.StatusSeeOther || r.judge() != vAccepted) || r.Who == AsNoLogin && (r.NotSent != "" || r.judge() == vAccepted)) {
 			t.Errorf("form replay %+v", r)
 		}
 	}
@@ -478,7 +486,7 @@ func TestWriteCheck(t *testing.T) {
 	for _, part := range []string{
 		"replayed 7 write(s) from the HAR file and 3 not in it (PUT, PATCH or DELETE on objects account A read or made) as account B and with no login",
 		"2 high, 1 medium",
-		"3 accepted and may have changed data: PUT /api/items/8 as account B, DELETE /api/items/10 as account B, POST /orgs/3/settings as account B",
+		"3 accepted and may have changed data: PUT /api/items/9 as account B, DELETE /api/items/11 as account B, POST /orgs/3/settings as account B",
 		"12 object(s) made for account A with POST /api/items/, POST /api/cards/, 11 of them deleted again by A",
 		"1 not replayed because they could log in, log out or lock an account out: POST /logout",
 		"1 write(s) were sent with the sender's own CSRF token, taken from a page",
@@ -495,20 +503,21 @@ func TestWriteCheckWithoutCopies(t *testing.T) {
 	noSleep(t)
 	tu := mustTarget(t, srv.URL+"/")
 	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
-	// No recorded create: B's accepted DELETE hit A's recorded item (8,
-	// made here), so the request with no login is not sent.
+	// No recorded create: the request with no login goes first and is
+	// refused, then B's accepted DELETE hits A's recorded item (8, made
+	// here).
 	if a, err := egress.SendHeader(context.Background(), cfg, "POST", "/api/items/", http.Header{"Authorization": {"Bearer A"}}, []byte(`{"Product":3}`), 1<<10); err != nil || a.Status != 201 {
 		t.Fatal(a, err)
 	}
 	ws := []Write{{Method: "DELETE", Path: "/api/items/8", Header: http.Header{"Authorization": {"Bearer A"}}}}
 	res, err := WriteCheck(context.Background(), cfg, ws, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, "", 10, target.Local)
-	if err != nil || len(res.Replays) != 2 || res.Replays[1].NotSent == "" || res.Replays[0].Recreated {
+	if err != nil || len(res.Replays) != 2 || res.Replays[0].Who != AsNoLogin || res.Replays[0].NotSent != "" || res.Replays[0].judge() == vAccepted || res.Replays[1].Who != AsB || res.Replays[1].Recreated {
 		t.Fatalf("%+v %v", res, err)
 	}
 	if fs := WriteFindings(srv.URL, res); len(fs) != 1 || fs[0].Severity != findings.High || !strings.Contains(fs[0].Message, "recorded object") {
 		t.Errorf("%+v", fs)
 	}
-	if s := res.WriteSummary(nil); !strings.Contains(s, "not tested with no login, because B's replay was accepted on A's recorded object: DELETE /api/items/8") {
+	if s := res.WriteSummary(nil); strings.Contains(s, "not sent") || strings.HasSuffix(s, "; ") {
 		t.Errorf("%q", s)
 	}
 	// With no login, the form gets the anonymous page's token and cookie;
@@ -516,7 +525,7 @@ func TestWriteCheckWithoutCopies(t *testing.T) {
 	form := Write{Method: "POST", Path: "/orgs/3/settings", RecordedStatus: 303, CSRF: true,
 		Header: http.Header{"Authorization": {"Bearer A"}, "Content-Type": {"application/x-www-form-urlencoded"}}, Body: []byte("_csrf=tok-alice-0123456789&name=A")}
 	res, err = WriteCheck(context.Background(), cfg, []Write{form}, Accounts{}, "", 10, target.Local)
-	if r := res.Replays[0]; err != nil || !r.CSRFSwapped || r.Answer.Status != http.StatusSeeOther || !strings.HasPrefix(r.Location, "/login") || r.Accepted() {
+	if r := res.Replays[0]; err != nil || !r.CSRFSwapped || r.Answer.Status != http.StatusSeeOther || !strings.HasPrefix(r.Location, "/login") || r.judge() == vAccepted {
 		t.Errorf("no-login form %+v %v", r, err)
 	}
 	// Without B, only the request with no login is sent.
@@ -553,9 +562,9 @@ func TestWriteCheckMedium(t *testing.T) {
 	}
 	fs := WriteFindings(srv.URL, res)
 	// Accepted, but A's read did not change (PUT) or was not checked
-	// (POST): medium, for a person to check. B's PUT was accepted on A's
-	// recorded object, so the request with no login is not sent for it.
-	if len(fs) != 3 || fs[0].RuleID != "cross-account-write" || fs[0].Severity != findings.Medium || fs[1].RuleID != "no-login-write" || fs[1].CWEs[0] != "CWE-306" || !strings.Contains(fs[0].Message, "check it by hand") {
+	// (POST): medium, for a person to check. The request with no login
+	// goes first, and its acceptance does not keep B from being sent.
+	if len(fs) != 4 || fs[0].RuleID != "no-login-write" || fs[0].CWEs[0] != "CWE-306" || fs[1].RuleID != "cross-account-write" || fs[1].Severity != findings.Medium || fs[3].RuleID != "cross-account-write" || !strings.Contains(fs[1].Message, "check it by hand") {
 		t.Errorf("%+v", fs)
 	}
 	if !slices.Equal(got[:3], []string{"POST /repos/alice/pub/issues", "POST /repos/alice/pub/issues", "GET /user/starred/alice/pub"}) {
@@ -783,7 +792,10 @@ func TestWriteCheckGraphQL(t *testing.T) {
 // B's checkout, and A's read of the basket shows the change (high), unless
 // that read differs on its own (medium).
 func TestWriteCheckTriesAndSteps(t *testing.T) {
-	for _, noisy := range []bool{false, true} {
+	// noise: none; a counter that changes on every read (lined up word by
+	// word and left out, so the checkout's change still shows, issue #95);
+	// or a layout that changes on every read (nothing can be told apart).
+	for _, noise := range []string{"none", "counter", "layout"} {
 		var mu sync.Mutex
 		notes, basket, next, reads := map[int]string{}, []int{}, 7, 0
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -823,8 +835,12 @@ func TestWriteCheckTriesAndSteps(t *testing.T) {
 				fmt.Fprint(w, `{"ok":true}`)
 			case r.Method == "GET" && r.URL.Path == "/rest/basket/5":
 				reads++
-				if noisy {
+				switch noise {
+				case "counter":
 					fmt.Fprintf(w, `{"items":%d,"at":%d}`, len(basket), reads)
+					return
+				case "layout":
+					fmt.Fprintf(w, `{"items":%d,"at":[%s]}`, len(basket), strings.TrimSuffix(strings.Repeat("1,", reads), ","))
 					return
 				}
 				fmt.Fprintf(w, `{"items":%d}`, len(basket))
@@ -868,17 +884,13 @@ func TestWriteCheckTriesAndSteps(t *testing.T) {
 		for _, f := range WriteFindings(u, res) {
 			got = append(got, fmt.Sprintf("%s %s %v", f.RuleID, strings.TrimPrefix(f.Location.URI, u), f.Severity))
 		}
-		checkout := "cross-account-write /rest/basket/5/checkout high"
-		if noisy {
-			checkout = "cross-account-write /rest/basket/5/checkout medium"
-		}
-		wantF := []string{checkout, "cross-account-write /api/notes/7 high"}
+		wantF := []string{"cross-account-write /rest/basket/5/checkout high", "cross-account-write /api/notes/7 high"}
 		if !slices.Equal(got, wantF) {
-			t.Errorf("noisy %v: findings %q, want %q", noisy, got, wantF)
+			t.Errorf("noise %s: findings %q, want %q", noise, got, wantF)
 		}
-		// Sent once, before B's checkout: B's was accepted on A's recorded
-		// basket, so the checkout is not sent with no login.
-		if res.StepsSent != 1 || !strings.Contains(res.WriteSummary(ws), "1 of account A's earlier recorded writes sent again first") {
+		// Sent before each sender's checkout: with no login first (refused),
+		// then B (accepted).
+		if res.StepsSent != 2 || !strings.Contains(res.WriteSummary(ws), "2 of account A's earlier recorded writes sent again first") {
 			t.Errorf("steps %d: %s", res.StepsSent, res.WriteSummary(ws))
 		}
 	}
@@ -1111,6 +1123,1107 @@ func TestSameAnswerEachRun(t *testing.T) {
 				t.Errorf("%s: %q, want %q every time", c.name, got, c.want)
 				break
 			}
+		}
+	}
+}
+
+// TestWriteCheckSettle: a page value that differs on only some answers (a
+// render time, as Gitea's footer shows) matches on A's two reads before
+// B's DELETE and differs after it, though the DELETE changed nothing. The
+// settle read shows the change did not stay, so the replay is medium, not
+// high, and the state rule does not accept it (issue #95, measured on
+// Gitea). It is not refused either: the settle read is not the page
+// before, compared exactly (ADR 0074 card 8).
+func TestWriteCheckSettle(t *testing.T) {
+	var mu sync.Mutex
+	// tick is the footer's render time: the same on every read until B's
+	// DELETE, then new on each read.
+	tick, ticking, deleted := 1, false, false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		u := map[string]string{"Bearer A": "alice", "Bearer B": "bob"}[r.Header.Get("Authorization")]
+		if u == "" {
+			http.Error(w, "log in", http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/items/7":
+			if ticking {
+				tick++
+			}
+			fmt.Fprintf(w, "<p>item 7 deleted=%v</p><footer>%dms</footer>", deleted, tick)
+		case r.Method == "DELETE" && r.URL.Path == "/items/7":
+			if u == "alice" {
+				deleted = true
+			}
+			ticking = ticking || u == "bob"
+			fmt.Fprint(w, "<p>ok</p>") // B is refused with 200 and nothing changes
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	noSleep(t)
+	a := map[string]string{"Authorization": "Bearer A"}
+	u := srv.URL
+	har := writeHAR(t, []writeEntry{
+		{method: "GET", url: u + "/items/7", headers: a, status: 200, answer: "<p>item 7 deleted=false</p><footer>1ms</footer>"},
+		{method: "DELETE", url: u + "/items/7", headers: a, status: 200, answer: "<p>ok</p>"},
+	})
+	tu := mustTarget(t, u+"/")
+	ws, err := ParseWrites(har, tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, "alice", 10, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b *WriteReplay
+	for i := range res.Replays {
+		if res.Replays[i].Who == AsB {
+			b = &res.Replays[i]
+		}
+	}
+	if b == nil {
+		t.Fatalf("B not sent: %+v", res.Replays)
+	}
+	if b.afterRead() != readChanged || b.Settle.Status != 200 || b.read() != readInconclusive {
+		t.Errorf("after %v settle %d read %v", b.afterRead(), b.Settle.Status, b.read())
+	}
+	var got []string
+	for _, f := range WriteFindings(u, res) {
+		got = append(got, fmt.Sprintf("%s %s %v", f.RuleID, strings.TrimPrefix(f.Location.URI, u), f.Severity))
+	}
+	if want := []string{"cross-account-write /items/7 medium"}; !slices.Equal(got, want) {
+		t.Errorf("findings %q, want %q", got, want)
+	}
+}
+
+// TestWriteCheckMethodIgnored: a Next.js page answers any method with the
+// page, with a fresh nonce, and streams it in one of two layouts. A PUT,
+// PATCH or DELETE that gets the page a GET gets is not accepted, though the
+// first GET after it may come in the other layout (issue #95, measured on
+// Porchlet's workspace page).
+func TestWriteCheckMethodIgnored(t *testing.T) {
+	// B's first k GETs after its DELETE come in the other layout. k = 7:
+	// Porchlet's workspace page comes in two layouts about half the time
+	// each (16 reads as B: 7 and 9), so 4 reads missed the DELETE's layout
+	// one time in 16 and a DELETE the page ignored was reported (measured
+	// on Porchlet, PR #99).
+	for _, k := range []int{1, 7} {
+		var mu sync.Mutex
+		n, bGets := 0, 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			if r.Header.Get("Authorization") == "" {
+				http.Error(w, "log in", http.StatusUnauthorized)
+				return
+			}
+			if r.URL.Path != "/items/7" {
+				http.NotFound(w, r)
+				return
+			}
+			n++
+			nonce := fmt.Sprintf("Kq%020dZw==", n) // base64-like, as a real nonce
+			// B's DELETE gets the one-script layout; B's first k GETs after it
+			// the two-script one, the next the one-script one again.
+			if r.Header.Get("Authorization") == "Bearer B" && r.Method == "GET" {
+				bGets++
+			}
+			if r.Header.Get("Authorization") != "Bearer B" || r.Method != "GET" || bGets > k {
+				fmt.Fprintf(w, `<!DOCTYPE html><script nonce="%s">push("a")</script><p>item 7</p>`, nonce)
+				return
+			}
+			fmt.Fprintf(w, `<!DOCTYPE html><script nonce="%s">push("a");</script><script nonce="%s">push("b")</script><p>item 7</p>`, nonce, nonce)
+		}))
+		defer srv.Close()
+		noSleep(t)
+		a := map[string]string{"Authorization": "Bearer A"}
+		u := srv.URL
+		har := writeHAR(t, []writeEntry{
+			{method: "GET", url: u + "/items/7", headers: a, status: 200, answer: `<!DOCTYPE html><p>item 7</p>`},
+		})
+		tu := mustTarget(t, u+"/")
+		ws, err := ParseWrites(har, tu)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+		res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, "alice", 10, target.Local)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tried := 0
+		for _, r := range res.Replays {
+			if r.Who != AsB {
+				continue
+			}
+			tried++
+			if r.MethodCheck != methodIgnored || r.judge() == vAccepted || r.PageReads != 2 {
+				t.Errorf("k %d, %s: ignored %v accepted %v page reads %d", k, r.Label(), r.MethodCheck == methodIgnored, r.judge() == vAccepted, r.PageReads)
+			}
+		}
+		if tried != 1 { // a DELETE: a PUT or PATCH is tried only on a JSON read
+			var l []string
+			for _, w := range ws.Writes {
+				l = append(l, w.Label())
+			}
+			t.Errorf("%d tried writes sent as B, want the DELETE: %v", tried, l)
+		}
+		if fs := WriteFindings(u, res); len(fs) != 0 {
+			t.Errorf("findings %v", fs)
+		}
+	}
+}
+
+// TestWriteCheckLayouts: a streamed page comes in one of two layouts. After
+// B's DELETE, A's first two reads come in the other layout. When the
+// DELETE changed nothing, a later read in the first layout shows no change
+// (medium); when it deleted the item, that read shows the change (high).
+// Measured on Porchlet's workspace page, issue #95.
+func TestWriteCheckLayouts(t *testing.T) {
+	// The reads after B's DELETE that come in the other layout: the first
+	// two (After), or only the second (the settle read, the owner's review
+	// of PR #99), or the second and third (the settle read twice).
+	for _, tc := range []struct {
+		real  bool
+		other map[int]bool
+	}{
+		{false, map[int]bool{1: true, 2: true}}, {true, map[int]bool{1: true, 2: true}},
+		{false, map[int]bool{2: true}}, {true, map[int]bool{2: true}},
+		{true, map[int]bool{2: true, 3: true}},
+	} {
+		real := tc.real
+		var mu sync.Mutex
+		deleted, afterB := false, -1
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			u := map[string]string{"Bearer A": "alice", "Bearer B": "bob"}[r.Header.Get("Authorization")]
+			if u == "" {
+				http.Error(w, "log in", http.StatusUnauthorized)
+				return
+			}
+			switch {
+			case r.Method == "GET" && r.URL.Path == "/items/7":
+				if afterB >= 0 {
+					afterB++
+				}
+				if tc.other[afterB] {
+					fmt.Fprintf(w, `<!DOCTYPE html><script>push("a");</script><script>push("deleted=%v")</script><p>deleted=%v</p>`, deleted, deleted)
+					return
+				}
+				fmt.Fprintf(w, `<!DOCTYPE html><script>push("a deleted=%v")</script><p>deleted=%v</p>`, deleted, deleted)
+			case r.Method == "DELETE" && r.URL.Path == "/items/7":
+				if u == "bob" {
+					afterB = 0
+					deleted = deleted || real
+				}
+				fmt.Fprint(w, `{"ok":true}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		noSleep(t)
+		a := map[string]string{"Authorization": "Bearer A"}
+		u := srv.URL
+		har := writeHAR(t, []writeEntry{
+			{method: "GET", url: u + "/items/7", headers: a, status: 200, answer: `<!DOCTYPE html><script>push("a deleted=false")</script><p>deleted=false</p>`},
+			{method: "DELETE", url: u + "/items/7", headers: a, status: 200, answer: `{"ok":true}`},
+		})
+		tu := mustTarget(t, u+"/")
+		ws, err := ParseWrites(har, tu)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+		res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, "alice", 10, target.Local)
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, f := range WriteFindings(u, res) {
+			got = append(got, fmt.Sprintf("%s %s %v", f.RuleID, strings.TrimPrefix(f.Location.URI, u), f.Severity))
+		}
+		want := []string{"cross-account-write /items/7 medium"}
+		if real {
+			want = []string{"cross-account-write /items/7 high"}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("deleted %v, other layout on reads %v: findings %q, want %q", real, tc.other, got, want)
+		}
+	}
+}
+
+// TestWriteCheckServerAction: Next.js answers a refused Server Action with
+// 200 and the form's state (issue #95). A replay is accepted when its
+// outcome is the one A's recorded answer had, or, when A's outcome says
+// nothing, when A's read of the page changed and stayed (S2, ADR 0074).
+// Other writes keep the 2xx rule.
+func TestWriteCheckServerAction(t *testing.T) {
+	var mu sync.Mutex
+	title, notes := "t", 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		who := map[string]string{"Bearer A": "alice", "Bearer B": "bob", "Bearer C": "carol"}[r.Header.Get("Authorization")]
+		if who == "" {
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/w/1":
+			fmt.Fprintf(w, "<!DOCTYPE html><h1>%s</h1><p>%d notes</p>", title, notes)
+		case r.Method == "POST" && r.URL.Path == "/w/1":
+			member := who != "carol"
+			switch r.Header.Get("Next-Action") {
+			case "rename":
+				if !member {
+					fmt.Fprint(w, `0:{"error":"not allowed"}`)
+					return
+				}
+				title = "renamed"
+				w.Header().Set("X-Action-Redirect", "/w/1?notice=renamed;push")
+				fmt.Fprint(w, `0:{}`)
+			case "note": // the flaw: anyone may add a note
+				notes++
+				fmt.Fprint(w, `0:{}`)
+			case "topic":
+				if member {
+					title += "!"
+				}
+				fmt.Fprint(w, `0:{}`)
+			}
+		case r.Method == "POST" && r.URL.Path == "/w/1/feedback": // not a Server Action
+			w.WriteHeader(http.StatusCreated)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	noSleep(t)
+	a := map[string]string{"Authorization": "Bearer A"}
+	act := func(id string) map[string]string {
+		return map[string]string{"Authorization": "Bearer A", "Next-Action": id}
+	}
+	u := srv.URL
+	har := writeHAR(t, []writeEntry{
+		{method: "GET", url: u + "/w/1", headers: a, status: 200, answer: "<!DOCTYPE html><h1>t</h1><p>0 notes</p>"},
+		{method: "POST", url: u + "/w/1", headers: act("rename"), mime: "text/plain", body: `["x"]`, status: 200, answer: "0:{}", answerHeaders: map[string]string{"X-Action-Redirect": "/w/1?notice=renamed;push"}},
+		{method: "POST", url: u + "/w/1", headers: act("note"), mime: "text/plain", body: `["n"]`, status: 200, answer: "0:{}"},
+		{method: "POST", url: u + "/w/1", headers: act("topic"), mime: "text/plain", body: `["p"]`, status: 200, answer: "0:{}"},
+		{method: "POST", url: u + "/w/1/feedback", headers: a, mime: "application/json", body: `{"f":1}`, status: 201},
+	})
+	tu := mustTarget(t, u+"/")
+	ws, err := ParseWrites(har, tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, rp := range res.Replays {
+		if rp.judge() == vAccepted {
+			got = append(got, rp.Method+" "+rp.Path+" "+rp.Action+" "+whoName(rp.Who))
+		}
+	}
+	// carol's rename (200 without A's x-action-redirect) and topic (A's
+	// page unchanged) are refusals; her note changed A's page.
+	want := []string{"POST /w/1 note account C", "POST /w/1/feedback  account C"}
+	if !slices.Equal(got, want) {
+		t.Errorf("accepted %q, want %q", got, want)
+	}
+}
+
+// TestWriteCheckSessionRefresh: Next.js 16.4.6 sends x-action-revalidated: 1
+// whenever a request changed a cookie, such as a session refresh of an
+// expired login, also on a refused action (measured on the gate's app and
+// Porchlet with account C's session expired; the owner's sixth review of
+// PR #99). With a cookie set, that header proves nothing and A's read of
+// the page decides.
+func TestWriteCheckSessionRefresh(t *testing.T) {
+	var mu sync.Mutex
+	archived, pins, stars, title := false, 0, 0, "t"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		who := map[string]string{"Bearer A": "alice", "Bearer B": "bob", "Bearer C": "carol"}[r.Header.Get("Authorization")]
+		if who == "" {
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+		// carol's access token has expired: every answer refreshes it.
+		if who == "carol" {
+			w.Header().Add("Set-Cookie", "sb-auth-token=base64-new; Path=/")
+		}
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/w/1":
+			fmt.Fprintf(w, "<!DOCTYPE html><h1>%s</h1><p>archived %v</p><p>%d pins</p><p>%d stars</p>", title, archived, pins, stars)
+		case r.Method == "POST" && r.URL.Path == "/w/1":
+			owner := who == "alice"
+			act := r.Header.Get("Next-Action")
+			switch {
+			case act == "archive" && owner:
+				archived = !archived
+			case act == "pin": // the flaw: anyone may pin
+				pins++
+			case act == "star" && owner:
+				stars++
+			case act == "rename" && who != "carol": // bob is a member
+				title += "!"
+			default:
+				// The refresh's cookie makes Next.js say 1 on a refusal too.
+				if who == "carol" {
+					w.Header().Set("X-Action-Revalidated", "1")
+				}
+				fmt.Fprint(w, `0:{"error":"not allowed"}`)
+				return
+			}
+			w.Header().Set("X-Action-Revalidated", "1")
+			fmt.Fprint(w, `0:{}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	noSleep(t)
+	a := map[string]string{"Authorization": "Bearer A"}
+	act := func(id string) map[string]string {
+		return map[string]string{"Authorization": "Bearer A", "Next-Action": id}
+	}
+	u := srv.URL
+	rv := map[string]string{"X-Action-Revalidated": "1"}
+	har := writeHAR(t, []writeEntry{
+		{method: "GET", url: u + "/w/1", headers: a, status: 200, answer: "<!DOCTYPE html><h1>t</h1><p>archived false</p><p>0 pins</p><p>0 stars</p>"},
+		{method: "POST", url: u + "/w/1", headers: act("archive"), mime: "text/plain", body: `["a"]`, status: 200, answer: "0:{}", answerHeaders: rv},
+		{method: "POST", url: u + "/w/1", headers: act("pin"), mime: "text/plain", body: `["p"]`, status: 200, answer: "0:{}", answerHeaders: rv},
+		// A's own login was refreshed when A starred the page.
+		{method: "POST", url: u + "/w/1", headers: act("star"), mime: "text/plain", body: `["s"]`, status: 200, answer: "0:{}",
+			answerHeaders: map[string]string{"X-Action-Revalidated": "1", "Set-Cookie": "sb-auth-token=base64-a; Path=/"}},
+		{method: "POST", url: u + "/w/1", headers: act("rename"), mime: "text/plain", body: `["r"]`, status: 200, answer: "0:{}", answerHeaders: rv},
+	})
+	tu := mustTarget(t, u+"/")
+	ws, err := ParseWrites(har, tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{B: http.Header{"Authorization": {"Bearer B"}}, C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, rp := range res.Replays {
+		if rp.judge() == vAccepted {
+			got = append(got, rp.Action+" "+whoName(rp.Who))
+		}
+	}
+	// carol's archive, star and rename were refused, with the refresh's
+	// header; her pin changed A's page. bob was not sent the pin (carol's
+	// was accepted); his rename was accepted.
+	want := []string{"pin account C", "rename account B"}
+	if !slices.Equal(got, want) {
+		t.Errorf("accepted %q, want %q", got, want)
+	}
+	// carol's refusal of the rename came with her session changing, so it
+	// does not lower bob's rename to b-only-write.
+	fs := WriteFindings("", res)
+	var rules []string
+	for _, f := range fs {
+		rules = append(rules, f.Severity.String()+" "+f.RuleID)
+		if f.RuleID == "cross-account-write" && strings.Contains(f.Message, "as account B") && !strings.Contains(f.Message, "its session may have changed during the request") {
+			t.Errorf("bob's finding does not say why carol was not compared: %s", f.Message)
+		}
+	}
+	if !slices.Equal(rules, []string{"high cross-account-write", "high cross-account-write"}) {
+		t.Errorf("findings %q, want carol's pin and bob's rename, both high cross-account-write", rules)
+	}
+
+	// With no recorded GET of the page, A cannot read it, and the action's
+	// answer says nothing: carol's archive is undetermined (medium), and its
+	// finding says SiegeKit could not tell it from a refusal (ADR 0074).
+	archived = false
+	har2 := writeHAR(t, []writeEntry{
+		{method: "POST", url: u + "/w/1", headers: act("archive"), mime: "text/plain", body: `["a"]`, status: 200, answer: "0:{}", answerHeaders: rv},
+	})
+	ws2, err := ParseWrites(har2, tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res2, err := WriteCheck(context.Background(), cfg, ws2.Writes, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs2 := WriteFindings("", res2)
+	if len(fs2) != 1 || fs2[0].Severity != findings.Medium || !strings.Contains(fs2[0].Message, "could not tell from a refusal") || !strings.Contains(fs2[0].Message, "has no read of the page") {
+		for _, f := range fs2 {
+			t.Logf("%s %s %s", f.Severity, f.RuleID, f.Message)
+		}
+		t.Errorf("%d findings, want carol's archive as medium, undetermined", len(fs2))
+	}
+}
+
+// TestWriteCheckJSONEcho: a JSON API with no owner check answers a PUT with
+// the stored object, as its GET does. B's replay of A's own value changes
+// nothing A can read, but the app took it: medium, not a method the page
+// ignored (owner's review of PR #99).
+func TestWriteCheckJSONEcho(t *testing.T) {
+	var mu sync.Mutex
+	item := `{"id":7,"name":"x"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Header.Get("Authorization") == "" {
+			http.Error(w, "log in", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path != "/api/items/7" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method == http.MethodPut {
+			b, _ := io.ReadAll(r.Body)
+			item = `{"id":7,"name":` + strconv.Quote(string(bytes.TrimSuffix(bytes.TrimPrefix(b, []byte(`{"name":"`)), []byte(`"}`)))) + `}`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, item)
+	}))
+	defer srv.Close()
+	noSleep(t)
+	tu := mustTarget(t, srv.URL+"/")
+	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	ws := []Write{{Method: "PUT", Path: "/api/items/7", Header: http.Header{"Authorization": {"Bearer A"}, "Content-Type": {"application/json"}}, Body: []byte(`{"name":"x"}`), RecordedStatus: 200}}
+	res, err := WriteCheck(context.Background(), cfg, ws, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, "", 10, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range WriteFindings(srv.URL, res) {
+		got = append(got, f.RuleID+" "+f.Severity.String())
+	}
+	if want := []string{"cross-account-write medium"}; !slices.Equal(got, want) {
+		t.Errorf("findings %q, want %q", got, want)
+	}
+	for _, rp := range res.Replays {
+		if rp.MethodCheck != methodNotChecked || rp.PageReads != 0 {
+			t.Errorf("%s: method ignored %v after %d reads", whoName(rp.Who), rp.MethodCheck, rp.PageReads)
+		}
+	}
+}
+
+// TestActionVerdict: a Server Action's outcome decides when A's recorded
+// answer says something: the same redirect or return value, compared
+// exactly, is accepted; the same only after placeholders goes to A's read
+// and is undetermined unless it changed; another redirect, status or an
+// error row is refused, and another value goes to A's read. When A's recorded
+// outcome says nothing, A's read of the page decides, and a read that
+// proves nothing leaves the replay undetermined: medium, with a note, and
+// no refusal of C's (ADR 0074, approved 2026-11-29).
+func TestActionVerdict(t *testing.T) {
+	ret := func(v string) []byte { return []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:" + v + "\n") }
+	page := func(s string) Answer {
+		return Answer{Status: 200, Body: []byte("<!doctype html><html><body><p>" + s + "</p></body></html>")}
+	}
+	// read gives the replay A's reads: two before, one after and, when
+	// that one changed, the settle read.
+	read := func(r WriteReplay, before, after, settle Answer) WriteReplay {
+		r.Read, r.Before, r.Again, r.After = true, before, before, after
+		var ok bool
+		r.noise, ok = contentNoise(r.Before, r.Again)
+		r.Noisy = !ok
+		if r.afterRead() == readChanged {
+			r.Settle = settle
+		}
+		return r
+	}
+	act := func(recRedirect string, recBody []byte, redirect string, body []byte) WriteReplay {
+		return WriteReplay{Write: Write{Method: "POST", Path: "/ws/1", Action: "a1", RecordedStatus: 200, RecordedRedirect: recRedirect, RecordedBody: recBody},
+			Who: AsB, Redirect: redirect, Answer: Answer{Status: 200, Body: body}}
+	}
+	empty := ret(`"$undefined"`)
+	for _, c := range []struct {
+		name         string
+		r            WriteReplay
+		accepted     bool
+		undetermined bool
+		sev          findings.Severity // 0: no finding
+	}{
+		{"same value", act("", ret(`{"ok":true}`), "", ret(`{"ok":true}`)), true, false, findings.Medium},
+		{"same value, A's page changed", read(act("", ret(`{"ok":true}`), "", ret(`{"ok":true}`)), page("2 notes"), page("3 notes"), page("3 notes")), true, false, findings.High},
+		// Another value goes to A's read: it may be the replay's own
+		// counter, time or ID in a shape no placeholder knows (card 6).
+		{"another value, no read", act("", ret(`{"ok":true}`), "", ret(`{"error":"Only the owner can do this."}`)), false, true, findings.Medium},
+		{"another value, A's page the same", read(act("", ret(`{"ok":true}`), "", ret(`{"error":"no"}`)), page("2 notes"), page("2 notes"), Answer{}), false, false, 0},
+		{"another value, A's page changed", read(act("", ret(`{"ok":true}`), "", ret(`{"error":"no"}`)), page("2 notes"), page("3 notes"), page("3 notes")), true, false, findings.High},
+		// Coverage lost to card 7: the same only after placeholders is not
+		// proof on its own, so with no change on A's page it is an
+		// undetermined medium, not an accepted one.
+		{"placeholder-only match: a new counter and time each call", act("", ret(`{"notice":"z9","id":40,"at":"2026-11-29T18:37:50.123Z"}`), "", ret(`{"notice":"z9","id":41,"at":"2026-11-29T18:38:02.456Z"}`)), false, true, findings.Medium},
+		{"placeholder-only match, A's page the same", read(act("", ret(`{"notice":"z9","id":40}`), "", ret(`{"notice":"z9","id":41}`)), page("2 notes"), page("2 notes"), Answer{}), false, true, findings.Medium},
+		{"placeholder-only match, A's page changed", read(act("", ret(`{"notice":"z9","id":40}`), "", ret(`{"notice":"z9","id":41}`)), page("2 notes"), page("3 notes"), page("3 notes")), true, false, findings.High},
+		{"the same value, the same ID", act("", ret(`{"notice":"z9","id":40}`), "", ret(`{"notice":"z9","id":40}`)), true, false, findings.Medium},
+		{"a zero count where A's call changed one, no read", act("", ret(`{"notice":"z10","updated":1}`), "", ret(`{"notice":"z10","updated":0}`)), false, true, findings.Medium},
+		{"a zero count where A's call changed one, A's page the same", read(act("", ret(`{"notice":"z10","updated":1}`), "", ret(`{"notice":"z10","updated":0}`)), page("2 notes"), page("2 notes"), Answer{}), false, false, 0},
+		{"a zero count written as text, no read", act("", ret(`{"updated":"1"}`), "", ret(`{"updated":"0"}`)), false, true, findings.Medium},
+		{"placeholder-only match: a count written as text", act("", ret(`{"updated":"1"}`), "", ret(`{"updated":"2"}`)), false, true, findings.Medium},
+		{"a zero count both times", act("", ret(`{"updated":0}`), "", ret(`{"updated":0}`)), true, false, findings.Medium},
+		{"another flag, no read", act("", ret(`{"ok":true,"n":3}`), "", ret(`{"ok":false,"n":3}`)), false, true, findings.Medium},
+		{"an error row", act("", ret(`{"ok":true}`), "", []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:E{\"digest\":\"1\"}\n")), false, false, 0},
+		{"placeholder-only match: the same redirect, another ID", act("/ws/7f3a9c2e-1b4d-4c8e-9a6f-2d5e8b1c4a7f;push", empty, "/ws/0b9c5c1e-6d2a-4f7b-8e3c-9a1d5f2b6c8e;push", empty), false, true, findings.Medium},
+		{"the same redirect, the same ID", act("/ws/7f3a9c2e-1b4d-4c8e-9a6f-2d5e8b1c4a7f;push", empty, "/ws/7f3a9c2e-1b4d-4c8e-9a6f-2d5e8b1c4a7f;push", empty), true, false, findings.Medium},
+		// React moves a string of 1,024 or more characters to its own row
+		// and the value holds "$2": a reference, never compared (fresh
+		// review round 3 of PR #99).
+		{"placeholder-only match: a long text in its own row", act("", []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:{\"message\":\"$2\"}\n2:T400,"+strings.Repeat("saved ", 200)+"\n"), "", []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:{\"message\":\"$2\"}\n2:T400,"+strings.Repeat("owner only ", 110)+"\n")), false, true, findings.Medium},
+		// Only another status or the replay's own error refuses; another
+		// redirect, even to the login page, goes to A's read (ADR 0074
+		// card 8), and with no read it is undetermined.
+		{"another redirect", act("/ws/1?done=1;push", empty, "/login;replace", empty), false, true, findings.Medium},
+		{"no outcome, A's page changed and stayed", read(act("", empty, "", empty), page("2 notes"), page("3 notes"), page("3 notes")), true, false, findings.High},
+		{"no outcome, A's page the same", read(act("", empty, "", empty), page("2 notes"), page("2 notes"), Answer{}), false, false, 0},
+		{"no outcome, A's change did not stay", read(act("", empty, "", empty), page("2 notes"), page("3 notes"), page("2 notes")), false, false, 0},
+		{"no outcome, no read", act("", empty, "", empty), false, true, findings.Medium},
+		{"no outcome, the read after failed", read(act("", empty, "", empty), page("2 notes"), Answer{Err: "connection reset"}, Answer{}), false, true, findings.Medium},
+		{"no outcome, the settle read got 429", read(act("", empty, "", empty), page("2 notes"), page("3 notes"), Answer{Status: 429}), false, true, findings.Medium},
+		{"no outcome, the reads after got 429 twice", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 429}, Answer{Status: 429}), false, true, findings.Medium},
+		{"no outcome, the reads after got 503 twice", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 503}, Answer{Status: 503}), false, true, findings.Medium},
+		// Juice Shop 266448a: a PUT of A's address as C gives it C's user ID
+		// (server.ts:482, lib/insecurity.ts:178), and A's read of it then
+		// answers 400 (routes/address.ts:18-22; gate run 46294818214).
+		{"no outcome, A's object taken: A's reads after got 400 twice", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 400}, Answer{Status: 400}), true, false, findings.High},
+		{"no outcome, a 400 on the read after, then a 200", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 400}, page("2 notes")), false, true, findings.Medium},
+		{"no outcome, A's object gone: A's reads after got 404 twice", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 404}, Answer{Status: 404}), true, false, findings.High},
+		{"no outcome, A's object gone: A's reads after got 410 twice", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 410}, Answer{Status: 410}), true, false, findings.High},
+		{"no outcome, A's reads after got 401 twice (A's login)", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 401}, Answer{Status: 401}), false, true, findings.Medium},
+		{"no outcome, A's reads after got 403 twice (a block)", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 403}, Answer{Status: 403}), false, true, findings.Medium},
+		{"no outcome, A's reads after got 407 twice", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 407}, Answer{Status: 407}), false, true, findings.Medium},
+		{"no outcome, A's reads after got 422 twice", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 422}, Answer{Status: 422}), false, true, findings.Medium},
+		{"no outcome, A's reads after were redirected to the login page", read(act("", empty, "", empty), page("2 notes"), Answer{Status: 303}, Answer{Status: 303}), false, true, findings.Medium},
+		{"no outcome, the refusal is a 403", act("", empty, "", nil), false, false, 0},
+	} {
+		if c.name == "no outcome, the refusal is a 403" {
+			c.r.Answer = Answer{Status: 403}
+		}
+		if got := c.r.judge() == vAccepted; got != c.accepted {
+			t.Errorf("%s: accepted %v, want %v", c.name, got, c.accepted)
+		}
+		if got := c.r.judge() == vUndetermined; got != c.undetermined {
+			t.Errorf("%s: undetermined %v, want %v", c.name, got, c.undetermined)
+		}
+		sev, ok := c.r.Severity()
+		if !ok {
+			sev = 0
+		}
+		if sev != c.sev {
+			t.Errorf("%s: severity %v, want %v", c.name, sev, c.sev)
+		}
+		if c.undetermined {
+			cr := c.r
+			cr.Who = AsC
+			if cr.cRefused() {
+				t.Errorf("%s: an undetermined replay of C's counted as a refusal", c.name)
+			}
+			fs := WriteFindings("http://h", WriteResult{Replays: []WriteReplay{c.r}})
+			if len(fs) != 1 || !strings.Contains(fs[0].Message, "got a success answer that SiegeKit could not tell from a refusal") || !strings.Contains(fs[0].Message, "Check it by hand") {
+				t.Errorf("%s: findings %+v, want one medium saying it could not tell", c.name, fs)
+			}
+		}
+	}
+	// A refusal whose answer set a cookie is not C's clear refusal: its
+	// session may have changed during the request (the owner's sixth
+	// review of PR #99).
+	r := read(act("", ret(`{"ok":true}`), "", ret(`{"error":"no"}`)), page("2 notes"), page("2 notes"), Answer{})
+	r.Who = AsC
+	if !r.cRefused() {
+		t.Error("C's refusal not counted")
+	}
+	r.SetCookie = true
+	if r.cRefused() {
+		t.Error("C's refusal that set a cookie counted")
+	}
+}
+
+// TestWriteFindingsOneURL: a PUT and a DELETE on one URL are one finding,
+// as before ADR 0074 (Juice Shop's basket item, known answers); only
+// Server Actions posted to one URL are told apart, by the form fields they
+// send (ADR 0074 item 7, the owner's reviews of PR #99). Next.js gives an
+// action a new ID on every clean build, so the ID is not part of the key:
+// the same action with another ID keeps its fingerprint.
+func TestWriteFindingsOneURL(t *testing.T) {
+	ok := Answer{Status: 200, Body: []byte(`{"ok":true}`)}
+	form := func(id string, fields ...string) (http.Header, []byte) {
+		var b bytes.Buffer
+		mw := multipart.NewWriter(&b)
+		_ = mw.WriteField("1_$ACTION_ID_"+id, "")
+		_ = mw.WriteField("1_$ACTION_KEY", "k"+id)
+		for _, f := range fields {
+			_ = mw.WriteField(f, "v")
+		}
+		_ = mw.Close()
+		return http.Header{"Content-Type": {mw.FormDataContentType()}}, b.Bytes()
+	}
+	rp := func(method, path, action string, fields ...string) WriteReplay {
+		w := Write{Method: method, Path: path, Action: action, RecordedStatus: 200}
+		if action != "" {
+			w.Header, w.Body = form(action, fields...)
+		}
+		return WriteReplay{Write: w, Who: AsB, Answer: ok}
+	}
+	keys := func(rps ...WriteReplay) []string {
+		var out []string
+		for _, f := range findings.Dedupe(WriteFindings("http://x", WriteResult{BTested: true, Replays: rps})) {
+			out = append(out, f.Location.URI+" "+f.Fingerprint)
+		}
+		slices.Sort(out)
+		return out
+	}
+	build1 := keys(rp("PUT", "/api/BasketItems/9", ""), rp("DELETE", "/api/BasketItems/9", ""),
+		rp("POST", "/w/1", "6011", "1_workspace_id", "1_note"), rp("POST", "/w/1", "6022", "1_workspace_id", "1_url"))
+	if len(build1) != 3 || !strings.HasPrefix(build1[0], "http://x/api/BasketItems/9 ") || !strings.HasPrefix(build1[2], "http://x/w/1 ") {
+		t.Fatalf("findings %q, want 1 at the basket item and 2 at /w/1", build1)
+	}
+	// The next clean build: new IDs, the same forms.
+	build2 := keys(rp("PUT", "/api/BasketItems/9", ""), rp("DELETE", "/api/BasketItems/9", ""),
+		rp("POST", "/w/1", "60aa", "1_workspace_id", "1_note"), rp("POST", "/w/1", "60bb", "1_url", "1_workspace_id"))
+	if !slices.Equal(build1, build2) {
+		t.Errorf("fingerprints changed with the action IDs:\n%q\n%q", build1, build2)
+	}
+}
+
+// TestWriteCheckInconclusiveRead: C's Server Action changes A's page, but
+// A's read after it proves nothing: the settle read gets a 429, or the read
+// after fails. That is no proof of a refusal: the replay is undetermined
+// (medium, ADR 0074), as when A's reads before prove nothing, and B's
+// accepted replay is not lowered to b-only-write by a C "refused" that
+// was never shown (the owner's third review of PR #99).
+func TestWriteCheckInconclusiveRead(t *testing.T) {
+	// "after and settle 429": two 429s are not a change that stayed (the
+	// independent review of PR #99 had them as a high).
+	for _, mode := range []string{"settle 429", "after fails", "after and settle 429"} {
+		var mu sync.Mutex
+		notes, trip := 0, 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			who := map[string]string{"Bearer A": "alice", "Bearer B": "bob", "Bearer C": "carol"}[r.Header.Get("Authorization")]
+			if who == "" {
+				http.Redirect(w, r, "/login", http.StatusSeeOther)
+				return
+			}
+			switch {
+			case r.Method == "GET" && r.URL.Path == "/w/1":
+				if trip > 0 {
+					trip++
+					if mode == "after and settle 429" && trip == 2 {
+						http.Error(w, "slow down", http.StatusTooManyRequests)
+						return
+					}
+					if mode == "after fails" && trip == 2 || mode != "after fails" && trip == 3 {
+						trip = 0
+						if mode != "after fails" {
+							http.Error(w, "slow down", http.StatusTooManyRequests)
+							return
+						}
+						c, _, _ := w.(http.Hijacker).Hijack()
+						c.Close()
+						return
+					}
+				}
+				fmt.Fprintf(w, "<!DOCTYPE html><h1>w</h1><p>%d notes</p>", notes)
+			case r.Method == "POST" && r.URL.Path == "/w/1" && r.Header.Get("Next-Action") == "note": // anyone may add a note
+				notes++
+				if who == "carol" {
+					trip = 1
+				}
+				fmt.Fprint(w, `0:{}`)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		noSleep(t)
+		u := srv.URL
+		har := writeHAR(t, []writeEntry{
+			{method: "GET", url: u + "/w/1", headers: map[string]string{"Authorization": "Bearer A"}, status: 200, answer: "<!DOCTYPE html><h1>w</h1><p>0 notes</p>"},
+			{method: "POST", url: u + "/w/1", headers: map[string]string{"Authorization": "Bearer A", "Next-Action": "note"}, mime: "text/plain", body: `["n"]`, status: 200, answer: "0:{}"},
+		})
+		tu := mustTarget(t, u+"/")
+		ws, err := ParseWrites(har, tu)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+		res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{B: sessB, C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c *WriteReplay
+		for i := range res.Replays {
+			if res.Replays[i].Who == AsC && res.Replays[i].Action == "note" {
+				c = &res.Replays[i]
+			}
+		}
+		if c == nil {
+			t.Fatalf("%s: no replay of C's note", mode)
+		}
+		if c.judge() != vUndetermined || c.cRefused() {
+			t.Errorf("%s: C's replay not undetermined (after %d %q, read %v)", mode, c.After.Status, c.After.Err, c.read())
+		}
+		if got := ruleList(WriteFindings(u, res), u); !slices.Equal(got, []string{"cross-account-write /w/1 medium"}) {
+			t.Errorf("%s: findings %q", mode, got)
+		}
+		// The person resets what an undetermined replay may have changed.
+		if sum := res.WriteSummary(ws); !strings.Contains(sum, "1 got a success answer that SiegeKit could not tell from a refusal and may have changed data: POST /w/1") {
+			t.Errorf("%s: summary %q", mode, sum)
+		}
+	}
+}
+
+// TestParseWritesActions: two Server Actions of one page called with the
+// same arguments (an empty list) send the same method, URL and body; only
+// their Next-Action header tells them apart, so neither is a duplicate of
+// the other (the owner's fifth review of PR #99).
+func TestParseWritesActions(t *testing.T) {
+	u := "http://127.0.0.1:3000"
+	act := func(id string) map[string]string {
+		return map[string]string{"Authorization": "Bearer A", "Next-Action": id}
+	}
+	har := writeHAR(t, []writeEntry{
+		{method: "POST", url: u + "/w/1", headers: act("60aa"), mime: "text/plain", body: `[]`, status: 200, answer: "0:{}"},
+		{method: "POST", url: u + "/w/1", headers: act("60bb"), mime: "text/plain", body: `[]`, status: 200, answer: "0:{}"},
+		{method: "POST", url: u + "/w/1", headers: act("60bb"), mime: "text/plain", body: `[]`, status: 200, answer: "0:{}"},
+	})
+	ws, err := ParseWrites(har, mustTarget(t, u+"/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, w := range ws.Writes {
+		got = append(got, w.Action)
+	}
+	if !slices.Equal(got, []string{"60aa", "60bb"}) || ws.Duplicate != 1 {
+		t.Errorf("kept %q, %d duplicate(s); want both actions kept and the repeat a duplicate", got, ws.Duplicate)
+	}
+}
+
+// TestWriteCheckShuffledPage: the independent review of PR #99. The page
+// streams its two rows in either order at random, so A's two reads before
+// can differ by a swap. Those rows are data: marking them noise hid the
+// vote C's Server Action added, and C's "refusal" then lowered B's real
+// write. Reads that moved prove nothing either way: C's and B's replays
+// fall back to the 2xx rule (medium), and B is not lowered.
+func TestWriteCheckShuffledPage(t *testing.T) {
+	var mu sync.Mutex
+	alpha, reads := 3, 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Header.Get("Authorization") == "" {
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/w/1":
+			reads++
+			rows := []string{fmt.Sprintf("<li>alpha %d</li>", alpha), "<li>beta 5</li>"}
+			if reads%2 == 0 {
+				rows[0], rows[1] = rows[1], rows[0]
+			}
+			fmt.Fprint(w, "<!DOCTYPE html><ul>"+rows[0]+rows[1]+"</ul>")
+		case r.Method == "POST" && r.URL.Path == "/w/1" && r.Header.Get("Next-Action") == "vote": // anyone signed in may vote
+			alpha++
+			fmt.Fprint(w, `0:{}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	noSleep(t)
+	u := srv.URL
+	har := writeHAR(t, []writeEntry{
+		{method: "GET", url: u + "/w/1", headers: map[string]string{"Authorization": "Bearer A"}, status: 200, answer: "<!DOCTYPE html><ul><li>alpha 3</li><li>beta 5</li></ul>"},
+		{method: "POST", url: u + "/w/1", headers: map[string]string{"Authorization": "Bearer A", "Next-Action": "vote"}, mime: "text/plain", body: `["a"]`, status: 200, answer: "0:{}"},
+	})
+	tu := mustTarget(t, u+"/")
+	ws, err := ParseWrites(har, tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{B: sessB, C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "cross-account-write /w/1 high"
+	if got := ruleList(WriteFindings(u, res), u); !slices.Equal(got, []string{want}) {
+		t.Errorf("findings %q, want C's vote high", got)
+	}
+}
+
+// TestWriteCheckPageQuery: Next.js posts a Server Action to the page's own
+// URL, query included; A reads that URL, not the path alone, which here
+// shows another tab (the independent review of PR #99).
+func TestWriteCheckPageQuery(t *testing.T) {
+	var mu sync.Mutex
+	notes := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Header.Get("Authorization") == "" {
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/w/1":
+			if r.URL.Query().Get("tab") == "notes" {
+				fmt.Fprintf(w, "<!DOCTYPE html><p>%d notes</p>", notes)
+				return
+			}
+			fmt.Fprint(w, "<!DOCTYPE html><p>overview</p>")
+		case r.Method == "POST" && r.URL.Path == "/w/1" && r.Header.Get("Next-Action") == "note": // anyone may add a note
+			notes++
+			fmt.Fprint(w, `0:{}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	noSleep(t)
+	u := srv.URL
+	har := writeHAR(t, []writeEntry{
+		{method: "GET", url: u + "/w/1?tab=notes", headers: map[string]string{"Authorization": "Bearer A"}, status: 200, answer: "<!DOCTYPE html><p>0 notes</p>"},
+		{method: "POST", url: u + "/w/1?tab=notes", headers: map[string]string{"Authorization": "Bearer A", "Next-Action": "note"}, mime: "text/plain", body: `["n"]`, status: 200, answer: "0:{}"},
+	})
+	tu := mustTarget(t, u+"/")
+	ws, err := ParseWrites(har, tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ruleList(WriteFindings(u, res), u); !slices.Equal(got, []string{"cross-account-write /w/1 high"}) {
+		t.Errorf("findings %q, want C's note high", got)
+	}
+}
+
+// TestCNoteNoLoginChanged: when every write sent both as C and with no
+// login was changed by no login first, the note says so, not that no
+// write was sent both ways (the independent review of PR #99).
+func TestCNoteNoLoginChanged(t *testing.T) {
+	w := Write{Method: "PUT", Path: "/api/items/9", RecordedStatus: 200}
+	res := WriteResult{CTested: true, Replays: []WriteReplay{
+		{Write: w, Who: AsNoLogin, Answer: Answer{Status: 200, Body: []byte(`{"ok":true}`)}}, {Write: w, Who: AsC, Answer: Answer{Status: 404}},
+	}}
+	if n := res.cNote(); !strings.Contains(n, "no login, sent first, was accepted on account A's recorded object") {
+		t.Errorf("%q", n)
+	}
+}
+
+// TestPageReadQuery: A reads a Server Action's page with its query, but
+// not a query that names an action or sends a secret: then the path alone
+// (the second review of PR #99).
+func TestPageReadQuery(t *testing.T) {
+	reads := []recordedRead{{path: "/w/1", header: http.Header{"Cookie": {"a"}}}}
+	for _, c := range []struct{ post, want string }{
+		{"/w/1?tab=notes", "/w/1?tab=notes"},
+		{"/w/1?action=delete", "/w/1"},
+		{"/w/2?tab=notes", ""},
+	} {
+		if got, _ := pageRead(Write{Method: "POST", Path: c.post, Action: "60aa"}, reads); got != c.want {
+			t.Errorf("%s: read %q, want %q", c.post, got, c.want)
+		}
+	}
+}
+
+// TestVerdictConsumers: every verdict and every read result reaches each
+// use of them, with a table entry for each pair, so a new state cannot be
+// dropped as refused or lifted as accepted by a path that forgets it (the
+// independent review of PR #99 found four paths that dropped or lifted an
+// undetermined replay).
+func TestVerdictConsumers(t *testing.T) {
+	type want struct {
+		sev     findings.Severity // 0: not reported
+		changed bool
+		took    string
+	}
+	const und = "got a success answer that SiegeKit could not tell from a refusal"
+	table := map[verdict]map[readResult]want{
+		vRefused: {
+			readInconclusive: {0, false, "was refused"}, readUnchanged: {0, false, "was refused"}, readChanged: {0, false, "was refused"},
+		},
+		vAccepted: {
+			readInconclusive: {findings.Medium, true, "was accepted"}, readUnchanged: {findings.Medium, true, "was accepted"}, readChanged: {findings.High, true, "was accepted"},
+		},
+		vUndetermined: {
+			readInconclusive: {findings.Medium, true, und}, readUnchanged: {findings.Medium, true, und}, readChanged: {findings.Medium, true, und},
+		},
+	}
+	for v := verdict(0); v < verdicts; v++ {
+		for rd := readResult(0); rd < readResults; rd++ {
+			w, ok := table[v][rd]
+			if !ok {
+				t.Fatalf("verdict %d, read %v: no table entry", v, rd)
+			}
+			sev, rep := severityOf(v, rd)
+			if !rep {
+				sev = 0
+			}
+			if sev != w.sev || v.changedData() != w.changed || v.tookText() != w.took {
+				t.Errorf("verdict %d, read %v: severity %v, changed data %v, %q; want %v, %v, %q", v, rd, sev, v.changedData(), v.tookText(), w.sev, w.changed, w.took)
+			}
+		}
+	}
+}
+
+// TestActionValueShapes: a value in a shape no placeholder knows (a React
+// Date "$D...", a BigInt "$n...") goes to A's read, which decides (fresh
+// review round 2 of PR #99; ADR 0074 card 6). With no read it is
+// undetermined, not refused.
+func TestActionValueShapes(t *testing.T) {
+	ret := func(v string) []byte { return []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:" + v + "\n") }
+	page := func(s string) Answer {
+		return Answer{Status: 200, Body: []byte("<!doctype html><html><body><p>" + s + "</p></body></html>")}
+	}
+	for _, c := range []struct{ name, rec, got string }{
+		{"Date", `{"notice":"saved","at":"$D2026-11-29T10:00:00.000Z"}`, `{"notice":"saved","at":"$D2026-11-29T10:05:01.123Z"}`},
+		{"BigInt", `{"notice":"saved","id":"$n41"}`, `{"notice":"saved","id":"$n42"}`},
+	} {
+		r := WriteReplay{Write: Write{Method: "POST", Path: "/ws/1", Action: "a1", RecordedStatus: 200, RecordedBody: ret(c.rec)},
+			Who: AsC, Answer: Answer{Status: 200, Body: ret(c.got)}}
+		if r.judge() != vUndetermined {
+			t.Errorf("%s, no read: %v, want undetermined", c.name, r.judge())
+		}
+		r.Read, r.Before, r.Again, r.After, r.Settle = true, page("2 notes"), page("2 notes"), page("3 notes"), page("3 notes")
+		r.noise, _ = contentNoise(r.Before, r.Again)
+		if sev, ok := r.Severity(); r.judge() != vAccepted || !ok || sev != findings.High {
+			t.Errorf("%s, A's page changed: %v %v, want accepted high", c.name, r.judge(), sev)
+		}
+	}
+	// An error row outside the value slot is a streamed part of the page.
+	r := WriteReplay{Write: Write{Method: "POST", Path: "/ws/1", Action: "a1", RecordedStatus: 200, RecordedBody: ret(`{"ok":true}`)},
+		Who: AsC, Answer: Answer{Status: 200, Body: []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:{\"ok\":true}\n2:E{\"digest\":\"9\"}\n")}}
+	if r.judge() != vAccepted {
+		t.Errorf("an error row outside the value slot: %v, want accepted", r.judge())
+	}
+	// A write whose own answer was the block page that ended the check was
+	// sent: whether it took is not known.
+	r.Blocked = true
+	if sev, ok := r.Severity(); r.judge() != vUndetermined || !ok || sev != findings.Medium || !strings.Contains(r.readNote(), "block page") {
+		t.Errorf("blocked: %v %v %q", r.judge(), sev, r.readNote())
+	}
+}
+
+// TestContentUnitsNDJSON: every JSON value of the body is compared, so
+// account C's own NDJSON lines are not account A's (fresh review round 2).
+func TestContentUnitsNDJSON(t *testing.T) {
+	a := Answer{Status: 200, Body: []byte("{\"type\":\"meta\",\"v\":1}\n{\"owner\":\"alice\",\"note\":\"alice's private note\"}\n")}
+	c := Answer{Status: 200, Body: []byte("{\"type\":\"meta\",\"v\":1}\n{\"owner\":\"carol\",\"note\":\"carol's note\"}\n")}
+	r := Replay{Request: Request{Method: "GET", Path: "/api/export"}, A: a, Again: a, C: c, None: Answer{Status: 401}, CTested: true}
+	r.noise, r.noiseOK = contentNoise(r.A, r.Again)
+	if r.Outsider() {
+		t.Error("C's own NDJSON lines counted as A's data")
+	}
+	if r.C = a; !r.Outsider() {
+		t.Error("A's NDJSON lines answered to C not counted")
+	}
+	if _, ok := jsonValues([]byte(`{"a":1} not json`)); ok {
+		t.Error("a body that is JSON only at its start decoded as JSON")
+	}
+}
+
+// TestNoisePerValue: one value that changes between A's two reads, such as
+// a view counter, does not hide the other values of its slot (every bare
+// number shares the slot "text:#", every row of a JSON array its key
+// path): those are compared exactly (fresh review round 3 of PR #99; ADR
+// 0074 card 7). A counter value neither of A's reads showed leaves the
+// answer inconclusive (card 8): it could hide a change.
+func TestNoisePerValue(t *testing.T) {
+	page := func(s string) Answer {
+		return Answer{Status: 200, Body: []byte("<!doctype html><html><body>" + s + "</body></html>")}
+	}
+	// Read check: C's own balance is not A's.
+	for name, ans := range map[string][3]Answer{
+		"html": {page("<h1>Balance</h1><b>4532</b><p>Online now</p><b>17</b>"), page("<h1>Balance</h1><b>4532</b><p>Online now</p><b>18</b>"), page("<h1>Balance</h1><b>9981</b><p>Online now</p><b>19</b>")},
+		"json": {{Status: 200, Body: []byte(`[{"k":"balance","v":4532},{"k":"online","v":17}]`)}, {Status: 200, Body: []byte(`[{"k":"balance","v":4532},{"k":"online","v":18}]`)}, {Status: 200, Body: []byte(`[{"k":"balance","v":9981},{"k":"online","v":19}]`)}},
+	} {
+		r := Replay{Request: Request{Method: "GET", Path: "/accounts/42/summary"}, A: ans[0], Again: ans[1], C: ans[2], None: Answer{Status: 401}, CTested: true}
+		r.noise, r.noiseOK = contentNoise(r.A, r.Again)
+		r.Control = (Answer{Status: 404, Body: []byte(`{"error":"no such account"}`)}) // ADR 0074 card 9
+		if r.Outsider() {
+			t.Errorf("%s: C's own balance counted as A's", name)
+		}
+		r.C = page("<h1>Balance</h1><b>4532</b><p>Online now</p><b>18</b>")
+		if name == "json" {
+			r.C = Answer{Status: 200, Body: []byte(`[{"k":"balance","v":4532},{"k":"online","v":18}]`)}
+		}
+		if !r.Outsider() {
+			t.Errorf("%s: A's balance answered to C not counted", name)
+		}
+		r.C = page("<h1>Balance</h1><b>4532</b><p>Online now</p><b>19</b>")
+		if name == "json" {
+			r.C = Answer{Status: 200, Body: []byte(`[{"k":"balance","v":4532},{"k":"online","v":19}]`)}
+		}
+		if r.Outsider() {
+			t.Errorf("%s: an answer with a counter value A's reads never showed counted as A's", name)
+		}
+	}
+	// Write check: a cart change next to a view counter is seen and stays.
+	qc := func(n, v string) Answer { return page("<p>Quantity</p><b>" + n + "</b><p>Views</p><b>" + v + "</b>") }
+	r := WriteReplay{Write: Write{Method: "POST", Path: "/cart/1", Action: "a1", RecordedStatus: 200, RecordedBody: []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:\"$undefined\"\n")},
+		Who: AsC, Answer: Answer{Status: 200, Body: []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:\"$undefined\"\n")}}
+	r.Read, r.Before, r.Again, r.After, r.Settle = true, qc("3", "100"), qc("3", "101"), qc("5", "102"), qc("5", "103")
+	r.noise, _ = contentNoise(r.Before, r.Again)
+	if sev, ok := r.Severity(); r.judge() != vAccepted || !ok || sev != findings.High {
+		t.Errorf("cart change next to a counter: %v %v, want accepted high", r.judge(), sev)
+	}
+	r.After, r.Settle = qc("3", "102"), qc("3", "103")
+	if r.judge() != vUndetermined {
+		t.Errorf("only the counter moved: %v, want undetermined", r.judge())
+	}
+	r.After, r.Settle = qc("5", "102"), qc("3", "103")
+	if r.read() != readInconclusive {
+		t.Errorf("a change that did not stay: %v", r.read())
+	}
+}
+
+// TestUndeterminedText: an undetermined finding names its real cause
+// (fresh review round 3 of PR #99).
+func TestUndeterminedText(t *testing.T) {
+	ret := func(v string) []byte { return []byte("0:{\"a\":\"$@1\",\"f\":\"\",\"b\":\"b1\"}\n1:" + v + "\n") }
+	act := func(rec, got []byte) WriteReplay {
+		return WriteReplay{Write: Write{Method: "POST", Path: "/ws/1", Action: "a1", RecordedStatus: 200, RecordedBody: rec}, Who: AsC, Answer: Answer{Status: 200, Body: got}}
+	}
+	for _, c := range []struct {
+		name string
+		r    WriteReplay
+		want string
+	}{
+		{"value differs", act(ret(`{"ok":true}`), ret(`{"error":"Only the owner"}`)), "this one's redirect or return value differs from account A's recorded one"},
+		{"placeholder only", act(ret(`{"id":40}`), ret(`{"id":41}`)), "only where SiegeKit could not compare it exactly"},
+		{"says nothing", act(ret(`"$undefined"`), ret(`"$undefined"`)), "says nothing about what it did"},
+		{"blocked", WriteReplay{Write: Write{Method: "PUT", Path: "/api/Products/1", RecordedStatus: 200}, Who: AsC, Blocked: true}, "replaced by the block page"},
+		{"read skipped", func() WriteReplay { r := act(ret(`"$undefined"`), ret(`"$undefined"`)); r.ReadSkipped = true; return r }(), "the page's URL names an action"},
+	} {
+		if c.r.judge() != vUndetermined {
+			t.Fatalf("%s: %v", c.name, c.r.judge())
+		}
+		fs := WriteFindings("http://h", WriteResult{Replays: []WriteReplay{c.r}})
+		if len(fs) != 1 || !strings.Contains(fs[0].Message, c.want) {
+			t.Errorf("%s: %+v, want %q", c.name, fs, c.want)
+		}
+		if c.name == "blocked" && strings.Contains(fs[0].Message, "Server Action") {
+			t.Errorf("blocked PUT named a Server Action: %s", fs[0].Message)
 		}
 	}
 }

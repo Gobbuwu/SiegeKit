@@ -98,7 +98,7 @@ start() {
     -e GOTRUE_DB_DRIVER=postgres -e GOTRUE_DB_DATABASE_URL="postgres://supabase_auth_admin:$dbpw@lgdb:5432/postgres" \
     -e GOTRUE_JWT_SECRET="$sec" -e GOTRUE_JWT_EXP=3600 -e GOTRUE_JWT_AUD=authenticated -e GOTRUE_JWT_DEFAULT_GROUP_NAME=authenticated \
     -e GOTRUE_JWT_ADMIN_ROLES=service_role -e GOTRUE_MAILER_AUTOCONFIRM=true -e GOTRUE_EXTERNAL_EMAIL_ENABLED=true \
-    -e GOTRUE_RATE_LIMIT_TOKEN_REFRESH=1 -e GOTRUE_RATE_LIMIT_HEADER=X-Forwarded-For "$gt" >/dev/null
+    -e GOTRUE_RATE_LIMIT_TOKEN_REFRESH=${GATE_REFRESH_LIMIT:-1} -e GOTRUE_RATE_LIMIT_HEADER=X-Forwarded-For "$gt" >/dev/null
   authup
   $E run -d --name lgmail -p 127.0.0.1:8025:8025 "$mp" >/dev/null
   for _ in $(seq 60); do
@@ -113,6 +113,11 @@ start() {
   done
   curl -sf -o /dev/null -H "apikey: $anon" -H 'Content-Type: application/json' \
     -d "{\"email\":\"$USER_EMAIL\",\"password\":\"$(cat "$W/password")\"}" $AUTH/auth/v1/signup
+  # Accounts A, B and C of the write-replay case (issues #95 and #96).
+  for who in a b c; do
+    curl -sf -o /dev/null -H "apikey: $anon" -H 'Content-Type: application/json' \
+      -d "{\"email\":\"gate-ws-$who@siegekit.test\",\"password\":\"$(cat "$W/password")\"}" $AUTH/auth/v1/signup
+  done
   # The app, built and served by the runner's Node; Supabase's URL and key
   # are read on the server only.
   cd "$H"
@@ -223,9 +228,78 @@ pages() {
   return $fail
 }
 
+# The workspace pages (issues #95 and #96): A's Chromium recording, then
+# access-control and access-control-write with B (a member of A's
+# workspace) and C (an outsider). Needs the recorder's dependencies in
+# .github/gate (Playwright and its Chromium).
+writes() {
+  local code
+  $E restart gt >/dev/null
+  authup
+  node "$H/../record-workspaces.js" $APP gate-ws-a@siegekit.test gate-ws-b@siegekit.test gate-ws-c@siegekit.test \
+    "$(cat "$W/password")" "$W/a.har" "$W/session-b" "$W/session-c"
+  # The scan asks a person to type that the accounts are test accounts and
+  # then "change test data" (ADR 0049 item 8); the gate made the accounts
+  # and the app, so it types both through a pseudo-terminal (ADR 0044).
+  cat > "$W/ws-scan.sh" <<SH
+#!/bin/bash
+exec "$SK" scan --yes --authorized-host 127.0.0.1 --no-save --report-dir "$W/report-ws" \
+  --only access-control,access-control-write --har "$W/a.har" --har-user gate-ws-a@siegekit.test --replay-writes $APP/
+SH
+  chmod +x "$W/ws-scan.sh"
+  set +e
+  printf 'test accounts\nchange test data\n' | SIEGEKIT_SESSION_B="$(cat "$W/session-b")" SIEGEKIT_SESSION_C="$(cat "$W/session-c")" \
+    script -qec "$W/ws-scan.sh" "$W/ws-scan.log" >/dev/null
+  code=$?
+  set -e
+  echo "exit code $code"
+  if [ "$code" -ne 0 ] && [ "$code" -ne 3 ]; then tail -30 "$W/ws-scan.log"; return 1; fi
+  jq -r '.plugins[] | "  \(.id): \(.status), \(.requests // 0) requests, \(.findings // 0) findings: \(.result // .reason)"' "$W/report-ws/report.json"
+  jq -r '.findings[] | "  \(.severity) \(.ruleId) \(.message[0:220])"' "$W/report-ws/report.json"
+  # The known answers (ADR 0074, measured on all 4 platforms): C adds a
+  # note, sets the webhook and sends feedback, which anyone may send with no
+  # login too; C reads the notes page. The
+  # prefetches of /ws, /ws/id, /ws/id/notes and /latest are layout skeletons
+  # every account gets, and C's refused Server Actions (rename, archive,
+  # topic, add member) answer 200 with the form's state: none of them is a
+  # finding (issues #95 and #96). The pattern pages: y1, y3 and y4 (props
+  # only in the streamed rows), z6 to z8 and z9 are flawed; y2, y5, z1 to z5
+  # and z10 owner-only, and z5 is still a medium: it answers its refusal
+  # exactly as its success, with only a cookie different. z9 answers a new
+  # counter and the time on every call, z10 refuses with a zero count and
+  # A's read shows no change. High where A's page shows the change (note,
+  # feedback, y1, y3, y4, z8); medium
+  # where it does not (webhook, z6, z7, z9). B is a member of the workspace,
+  # so B's read of /z is low (b-only-read).
+  # Card 9 (ADR 0074, the owner's pick of 2026-11-30, measured on all 4
+  # platforms in gate run 46426511250): a value neither of A's reads showed
+  # is never noise, so the /y page's per-render values leave its reads
+  # undetermined: B's read of /y and C's read of /latest's RSC answer are
+  # no longer found, and y2, y5 (as C), y1 to y5 (with no login) and B's
+  # DELETE of /y are undetermined mediums (low for B) to check by hand.
+  # ADR 0074 item 15 (gate runs 46477317957 and 46768249191, the same list
+  # on all 4 platforms): with the control's swapped IDs mapped back, the
+  # /ws, /y and /z pages hold no data A's control lacks, so C's DELETE of
+  # each is an undetermined medium (the method check proves nothing), and
+  # B's low read of /z merges into the medium at the same URL (the
+  # plugin's result still counts it: "1 only by account B (low)").
+  local got want
+  # Server Actions are named by their form (the recorder's map): a clean
+  # build gives them new IDs.
+  got=$(jq -c --slurpfile f "$W/a.har.forms.json" '[.findings[] | "\(.severity) \(.ruleId) \(.message | (capture("^(?<m>[A-Z]+) (?<p>[^ ]+)(?<a> \\(Server Action[^)]*\\))?") // {m: "UNPARSED", p: .[0:60]}) | "\(.m) \(.p)\(.a // "")" | gsub("[0-9a-f]{8}-[0-9a-f-]{27}"; "ID") | gsub("Server Action (?<x>[0-9a-f]{40,})"; "Server Action \($f[0][.x] // "UNKNOWN")"))"] | sort' "$W/report-ws/report.json")
+  want='["high cross-account-read GET /ws/ID/notes","high cross-account-write POST /p/ID (Server Action feedback)","high cross-account-write POST /ws/ID (Server Action note)","high cross-account-write POST /y/ID (Server Action y1)","high cross-account-write POST /y/ID (Server Action y3)","high cross-account-write POST /y/ID (Server Action y4)","high cross-account-write POST /z/ID (Server Action z8)","high no-login-write POST /p/ID (Server Action feedback)","medium cross-account-write DELETE /ws/ID,","medium cross-account-write DELETE /y/ID,","medium cross-account-write DELETE /z/ID,","medium cross-account-write POST /ws/ID (Server Action webhook)","medium cross-account-write POST /y/ID (Server Action y2)","medium cross-account-write POST /y/ID (Server Action y5)","medium cross-account-write POST /z/ID (Server Action z5)","medium cross-account-write POST /z/ID (Server Action z6)","medium cross-account-write POST /z/ID (Server Action z7)","medium cross-account-write POST /z/ID (Server Action z9)","medium no-login-write POST /y/ID (Server Action y1)","medium no-login-write POST /y/ID (Server Action y2)","medium no-login-write POST /y/ID (Server Action y3)","medium no-login-write POST /y/ID (Server Action y4)","medium no-login-write POST /y/ID (Server Action y5)"]'
+  echo "  findings: $got"
+  if [ "$got" != "$want" ]; then echo "  FAIL: not the known answers"; return 1; fi
+  jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("; [0-9]+ Next.js router prefetch\\(es\\) \\(Next-Router-Prefetch: 1\\) not compared")))] | length == 1' "$W/report-ws/report.json"
+  # The two true read leaks card 9 lost (C's RSC read of /latest, B's read
+  # of /y) are named as reads that proved nothing (ADR 0074 item 14).
+  jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("read\\(s\\) proved nothing either way, so no finding was made there \\([^)]*\\); check them by hand: [^;]*GET /latest(\\?[^,;]*)?(,|;|$)")) and (.result | test("check them by hand: [^;]*GET /y/[0-9a-f-]{36}(\\?[^,;]*)?(,|;|$)")))] | length == 1' "$W/report-ws/report.json"
+}
+
 case ${1:-} in
   start) start ;;
   scan) scan ;;
+  writes) writes ;;
   logs) $E logs gt 2>&1 | tail -40; $E logs lgmail 2>&1 | tail -10; tail -40 "$W/next.log" "$W/gateway.log" 2>/dev/null || true ;;
-  *) echo "usage: gate.sh start|scan|logs" >&2; exit 2 ;;
+  *) echo "usage: gate.sh start|scan|writes|logs" >&2; exit 2 ;;
 esac

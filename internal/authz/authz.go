@@ -421,10 +421,24 @@ type Answer struct {
 }
 
 // Replay is one request replayed as A, as B, as C and with no login.
+// Again is A's second answer, sent when another answer shows what A's does
+// with some values changed (sameShape): the slots whose values differ
+// between A's two answers are page noise, such as a nonce or a render
+// time, and are left out of the comparison (noise, issue #95, ADR 0074).
 type Replay struct {
 	Request
-	A, B, C, None    Answer
+	A, B, C, None Answer
+	Again         Answer
+	noise         noiseSet
+	noiseOK       bool
+	// Control is the answer to A's request with every ID swapped for one
+	// that does not exist (controlPath), read when an answer will be
+	// compared with A's on a path with an ID (ADR 0074 card 9).
+	Control          Answer
 	BTested, CTested bool
+	// stopped: the check stopped (the host blocked it) during the control
+	// or A's read after it, so what they would have shown is not known.
+	stopped bool
 }
 
 // Result is what Check did.
@@ -549,6 +563,28 @@ func Check(ctx context.Context, cfg egress.Config, reqs []Request, acc Accounts,
 		if rp.None, err = do(r, none); err != nil {
 			return res, err
 		}
+		// The control and A's second read (observe): the control only
+		// when an answer will be compared with A's on a path with an ID,
+		// on a local target (ADR 0074 card 9 and item 15); A's second
+		// read whenever the control is read or an answer lines up with
+		// A's with other values.
+		compared := rp.needsAgain() || same(rp.A, rp.C) || same(rp.A, rp.B) || same(rp.A, rp.None)
+		guess := cfg.Local && compared
+		if (guess && hasID(r.Path)) || rp.needsAgain() {
+			o, err := observe(rp.A, r.Path, guess, func(p string) (Answer, error) {
+				kr := r
+				kr.Path = p
+				return do(kr, r.Header)
+			})
+			rp.Control, rp.Again, rp.noise, rp.noiseOK = o.control, o.second, o.noise, o.noiseOK
+			if err != nil {
+				if egress.IsBlocked(err) { // every other answer was read: keep them
+					rp.stopped = true
+					res.Replays = append(res.Replays, rp)
+				}
+				return res, err
+			}
+		}
 		res.Replays = append(res.Replays, rp)
 	}
 	return res, nil
@@ -608,16 +644,121 @@ func same(x, y Answer) bool {
 	return ok2xx(x) && ok2xx(y) && x.Status == y.Status && bytes.Equal(x.Body, y.Body)
 }
 
+// needsAgain reports whether an answer of C, B or no login is a 2xx
+// answer with A's status that shows what A's does with some values
+// changed (sameShape): then A's request is sent again to see which values
+// are noise.
+func (r Replay) needsAgain() bool {
+	d := func(y Answer) bool {
+		return ok2xx(r.A) && ok2xx(y) && r.A.Status == y.Status && !bytes.Equal(r.A.Body, y.Body) && sameShape(r.A, y)
+	}
+	return d(r.C) || d(r.B) || d(r.None)
+}
+
+// vs is what y proves about being A's answer, as one typed value (ADR
+// 0074 cards 8 and 9; fresh review round 1 of PR #105, M3):
+//   - eChanged: y is clearly not A's: a clear answer with another status
+//     or shape, or a slot outside the noise that differs;
+//   - eSame: the same bytes with a value that shows A's data
+//     (basis.holdsData), or compare finds it the same;
+//   - eNone: nothing proved either way: no clear answer, A's read after the
+//     control failed, a value none of A's reads showed, or no data value
+//     matched.
+func (r Replay) vs(y Answer) evidence {
+	switch {
+	case !clearAnswer(y):
+		return eNone
+	case !ok2xx(r.A) || !ok2xx(y) || r.A.Status != y.Status:
+		return eChanged
+	}
+	b := r.basis()
+	if same(r.A, y) {
+		switch {
+		case !b.noID && !r.noiseOK && !same(r.A, r.Again):
+			return eNone // no read of A's after the control
+		case b.holdsData(r.A):
+			return eSame
+		}
+		return eNone
+	}
+	switch {
+	case !sameShape(r.A, y):
+		return eChanged
+	case !r.noiseOK:
+		return eNone
+	}
+	return compare(r.A, y, b)
+}
+
+// sameAsA reports whether y is A's answer (vs).
+func (r Replay) sameAsA(y Answer) bool { return r.vs(y) == eSame }
+
+// controlRead reports whether the control was read (whatever it got).
+func (r Replay) controlRead() bool { return r.Control.Status != 0 || r.Control.Err != "" }
+
+// controlUsable reports whether the control tells A's data apart: it got a
+// clear answer and does not show every value of A's outside the noise. A
+// control that shows A's own answer means the swapped value selects
+// nothing, such as a cache-buster in the query (fresh review round 1 of PR
+// #105, M1); one with no clear answer says nothing (M2).
+func (r Replay) controlUsable() bool { return r.obs().controlUsable() }
+
+// basis is what the read check's comparisons with A's answer rest on. A
+// control that cannot tell A's data apart (controlUsable) leaves nothing
+// as data: those reads prove nothing and are named in the summary
+// (unsure), rather than handed to the older rule beyond routes with no ID
+// (fresh review round 1 of PR #105, class 1: both measured through
+// SiegeKit, identical on Juice Shop, Next.js and Porchlet; option b).
+func (r Replay) basis() basis { return r.obs().basis() }
+
+// obs is the replay's observation: A's read, the control, A's second read.
+func (r Replay) obs() observation {
+	return observation{path: r.Path, first: r.A, control: r.Control, second: r.Again, noise: r.noise, noiseOK: r.noiseOK}
+}
+
+// undetermined reports why the comparison of y with A's answer proved
+// nothing where it could have mattered, or "" (fresh review round 1 of PR
+// #105, M2 and M3): y got A's status with A's bytes or shape, and vs found
+// nothing either way.
+func (r Replay) undetermined(y Answer) string {
+	if !ok2xx(r.A) || !ok2xx(y) || r.A.Status != y.Status || (!same(r.A, y) && !sameShape(r.A, y)) || r.vs(y) != eNone {
+		return ""
+	}
+	b := r.basis()
+	switch {
+	case r.stopped:
+		return "the check stopped before the control and A's read after it"
+	case !b.noID && !r.controlRead():
+		return "no control read on a deployed target"
+	case !b.noID && r.controlRead() && !clearAnswer(r.Control):
+		return "control not clear"
+	case !b.noID && r.controlRead() && !r.controlUsable():
+		return "control shows A's answer"
+	case !r.noiseOK && !same(r.A, r.Again):
+		return "no second read of A's"
+	case !same(r.A, y) && unseen(r.A, y, r.noise):
+		return "a value none of A's reads showed"
+	}
+	return ""
+}
+
+// olderRule: a finding of another account or of no login reading A's data
+// rests on the older data rule (basis), the only rule on a path with no
+// ID (ADR 0074 card 9).
+func (r Replay) olderRule(loginName string) bool {
+	return r.basis().noID && (r.Outsider() || r.CrossAccount() || r.NoLogin(loginName))
+}
+
 // CrossAccount reports whether B got A's data (answer 4a): the same status
 // and body as A, a request with no login refused, and data in the answer.
 func (r Replay) CrossAccount() bool {
-	return r.BTested && same(r.A, r.B) && refused(r.None) && HoldsData(r.A.Body)
+	return r.BTested && r.sameAsA(r.B) && refused(r.None) && r.holds()
 }
 
 // Outsider reports whether C got A's data, by the rule CrossAccount uses
 // for B (ADR 0051).
 func (r Replay) Outsider() bool {
-	return r.CTested && same(r.A, r.C) && refused(r.None) && HoldsData(r.A.Body)
+	return r.CTested && r.sameAsA(r.C) && refused(r.None) && r.holds()
 }
 
 // clearAnswer: the target answered with a status that says what it
@@ -641,7 +782,7 @@ func (r Result) cSent() bool {
 // works (CWorks), got a clear answer that was not A's (ADR 0051 item 3).
 // Such a finding is low: B may be a member of a space A shares.
 func (r Replay) BOnly(cWorks bool) bool {
-	return cWorks && r.CrossAccount() && !r.Outsider() && clearAnswer(r.C)
+	return cWorks && r.CrossAccount() && r.vs(r.C) == eChanged
 }
 
 // CWorks reports whether C's session was seen to work: on at least one
@@ -674,13 +815,29 @@ func seenLoggedIn(c, none Answer) bool {
 // NoLogin reports whether a request with no login got A's data (answer 6a):
 // the same status and body as A, with data and A's login name in it.
 func (r Replay) NoLogin(loginName string) bool {
-	return same(r.A, r.None) && HoldsData(r.A.Body) && namesA(r.A.Body, loginName)
+	return r.sameAsA(r.None) && r.holds() && namesA(r.A.Body, loginName)
 }
 
 // namesA reports whether an answer holds A's login name, in any case.
 func namesA(body []byte, loginName string) bool {
 	return loginName != "" && bytes.Contains(bytes.ToLower(body), []byte(strings.ToLower(loginName)))
 }
+
+// holds reports whether A's answer holds data to compare (HoldsData). A
+// Next.js router prefetch of a route's loading boundary or segment tree
+// (Next-Router-Prefetch: 1) is not compared: every account gets the same
+// layout skeleton, and the route's data comes in the page's own request,
+// which is compared (issue #96, ADR 0074). A full prefetch carries no such
+// header in Next.js 16.4.6, and the runtime prefetches (2 and 3) are
+// compared.
+func (r Replay) holds() bool { return HoldsData(r.A.Body) && !skeleton(r.Header) }
+
+// isRSC and isPrefetch report whether a request is a Next.js React Server
+// Components request and a router prefetch; skeleton whether it is a
+// prefetch of a route's loading boundary or segment tree (holds).
+func isRSC(h http.Header) bool      { return h.Get("Rsc") == "1" }
+func isPrefetch(h http.Header) bool { return h.Get("Next-Router-Prefetch") != "" }
+func skeleton(h http.Header) bool   { return isRSC(h) && h.Get("Next-Router-Prefetch") == "1" }
 
 // statusKeys hold an answer's status, not its data.
 var statusKeys = map[string]bool{"status": true, "message": true, "msg": true, "result": true, "error": true, "code": true, "ok": true, "success": true}
@@ -770,6 +927,42 @@ func (r Result) Summary(h *HAR, loginName string, c Counts) string {
 	if r.cSent() && !r.CWorks() {
 		notes = append(notes, "account C got the same status as a request with no login on every request, so its session may have expired (check "+SessionEnvC+"); no finding of account B's was lowered")
 	}
+	skeletons := 0
+	for _, rp := range r.Replays {
+		if ok2xx(rp.A) && skeleton(rp.Header) {
+			skeletons++
+		}
+	}
+	if skeletons > 0 {
+		notes = append(notes, fmt.Sprintf("%d Next.js router prefetch(es) (Next-Router-Prefetch: 1) not compared: every account gets the route's layout, and the page's own request is compared (issue #96)", skeletons))
+	}
+	var older, unsure, whys []string
+	why := map[string]int{}
+	for _, rp := range r.Replays {
+		if rp.olderRule(loginName) {
+			older = appendOnce(older, rp.Method+" "+pathOf(rp.Path))
+		}
+		if w := rp.unsure(loginName); w != "" {
+			n := len(unsure)
+			if unsure = appendOnce(unsure, rp.Method+" "+shownRoute(rp.Path)); len(unsure) == n {
+				continue // a route already counted
+			}
+			if why[w] == 0 {
+				whys = append(whys, w)
+			}
+			why[w]++
+		}
+	}
+	if len(older) > 0 {
+		notes = append(notes, olderRuleNote("the findings", older))
+	}
+	if len(unsure) > 0 {
+		var counts []string
+		for _, w := range whys {
+			counts = append(counts, fmt.Sprintf("%d %s", why[w], w))
+		}
+		notes = append(notes, fmt.Sprintf("%d read(s) proved nothing either way, so no finding was made there (%s; the control is account A's request for an ID that does not exist); check them by hand: %s", len(unsure), strings.Join(counts, ", "), strings.Join(unsure, ", ")))
+	}
 	if h != nil {
 		for _, x := range []struct {
 			n    int
@@ -794,6 +987,72 @@ func (r Result) Summary(h *HAR, loginName string, c Counts) string {
 	return s
 }
 
+// shownRoute is p for the reads to check by hand: its query is kept so
+// two reads of one path with other IDs stay apart, but only a value that
+// is a number or a UUID is shown, and none under a key named like a
+// secret; every other value is "…" (findings carry no query, ADR 0035
+// item 9).
+func shownRoute(p string) string {
+	path, q, ok := strings.Cut(p, "?")
+	if !ok {
+		return path
+	}
+	pairs := strings.FieldsFunc(q, func(r rune) bool { return r == '&' || r == ';' })
+	for i, kv := range pairs {
+		k, v, eq := strings.Cut(kv, "=")
+		if !eq { // a bare value, such as a token, shows nothing
+			pairs[i] = "…"
+			continue
+		}
+		key := strings.ToLower(k)
+		if u, err := url.QueryUnescape(k); err == nil {
+			key = strings.ToLower(u)
+		}
+		secret := false
+		for _, w := range []string{"token", "key", "secret", "code", "sig", "pass", "pwd", "auth", "session", "sid", "otp", "mfa", "pin", "nonce"} {
+			secret = secret || strings.Contains(key, w)
+		}
+		if id := strings.Trim(v, "0123456789") == "" || (len(v) == 36 && reID.MatchString(v)); !id || secret || v == "" {
+			v = "…"
+		}
+		pairs[i] = k + "=" + v
+	}
+	return path + "?" + strings.Join(pairs, "&")
+}
+
+// unsure is why a replay that could have shown another account or no login
+// reading A's data proved nothing either way (undetermined), or "": B's or
+// C's read with no login refused and data in A's answer, or the read with
+// no login with A's login name in it.
+func (r Replay) unsure(loginName string) string {
+	if !r.holds() || r.Outsider() || r.CrossAccount() || r.NoLogin(loginName) {
+		return ""
+	}
+	if refused(r.None) {
+		if r.CTested {
+			if why := r.undetermined(r.C); why != "" {
+				return why
+			}
+		}
+		if r.BTested {
+			if why := r.undetermined(r.B); why != "" {
+				return why
+			}
+		}
+	}
+	if namesA(r.A.Body, loginName) {
+		return r.undetermined(r.None)
+	}
+	return ""
+}
+
+// olderRuleNote names the routes with no ID where the older data rule
+// decided (basis, ADR 0074 card 9), for the summaries.
+// what says what the rule decided there.
+func olderRuleNote(what string, routes []string) string {
+	return fmt.Sprintf("%s on %d route(s) with no ID in the URL rest on the older data rule (values the app chose, as there is no control answer for an ID that does not exist), which can take values the framework writes for account A's data; check them by hand: %s", what, len(routes), strings.Join(routes, ", "))
+}
+
 // actionList names the first skipped action paths, for the summary.
 func actionList(h *HAR) string {
 	if len(h.ActionPaths) == 0 {
@@ -808,35 +1067,43 @@ func actionList(h *HAR) string {
 
 var reID = regexp.MustCompile(`^(?:\d+|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{16,})$`)
 
-// hasID reports whether the path or query holds what looks like an object
-// ID: a number, a UUID or a long hex string.
-func hasID(p string) bool {
-	pathPart, query, _ := strings.Cut(p, "?")
-	for _, seg := range strings.Split(pathPart, "/") {
-		if reID.MatchString(seg) {
-			return true
+// shownPath is the request's path with its query's names (the values are
+// left out: a query can hold a token), and what kind of request it is when
+// that matters for reading the finding: a Next.js RSC request or prefetch
+// (issue #96).
+func shownPath(r Request) string {
+	pathOnly, query, _ := strings.Cut(r.Path, "?")
+	s := pathOnly
+	if q, err := url.ParseQuery(query); err == nil && len(q) > 0 {
+		names := make([]string, 0, len(q))
+		for k := range q {
+			names = append(names, k+"=…")
 		}
+		sort.Strings(names)
+		s += "?" + strings.Join(names, "&")
+	} else if query != "" {
+		s += "?…"
 	}
-	if q, err := url.ParseQuery(query); err == nil {
-		for _, vs := range q {
-			for _, v := range vs {
-				if reID.MatchString(v) {
-					return true
-				}
-			}
-		}
+	switch {
+	case isRSC(r.Header) && isPrefetch(r.Header):
+		s += " (a Next.js RSC prefetch: RSC: 1, Next-Router-Prefetch: " + r.Header.Get("Next-Router-Prefetch") + ")"
+	case isRSC(r.Header):
+		s += " (a Next.js RSC request: RSC: 1)"
 	}
-	return false
+	return s
 }
 
 // Findings turns the replays into findings at the request's URL, without
-// the query. Answers are described by status and size; their content is
-// not copied into the report.
+// the query, so the findings of one path merge as before (ADR 0074 item 7);
+// the message shows the query's names and the request's kind. Answers are
+// described by status and size; their content is not copied into the
+// report.
 func Findings(origin string, res Result, loginName string) []findings.Finding {
 	var out []findings.Finding
 	cWorks := res.CWorks()
 	for _, r := range res.Replays {
 		pathOnly, _, _ := strings.Cut(r.Path, "?")
+		shown := shownPath(r.Request)
 		loc := findings.Location{URI: origin + pathOnly}
 		cwe := "CWE-862"
 		if hasID(r.Path) {
@@ -859,23 +1126,23 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 			out = append(out, findings.Finding{
 				RuleID:   "cross-account-read",
 				Title:    "Another account can read this data",
-				Message:  fmt.Sprintf("%s %s answered account C (%s, an account outside every space account A shares) exactly as it answered account A (status %d, %d bytes), while a request with no login was refused (status %d). Any logged-in account can likely read account A's data here: broken access control (OWASP API1 and API5).%s This is a heuristic, not proof: compare both answers yourself.%s", r.Method, pathOnly, SessionEnvC, r.A.Status, len(r.A.Body), r.None.Status, also, note),
+				Message:  fmt.Sprintf("%s %s answered account C (%s, an account outside every space account A shares) %s, while a request with no login was refused (status %d). Any logged-in account can likely read account A's data here: broken access control (OWASP API1 and API5).%s This is a heuristic, not proof: compare both answers yourself.%s", r.Method, shown, SessionEnvC, r.likeA(r.C), r.None.Status, also, note),
 				Severity: sev,
 				CWEs:     []string{cwe},
 				Location: loc,
 				Family:   Family,
-				Answers:  answered(r.A, r.B, r.C, r.None),
+				Answers:  answered(r.A, r.B, r.C, r.None, r.Again),
 			})
 		case r.BOnly(cWorks):
 			out = append(out, findings.Finding{
 				RuleID:   "b-only-read",
 				Title:    "Only account B can read this data",
-				Message:  fmt.Sprintf("%s %s answered account B exactly as it answered account A (status %d, %d bytes), while account C (%s, an account outside every space account A shares) did not get it (status %d, %d bytes) and a request with no login was refused (status %d). B has access C lacks: expected if B is a member of a space A shares with it, such as a group, team, project or conversation; a flaw if B should not have it, such as a role or group the app trusts wrongly. Check it by hand.", r.Method, pathOnly, r.A.Status, len(r.A.Body), SessionEnvC, r.C.Status, len(r.C.Body), r.None.Status),
+				Message:  fmt.Sprintf("%s %s answered account B %s, while account C (%s, an account outside every space account A shares) did not get it (status %d, %d bytes) and a request with no login was refused (status %d). B has access C lacks: expected if B is a member of a space A shares with it, such as a group, team, project or conversation; a flaw if B should not have it, such as a role or group the app trusts wrongly. Check it by hand.", r.Method, shown, r.likeA(r.B), SessionEnvC, r.C.Status, len(r.C.Body), r.None.Status),
 				Severity: findings.Low,
 				CWEs:     []string{cwe},
 				Location: loc,
 				Family:   Family,
-				Answers:  answered(r.A, r.B, r.C, r.None),
+				Answers:  answered(r.A, r.B, r.C, r.None, r.Again),
 			})
 		case r.CrossAccount():
 			if r.CTested {
@@ -884,35 +1151,37 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 					note += " Account C was not compared: its session got the same status as a request with no login on every request, so it may have expired (check " + SessionEnvC + ")."
 				case !clearAnswer(r.C):
 					note += fmt.Sprintf(" Account C was not compared: its replay got no clear answer (%s).", answerText(r.C))
+				case r.vs(r.C) == eNone:
+					note += " Account C's answer proved nothing either way (it showed A's status, but a value none of account A's reads showed, or no value that shows A's data), so this finding was not lowered: check C by hand."
 				}
 			}
 			out = append(out, findings.Finding{
 				RuleID:   "cross-account-read",
 				Title:    "Another account can read this data",
-				Message:  fmt.Sprintf("%s %s answered account B exactly as it answered account A (status %d, %d bytes), while a request with no login was refused (status %d). Account B can likely read account A's data here: broken access control (OWASP API1 and API5). This is a heuristic, not proof: compare both answers yourself.%s", r.Method, pathOnly, r.A.Status, len(r.A.Body), r.None.Status, note),
+				Message:  fmt.Sprintf("%s %s answered account B %s, while a request with no login was refused (status %d). Account B can likely read account A's data here: broken access control (OWASP API1 and API5). This is a heuristic, not proof: compare both answers yourself.%s", r.Method, shown, r.likeA(r.B), r.None.Status, note),
 				Severity: sev,
 				CWEs:     []string{cwe},
 				Location: loc,
 				Family:   Family,
-				Answers:  answered(r.A, r.B, r.None),
+				Answers:  answered(r.A, r.B, r.None, r.Again),
 			})
 		case r.NoLogin(loginName):
 			out = append(out, findings.Finding{
 				RuleID:   "no-login-read",
 				Title:    "Account data is readable with no login",
-				Message:  fmt.Sprintf("%s %s answered a request with no login exactly as it answered account A (status %d, %d bytes), and the answer holds A's login name. Anyone may be able to read this account's data: missing authentication (OWASP API2). Public pages such as profiles or commit lists also name their author by design, so check it by hand.", r.Method, pathOnly, r.A.Status, len(r.A.Body)),
+				Message:  fmt.Sprintf("%s %s answered a request with no login %s, and the answer holds A's login name. Anyone may be able to read this account's data: missing authentication (OWASP API2). Public pages such as profiles or commit lists also name their author by design, so check it by hand.", r.Method, shown, r.likeA(r.None)),
 				Severity: findings.Medium,
 				CWEs:     []string{"CWE-306"},
 				Location: loc,
 				Family:   Family,
-				Answers:  answered(r.A, r.None),
+				Answers:  answered(r.A, r.None, r.Again),
 			})
 		}
 		if fields := r.NoLoginSecrets(); len(fields) > 0 {
 			out = append(out, findings.Finding{
 				RuleID:   "no-login-secret",
 				Title:    "Secrets are readable with no login",
-				Message:  fmt.Sprintf("%s %s answered a request with no login (status %d, %d bytes) with fields named like secrets that hold a value: %s. Anyone can likely read them, such as password hashes, tokens or keys: excessive data exposure (OWASP API3). The values are not copied into this report; check the answer yourself.", r.Method, pathOnly, r.None.Status, len(r.None.Body), strings.Join(fields, ", ")),
+				Message:  fmt.Sprintf("%s %s answered a request with no login (status %d, %d bytes) with fields named like secrets that hold a value: %s. Anyone can likely read them, such as password hashes, tokens or keys: excessive data exposure (OWASP API3). The values are not copied into this report; check the answer yourself.", r.Method, shown, r.None.Status, len(r.None.Body), strings.Join(fields, ", ")),
 				Severity: findings.High,
 				CWEs:     []string{"CWE-200"},
 				Location: loc,
@@ -926,6 +1195,15 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 		out[i].ComputeFingerprint()
 	}
 	return out
+}
+
+// likeA says how y matched A's answer, for messages: byte for byte, or
+// outside the values that differ between A's own reads (compare).
+func (r Replay) likeA(y Answer) string {
+	if bytes.Equal(r.A.Body, y.Body) {
+		return fmt.Sprintf("exactly as it answered account A (status %d, %d bytes)", r.A.Status, len(r.A.Body))
+	}
+	return fmt.Sprintf("as it answered account A outside the values that differ between A's own reads (status %d, %d bytes; A's answer %d bytes)", y.Status, len(y.Body), len(r.A.Body))
 }
 
 // answered lists the answers a finding was read from, for SiegeKit to drop

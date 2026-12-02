@@ -111,17 +111,44 @@ var (
 func TestCheckWithC(t *testing.T) {
 	srv, seen := spaceApp(t)
 	noSleep(t)
-	cfg := egress.Config{Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	h := spaceReads(t, srv)
+	// 16, A's /api/me again (C's and B's answers line up with A's), and
+	// the control of the 3 project paths, whose answers match A's for B
+	// or C (an ID that does not exist, ADR 0074 card 9).
 	res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: sessB, C: sessC}, 10)
-	if err != nil || !res.CTested || !res.CWorks() || res.Requests != 16 {
+	if err != nil || !res.CTested || !res.CWorks() || res.Requests != 23 {
 		t.Fatalf("%+v %v", res, err)
 	}
-	// C is sent before B, for every request.
-	for i := 0; i < len(*seen); i += 4 {
+	// Each control read is followed by A's second read of the same request
+	// (fresh review round 1 of PR #105, M4).
+	var controls []string
+	for i, s := range *seen {
+		if strings.Contains(s, "/987654321") {
+			controls = append(controls, s)
+			if i+1 >= len(*seen) || (*seen)[i+1] != strings.Replace(s, "987654321", "5", 1) {
+				t.Errorf("control %q not followed by A's read: %v", s, (*seen)[i:])
+			}
+		}
+	}
+	*seen = slices.DeleteFunc(*seen, func(s string) bool { return strings.Contains(s, "/987654321") })
+	if want := []string{"GET /api/projects/987654321 alice", "GET /api/projects/987654321/deleted alice", "GET /api/projects/987654321/busy alice"}; !slices.Equal(controls, want) {
+		t.Errorf("controls %q, want %q", controls, want)
+	}
+	// C is sent before B, for every request: A, C, B, no login, then A
+	// again where one is sent (/api/me, and every request with a control).
+	again := 0
+	for i := 0; i+3 < len(*seen); i += 4 {
 		if who := []string{(*seen)[i+1], (*seen)[i+2]}; !strings.HasSuffix(who[0], " carol") || !strings.HasSuffix(who[1], " bob") {
 			t.Errorf("order %v", (*seen)[i:i+4])
 		}
+		if i+4 < len(*seen) && (*seen)[i+4] == (*seen)[i] {
+			again++
+			i++
+		}
+	}
+	if again != 4 {
+		t.Errorf("A's second reads %d, want 4: %v", again, *seen)
 	}
 	fs := Findings(srv.URL, res, "alice")
 	// The member's read of the shared project is low; the deleted list any
@@ -160,10 +187,14 @@ func TestCheckWithC(t *testing.T) {
 func TestCheckOnlyC(t *testing.T) {
 	srv, _ := spaceApp(t)
 	noSleep(t)
-	cfg := egress.Config{Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	h := spaceReads(t, srv)
+	// 12, and A's /api/me again: C's answer lines up with A's word by
+	// word, so A's is read twice to tell noise from data (issue #95); the
+	// name A got both times differs from C's, so it is not reported. And
+	// the control of /api/projects/5/deleted, the one answer C shares.
 	res, err := Check(context.Background(), cfg, h.Requests, Accounts{C: sessC}, 10)
-	if err != nil || res.BTested || res.Requests != 12 {
+	if err != nil || res.BTested || res.Requests != 15 {
 		t.Fatalf("%+v %v", res, err)
 	}
 	fs := Findings(srv.URL, res, "alice")
@@ -180,7 +211,7 @@ func TestCheckOnlyC(t *testing.T) {
 func TestCheckExpiredC(t *testing.T) {
 	srv, _ := spaceApp(t)
 	noSleep(t)
-	cfg := egress.Config{Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	cfg := egress.Config{Local: true, Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	h := spaceReads(t, srv)
 	res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: sessB, C: sessX}, 10)
 	if err != nil || res.CWorks() {
@@ -221,32 +252,33 @@ func spaceWrites(srv *httptest.Server) []Write {
 func TestWriteCheckWithC(t *testing.T) {
 	srv, seen := spaceApp(t)
 	noSleep(t)
-	cfg := egress.Config{Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	cfg := egress.Config{Local: true, Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
 	res, err := WriteCheck(context.Background(), cfg, spaceWrites(srv), Accounts{B: sessB, C: sessC}, "alice", 10, target.Local)
 	if err != nil || !res.CTested || !res.CWorks() {
 		t.Fatalf("%+v %v", res, err)
 	}
-	// The rename: C and no login refused first, then B accepted on A's
-	// recorded project. The topic: C accepted on A's recorded project, so
-	// neither no login nor B is sent.
+	// The rename: no login and C refused first, then B accepted on A's
+	// recorded project. The topic: no login refused, then C accepted on
+	// A's recorded project, so B is not sent; no login always goes first,
+	// so C's acceptance never keeps it from being sent (issue #95).
 	var got []string
 	for _, r := range res.Replays {
 		got = append(got, fmt.Sprintf("%s %s %d %v", pathOf(r.Path), r.Who, r.Answer.Status, r.NotSent != ""))
 	}
-	want := []string{"/api/projects/5 C 403 false", "/api/projects/5 no login 401 false", "/api/projects/5 B 200 false",
-		"/api/projects/5/topic C 200 false", "/api/projects/5/topic no login 0 true", "/api/projects/5/topic B 0 true"}
+	want := []string{"/api/projects/5 no login 401 false", "/api/projects/5 C 403 false", "/api/projects/5 B 200 false",
+		"/api/projects/5/topic no login 401 false", "/api/projects/5/topic C 200 false", "/api/projects/5/topic B 0 true"}
 	if !slices.Equal(got, want) {
 		t.Errorf("replays %v, want %v", got, want)
 	}
-	if n := slices.Index(*seen, "PUT /api/projects/5/topic "); n >= 0 {
-		t.Errorf("topic sent with no login after C changed it: %v", *seen)
+	if n, c := slices.Index(*seen, "PUT /api/projects/5/topic "), slices.Index(*seen, "PUT /api/projects/5/topic carol"); n < 0 || c < n {
+		t.Errorf("topic not sent with no login before C: %v", *seen)
 	}
 	fs := WriteFindings(srv.URL, res)
 	if got := ruleList(fs, srv.URL); !slices.Equal(got, []string{"b-only-write /api/projects/5 low", "cross-account-write /api/projects/5/topic high"}) {
 		t.Errorf("findings %v", got)
 	}
 	for _, f := range fs {
-		if f.RuleID == "b-only-write" && (!strings.Contains(f.Message, "refused (status 403)") || !strings.Contains(f.Message, "Account A's read of the same URL changed")) {
+		if f.RuleID == "b-only-write" && (!strings.Contains(f.Message, "refused (status 403)") || !strings.Contains(f.Message, "Account A read the same URL twice before the replay and twice after: it changed")) {
 			t.Errorf("%s", f.Message)
 		}
 		if f.RuleID == "cross-account-write" && !strings.Contains(f.Message, "as account C (SIEGEKIT_SESSION_C") {
@@ -255,7 +287,7 @@ func TestWriteCheckWithC(t *testing.T) {
 	}
 	s := res.WriteSummary(nil)
 	for _, part := range []string{"as account C, as account B and with no login", "1 high, 0 medium, 1 low (accepted for account B only)",
-		"not sent to every account, because an earlier account's replay was accepted on A's recorded object: PUT /api/projects/5/topic"} {
+		"not sent as account B, because account C's replay was accepted on A's recorded object: PUT /api/projects/5/topic"} {
 		if !strings.Contains(s, part) {
 			t.Errorf("summary %q\nlacks %q", s, part)
 		}
@@ -265,13 +297,13 @@ func TestWriteCheckWithC(t *testing.T) {
 func TestWriteCheckExpiredC(t *testing.T) {
 	srv, _ := spaceApp(t)
 	noSleep(t)
-	cfg := egress.Config{Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	cfg := egress.Config{Local: true, Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
 	res, err := WriteCheck(context.Background(), cfg, spaceWrites(srv)[:1], Accounts{B: sessB, C: sessX}, "alice", 10, target.Local)
 	if err != nil || res.CWorks() {
 		t.Fatalf("%+v %v", res, err)
 	}
 	fs := WriteFindings(srv.URL, res)
-	if len(fs) != 1 || fs[0].RuleID != "cross-account-write" || fs[0].Severity != findings.High || !strings.Contains(fs[0].Message, "its session got the same status as a request with no login on every write") {
+	if len(fs) != 1 || fs[0].RuleID != "cross-account-write" || fs[0].Severity != findings.High || !strings.Contains(fs[0].Message, "Account C was not compared: account C got the same status as a request with no login on every write sent both ways") {
 		t.Errorf("%+v", fs)
 	}
 	if s := res.WriteSummary(nil); !strings.Contains(s, "so its session may have expired") {
@@ -287,6 +319,7 @@ func TestWriteFindingsWithC(t *testing.T) {
 	none := WriteReplay{Write: w, Who: AsNoLogin, Answer: Answer{Status: 401}}
 	changed := func(r WriteReplay) WriteReplay {
 		r.Read, r.Before, r.After = true, Answer{Status: 200, Body: []byte("a")}, Answer{Status: 200, Body: []byte("b")}
+		r.Settle = r.After
 		return r
 	}
 	// C refused, but it carried A's CSRF token: B is not lowered.
@@ -310,8 +343,24 @@ func TestWriteFindingsWithC(t *testing.T) {
 	}
 	// Both accepted at the same tier: one finding, C's.
 	res.Replays[1] = WriteReplay{Write: w, Who: AsB, Answer: ok}
-	if fs = WriteFindings("", res); len(fs) != 1 || fs[0].Severity != findings.Medium || !strings.Contains(fs[0].Message, "Account B's replay was accepted too.") {
+	if fs = WriteFindings("", res); len(fs) != 1 || fs[0].Severity != findings.Medium || !strings.Contains(fs[0].Message, "Account B's replay was accepted as well.") {
 		t.Errorf("%+v", fs)
+	}
+	// C's Server Action replay undetermined (no page to read), B's changed
+	// A's read: B's proof does not lift C's finding to high (the
+	// independent review of PR #99), and B's high is not folded into C's
+	// medium either (fresh review round 2): two findings.
+	act := Write{Method: "POST", Path: "/w/5", Action: "60aa", RecordedStatus: 200, RecordedBody: []byte("0:{}")}
+	ans := Answer{Status: 200, Body: []byte("0:{}")}
+	und := WriteResult{CTested: true, BTested: true, Replays: []WriteReplay{
+		{Write: act, Who: AsC, Answer: ans}, changed(WriteReplay{Write: act, Who: AsB, Answer: ans}), {Write: act, Who: AsNoLogin, Answer: Answer{Status: 401}},
+	}}
+	if und.Replays[0].judge() != vUndetermined || und.Replays[1].judge() != vAccepted {
+		t.Fatalf("setup: C undetermined %v, B accepted %v", und.Replays[0].judge() == vUndetermined, und.Replays[1].judge() == vAccepted)
+	}
+	if fs = WriteFindings("", und); len(fs) != 2 || fs[0].Severity != findings.Medium || !strings.Contains(fs[0].Message, "as account C") || strings.Contains(fs[0].Message, "the proof below is from B's replay") ||
+		fs[1].Severity != findings.High || !strings.Contains(fs[1].Message, "as account B") || !strings.Contains(fs[1].Message, "Account C's replay is reported on its own") {
+		t.Errorf("C undetermined: %+v", fs)
 	}
 	// C got a 500: B keeps its tier.
 	res.Replays[0] = WriteReplay{Write: w, Who: AsC, Answer: Answer{Status: 500}}
@@ -348,5 +397,81 @@ func TestSeenLoggedIn(t *testing.T) {
 	}}
 	if res.CWorks() {
 		t.Error("C counted as working")
+	}
+}
+
+// TestWriteCheckExpiredCAfterNoLogin: no login goes first (ADR 0074 item
+// 6) and its DELETE, open to anyone, deletes A's recorded item; C's
+// expired session then gets a 404 on the item that is gone, where no
+// login got 200. That pair compares two states of the object, not two
+// sessions: it must not show C's session working, or B's real write on
+// the project would be lowered to b-only-write because C "was refused"
+// (ADR 0051 item 4; the owner's fourth review of PR #99).
+func TestWriteCheckExpiredCAfterNoLogin(t *testing.T) {
+	var mu sync.Mutex
+	name, item := "secret-ab", true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		who := map[string]string{"Bearer A": "alice", "Bearer B": "bob"}[r.Header.Get("Authorization")]
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/items/9", "DELETE /api/items/9": // no owner or login check
+			if !item {
+				http.NotFound(w, r)
+				return
+			}
+			if r.Method == "DELETE" {
+				item = false
+			}
+			fmt.Fprint(w, `{"id":9,"name":"draft"}`)
+		case "GET /api/projects/5", "PUT /api/projects/5":
+			if who == "" {
+				http.Error(w, "log in first", http.StatusUnauthorized)
+				return
+			}
+			if r.Method == "PUT" {
+				name += "!"
+			}
+			fmt.Fprintf(w, `{"id":5,"name":%q}`, name)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	noSleep(t)
+	a := http.Header{"Authorization": {"Bearer A"}, "Content-Type": {"application/json"}}
+	ws := []Write{
+		{Method: "DELETE", Path: "/api/items/9", Header: a, RecordedStatus: 200},
+		{Method: "PUT", Path: "/api/projects/5", Header: a, Body: []byte(`{"name":"x"}`), RecordedStatus: 200},
+	}
+	cfg := egress.Config{Local: true, Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	res, err := WriteCheck(context.Background(), cfg, ws, Accounts{B: sessB, C: sessX}, "alice", 10, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CWorks() {
+		t.Error("C's expired session counted as working from a pair on a deleted item")
+	}
+	if got := ruleList(WriteFindings(srv.URL, res), srv.URL); !slices.Contains(got, "cross-account-write /api/projects/5 high") {
+		t.Errorf("findings %q, want B's PUT high", got)
+	}
+
+	// C's session works (write 0), but no login, sent first, changed A's
+	// recorded object of write 1: C's refusal there met another state of
+	// it, so B's accepted replay of write 1 is not lowered.
+	w := Write{Method: "PUT", Path: "/api/projects/5", RecordedStatus: 200}
+	ok := Answer{Status: 200, Body: []byte(`{"success":true}`)}
+	res = WriteResult{CTested: true, BTested: true, Replays: []WriteReplay{
+		{Write: w, Index: 0, Who: AsNoLogin, Answer: Answer{Status: 401}}, {Write: w, Index: 0, Who: AsC, Answer: Answer{Status: 403}},
+		{Write: w, Index: 1, Who: AsNoLogin, Answer: ok}, {Write: w, Index: 1, Who: AsC, Answer: Answer{Status: 409}}, {Write: w, Index: 1, Who: AsB, Answer: ok},
+	}}
+	if !res.CWorks() {
+		t.Fatal("C's 403 against no login's 401 shows C's session works")
+	}
+	for _, f := range WriteFindings("", res) {
+		if f.RuleID == "b-only-write" || f.RuleID == "cross-account-write" && !strings.Contains(f.Message, "so account C met another state of it") {
+			t.Errorf("B lowered, or C's refusal not explained, after no login changed A's object: %+v", f)
+		}
 	}
 }
