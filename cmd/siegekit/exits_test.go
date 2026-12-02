@@ -13,11 +13,9 @@ import (
 
 	"github.com/Gobbuwu/SiegeKit/internal/checks"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
-	"github.com/Gobbuwu/SiegeKit/internal/ratelimit"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/runner"
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
-	"github.com/Gobbuwu/SiegeKit/internal/served"
 )
 
 // TestScanURLHostBlockedMasksCredentials checks a whole scan whose ZAP run
@@ -80,87 +78,6 @@ func TestScanURLHostBlockedMasksCredentials(t *testing.T) {
 	}
 }
 
-// TestScanURLServedSecretsCutShort checks that served-secrets keeps what
-// Gitleaks found before a stop, with the stop, as every check does
-// (ADR 0067, ADR 0075).
-func TestScanURLServedSecretsCutShort(t *testing.T) {
-	old := resolver
-	resolver = fakeResolver{"localhost": "127.0.0.1"}
-	t.Cleanup(func() { resolver = old })
-	useActive(t)
-	useData(t)
-	const leaks = `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks","rules":[{"id":"github-pat","shortDescription":{"text":"GitHub token"}}]}},"results":[
-{"ruleId":"github-pat","message":{"text":"found"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"001-page.html"},"region":{"startLine":1,"snippet":{"text":"ghp_0123456789abcdef"}}}}]}]}]}`
-	for name, res := range map[string]*sandbox.Result{
-		"ran":        {Status: sandbox.Completed},
-		"time limit": {Status: sandbox.TimedOut, ExitCode: -1, Stop: sandbox.StopTimeLimit, StopReason: "stopped after 600 seconds, its time limit"},
-	} {
-		useEngine(t, &fakeEngine{run: fakeExec(func(s sandbox.Spec) (*sandbox.Result, error) {
-			return res, os.WriteFile(filepath.Join(s.OutDir, "gitleaks.sarif"), []byte(leaks), 0o644)
-		})}, nil)
-		var out, errb bytes.Buffer
-		run([]string{"scan", "--no-save", "--only", "served-secrets", "http://localhost:3000/"}, &out, &errb)
-		r := readRun(t)
-		p := pluginByID(r, "served-secrets")
-		if p.Stop() != report.Stop(res.Stop) || p.Findings() != 1 || len(r.Findings) != 1 || r.Findings[0].Location.URI != "start" || strings.Contains(r.Findings[0].Snippet, "0123456789") {
-			t.Errorf("%s: %+v, findings %+v\n%s%s", name, p, r.Findings, out.String(), errb.String())
-		}
-	}
-}
-
-// TestScanURLServedSecretsCountsWhatItReports runs a whole scan whose
-// served-secrets Gitleaks run is cut short after reporting two values of
-// one rule on one line: the check reports one finding, and its reason
-// says one was kept (ADR 0075).
-func TestScanURLServedSecretsCountsWhatItReports(t *testing.T) {
-	old := resolver
-	resolver = fakeResolver{"localhost": "127.0.0.1"}
-	t.Cleanup(func() { resolver = old })
-	useActive(t)
-	useData(t)
-	const leaks = `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks","rules":[{"id":"generic-api-key","shortDescription":{"text":"key"}}]}},"results":[
-{"ruleId":"generic-api-key","message":{"text":"found"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"001-page.html"},"region":{"startLine":1,"snippet":{"text":"aaaaaaaaaaaaaaaa"}}}}]},
-{"ruleId":"generic-api-key","message":{"text":"found"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"001-page.html"},"region":{"startLine":1,"snippet":{"text":"bbbbbbbbbbbbbbbb"}}}}]}]}]}`
-	useEngine(t, &fakeEngine{run: fakeExec(func(s sandbox.Spec) (*sandbox.Result, error) {
-		return &sandbox.Result{Status: sandbox.TimedOut, ExitCode: -1, Stop: sandbox.StopTimeLimit, StopReason: "stopped after 600 seconds, its time limit"},
-			os.WriteFile(filepath.Join(s.OutDir, "gitleaks.sarif"), []byte(leaks), 0o644)
-	})}, nil)
-	var out, errb bytes.Buffer
-	run([]string{"scan", "--no-save", "--only", "served-secrets", "http://localhost:3000/"}, &out, &errb)
-	r := readRun(t)
-	p := pluginByID(r, "served-secrets")
-	if p.Findings() != 1 || len(r.Findings) != 1 || !strings.Contains(p.Reason(), "the 1 finding(s) reported before the stop are kept") {
-		t.Errorf("%+v, findings %+v\n%s%s", p, r.Findings, out.String(), errb.String())
-	}
-}
-
-// TestScanURLServedSecretsBlockSaidOnce runs a whole scan in which the
-// host blocks before served-secrets starts: its reason names the block
-// once (ADR 0075).
-func TestScanURLServedSecretsBlockSaidOnce(t *testing.T) {
-	old := resolver
-	resolver = fakeResolver{"localhost": "127.0.0.1"}
-	t.Cleanup(func() { resolver = old })
-	f := useActive(t)
-	useData(t)
-	h := useHostPage(t, f)
-	useRateLimit(t, ratelimit.Result{}, nil)
-	stub := rateLimitCheck
-	rateLimitCheck = func(ctx context.Context, cfg egress.Config, e *ratelimit.Endpoint, n int) (ratelimit.Result, error) {
-		h.blocked.Store(true) // the host blocks during rate-limit, before served-secrets
-		return stub(ctx, cfg, e, n)
-	}
-	var out, errb bytes.Buffer
-	run(append([]string{"scan", "--no-save", "--only", "rate-limit,served-secrets,public-maps", "--authorized-host", "localhost"}, append(rateArgs, "http://localhost:3000/")...), &out, &errb)
-	r := readRun(t)
-	for _, id := range []string{"served-secrets", "public-maps"} {
-		p := pluginByID(r, id)
-		if p.Stop() != report.StopHostBlocked || strings.Count(p.Reason(), "the host stopped serving the app") != 1 {
-			t.Errorf("%s: %+v\n%s%s", id, p, out.String(), errb.String())
-		}
-	}
-}
-
 // TestScanStoppedRunDoesEveryStep runs a whole local scan whose Gitleaks
 // run is cut short: the report keeps its finding with the git-ignored
 // note, its suppressed count and the repository's ignore settings, as a
@@ -198,44 +115,6 @@ func TestScanStoppedRunDoesEveryStep(t *testing.T) {
 		if p.Stop() != report.Stop(res.Stop) || p.Findings() != 1 || p.Suppressed() != 1 || !slices.Equal(p.RepoSettings(), []string{".gitleaksignore"}) || p.IgnoreMarkers() != 1 ||
 			len(r.Findings) != 1 || !strings.HasSuffix(r.Findings[0].Message, checks.GitIgnoredNote) {
 			t.Errorf("%s: %+v, findings %+v", name, p, r.Findings)
-		}
-	}
-}
-
-// TestScanURLServedSecretsTakesTheWholeOutcome checks that served-secrets
-// reports its Gitleaks run whole (ADR 0075): the ignore comments counted in
-// the served files, and a Gitleaks stop that the host's block then follows
-// (the block's stop, with Gitleaks' stop named).
-func TestScanURLServedSecretsTakesTheWholeOutcome(t *testing.T) {
-	old := resolver
-	resolver = fakeResolver{"localhost": "127.0.0.1"}
-	t.Cleanup(func() { resolver = old })
-	const leaks = `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks","rules":[{"id":"github-pat","shortDescription":{"text":"GitHub token"}}]}},"results":[
-{"ruleId":"github-pat","message":{"text":"found"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"001-page.html"},"region":{"startLine":1}}}]}]}]}`
-	for name, blocked := range map[string]bool{"no block": false, "host blocked": true} {
-		f := useActive(t)
-		useData(t)
-		h := useHostPage(t, f)
-		f.content = map[string]string{"001-page.html": "const k = 1 // gitleaks:allow\n"}
-		oldCollect := servedCollect
-		servedCollect = func(ctx context.Context, cfg egress.Config, rate float64, dir string) (served.Result, error) {
-			h.blocked.Store(blocked)
-			return oldCollect(ctx, cfg, rate, dir)
-		}
-		t.Cleanup(func() { servedCollect = oldCollect })
-		useEngine(t, &fakeEngine{run: fakeExec(func(s sandbox.Spec) (*sandbox.Result, error) {
-			return &sandbox.Result{Status: sandbox.TimedOut, ExitCode: -1, Stop: sandbox.StopTimeLimit, StopReason: "stopped after 600 seconds, its time limit"},
-				os.WriteFile(filepath.Join(s.OutDir, "gitleaks.sarif"), []byte(leaks), 0o644)
-		})}, nil)
-		var out, errb bytes.Buffer
-		run([]string{"scan", "--no-save", "--only", "served-secrets", "http://localhost:3000/"}, &out, &errb)
-		p := pluginByID(readRun(t), "served-secrets")
-		wantStop := report.StopTimeLimit
-		if blocked {
-			wantStop = report.StopHostBlocked
-		}
-		if p.Stop() != wantStop || p.IgnoreMarkers() != 1 || (blocked && !strings.Contains(p.Reason(), "the tool was also cut short: stopped after 600 seconds, its time limit")) {
-			t.Errorf("%s: %+v\n%s%s", name, p, out.String(), errb.String())
 		}
 	}
 }

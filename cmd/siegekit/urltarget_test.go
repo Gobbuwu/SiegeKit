@@ -778,14 +778,14 @@ func TestScanURLLogin(t *testing.T) {
 		}
 	}
 
-	// Confirmed local run: the check runs first, with POST allowed, and a
-	// login without a limit is a medium finding.
+	// A confirmed local run is in the audit entry, and the password is
+	// never written. What the check sends and reports is tested in
+	// internal/urlcheck.
 	f := useActive(t)
 	data := useData(t)
 	calls := useLogin(t, login.Result{Attempts: 20, Requests: 8, Baseline: 401, Right: "answered 200"}, nil)
 	code, out := scan(false, "", append(slices.Clone(loginArgs), "--authorized-host", "localhost", "--only", "login-throttle,zap", "http://localhost:3000/")...)
-	if code != report.ExitClean || len(*calls) != 1 || (*calls)[0].ReadOnly || len(f.specs) != 1 ||
-		!strings.Contains(out, `login-throttle       siegekit 0.0.0-dev: 1 login for "tester" with its password from SIEGEKIT_LOGIN_PASSWORD, then 20 with a random wrong password, POST http://localhost:3000/rest/user/login, one per second; the account may be locked`) {
+	if code != report.ExitClean || len(*calls) != 1 || len(f.specs) != 1 {
 		t.Fatalf("exit %d, %d checks, %d runs\n%s", code, len(*calls), len(f.specs), out)
 	}
 	b, err := os.ReadFile(filepath.Join(data, "siegekit", "audit.log"))
@@ -793,24 +793,13 @@ func TestScanURLLogin(t *testing.T) {
 	if err != nil || json.Unmarshal(b, &e) != nil || !slices.Equal(e.Plugins, []string{"zap", "login-throttle"}) || e.Verification != "loopback + --authorized-host" {
 		t.Errorf("audit entry %+v %v", e, err)
 	}
-	r := readReport()
-	p := r.Plugins[0]
-	if p.Status() != report.Ran || p.Requests() != 8 || p.Findings() != 1 || p.Input() != `POST http://localhost:3000/rest/user/login as "tester"` || p.Result() != "no limit seen in 20 attempts, all answered 401; the right password answered 200" {
-		t.Errorf("plugin %+v", p)
-	}
 	// The password is never written: not in the output, the report or the
 	// audit log.
 	rb, _ := os.ReadFile(filepath.Join("siegekit-report", "report.json"))
 	if strings.Contains(out+string(b)+string(rb), testPassword) {
 		t.Error("the password was written")
 	}
-	var lf *findings.Finding
-	for i := range r.Findings {
-		if r.Findings[i].RuleID == "login-not-limited" {
-			lf = &r.Findings[i]
-		}
-	}
-	if lf == nil || lf.Severity != findings.Medium || lf.Location.URI != "http://localhost:3000/rest/user/login" || len(r.Findings) != 2 {
+	if r := readReport(); len(r.Findings) != 2 {
 		t.Errorf("findings %+v", r.Findings)
 	}
 	// --fail-on medium makes it fail the run.
@@ -821,15 +810,7 @@ func TestScanURLLogin(t *testing.T) {
 		t.Errorf("--fail-on medium: exit %d\n%s", code, out)
 	}
 
-	// A limit seen is a result, not a finding; a failed check makes the run
-	// incomplete.
-	useActive(t)
-	useData(t)
-	useLogin(t, login.Result{Attempts: 4, Limited: true, Signal: "answered 429", Baseline: 401}, nil)
-	scan(false, "", append(slices.Clone(loginArgs), "--authorized-host", "localhost", "--only", "login-throttle", "http://localhost:3000/")...)
-	if p := readReport().Plugins[0]; p.Status() != report.Ran || p.Findings() != 0 || p.Result() != "limited after 4 of 20 attempts: answered 429" {
-		t.Errorf("limited: %+v", p)
-	}
+	// A failed check makes the run incomplete.
 	useActive(t)
 	useData(t)
 	useLogin(t, login.Result{}, errors.New("the login URL answered 404 to a POST; check --login-url"))
@@ -838,7 +819,7 @@ func TestScanURLLogin(t *testing.T) {
 	}
 
 	// Loopback needs a person's confirmation: typed yes runs it, anything
-	// else skips it, and --profile quick leaves it out.
+	// else skips it.
 	for _, c := range []struct {
 		name  string
 		tty   bool
@@ -850,7 +831,6 @@ func TestScanURLLogin(t *testing.T) {
 		{"typed yes", true, "yes\n", nil, 1, `login-throttle can lock the test account "tester". Type yes`},
 		{"typed no", true, "no\n", nil, 0, `not confirmed: "yes" was not typed`},
 		{"no terminal", false, "", nil, 0, "needs a person's confirmation"},
-		{"quick", true, "yes\n", []string{"--profile", "quick", "--only", "dast"}, 0, "not run with --profile quick"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			useActive(t)
@@ -871,32 +851,14 @@ func TestScanURLLogin(t *testing.T) {
 		t.Errorf("--only with quick: exit %d\n%s", code, out)
 	}
 
-	// Deployed targets: never run, whatever is confirmed (ADR 0025).
-	useActive(t)
-	data = useData(t)
-	calls = useLogin(t, login.Result{Attempts: 20, Baseline: 401}, nil)
-	tok, err := verify.Token(filepath.Join(data, "siegekit", "verify"), "shop.example")
-	if err != nil {
-		t.Fatal(err)
-	}
-	useProver(t, &fakeProver{published: map[string]string{"shop.example": verify.Value(tok)}})
-	deployedArgs := []string{"--deployed", "--login-url", "https://shop.example/rest/user/login", "--login-user", "tester", "--login-body", "u={user}&p={password}", "--login-attempts", "20", "--only", "login-throttle,zap", "https://shop.example/"}
-	code, out = scan(true, "shop.example\n", deployedArgs...)
-	if code != exitOK || len(*calls) != 0 || !strings.Contains(out, "login-throttle       not run - runs only on local targets") {
-		t.Errorf("deployed: exit %d, %d checks\n%s", code, len(*calls), out)
-	}
-	if p := readReport().Plugins[0]; p.Status() != report.Skipped || p.Requests() != 0 {
-		t.Errorf("deployed: %+v", p)
-	}
-
-	// No password: skipped with the reason; a bad one is refused before
-	// any request (ADR 0062).
+	// No password reaches the check as none (ADR 0062); a bad one is
+	// refused before any request.
 	useActive(t)
 	useData(t)
 	calls = useLogin(t, login.Result{Attempts: 20, Baseline: 401}, nil)
 	os.Unsetenv(login.PasswordEnv)
 	code, out = scan(false, "", append(slices.Clone(loginArgs), "--authorized-host", "localhost", "--only", "login-throttle", "http://localhost:3000/")...)
-	if p := readReport().Plugins[0]; len(*calls) != 0 || p.Status() != report.Skipped || p.Cause() != report.CauseNoInput || !strings.Contains(p.Reason(), "set SIEGEKIT_LOGIN_PASSWORD") {
+	if p := readReport().Plugins[0]; len(*calls) != 0 || p.Status() != report.Skipped {
 		t.Errorf("no password: exit %d %+v\n%s", code, p, out)
 	}
 	for _, pw := range []string{"", "a\nb"} {
@@ -910,7 +872,7 @@ func TestScanURLLogin(t *testing.T) {
 		}
 	}
 
-	// --login-page: the form on the page; not with --login-url.
+	// --login-page reaches the check as a page; not with --login-url.
 	useActive(t)
 	useData(t)
 	var pages []*login.Login
@@ -923,11 +885,8 @@ func TestScanURLLogin(t *testing.T) {
 	}
 	pageArgs := []string{"--login-page", "http://localhost:3000/login", "--login-user", "tester", "--login-body", "email={user}&password={password}", "--login-attempts", "20", "--authorized-host", "localhost", "--only", "login-throttle", "http://localhost:3000/"}
 	code, out = scan(false, "", pageArgs...)
-	p = readReport().Plugins[0]
-	if len(pages) != 1 || !pages[0].Page || pages[0].URL != "http://localhost:3000/login" || p.Requests() != 16 ||
-		p.Input() != `the form on http://localhost:3000/login (POST http://localhost:3000/login, multipart/form-data, button "Log in") as "tester"` ||
-		!strings.Contains(out, "then 20 with a random wrong password, the form on http://localhost:3000/login, one per second") {
-		t.Errorf("--login-page: exit %d %+v\n%s", code, p, out)
+	if len(pages) != 1 || !pages[0].Page || pages[0].URL != "http://localhost:3000/login" {
+		t.Errorf("--login-page: exit %d\n%s", code, out)
 	}
 	for _, c := range []struct {
 		args []string
@@ -942,9 +901,8 @@ func TestScanURLLogin(t *testing.T) {
 	}
 }
 
-// A spec path that fails is counted in public-maps' row and headline and
-// listed as a gap, not passed over (error-handling audit 2026-11-29, ADR
-// 0076).
+// A spec path that fails is named in public-maps' terminal row (ADR 0076);
+// the row and headline are tested in internal/urlcheck.
 func TestPublicMapsFailedPath(t *testing.T) {
 	old := resolver
 	resolver = fakeResolver{"localhost": "127.0.0.1"}
@@ -958,14 +916,6 @@ func TestPublicMapsFailedPath(t *testing.T) {
 	var r report.Run
 	if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 1 {
 		t.Fatalf("exit %d, report %+v %v\n%s%s", code, r, err, out.String(), errb.String())
-	}
-	p := r.Plugins[0]
-	if p.Status() != report.Ran || p.Failures() == nil || p.Failures().ServerErrors != 1 || p.Failures().Requests() != 1 ||
-		p.GapCount() != 1 || p.Gaps()[0] != (report.Gap{Cause: report.GapNoAnswer, Path: "/swagger.json", Detail: "the target answered 503"}) {
-		t.Errorf("plugin %+v failures %+v", p, p.Failures())
-	}
-	if h := r.Headline(); !strings.Contains(h, "1 request(s) in 1 check(s) got a server error (5xx) from the target or its backend.") || strings.Contains(h, "got no answer") {
-		t.Errorf("headline %q", h)
 	}
 	if !strings.Contains(out.String(), " (failures: requests: 1 answered with a server error (5xx)) (gaps: ") {
 		t.Errorf("the terminal row does not name the failures:\n%s", out.String())

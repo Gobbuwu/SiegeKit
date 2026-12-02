@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Gobbuwu/SiegeKit/internal/authz"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/ratelimit"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
@@ -77,12 +76,12 @@ func pluginByID(r report.Run, id string) report.PluginResult {
 	return report.PluginResult{}
 }
 
-// TestScanURLHostBlocked checks SiegeKit's own checks when the host stops
-// serving the app (ADR 0071): a block that begins while the start page and
-// its files are fetched stops served-secrets and public-maps, and a block
-// that begins during the spec probe stops the plugins that need the spec;
-// every later check, the throttle checks included, sends nothing while the
-// host still blocks.
+// TestScanURLHostBlocked checks that the scan gives one watch, built with
+// the extra headers, to SiegeKit's own checks and the tools (ADR 0071): a
+// block that begins while the start page and its files are fetched stops
+// served-secrets, public-maps and ZAP, and a block that begins during the
+// spec probe stops the plugins that need the spec and rate-limit after
+// them. Each watch variant is tested in internal/urlcheck.
 func TestScanURLHostBlocked(t *testing.T) {
 	old := resolver
 	resolver = fakeResolver{"localhost": "127.0.0.1"}
@@ -110,9 +109,6 @@ func TestScanURLHostBlocked(t *testing.T) {
 		if p.Status() != report.Failed || p.Stop() != report.StopHostBlocked || !strings.Contains(p.Reason(), "stopped by SiegeKit: the host stopped serving the app") {
 			t.Errorf("%s: %+v", id, p)
 		}
-	}
-	if !strings.Contains(pluginByID(r, "served-secrets").Reason(), "during this check: after it, the start page answered 403 (text/plain, 25000 bytes)") {
-		t.Errorf("served-secrets reason %q", pluginByID(r, "served-secrets").Reason())
 	}
 	if code != report.ExitIncomplete || len(f.specs) != 0 || h.cfg.Header.Get("X-Bypass") != "secret-value" {
 		t.Errorf("exit %d, %d tool runs, watch headers %v\n%s%s", code, len(f.specs), h.cfg.Header, out.String(), errb.String())
@@ -153,83 +149,4 @@ func TestScanURLHostBlocked(t *testing.T) {
 	}
 	specGet = oldGet
 
-	// The block begins in access-control's last answers (D1 after it):
-	// the check fails with the stop and keeps the finding it made before.
-	f = useActive(t)
-	useData(t)
-	h = useHostPage(t, f)
-	t.Setenv(authz.SessionEnv, "Authorization: Bearer B")
-	useAuthz(t, authz.Result{ATried: 1, Requests: 3, BTested: true, Replays: []authz.Replay{{
-		Request: authz.Request{Method: "GET", Path: "/rest/basket/1"},
-		A:       authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},
-		B:       authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},
-		None:    authz.Answer{Status: 401}, BTested: true,
-		Control: authz.Answer{Status: 404, Body: []byte(`{"error":"not found"}`)}, // ADR 0074 card 9
-		Again:   authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},     // A's read after the control
-	}}}, nil)
-	stub := authzCheck
-	authzCheck = func(ctx context.Context, cfg egress.Config, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
-		if cfg.Watch == nil {
-			t.Error("access-control is not watched")
-		}
-		h.blocked.Store(true)
-		return stub(ctx, cfg, reqs, acc, rate)
-	}
-	stdinIsTerminal = func() bool { return true }
-	stdin = strings.NewReader("test accounts\n")
-	t.Cleanup(func() { stdinIsTerminal = func() bool { return false } })
-	out.Reset()
-	errb.Reset()
-	code = run([]string{"scan", "--no-save", "--har", writeHAR(t, "http://localhost:3000/rest/basket/1"), "--only", "access-control", "http://localhost:3000/"}, &out, &errb)
-	r = readRun(t)
-	p := pluginByID(r, authz.ID)
-	if p.Status() != report.Failed || p.Stop() != report.StopHostBlocked || p.Findings() != 1 || len(r.Findings) != 1 ||
-		!strings.Contains(p.Reason(), "during this check: after it, the start page answered 403") || !strings.Contains(p.Reason(), "the 1 finding(s) reported before the stop are kept") {
-		t.Errorf("access-control: exit %d, %+v\n%s%s", code, p, out.String(), errb.String())
-	}
-}
-
-// TestScanURLHostBlockedDuringReplay checks access-control when the block
-// begins in the middle of its replay (D3): the replay ends at the 10th
-// block page, and the check fails with the stop but keeps what it read
-// before, as when D1 sees the block after it (ADR 0071).
-func TestScanURLHostBlockedDuringReplay(t *testing.T) {
-	f := useActive(t)
-	useData(t)
-	h := useHostPage(t, f)
-	t.Setenv(authz.SessionEnv, "Authorization: Bearer B")
-	useAuthz(t, authz.Result{ATried: 1, Requests: 3, BTested: true, Replays: []authz.Replay{{
-		Request: authz.Request{Method: "GET", Path: "/rest/basket/1"},
-		A:       authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},
-		B:       authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},
-		None:    authz.Answer{Status: 401}, BTested: true,
-		Control: authz.Answer{Status: 404, Body: []byte(`{"error":"not found"}`)}, // ADR 0074 card 9
-		Again:   authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},     // A's read after the control
-	}}}, nil)
-	stub := authzCheck
-	authzCheck = func(ctx context.Context, cfg egress.Config, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
-		res, _ := stub(ctx, cfg, reqs, acc, rate)
-		h.blocked.Store(true)
-		c := cfg
-		c.Target, c.Addrs = h.url, []netip.Addr{netip.MustParseAddr("127.0.0.1")}
-		for range egress.StreakAnswers {
-			if _, err := egress.SendHeader(ctx, c, http.MethodGet, "/rest/basket/2", nil, nil, 1<<20); egress.IsBlocked(err) {
-				res.Requests += egress.StreakAnswers
-				return res, err
-			}
-		}
-		t.Error("the watch did not stop the replay")
-		return res, nil
-	}
-	stdinIsTerminal = func() bool { return true }
-	stdin = strings.NewReader("test accounts\n")
-	t.Cleanup(func() { stdinIsTerminal = func() bool { return false } })
-	var out, errb bytes.Buffer
-	code := run([]string{"scan", "--no-save", "--har", writeHAR(t, "http://localhost:3000/rest/basket/1"), "--only", "access-control", "http://localhost:3000/"}, &out, &errb)
-	r := readRun(t)
-	p := pluginByID(r, authz.ID)
-	if p.Status() != report.Failed || p.Stop() != report.StopHostBlocked || p.Findings() != 1 || len(r.Findings) != 1 || p.Requests() != 13 ||
-		!strings.Contains(p.Reason(), "10 answers in a row and the start page were the same page, 403") || !strings.Contains(p.Reason(), "the 1 finding(s) reported before the stop are kept") {
-		t.Errorf("access-control: exit %d, %+v\n%s%s", code, p, out.String(), errb.String())
-	}
 }
