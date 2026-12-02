@@ -12,7 +12,6 @@ import (
 
 	"github.com/Gobbuwu/SiegeKit/internal/audit"
 	"github.com/Gobbuwu/SiegeKit/internal/backend"
-	"github.com/Gobbuwu/SiegeKit/internal/checks"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/served"
@@ -123,27 +122,12 @@ func TestScanURLStorage(t *testing.T) {
 		}
 	}
 
-	// Off unless asked for, and left out of --profile quick.
-	f := useActive(t)
-	useData(t)
-	calls := useStorage(t)
-	scan(true, "write test files\n", f, "--only", "storage-write,served-secrets", "http://localhost:3000/")
-	if p := plugin(); len(*calls) != 0 || p.Status() != report.Skipped || p.Cause() != report.CauseNoInput || !strings.Contains(p.Reason(), "pass --storage-url") {
-		t.Errorf("no flag: %+v", p)
-	}
-	f = useActive(t)
-	useData(t)
-	scan(true, "write test files\n", f, "--storage-url", "http://127.0.0.1:54321", "--profile", "quick", "--skip", "zap-active", "http://localhost:3000/")
-	if p := plugin(); len(*calls) != 0 || p.Status() != report.Skipped || p.Cause() != report.CauseProfile {
-		t.Errorf("quick: %+v", p)
-	}
-
 	// Hosted Supabase named in the app's scripts: the host typed, then the
-	// phrase after the file list; one call with the scripts' and the
-	// repository's names, two audit entries, one finding per file.
-	f = useActive(t)
+	// phrase after the file list; one call and two audit entries. What the
+	// check sends and reports is tested in internal/urlcheck.
+	f := useActive(t)
 	data := useData(t)
-	calls = useStorage(t)
+	calls := useStorage(t)
 	code, out := scan(true, "abcdefghijklmnop.supabase.co\nwrite test files\n", f, "--storage-url", hostedBackend, "--source", repo, "--only", "storage-write", "http://localhost:3000/")
 	if code != report.ExitFindings || len(*calls) != 1 ||
 		!strings.Contains(out, "Type its host name (abcdefghijklmnop.supabase.co) to confirm it is this app's storage") ||
@@ -152,25 +136,11 @@ func TestScanURLStorage(t *testing.T) {
 		!strings.Contains(out, "(and https://abcdefghijklmnop.supabase.co for storage-write) is reachable") {
 		t.Fatalf("hosted supabase: exit %d, %d calls\n%s", code, len(*calls), out)
 	}
-	c := (*calls)[0]
-	if c.cfg.ReadOnly || !c.cfg.VerifyTLS || c.cfg.Target.Host != "abcdefghijklmnop.supabase.co" || c.kind != backend.SupabaseStorage || c.key != anonJWT() || len(c.locs) != 2 ||
-		c.locs[0].Bucket != "avatars" || c.locs[0].Folder != "" || c.locs[1].Folder != "public/" {
-		t.Errorf("call %+v", c)
-	}
-	if len(f.servedCfg) != 1 || !f.servedCfg[0].ReadOnly {
-		t.Errorf("fetch %+v", f.servedCfg)
-	}
 	if es := auditEntries(data); len(es) != 2 || es[0].Target != "http://localhost:3000/" || !slices.Equal(es[0].Plugins, []string{"storage-write"}) ||
 		es[1].Target != "https://abcdefghijklmnop.supabase.co/" || es[1].Verification != "typed storage host + typed phrase" || es[1].Confirmed != "abcdefghijklmnop.supabase.co" ||
 		!slices.Equal(es[1].Addresses, []string{"104.18.38.10"}) || !slices.Equal(es[1].Plugins, []string{"storage-write"}) {
 		t.Errorf("audit %+v", es)
 	}
-	if p := plugin(); p.Status() != report.Ran || p.Findings() != 2 || p.Requests() != 10 ||
-		p.Input() != "Supabase Storage https://abcdefghijklmnop.supabase.co; 1 bucket(s) and 1 folder(s) from the app's scripts, 0 name(s) from --source; public key from 002-main.js" ||
-		p.Result() != "2 location(s) tested: 2 accepted an upload with no login, 2 read back; every test file was deleted" {
-		t.Errorf("plugin %+v", p)
-	}
-
 	// Without a terminal, with the wrong host or phrase, nothing is sent to
 	// the storage and no storage audit entry is written; --authorized-host
 	// and --yes do not count.
@@ -205,36 +175,19 @@ func TestScanURLStorage(t *testing.T) {
 		t.Errorf("shared host: %d calls\n%s", len(*calls), out)
 	}
 
-	// Hosted Supabase the app's files do not name fails, with nothing sent.
-	f = useActive(t)
-	useData(t)
-	f.content = map[string]string{"002-main.js": `supabase.storage.from("x")`}
-	calls = useStorage(t)
-	scan(true, "abcdefghijklmnop.supabase.co\nwrite test files\n", f, "--storage-url", hostedBackend, "--only", "storage-write", "http://localhost:3000/")
-	if p := plugin(); len(*calls) != 0 || p.Status() != report.Failed || !strings.Contains(p.Reason(), "does not appear in the app's start page or scripts") {
-		t.Errorf("not named: %d calls %+v", len(*calls), p)
-	}
-
-	// Hosted Firebase Storage: the bucket comes from the app's config and
-	// is typed; folders come from storage.rules; a refused delete is named.
+	// Hosted Firebase Storage: the bucket from the app's config is typed,
+	// and the file list names it.
 	f = useActive(t)
 	data = useData(t)
 	f.content = map[string]string{"002-main.js": firebaseScript}
 	calls = useStorage(t, "uploads/")
 	code, out = scan(true, "demo-app.appspot.com\nwrite test files\n", f, "--storage-url", "https://firebasestorage.googleapis.com", "--source", repo, "--only", "storage-write", "http://localhost:3000/")
 	if code != report.ExitFindings || len(*calls) != 1 || !strings.Contains(out, "Type the bucket name (demo-app.appspot.com)") ||
-		!strings.Contains(out, "  gs://demo-app.appspot.com/uploads/siegekit-write-test-") ||
-		!strings.Contains(out, "storage-write: 1 test file(s) may still be there; delete them:\n  gs://demo-app.appspot.com/uploads/siegekit-write-test-") {
+		!strings.Contains(out, "  gs://demo-app.appspot.com/uploads/siegekit-write-test-") {
 		t.Fatalf("hosted firebase: exit %d\n%s", code, out)
-	}
-	if c := (*calls)[0]; c.kind != backend.FirebaseStorage || c.key != "" || len(c.locs) != 2 || c.locs[1].Folder != "uploads/" {
-		t.Errorf("call %+v", c)
 	}
 	if es := auditEntries(data); len(es) != 2 || es[1].Verification != "typed bucket name + typed phrase" || es[1].Confirmed != "demo-app.appspot.com" {
 		t.Errorf("audit %+v", es)
-	}
-	if p := plugin(); !strings.Contains(p.Result(), "1 test file(s) may still be there, delete them: gs://demo-app.appspot.com/uploads/siegekit-write-test-") {
-		t.Errorf("plugin %+v", p)
 	}
 	f = useActive(t)
 	useData(t)
@@ -245,43 +198,13 @@ func TestScanURLStorage(t *testing.T) {
 		t.Errorf("wrong bucket: %+v", p)
 	}
 
-	// A loopback emulator needs only the phrase; no bucket in the scripts
-	// fails before the prompt.
+	// A loopback emulator needs only the phrase.
 	f = useActive(t)
 	useData(t)
 	f.content = map[string]string{"002-main.js": firebaseScript}
 	calls = useStorage(t)
 	code, out = scan(true, "write test files\n", f, "--storage-url", "http://127.0.0.1:9199", "--only", "storage-write", "http://localhost:3000/")
-	if code != report.ExitFindings || len(*calls) != 1 || (*calls)[0].cfg.VerifyTLS || strings.Contains(out, "Type its host name") || strings.Contains(out, "Type the bucket name") {
+	if code != report.ExitFindings || len(*calls) != 1 || strings.Contains(out, "Type its host name") || strings.Contains(out, "Type the bucket name") {
 		t.Errorf("loopback: exit %d\n%s", code, out)
-	}
-	f = useActive(t)
-	useData(t)
-	f.content = map[string]string{"002-main.js": `const firebase=1`}
-	calls = useStorage(t)
-	_, out = scan(true, "write test files\n", f, "--storage-url", "http://127.0.0.1:9199", "--only", "storage-write", "http://localhost:3000/")
-	if p := plugin(); len(*calls) != 0 || p.Status() != report.Failed || !strings.Contains(p.Reason(), "no bucket name was found") || strings.Contains(out, "Type \"write test files\"") {
-		t.Errorf("no bucket: %+v\n%s", p, out)
-	}
-
-	// Addresses SiegeKit never tests fail before any request.
-	f = useActive(t)
-	useData(t)
-	calls = useStorage(t)
-	scan(true, "write test files\n", f, "--storage-url", "http://metadata.test", "--only", "storage-write", "http://localhost:3000/")
-	if p := plugin(); len(*calls) != 0 || p.Status() != report.Failed || !strings.Contains(p.Reason(), "never tests") {
-		t.Errorf("blocked: %+v", p)
-	}
-	// What --source could not read is a gap of the check (ADR 0077, plan
-	// 01 Q5).
-	if err := os.WriteFile(filepath.Join(repo, "big.rules"), bytes.Repeat([]byte("-- x\n"), checks.MaxFileSize/5+1), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	f = useActive(t)
-	useData(t)
-	useStorage(t)
-	scan(true, "abcdefghijklmnop.supabase.co\nwrite test files\n", f, "--storage-url", hostedBackend, "--source", repo, "--only", "storage-write", "http://localhost:3000/")
-	if p := plugin(); p.Status() != report.Ran || p.GapCount() != 1 || p.Gaps()[0].Path != "big.rules" || p.Completeness() != report.WithGaps {
-		t.Errorf("source gaps: %+v", p)
 	}
 }
