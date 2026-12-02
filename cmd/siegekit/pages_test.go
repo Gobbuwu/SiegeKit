@@ -186,7 +186,7 @@ func TestScanURLPages(t *testing.T) {
 	useActive(t)
 	useData(t)
 	calls = useRateLimit(t, ratelimit.Result{}, nil)
-	if code, out := scan(false, "", append(slices.Clone(pageArgs[:len(pageArgs)-2]), "--profile", "quick", "--only", "zap,code-limit", "http://localhost:3000/")...); code != exitInvalid || !strings.Contains(out, "--only names code-limit, which --profile quick does not run") {
+	if code, out := scan(false, "", append(slices.Clone(pageArgs[:len(pageArgs)-2]), "--profile", "quick", "--only", "zap,code-limit", "http://localhost:3000/")...); code != exitInvalid || len(*calls) != 0 || !strings.Contains(out, "--only names code-limit, which --profile quick does not run") {
 		t.Errorf("--only with quick: exit %d\n%s", code, out)
 	}
 }
