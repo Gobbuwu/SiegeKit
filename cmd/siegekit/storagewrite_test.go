@@ -127,13 +127,13 @@ func TestScanURLStorage(t *testing.T) {
 	useData(t)
 	calls := useStorage(t)
 	scan(true, "write test files\n", f, "--only", "storage-write,served-secrets", "http://localhost:3000/")
-	if p := plugin(); len(*calls) != 0 || p.Status != report.Skipped || p.Cause != report.CauseNoInput || !strings.Contains(p.Reason, "pass --storage-url") {
+	if p := plugin(); len(*calls) != 0 || p.Status() != report.Skipped || p.Cause() != report.CauseNoInput || !strings.Contains(p.Reason(), "pass --storage-url") {
 		t.Errorf("no flag: %+v", p)
 	}
 	f = useActive(t)
 	useData(t)
 	scan(true, "write test files\n", f, "--storage-url", "http://127.0.0.1:54321", "--profile", "quick", "--skip", "zap-active", "http://localhost:3000/")
-	if p := plugin(); len(*calls) != 0 || p.Status != report.Skipped || p.Cause != report.CauseProfile {
+	if p := plugin(); len(*calls) != 0 || p.Status() != report.Skipped || p.Cause() != report.CauseProfile {
 		t.Errorf("quick: %+v", p)
 	}
 
@@ -164,9 +164,9 @@ func TestScanURLStorage(t *testing.T) {
 		!slices.Equal(es[1].Addresses, []string{"104.18.38.10"}) || !slices.Equal(es[1].Plugins, []string{"storage-write"}) {
 		t.Errorf("audit %+v", es)
 	}
-	if p := plugin(); p.Status != report.Ran || p.Findings != 2 || p.Requests != 10 ||
-		p.Input != "Supabase Storage https://abcdefghijklmnop.supabase.co; 1 bucket(s) and 1 folder(s) from the app's scripts, 0 name(s) from --source; public key from 002-main.js" ||
-		p.Result != "2 location(s) tested: 2 accepted an upload with no login, 2 read back; every test file was deleted" {
+	if p := plugin(); p.Status() != report.Ran || p.Findings() != 2 || p.Requests() != 10 ||
+		p.Input() != "Supabase Storage https://abcdefghijklmnop.supabase.co; 1 bucket(s) and 1 folder(s) from the app's scripts, 0 name(s) from --source; public key from 002-main.js" ||
+		p.Result() != "2 location(s) tested: 2 accepted an upload with no login, 2 read back; every test file was deleted" {
 		t.Errorf("plugin %+v", p)
 	}
 
@@ -189,7 +189,7 @@ func TestScanURLStorage(t *testing.T) {
 		calls := useStorage(t)
 		_, out := scan(c.tty, c.input, f, append(append([]string{"--storage-url", hostedBackend, "--only", "storage-write"}, c.extra...), "http://localhost:3000/")...)
 		p := plugin()
-		if len(*calls) != 0 || !strings.Contains(out, c.want) || p.Status != report.Skipped || p.Cause != report.CauseNotConfirmed || len(auditEntries(data)) != 1 {
+		if len(*calls) != 0 || !strings.Contains(out, c.want) || p.Status() != report.Skipped || p.Cause() != report.CauseNotConfirmed || len(auditEntries(data)) != 1 {
 			t.Errorf("%+v: %d calls %+v\n%s", c, len(*calls), p, out)
 		}
 	}
@@ -210,7 +210,7 @@ func TestScanURLStorage(t *testing.T) {
 	f.content = map[string]string{"002-main.js": `supabase.storage.from("x")`}
 	calls = useStorage(t)
 	scan(true, "abcdefghijklmnop.supabase.co\nwrite test files\n", f, "--storage-url", hostedBackend, "--only", "storage-write", "http://localhost:3000/")
-	if p := plugin(); len(*calls) != 0 || p.Status != report.Failed || !strings.Contains(p.Reason, "does not appear in the app's start page or scripts") {
+	if p := plugin(); len(*calls) != 0 || p.Status() != report.Failed || !strings.Contains(p.Reason(), "does not appear in the app's start page or scripts") {
 		t.Errorf("not named: %d calls %+v", len(*calls), p)
 	}
 
@@ -232,7 +232,7 @@ func TestScanURLStorage(t *testing.T) {
 	if es := auditEntries(data); len(es) != 2 || es[1].Verification != "typed bucket name + typed phrase" || es[1].Confirmed != "demo-app.appspot.com" {
 		t.Errorf("audit %+v", es)
 	}
-	if p := plugin(); !strings.Contains(p.Result, "1 test file(s) may still be there, delete them: gs://demo-app.appspot.com/uploads/siegekit-write-test-") {
+	if p := plugin(); !strings.Contains(p.Result(), "1 test file(s) may still be there, delete them: gs://demo-app.appspot.com/uploads/siegekit-write-test-") {
 		t.Errorf("plugin %+v", p)
 	}
 	f = useActive(t)
@@ -240,7 +240,7 @@ func TestScanURLStorage(t *testing.T) {
 	f.content = map[string]string{"002-main.js": firebaseScript}
 	calls = useStorage(t)
 	scan(true, "other-app.appspot.com\nwrite test files\n", f, "--storage-url", "https://firebasestorage.googleapis.com", "--only", "storage-write", "http://localhost:3000/")
-	if p := plugin(); len(*calls) != 0 || p.Cause != report.CauseNotConfirmed || !strings.Contains(p.Reason, "the typed bucket name did not match") {
+	if p := plugin(); len(*calls) != 0 || p.Cause() != report.CauseNotConfirmed || !strings.Contains(p.Reason(), "the typed bucket name did not match") {
 		t.Errorf("wrong bucket: %+v", p)
 	}
 
@@ -259,7 +259,7 @@ func TestScanURLStorage(t *testing.T) {
 	f.content = map[string]string{"002-main.js": `const firebase=1`}
 	calls = useStorage(t)
 	_, out = scan(true, "write test files\n", f, "--storage-url", "http://127.0.0.1:9199", "--only", "storage-write", "http://localhost:3000/")
-	if p := plugin(); len(*calls) != 0 || p.Status != report.Failed || !strings.Contains(p.Reason, "no bucket name was found") || strings.Contains(out, "Type \"write test files\"") {
+	if p := plugin(); len(*calls) != 0 || p.Status() != report.Failed || !strings.Contains(p.Reason(), "no bucket name was found") || strings.Contains(out, "Type \"write test files\"") {
 		t.Errorf("no bucket: %+v\n%s", p, out)
 	}
 
@@ -268,7 +268,7 @@ func TestScanURLStorage(t *testing.T) {
 	useData(t)
 	calls = useStorage(t)
 	scan(true, "write test files\n", f, "--storage-url", "http://metadata.test", "--only", "storage-write", "http://localhost:3000/")
-	if p := plugin(); len(*calls) != 0 || p.Status != report.Failed || !strings.Contains(p.Reason, "never tests") {
+	if p := plugin(); len(*calls) != 0 || p.Status() != report.Failed || !strings.Contains(p.Reason(), "never tests") {
 		t.Errorf("blocked: %+v", p)
 	}
 }

@@ -233,10 +233,11 @@ func TestProbeSpecsFailed(t *testing.T) {
 	if !slices.Equal(p.Failed, want) || p.Requests != 9 {
 		t.Fatalf("probe %+v", p)
 	}
-	var r report.PluginResult
-	p.Note(&r)
-	if f := r.Failures; f == nil || f.ConnRefused != 1 || f.ServerErrors != 1 || f.Timeout != 1 || f.Requests() != 3 {
-		t.Errorf("failures %+v", r.Failures)
+	rf := report.NewFinish("t", "", "", "")
+	p.Note(rf)
+	r := rf.Done()
+	if f := r.Failures(); f == nil || f.ConnRefused != 1 || f.ServerErrors != 1 || f.Timeout != 1 || f.Requests() != 3 {
+		t.Errorf("failures %+v", r.Failures())
 	}
 	gaps := []report.Gap{
 		{Cause: report.GapNoAnswer, Path: "/openapi.json", Detail: refused.Error()},
@@ -248,12 +249,13 @@ func TestProbeSpecsFailed(t *testing.T) {
 		{Cause: report.GapNoAnswer, Path: "/api/swagger.json", Detail: "the target answered 403"},
 		{Cause: report.GapNoAnswer, Path: openapi.SwaggerUIInitPath, Detail: brokeOff.Error()},
 	}
-	if !slices.Equal(r.Gaps, gaps) || r.GapCount != 8 || !slices.Equal(p.Unknown(), []string{"/openapi.json", "/swagger.json", "/v3/api-docs", "/v2/api-docs", "/api-docs", "/api/openapi.json", "/api/swagger.json", openapi.SwaggerUIInitPath}) {
-		t.Errorf("gaps %+v", r.Gaps)
+	if !slices.Equal(r.Gaps(), gaps) || r.GapCount() != 8 || !slices.Equal(p.Unknown(), []string{"/openapi.json", "/swagger.json", "/v3/api-docs", "/v2/api-docs", "/api-docs", "/api/openapi.json", "/api/swagger.json", openapi.SwaggerUIInitPath}) {
+		t.Errorf("gaps %+v", r.Gaps())
 	}
-	var none report.PluginResult
-	(Probe{}).Note(&none)
-	if none.Failures != nil || none.GapCount != 0 {
+	nonef := report.NewFinish("t", "", "", "")
+	(Probe{}).Note(nonef)
+	none := nonef.Done()
+	if none.Failures() != nil || none.GapCount() != 0 {
 		t.Errorf("nothing failed, got %+v", none)
 	}
 }
@@ -265,14 +267,15 @@ func TestNoteEveryOutcome(t *testing.T) {
 		if !o.Inconclusive() {
 			continue
 		}
-		var r report.PluginResult
-		Probe{Failed: []Failed{{Path: "/openapi.json", Status: 503, Outcome: o, Answer: SpecPathAnswer(o, 503)}}}.Note(&r)
+		rf := report.NewFinish("t", "", "", "")
+		Probe{Failed: []Failed{{Path: "/openapi.json", Status: 503, Outcome: o, Answer: SpecPathAnswer(o, 503)}}}.Note(rf)
+		r := rf.Done()
 		want := report.GapNoAnswer
 		if o == errkind.TooLarge {
 			want = report.GapTooLarge
 		}
-		if r.GapCount != 1 || r.Gaps[0].Cause != want || (r.Failures.Requests() == 1) != o.TargetFailed() {
-			t.Errorf("outcome %d: gaps %+v, failures %+v", o, r.Gaps, r.Failures)
+		if r.GapCount() != 1 || r.Gaps()[0].Cause != want || (r.Failures().Requests() == 1) != o.TargetFailed() {
+			t.Errorf("outcome %d: gaps %+v, failures %+v", o, r.Gaps(), r.Failures())
 		}
 	}
 }
@@ -373,12 +376,13 @@ func TestProbeSpecsStopsAfterTimeout(t *testing.T) {
 	if !slices.Equal(p.Unknown(), Paths()[1:]) || p.Failed[0].Outcome != errkind.Timeout {
 		t.Errorf("unknown %q, failed %+v", p.Unknown(), p.Failed)
 	}
-	var r report.PluginResult
-	p.Note(&r)
-	if f := r.Failures; f == nil || *f != (report.Failures{Timeout: 1}) || r.GapCount != len(Paths())-1 {
-		t.Errorf("failures %+v, %d gaps", r.Failures, r.GapCount)
+	rf := report.NewFinish("t", "", "", "")
+	p.Note(rf)
+	r := rf.Done()
+	if f := r.Failures(); f == nil || *f != (report.Failures{Timeout: 1}) || r.GapCount() != len(Paths())-1 {
+		t.Errorf("failures %+v, %d gaps", r.Failures(), r.GapCount())
 	}
-	if g := r.Gaps[1]; g.Path != Paths()[2] || !strings.Contains(g.Detail, "not tried") {
+	if g := r.Gaps()[1]; g.Path != Paths()[2] || !strings.Contains(g.Detail, "not tried") {
 		t.Errorf("gap %+v", g)
 	}
 }
@@ -406,10 +410,11 @@ func TestProbeSpecsLoginPage(t *testing.T) {
 	if !slices.Equal(p.Unknown(), want) || len(p.Specs) != 0 || p.Requests != len(Paths()) {
 		t.Fatalf("unknown %q, probe %+v", p.Unknown(), p)
 	}
-	var r report.PluginResult
-	p.Note(&r)
-	if r.Failures != nil || r.GapCount != 2 || !strings.Contains(r.Gaps[0].Detail, "login page") {
-		t.Errorf("failures %+v, gaps %+v", r.Failures, r.Gaps)
+	rf := report.NewFinish("t", "", "", "")
+	p.Note(rf)
+	r := rf.Done()
+	if r.Failures() != nil || r.GapCount() != 2 || !strings.Contains(r.Gaps()[0].Detail, "login page") {
+		t.Errorf("failures %+v, gaps %+v", r.Failures(), r.Gaps())
 	}
 }
 

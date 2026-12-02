@@ -381,11 +381,11 @@ func parseAnswer(a string, missing []Dep) ([]Dep, bool) {
 // a plugin whose dependency was not chosen. A plugin still runs without
 // its Go modules (ADR 0066): it then reports the packages it could not
 // load.
-func Install(ctx context.Context, eng Engine, ex runner.Executor, deps, chosen []Dep, roots Roots, notChosen func(Dep) runner.Unavailable, out io.Writer) (map[string]runner.Unavailable, map[string]string, error) {
+func Install(ctx context.Context, eng Engine, ex runner.Executor, deps, chosen []Dep, roots Roots, notChosen func(Dep) report.Unavailable, out io.Writer) (map[string]report.Unavailable, map[string]string, error) {
 	pick := func(d Dep) bool {
 		return slices.ContainsFunc(chosen, func(c Dep) bool { return c.key() == d.key() })
 	}
-	un := map[string]runner.Unavailable{}
+	un := map[string]report.Unavailable{}
 	hasImage := map[string]bool{}
 	for _, d := range deps {
 		if d.Kind != Image {
@@ -407,7 +407,7 @@ func Install(ctx context.Context, eng Engine, ex runner.Executor, deps, chosen [
 					return nil, nil, ctx.Err()
 				}
 				for _, m := range d.users() {
-					un[m.ID] = runner.Fail(report.CauseMissingDependency, fmt.Sprintf("could not install %s: %v", d.Name(), err))
+					un[m.ID] = report.Fail(report.CauseMissingDependency, fmt.Sprintf("could not install %s: %v", d.Name(), err))
 				}
 				continue
 			}
@@ -417,7 +417,7 @@ func Install(ctx context.Context, eng Engine, ex runner.Executor, deps, chosen [
 		}
 	}
 	// A plugin keeps the first reason it cannot run.
-	mark := func(d Dep, u runner.Unavailable) {
+	mark := func(d Dep, u report.Unavailable) {
 		for _, m := range d.users() {
 			if _, done := un[m.ID]; !done {
 				un[m.ID] = u
@@ -440,7 +440,7 @@ func Install(ctx context.Context, eng Engine, ex runner.Executor, deps, chosen [
 			if ctx.Err() != nil {
 				return nil, nil, ctx.Err()
 			}
-			mark(d, runner.Fail(report.CauseMissingDependency, fmt.Sprintf("could not install %s: %v", d.Name(), err)))
+			mark(d, report.Fail(report.CauseMissingDependency, fmt.Sprintf("could not install %s: %v", d.Name(), err)))
 		}
 	}
 	var update []*manifest.Manifest
@@ -468,7 +468,7 @@ func Install(ctx context.Context, eng Engine, ex runner.Executor, deps, chosen [
 		}
 		for _, r := range results {
 			if r.Err != nil {
-				un[r.ID] = runner.Fail(report.CauseMissingDependency, fmt.Sprintf("could not download data: %v", r.Err))
+				un[r.ID] = report.Fail(report.CauseMissingDependency, fmt.Sprintf("could not download data: %v", r.Err))
 			}
 		}
 	}
@@ -482,7 +482,7 @@ func Install(ctx context.Context, eng Engine, ex runner.Executor, deps, chosen [
 		case done:
 			continue // its image or a file is missing; already reported
 		case !pick(d):
-			note = "The Go module download was not done: " + notChosen(d).Reason + "."
+			note = "The Go module download was not done: " + notChosen(d).Reason() + "."
 		case roots.Data == "":
 			return nil, nil, errors.New("cannot find a directory for downloaded data")
 		default:
@@ -506,10 +506,10 @@ func Install(ctx context.Context, eng Engine, ex runner.Executor, deps, chosen [
 
 // NoEngine marks every plugin as skipped because no container engine was
 // found.
-func NoEngine(ms []*manifest.Manifest, reason string) map[string]runner.Unavailable {
-	un := map[string]runner.Unavailable{}
+func NoEngine(ms []*manifest.Manifest, reason string) map[string]report.Unavailable {
+	un := map[string]report.Unavailable{}
 	for _, m := range ms {
-		un[m.ID] = runner.Skip(report.CauseMissingDependency, reason)
+		un[m.ID] = report.Skip(report.CauseMissingDependency, reason)
 	}
 	return un
 }

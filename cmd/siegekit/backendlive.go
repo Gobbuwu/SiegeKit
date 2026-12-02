@@ -141,13 +141,13 @@ func (c *collected) read() (map[string][]byte, error) {
 // (ADR 0037). Nothing is sent to the backend when its host is not on this
 // machine and neither the app's files name it nor the project accepts the
 // key from SIEGEKIT_SUPABASE_KEY (ADR 0061).
-func runBackend(ctx context.Context, p *backendPlan, c *collected, src *checks.Source, envKey string, extraRequests int, pr report.PluginResult) (report.PluginResult, []findings.Finding) {
-	failed := func(format string, a ...any) (report.PluginResult, []findings.Finding) {
-		pr.Status, pr.Reason = report.Failed, fmt.Sprintf(format, a...)
-		return pr, nil
+func runBackend(ctx context.Context, p *backendPlan, c *collected, src *checks.Source, envKey string, extraRequests int, pr *report.Finish) []findings.Finding {
+	failed := func(format string, a ...any) []findings.Finding {
+		pr.Fail("", fmt.Sprintf(format, a...))
+		return nil
 	}
-	pr.Requests = extraRequests
-	pr.Input = p.b.String()
+	pr.AddRequests(extraRequests)
+	pr.SetInput(p.b.String())
 	if c.err != nil {
 		return failed("the app's start page and scripts could not be fetched: %v", c.err)
 	}
@@ -191,35 +191,36 @@ func runBackend(ctx context.Context, p *backendPlan, c *collected, src *checks.S
 		}
 	}
 	names, over := backend.Names(fromScripts, fromSource)
-	pr.Input = fmt.Sprintf("%s%s %s; %d name(s) from the app's scripts", kind, kindFrom, p.b, len(fromScripts))
+	input := fmt.Sprintf("%s%s %s; %d name(s) from the app's scripts", kind, kindFrom, p.b, len(fromScripts))
 	if src != nil {
-		pr.Input += fmt.Sprintf(", %d from --source", len(fromSource))
+		input += fmt.Sprintf(", %d from --source", len(fromSource))
 	}
-	pr.Input += key.input(envKey)
+	pr.SetInput(input + key.input(envKey))
 	cfg := egress.Config{Target: p.b.URL, Addrs: p.addrs, VerifyTLS: p.public, Version: version, ReadOnly: true}
 	// A key the person gave is checked first on a host not on this
 	// machine: there it is what ties a backend the scripts do not name
 	// to the app, and a wrong key would read as every table refused.
 	if key.from == backend.KeyEnv && p.remote {
 		n, o, err := keyCheck(ctx, cfg, key.key)
-		pr.Requests += n
+		pr.AddRequests(n)
 		pr.AddFailure(o)
 		if err != nil {
 			return failed("%v", err)
 		}
 	}
 	res, err := backendCheck(ctx, cfg, p.b, kind, key.key, names, over)
-	pr.Requests += res.Requests
+	pr.AddRequests(res.Requests)
 	// Noted before the error is read, so a check that failed because no
 	// name got a usable answer keeps its gaps and failures (fresh review
 	// round 7, PR #102), as public-maps does.
-	res.Note(&pr)
+	res.Note(pr)
 	if err != nil {
 		return failed("%v", err)
 	}
 	fs := backend.Findings(p.b, res, key.from)
-	pr.Status, pr.Result, pr.Findings = report.Ran, res.Summary(), len(fs)
-	return pr, fs
+	pr.SetResult(res.Summary())
+	pr.Ran(len(fs))
+	return fs
 }
 
 // publicKey is the Supabase public key a check uses, and where it came

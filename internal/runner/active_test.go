@@ -420,14 +420,14 @@ func findsPlanted(t *testing.T, filesRoot string, ids ...string) {
 		}
 	}
 	for i, p := range r.Plugins {
-		t.Logf("%s: %s %q, %d findings, %d requests, %d refused %v, rules %v", p.ID, p.Status, p.Reason, p.Findings, p.Requests, p.Refused, p.RefusedTo, found[p.ID])
-		if p.Status != report.Ran || p.Requests == 0 {
+		t.Logf("%s: %s %q, %d findings, %d requests, %d refused %v, rules %v", p.ID, p.Status(), p.Reason(), p.Findings(), p.Requests(), p.Refused(), p.RefusedTo(), found[p.ID])
+		if p.Status() != report.Ran || p.Requests() == 0 {
 			t.Errorf("%s did not run: %+v", p.ID, p)
 		}
 		if min, ok := vulnAppMinRequests[p.ID]; !ok {
-			t.Errorf("%s: no known minimum work on the test app; this run sent %d requests (ADR 0039)", p.ID, p.Requests)
-		} else if p.Requests < min {
-			t.Errorf("%s sent %d requests; a complete run on the test app sends at least %d (ADR 0039)", p.ID, p.Requests, min)
+			t.Errorf("%s: no known minimum work on the test app; this run sent %d requests (ADR 0039)", p.ID, p.Requests())
+		} else if p.Requests() < min {
+			t.Errorf("%s sent %d requests; a complete run on the test app sends at least %d (ADR 0039)", p.ID, p.Requests(), min)
 		}
 		for rule, issue := range vulnAppIssues[p.ID] {
 			if !found[p.ID][rule] {

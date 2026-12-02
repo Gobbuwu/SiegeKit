@@ -206,7 +206,7 @@ func Observe(r *report.Run) map[string]Observed {
 	}
 	out := map[string]Observed{}
 	for _, p := range r.Plugins {
-		o := Observed{Status: string(p.Status), Reason: p.Reason, Cause: string(p.Cause), Requests: p.Requests, Count: p.Findings}
+		o := Observed{Status: string(p.Status()), Reason: p.Reason(), Cause: string(p.Cause()), Requests: p.Requests(), Count: p.Findings()}
 		for k := range keys[p.ID] {
 			o.Findings = append(o.Findings, k)
 		}

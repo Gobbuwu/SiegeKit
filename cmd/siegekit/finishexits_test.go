@@ -127,12 +127,12 @@ func TestURLCheckExits(t *testing.T) {
 					return
 				}
 				p := pluginByID(readRun(t), tc.id)
-				if code != report.ExitIncomplete || p.Status != report.Failed || p.Stop != report.StopHostBlocked {
+				if code != report.ExitIncomplete || p.Status() != report.Failed || p.Stop() != report.StopHostBlocked {
 					t.Fatalf("exit %d, %+v\n%s%s", code, p, out.String(), errb.String())
 				}
 				// #107: the check's own error and the block are both said.
-				if !strings.Contains(p.Reason, broke) || !strings.Contains(p.Reason, "stopped by SiegeKit") {
-					t.Errorf("reason %q: want both the error and the block", p.Reason)
+				if !strings.Contains(p.Reason(), broke) || !strings.Contains(p.Reason(), "stopped by SiegeKit") {
+					t.Errorf("reason %q: want both the error and the block", p.Reason())
 				}
 			})
 		}

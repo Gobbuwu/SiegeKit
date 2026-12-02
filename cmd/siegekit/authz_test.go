@@ -146,7 +146,7 @@ func TestScanURLAccessControl(t *testing.T) {
 		args := append(slices.Clone(c.args), "--har", harFile, "--only", "access-control,zap", "http://localhost:3000/")
 		code, out := scanIn(c.tty, c.input, args...)
 		p := readReport().Plugins[0]
-		if len(*calls) != 0 || code != report.ExitClean || p.Status != report.Skipped || p.Cause != report.CauseNotConfirmed || !strings.Contains(p.Reason, c.want) || !strings.Contains(out, "access-control       not run - ") {
+		if len(*calls) != 0 || code != report.ExitClean || p.Status() != report.Skipped || p.Cause() != report.CauseNotConfirmed || !strings.Contains(p.Reason(), c.want) || !strings.Contains(out, "access-control       not run - ") {
 			t.Errorf("%v %q: exit %d, %d checks, %+v\n%s", c.tty, c.input, code, len(*calls), p, out)
 		}
 	}
@@ -176,8 +176,8 @@ func TestScanURLAccessControl(t *testing.T) {
 	}
 	r := readReport()
 	p := r.Plugins[0]
-	if p.Status != report.Ran || p.Requests != 7 || p.Findings != 1 || p.Input != "a.har, 2 request(s) recorded as account A; 1 route(s) from the OpenAPI spec http://localhost:3000/openapi.json; account B from SIEGEKIT_SESSION_B" ||
-		p.Result != "replayed 3 request(s) (2 from the HAR file, 1 from the OpenAPI spec): 1 readable by account B; account C not tested (SIEGEKIT_SESSION_C not set), 0 readable with no login, 0 with secret fields for no login; 1 static files not replayed" {
+	if p.Status() != report.Ran || p.Requests() != 7 || p.Findings() != 1 || p.Input() != "a.har, 2 request(s) recorded as account A; 1 route(s) from the OpenAPI spec http://localhost:3000/openapi.json; account B from SIEGEKIT_SESSION_B" ||
+		p.Result() != "replayed 3 request(s) (2 from the HAR file, 1 from the OpenAPI spec): 1 readable by account B; account C not tested (SIEGEKIT_SESSION_C not set), 0 readable with no login, 0 with secret fields for no login; 1 static files not replayed" {
 		t.Errorf("plugin %+v", p)
 	}
 	var af *findings.Finding
@@ -201,7 +201,7 @@ func TestScanURLAccessControl(t *testing.T) {
 	if code != report.ExitClean || len(*calls) != 1 || (*calls)[0].b != nil || len((*calls)[0].reqs) != 2 || !strings.Contains(out, "as account A and with no login (SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C not set: accounts B and C are not tested)") || !strings.Contains(out, "OpenAPI spec: no OpenAPI spec was given with --openapi and none was found at") || strings.Contains(out, "tests that need one do not run") {
 		t.Errorf("no B: exit %d\n%s", code, out)
 	}
-	if p := readReport().Plugins[0]; p.Input != "a.har, 2 request(s) recorded as account A" || !strings.Contains(p.Result, "accounts B and C not tested") {
+	if p := readReport().Plugins[0]; p.Input() != "a.har, 2 request(s) recorded as account A" || !strings.Contains(p.Result(), "accounts B and C not tested") {
 		t.Errorf("no B: %+v", p)
 	}
 
@@ -218,7 +218,7 @@ func TestScanURLAccessControl(t *testing.T) {
 		!strings.Contains(out, "from a.har as account A, as account C, as account B and with no login\n") {
 		t.Errorf("C: exit %d\n%s", code, out)
 	}
-	if p := readReport().Plugins[0]; !strings.HasSuffix(p.Input, "; account B from SIEGEKIT_SESSION_B; account C from SIEGEKIT_SESSION_C") || !strings.Contains(p.Result, "readable by account C or B") {
+	if p := readReport().Plugins[0]; !strings.HasSuffix(p.Input(), "; account B from SIEGEKIT_SESSION_B; account C from SIEGEKIT_SESSION_C") || !strings.Contains(p.Result(), "readable by account C or B") {
 		t.Errorf("C: %+v", p)
 	}
 	t.Setenv(authz.SessionEnvC, "no colon")
@@ -234,7 +234,7 @@ func TestScanURLAccessControl(t *testing.T) {
 	useActive(t)
 	useData(t)
 	useAuthz(t, authz.Result{}, errors.New("boom"))
-	if code, _ := scan("--har", harFile, "--only", "access-control", "http://localhost:3000/"); code != report.ExitIncomplete || readReport().Plugins[0].Status != report.Failed {
+	if code, _ := scan("--har", harFile, "--only", "access-control", "http://localhost:3000/"); code != report.ExitIncomplete || readReport().Plugins[0].Status() != report.Failed {
 		t.Errorf("failed check: exit %d %+v", code, readReport().Plugins[0])
 	}
 	useActive(t)
@@ -251,7 +251,7 @@ func TestScanURLAccessControl(t *testing.T) {
 	hostOS = "darwin"
 	code, _ = scan("--har", harFile, "--only", "access-control", "http://localhost:3000/")
 	hostOS = "linux"
-	if len(*calls) != 0 || readReport().Plugins[0].Status != report.Failed {
+	if len(*calls) != 0 || readReport().Plugins[0].Status() != report.Failed {
 		t.Errorf("darwin: exit %d %+v", code, readReport().Plugins[0])
 	}
 
@@ -276,8 +276,8 @@ func TestScanURLAccessControl(t *testing.T) {
 	fs.served = map[string]string{"/openapi.json": answer503}
 	useAuthz(t, leak, nil)
 	if code, out := scan("--har", harFile, "--har-user", "alice", "--only", "access-control", "http://localhost:3000/"); code != report.ExitFindings ||
-		!strings.Contains(readReport().Plugins[0].Input, "; no routes from an OpenAPI spec: no OpenAPI spec was given with --openapi, none was found, and 1 of the 11 spec paths got no usable answer or were not probed, so one may be served there: /openapi.json") {
-		t.Errorf("exit %d, input %q\n%s", code, readReport().Plugins[0].Input, out)
+		!strings.Contains(readReport().Plugins[0].Input(), "; no routes from an OpenAPI spec: no OpenAPI spec was given with --openapi, none was found, and 1 of the 11 spec paths got no usable answer or were not probed, so one may be served there: /openapi.json") {
+		t.Errorf("exit %d, input %q\n%s", code, readReport().Plugins[0].Input(), out)
 	}
 	// A check skipped by the profile stays skipped when the spec probe fails
 	// (fresh review round 3, PR #102: it became failed, exit 4).
@@ -293,8 +293,8 @@ func TestScanURLAccessControl(t *testing.T) {
 		var r report.Run
 		_ = json.Unmarshal(b, &r)
 		for _, p := range r.Plugins {
-			if p.ID == "schemathesis" && p.Status != report.Skipped {
-				t.Errorf("schemathesis %s: %s", p.Status, p.Reason)
+			if p.ID == "schemathesis" && p.Status() != report.Skipped {
+				t.Errorf("schemathesis %s: %s", p.Status(), p.Reason())
 			}
 		}
 	}
@@ -352,12 +352,12 @@ func TestScanURLRecordedRequests(t *testing.T) {
 		for _, p := range r.Plugins {
 			switch p.ID {
 			case authz.ID:
-				if p.Status != report.Skipped || p.Cause != report.CauseNoInput || !strings.Contains(p.Reason, "x.har has no GET or HEAD request to replay (0 naming an action left out, ADR 0048); its 1 request(s) go to zap-active") {
+				if p.Status() != report.Skipped || p.Cause() != report.CauseNoInput || !strings.Contains(p.Reason(), "x.har has no GET or HEAD request to replay (0 naming an action left out, ADR 0048); its 1 request(s) go to zap-active") {
 					t.Errorf("%q: %+v", c.input, p)
 				}
 			case "zap-active":
-				if want := map[bool]string{true: "1 recorded request(s) from x.har"}[c.recorded]; p.Input != want {
-					t.Errorf("%q: input %q", c.input, p.Input)
+				if want := map[bool]string{true: "1 recorded request(s) from x.har"}[c.recorded]; p.Input() != want {
+					t.Errorf("%q: input %q", c.input, p.Input())
 				}
 			}
 		}

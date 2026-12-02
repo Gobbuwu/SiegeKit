@@ -61,7 +61,7 @@ type URLOptions struct {
 	Environment *report.Environment
 	// Unavailable records plugins that cannot run because a dependency is
 	// missing (ADR 0016), keyed by plugin ID.
-	Unavailable map[string]Unavailable
+	Unavailable map[string]report.Unavailable
 	// OpenAPI is the spec for plugins that use {openapi}. When it is nil
 	// they are skipped, with NoOpenAPI as the reason (ADR 0028).
 	OpenAPI   *openapi.Spec
@@ -103,11 +103,11 @@ func RunURL(ctx context.Context, run ActiveRunner, selected []*manifest.Manifest
 			return nil, err
 		}
 		if u, ok := opt.Unavailable[m.ID]; ok {
-			out.Plugins = append(out.Plugins, u.Result(m))
+			out.Plugins = append(out.Plugins, u.Result(m.ID, m.Family, m.Tool.Name, m.Tool.Version))
 			continue
 		}
-		pr, fs := runActive(ctx, run, m, opt, work)
-		out.Plugins = append(out.Plugins, pr)
+		f, fs := runActive(ctx, run, m, opt, work)
+		out.Plugins = append(out.Plugins, f.Done())
 		all = append(all, fs...)
 	}
 	if err := ctx.Err(); err != nil {
@@ -142,19 +142,17 @@ func SkipCause(m *manifest.Manifest) report.Cause {
 	return report.CauseTargetMode
 }
 
-func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt URLOptions, work string) (result report.PluginResult, found []findings.Finding) {
-	pr := report.PluginResult{ID: m.ID, Family: m.Family, Tool: m.Tool.Name, Version: m.Tool.Version}
-	// Its reason is written from the outcome's facts as it returns (ADR
-	// 0075).
-	defer func() { result.Explain() }()
-	fail := func(status report.Status, format string, a ...any) (report.PluginResult, []findings.Finding) {
-		pr.Status = status
-		pr.Finish.Ended = fmt.Sprintf(format, a...)
-		return pr, nil
+func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt URLOptions, work string) (*report.Finish, []findings.Finding) {
+	// The caller renders its reason from the finish's facts (ADR 0075,
+	// ADR 0077).
+	f := report.NewFinish(m.ID, m.Family, m.Tool.Name, m.Tool.Version)
+	fail := func(format string, a ...any) (*report.Finish, []findings.Finding) {
+		f.Fail("", fmt.Sprintf(format, a...))
+		return f, nil
 	}
-	skip := func(cause report.Cause, format string, a ...any) (report.PluginResult, []findings.Finding) {
-		pr.Cause = cause
-		return fail(report.Skipped, format, a...)
+	skip := func(cause report.Cause, format string, a ...any) (*report.Finish, []findings.Finding) {
+		f.Skip(cause, fmt.Sprintf(format, a...))
+		return f, nil
 	}
 	if r := SkipReason(m, opt.Deployed); r != "" {
 		return skip(SkipCause(m), "%s", r)
@@ -165,7 +163,7 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	}
 	fileMounts, err := FileMounts(m, opt.FilesRoot)
 	if err != nil {
-		return fail(report.Failed, "%v", err)
+		return fail("%v", err)
 	}
 	if w := m.Run.Wordlist; w != nil {
 		name := w.Local
@@ -174,7 +172,7 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		}
 		dir, err := writeWordlist(work, m.ID, name)
 		if err != nil {
-			return fail(report.Failed, "write wordlist: %v", err)
+			return fail("write wordlist: %v", err)
 		}
 		fileMounts = append(fileMounts, sandbox.FileMount{Host: dir, Mount: WordlistMount})
 	}
@@ -190,21 +188,21 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		}
 		dir, name, err := writeSpec(work, m.ID, opt.OpenAPI)
 		if err != nil {
-			return fail(report.Failed, "write OpenAPI spec: %v", err)
+			return fail("write OpenAPI spec: %v", err)
 		}
 		fileMounts = append(fileMounts, sandbox.FileMount{Host: dir, Mount: OpenAPIMount})
 		specFile = OpenAPIMount + "/" + name
 		rc.BasePath, rc.BaseKnown = openapi.BasePath(opt.OpenAPI.Data, opt.OpenAPI.Format)
-		pr.Input = "OpenAPI spec " + opt.OpenAPI.Source
+		f.SetInput("OpenAPI spec " + opt.OpenAPI.Source)
 	}
 	recorded := m.Run.Recorded && len(opt.Recorded) > 0
 	if recorded {
 		dir, err := writeRecorded(work, m.ID, opt.Recorded)
 		if err != nil {
-			return fail(report.Failed, "write recorded requests: %v", err)
+			return fail("write recorded requests: %v", err)
 		}
 		fileMounts = append(fileMounts, sandbox.FileMount{Host: dir, Mount: RecordedMount})
-		pr.Input = fmt.Sprintf("%d recorded request(s) from %s", len(opt.Recorded), opt.RecordedFrom)
+		f.SetInput(fmt.Sprintf("%d recorded request(s) from %s", len(opt.Recorded), opt.RecordedFrom))
 	}
 	cpus := min(m.Resources.CPUs, runtime.NumCPU())
 	u := opt.Target.String()
@@ -217,24 +215,24 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		}
 		b, err := json.Marshal(c)
 		if err != nil {
-			return fail(report.Failed, "write tool configuration: %v", err)
+			return fail("write tool configuration: %v", err)
 		}
 		configFile = filepath.Join(work, m.ID+"-config.json")
 		// The container user may differ from ours; the file holds nothing
 		// secret (the target URL and fixed settings).
 		if err := os.WriteFile(configFile, b, 0o644); err != nil { // #nosec G306 -- read by the tool's user; no secrets
-			return fail(report.Failed, "write tool configuration: %v", err)
+			return fail("write tool configuration: %v", err)
 		}
 	}
 	outDir, err := os.MkdirTemp(work, m.ID+"-")
 	if err != nil {
-		return fail(report.Failed, "create output directory: %v", err)
+		return fail("create output directory: %v", err)
 	}
 	// The start page first (ADR 0071): a host that already answers with
 	// another page gets no requests from this plugin.
 	watch := opt.Watch.Begin(ctx)
 	if b := watch.Block(); b != nil {
-		return HostBlocked(pr, b, nil)
+		return f, HostBlocked(f, b, nil)
 	}
 	cfg := egress.Config{
 		Watch:  watch,
@@ -255,20 +253,19 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	res, err := run(ctx, spec, cfg)
 	if res != nil {
 		// What the proxy counted holds on an error too.
-		pr.Requests, pr.Refused, pr.RefusedTo = res.Stats.Requests, res.Stats.Refused, res.Stats.RefusedTo
+		f.AddRequests(res.Stats.Requests)
+		f.Refused(res.Stats.Refused, res.Stats.RefusedTo)
 		un := res.Stats.Unreached
-		if f := (&report.Failures{ServerErrors: res.Stats.ServerErrors, Timeout: un.Timeout, ConnRefused: un.Refused, Reset: un.Reset, Other: un.Other}); !f.Empty() {
-			pr.Failures = f
-		}
+		f.AddFailures(report.Failures{ServerErrors: res.Stats.ServerErrors, Timeout: un.Timeout, ConnRefused: un.Refused, Reset: un.Reset, Other: un.Other})
 		if res.CleanupErr != nil {
-			pr.Finish.Notes = report.Add(pr.Finish.Notes, "cleanup failed, a container may still be running: "+res.CleanupErr.Error())
+			f.Note("cleanup failed, a container may still be running: " + res.CleanupErr.Error())
 		}
 	}
 	if err != nil {
-		return fail(report.Failed, "%v", err)
+		return fail("%v", err)
 	}
-	pr.Usage = usage(res.Result, spec)
-	readFindings := func(*report.PluginResult) ([]findings.Finding, error) {
+	f.SetUsage(usage(res.Result, spec))
+	readFindings := func() ([]findings.Finding, error) {
 		return readReport(filepath.Join(outDir, m.Output.File), m, nil, rc)
 	}
 	blocked := res.Block
@@ -280,34 +277,34 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	switch {
 	case blocked != nil:
 		if res.Stop != "" {
-			pr.Finish.Stops = report.Add(pr.Finish.Stops, res.StopReason)
+			f.Stop(report.Stop(res.Stop), res.StopReason)
 		}
-		fs, err := readFindings(&pr)
+		fs, err := readFindings()
 		if err != nil {
-			pr.Finish.Lost = err.Error()
+			f.Lost(err.Error())
 		}
-		return HostBlocked(pr, blocked, fs)
+		return f, HostBlocked(f, blocked, fs)
 	case res.Stopped != "":
 		// SiegeKit's proxy stopped the run: the target kept failing (ADR
 		// 0018). A run cut short (ADR 0067).
-		return stopped(pr, sandbox.Failed, report.StopTargetStopped, "stopped by SiegeKit: "+res.Stopped, readFindings)
+		return f, stopped(f, report.StopTargetStopped, "stopped by SiegeKit: "+res.Stopped, readFindings)
 	case res.Stop != "":
-		return stopped(pr, res.Status, report.Stop(res.Stop), res.StopReason, readFindings)
+		return f, stopped(f, report.Stop(res.Stop), res.StopReason, readFindings)
 	case res.Status == sandbox.Failed:
-		return fail(report.Failed, "%s", lastLine(res.Stderr))
+		return fail("%s", lastLine(res.Stderr))
 	case res.ExitCode != 0 && !slices.Contains(m.Run.FindingsExitCodes, res.ExitCode):
-		return fail(report.Failed, "tool exited with code %d: %s", res.ExitCode, lastLine(res.Stderr))
+		return fail("tool exited with code %d: %s", res.ExitCode, lastLine(res.Stderr))
 	case res.Stats.Requests == 0:
 		// A tool that never reached the target found nothing because it
 		// tested nothing (ADR 0009).
-		return fail(report.Failed, "the target answered no request from the tool")
+		return fail("the target answered no request from the tool")
 	}
-	fs, err := readFindings(&pr)
+	fs, err := readFindings()
 	if err != nil {
-		return fail(report.Failed, "%v", err)
+		return fail("%v", err)
 	}
-	pr.Status, pr.Findings = report.Ran, len(fs)
-	return pr, fs
+	f.Ran(len(fs))
+	return f, fs
 }
 
 // substituteURL replaces placeholders for an active run. The manifest

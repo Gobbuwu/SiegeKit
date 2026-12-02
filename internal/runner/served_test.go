@@ -76,7 +76,7 @@ func TestServedFindsPlantedIssues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Plugins[0].Status != report.Ran {
+	if run.Plugins[0].Status() != report.Ran {
 		t.Fatalf("gitleaks: %+v", run.Plugins[0])
 	}
 	found := map[string]bool{}

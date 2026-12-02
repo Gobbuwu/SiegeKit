@@ -138,11 +138,11 @@ func TestScanURLPages(t *testing.T) {
 		t.Errorf("audit entry %+v %v", e, err)
 	}
 	r := readReport()
-	if p := plugin(r, "signup-limit"); p.Status != report.Ran || p.Input != "POST http://localhost:3000/api/Users (from --signup-url)" ||
-		p.Result != "no limit seen in 20 requests, all answered 201 with no rate-limit header; 20 answered below 400, so up to 20 accounts may have been made, named siegekit-new-..." {
+	if p := plugin(r, "signup-limit"); p.Status() != report.Ran || p.Input() != "POST http://localhost:3000/api/Users (from --signup-url)" ||
+		p.Result() != "no limit seen in 20 requests, all answered 201 with no rate-limit header; 20 answered below 400, so up to 20 accounts may have been made, named siegekit-new-..." {
 		t.Errorf("sign-up %+v", p)
 	}
-	if p := plugin(r, "reset-limit"); !strings.HasSuffix(p.Result, "so the app may have sent up to 20 emails or texts") {
+	if p := plugin(r, "reset-limit"); !strings.HasSuffix(p.Result(), "so the app may have sent up to 20 emails or texts") {
 		t.Errorf("reset %+v", p)
 	}
 	rules := map[string]findings.Severity{}
@@ -166,7 +166,7 @@ func TestScanURLPages(t *testing.T) {
 		useData(t)
 		calls := useRateLimit(t, ratelimit.Result{}, nil)
 		scan(c.tty, c.input, append(slices.Clone(pageArgs), "http://localhost:3000/")...)
-		if p := plugin(readReport(), "code-limit"); len(*calls) != 0 || p.Status != report.Skipped || p.Cause != report.CauseNotConfirmed || !strings.Contains(p.Reason, c.want) {
+		if p := plugin(readReport(), "code-limit"); len(*calls) != 0 || p.Status() != report.Skipped || p.Cause() != report.CauseNotConfirmed || !strings.Contains(p.Reason(), c.want) {
 			t.Errorf("%q: %d checks %+v", c.input, len(*calls), p)
 		}
 	}
@@ -191,18 +191,18 @@ func TestScanURLPages(t *testing.T) {
 		t.Fatalf("exit %d, %d checks\n%s", code, len(*calls), out)
 	}
 	r = readReport()
-	if p := plugin(r, "reset-limit"); p.Input != "POST http://localhost:3000/rest/user/reset-password (recorded in a.har)" || p.Findings != 0 {
+	if p := plugin(r, "reset-limit"); p.Input() != "POST http://localhost:3000/rest/user/reset-password (recorded in a.har)" || p.Findings() != 0 {
 		t.Errorf("reset %+v", p)
 	}
-	if p := plugin(r, "signup-limit"); p.Status != report.Skipped || p.Cause != report.CauseNoInput ||
-		!strings.Contains(p.Reason, "the sign-up page recorded in a.har cannot be tested (POST http://localhost:3000/register: no field of its body holds a user name or an email address") {
+	if p := plugin(r, "signup-limit"); p.Status() != report.Skipped || p.Cause() != report.CauseNoInput ||
+		!strings.Contains(p.Reason(), "the sign-up page recorded in a.har cannot be tested (POST http://localhost:3000/register: no field of its body holds a user name or an email address") {
 		t.Errorf("sign-up %+v", p)
 	}
 	useActive(t)
 	useData(t)
 	useRateLimit(t, ratelimit.Result{}, nil)
 	scan(false, "", "--har", harFile, "--authorized-host", "localhost", "--only", "signup-limit", "http://localhost:3000/")
-	if p := plugin(readReport(), "signup-limit"); !strings.Contains(p.Reason, "cannot be tested") {
+	if p := plugin(readReport(), "signup-limit"); !strings.Contains(p.Reason(), "cannot be tested") {
 		t.Errorf("sign-up %+v", p)
 	}
 
@@ -218,8 +218,8 @@ func TestScanURLPages(t *testing.T) {
 		!strings.Contains(out, "signup-limit         siegekit 0.0.0-dev: up to 20 requests POST of the form on http://localhost:3000/signup (from --signup-page), each with a new user name") {
 		t.Fatalf("pages: exit %d, %d checks\n%s", code, len(*calls), out)
 	}
-	if p := plugin(readReport(), "signup-limit"); p.Requests != 33 || p.Findings != 0 ||
-		p.Input != `POST of the form on http://localhost:3000/signup (from --signup-page), sent to http://localhost:3000/signup as multipart/form-data, button "Sign up"` {
+	if p := plugin(readReport(), "signup-limit"); p.Requests() != 33 || p.Findings() != 0 ||
+		p.Input() != `POST of the form on http://localhost:3000/signup (from --signup-page), sent to http://localhost:3000/signup as multipart/form-data, button "Sign up"` {
 		t.Errorf("pages: %+v", p)
 	}
 
@@ -231,7 +231,7 @@ func TestScanURLPages(t *testing.T) {
 	if code, _ := scan(false, "", append(slices.Clone(pageArgs), "--authorized-host", "localhost", "http://localhost:3000/")...); code != report.ExitIncomplete {
 		t.Errorf("failed: exit %d", code)
 	}
-	if p := plugin(readReport(), "signup-limit"); p.Status != report.Failed || !strings.HasSuffix(p.Reason, "so up to 3 accounts may have been made, named siegekit-new-...") {
+	if p := plugin(readReport(), "signup-limit"); p.Status() != report.Failed || !strings.HasSuffix(p.Reason(), "so up to 3 accounts may have been made, named siegekit-new-...") {
 		t.Errorf("failed: %+v", p)
 	}
 
@@ -279,8 +279,8 @@ func TestScanURLSpray(t *testing.T) {
 	useLogin(t, login.Result{Attempts: 3, Limited: true, Signal: "answered 423"}, nil)
 	n := useSpray(t, login.Result{Attempts: 20, Baseline: 401})
 	code, out, r := scan(loginArgs...)
-	if code != exitOK || *n != 1 || len(r.Plugins) != 2 || r.Plugins[1].ID != login.SprayID || r.Plugins[1].Status != report.Ran ||
-		r.Plugins[1].Input != "POST http://localhost:3000/rest/user/login as siegekit-nobody-1 and on" ||
+	if code != exitOK || *n != 1 || len(r.Plugins) != 2 || r.Plugins[1].ID != login.SprayID || r.Plugins[1].Status() != report.Ran ||
+		r.Plugins[1].Input() != "POST http://localhost:3000/rest/user/login as siegekit-nobody-1 and on" ||
 		!strings.Contains(out, "login-spray          siegekit 0.0.0-dev: only if login-throttle sees a limit, 20 logins for invented user names (siegekit-nobody-1 and on)") {
 		t.Fatalf("exit %d, %d sprays %+v\n%s", code, *n, r.Plugins, out)
 	}
@@ -293,7 +293,7 @@ func TestScanURLSpray(t *testing.T) {
 	useLogin(t, login.Result{Attempts: 20, Baseline: 401}, nil)
 	n = useSpray(t, login.Result{})
 	_, _, r = scan(loginArgs...)
-	if *n != 0 || r.Plugins[1].Status != report.Skipped || r.Plugins[1].Cause != report.CauseNoInput || !strings.Contains(r.Plugins[1].Reason, "login-throttle saw no limit on one account") {
+	if *n != 0 || r.Plugins[1].Status() != report.Skipped || r.Plugins[1].Cause() != report.CauseNoInput || !strings.Contains(r.Plugins[1].Reason(), "login-throttle saw no limit on one account") {
 		t.Errorf("no limit: %d %+v", *n, r.Plugins[1])
 	}
 	// login-throttle failed: not known, skipped.
@@ -302,14 +302,14 @@ func TestScanURLSpray(t *testing.T) {
 	useLogin(t, login.Result{}, errors.New("the login URL answered 404 to a POST"))
 	n = useSpray(t, login.Result{})
 	_, _, r = scan(loginArgs...)
-	if *n != 0 || r.Plugins[1].Status != report.Skipped || !strings.Contains(r.Plugins[1].Reason, "login-throttle did not finish") {
+	if *n != 0 || r.Plugins[1].Status() != report.Skipped || !strings.Contains(r.Plugins[1].Reason(), "login-throttle did not finish") {
 		t.Errorf("login failed: %d %+v", *n, r.Plugins[1])
 	}
 	// Without a login, or without login-throttle, it cannot run.
 	useActive(t)
 	useData(t)
 	_, _, r = scan()
-	if r.Plugins[1].Status != report.Skipped || !strings.Contains(r.Plugins[1].Reason, "no login was given") {
+	if r.Plugins[1].Status() != report.Skipped || !strings.Contains(r.Plugins[1].Reason(), "no login was given") {
 		t.Errorf("no login: %+v", r.Plugins[1])
 	}
 	useActive(t)
@@ -319,7 +319,7 @@ func TestScanURLSpray(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join("siegekit-report", "report.json"))
 	r = report.Run{}
 	json.Unmarshal(b, &r)
-	if len(r.Plugins) != 1 || r.Plugins[0].Status != report.Skipped || !strings.Contains(r.Plugins[0].Reason, "login-throttle does not run") {
+	if len(r.Plugins) != 1 || r.Plugins[0].Status() != report.Skipped || !strings.Contains(r.Plugins[0].Reason(), "login-throttle does not run") {
 		t.Errorf("without login-throttle: %+v", r.Plugins)
 	}
 }

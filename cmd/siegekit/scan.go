@@ -492,7 +492,6 @@ func finish(run *report.Run, reportDir string, noSave bool, name string, thresho
 		fmt.Fprintf(stderr, "siegekit scan: %v\n", err)
 		return exitInvalid
 	}
-	run.MarkCompleteness()
 	if bad := run.CheckCauses(); len(bad) > 0 {
 		badCause(bad)
 		fmt.Fprintf(stderr, "siegekit scan: SiegeKit bug: %s skipped with no valid cause; reported as failed\n", strings.Join(bad, ", "))
@@ -534,36 +533,36 @@ func finish(run *report.Run, reportDir string, noSave bool, name string, thresho
 	}
 	fmt.Fprintln(stdout)
 	for _, p := range run.Plugins {
-		line := fmt.Sprintf("  %-20s %-10s %d finding(s)", p.ID, p.Status, p.Findings)
-		if p.Reason != "" {
-			line += " - " + p.Reason
+		line := fmt.Sprintf("  %-20s %-10s %d finding(s)", p.ID, p.Status(), p.Findings())
+		if p.Reason() != "" {
+			line += " - " + p.Reason()
 		}
 		if n := p.IgnoreNote(); n != "" {
 			line += " (repository ignores: " + n + ")"
 		}
-		if p.Input != "" {
-			line += " (tested from " + p.Input + ")"
+		if p.Input() != "" {
+			line += " (tested from " + p.Input() + ")"
 		}
-		if p.Result != "" {
-			line += " (result: " + p.Result + ")"
+		if p.Result() != "" {
+			line += " (result: " + p.Result() + ")"
 		}
-		if p.Stop != "" {
-			line += " (cut short: " + string(p.Stop) + ")"
+		if p.Stop() != "" {
+			line += " (cut short: " + string(p.Stop()) + ")"
 		}
-		if !p.Failures.Empty() {
-			line += " (failures: " + p.Failures.String() + ")"
+		if !p.Failures().Empty() {
+			line += " (failures: " + p.Failures().String() + ")"
 		}
 		if n := p.GapNote(); n != "" {
 			line += " (gaps: " + n + ")"
 		}
-		if p.Completeness == report.NotProven {
+		if p.Completeness() == report.NotProven {
 			line += " (not proven complete)"
 		}
-		if p.Requests > 0 || p.Refused > 0 {
-			line += fmt.Sprintf(" (%d request(s) answered by the target, %d refused by SiegeKit", p.Requests, p.Refused)
-			if len(p.RefusedTo) > 0 {
-				line += ": " + strings.Join(p.RefusedTo[:min(3, len(p.RefusedTo))], ", ")
-				if len(p.RefusedTo) > 3 {
+		if p.Requests() > 0 || p.Refused() > 0 {
+			line += fmt.Sprintf(" (%d request(s) answered by the target, %d refused by SiegeKit", p.Requests(), p.Refused())
+			if len(p.RefusedTo()) > 0 {
+				line += ": " + strings.Join(p.RefusedTo()[:min(3, len(p.RefusedTo()))], ", ")
+				if len(p.RefusedTo()) > 3 {
 					line += ", ... (all in report.json)"
 				}
 			}
@@ -592,7 +591,7 @@ func finish(run *report.Run, reportDir string, noSave bool, name string, thresho
 		// a check left out by the target mode, the profile, a missing input
 		// or the target's files is not a missing dependency.
 		for _, p := range run.Plugins {
-			if p.Status == report.Skipped && p.Cause.MissingDependency() {
+			if p.Status() == report.Skipped && p.Cause().MissingDependency() {
 				fmt.Fprintln(stdout, "Incomplete (--require-all): tests were skipped for missing dependencies.")
 				return report.ExitIncomplete
 			}
@@ -609,22 +608,21 @@ type consent struct{ yes, none, data bool }
 // before installing missing ones (ADR 0016), and returns the plugins that
 // cannot run and those whose data was downloaded now. ex is nil when there
 // is no working engine.
-func prepare(ctx context.Context, selected []*manifest.Manifest, roots deps.Roots, c consent, out io.Writer) (ex engine, un map[string]runner.Unavailable, fetched map[string]bool, notes map[string]string, err error) {
+func prepare(ctx context.Context, selected []*manifest.Manifest, roots deps.Roots, c consent, out io.Writer) (ex engine, un map[string]report.Unavailable, fetched map[string]bool, notes map[string]string, err error) {
 	if len(selected) == 0 {
 		return nil, nil, nil, nil, nil
 	}
 	// An engine that is installed but does not work (it does not answer,
 	// or SIEGEKIT_ENGINE is wrong) is said with its error, never as "none
 	// found" (fresh review round 4, PR #102).
-	broken := func(err error) (engine, map[string]runner.Unavailable, map[string]bool, map[string]string, error) {
+	broken := func(err error) (engine, map[string]report.Unavailable, map[string]bool, map[string]string, error) {
 		if ctx.Err() != nil {
 			return nil, nil, nil, nil, ctx.Err()
 		}
 		fmt.Fprintf(out, "The container engine is not working, so only built-in checks run: %v\n", err)
 		un := deps.NoEngine(selected, err.Error())
 		for id, u := range un {
-			u.Status = report.Failed
-			un[id] = u
+			un[id] = u.Failed()
 		}
 		return nil, un, nil, nil, nil
 	}
@@ -673,8 +671,8 @@ func prepare(ctx context.Context, selected []*manifest.Manifest, roots deps.Root
 		deps.Describe(out, all)
 	}
 	var chosen []deps.Dep
-	notChosen := func(d deps.Dep) runner.Unavailable {
-		return runner.Skip(report.CauseDeclined, "you declined "+d.Name())
+	notChosen := func(d deps.Dep) report.Unavailable {
+		return report.Skip(report.CauseDeclined, "you declined "+d.Name())
 	}
 	switch {
 	case len(missing) == 0:
@@ -682,13 +680,13 @@ func prepare(ctx context.Context, selected []*manifest.Manifest, roots deps.Root
 		chosen = missing
 	case c.none:
 		fmt.Fprintln(out, "Not installing anything (--no-install).")
-		notChosen = func(d deps.Dep) runner.Unavailable {
-			return runner.Skip(report.CauseMissingDependency, d.Name()+" is not installed (--no-install)")
+		notChosen = func(d deps.Dep) report.Unavailable {
+			return report.Skip(report.CauseMissingDependency, d.Name()+" is not installed (--no-install)")
 		}
 	case !stdinIsTerminal():
 		fmt.Fprintln(out, "Not installing anything: no terminal to ask in. Use --yes to install, or --no-install to silence this.")
-		notChosen = func(d deps.Dep) runner.Unavailable {
-			return runner.Skip(report.CauseMissingDependency, d.Name()+" is not installed (no terminal to ask; use --yes)")
+		notChosen = func(d deps.Dep) report.Unavailable {
+			return report.Skip(report.CauseMissingDependency, d.Name()+" is not installed (no terminal to ask; use --yes)")
 		}
 	default:
 		chosen = deps.Ask(stdin, out, missing)
@@ -706,7 +704,7 @@ func prepare(ctx context.Context, selected []*manifest.Manifest, roots deps.Root
 	}
 	var skipped []string
 	for _, m := range selected {
-		if u, ok := un[m.ID]; ok && u.Status == report.Skipped {
+		if u, ok := un[m.ID]; ok && u.Status() == report.Skipped {
 			skipped = append(skipped, m.ID)
 		}
 	}

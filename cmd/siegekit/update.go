@@ -96,7 +96,7 @@ func update(args []string, stdout, stderr io.Writer) int {
 		case fetched[m.ID]:
 			fmt.Fprintf(stdout, "  %-10s updated\n", m.ID)
 		case ok:
-			fmt.Fprintf(stdout, "  %-10s %s - %s\n", m.ID, u.Status, u.Reason)
+			fmt.Fprintf(stdout, "  %-10s %s - %s\n", m.ID, u.Status(), u.Reason())
 			code = exitInvalid
 		default:
 			fmt.Fprintf(stdout, "  %-10s not updated\n", m.ID)

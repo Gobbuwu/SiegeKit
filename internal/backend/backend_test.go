@@ -298,14 +298,15 @@ func TestCheckNoUsableAnswer(t *testing.T) {
 	if err != nil || r.Tested != 9 || r.Requests != 5 || len(r.Readable) != 1 || r.Errors != 0 || len(r.Failed) != 8 {
 		t.Fatalf("%+v %v", r, err)
 	}
-	var pr report.PluginResult
-	r.Note(&pr)
+	prf := report.NewFinish("t", "", "", "")
+	r.Note(prf)
+	pr := prf.Done()
 	want := report.Failures{ServerErrors: 1, Timeout: 1, Reset: 1, ConnRefused: 1, Other: 1}
-	if pr.Failures == nil || *pr.Failures != want {
-		t.Errorf("failures %+v, want %+v", pr.Failures, want)
+	if pr.Failures() == nil || *pr.Failures() != want {
+		t.Errorf("failures %+v, want %+v", pr.Failures(), want)
 	}
 	var gaps []string
-	for _, g := range pr.Gaps {
+	for _, g := range pr.Gaps() {
 		gaps = append(gaps, string(g.Cause)+" "+g.Path)
 	}
 	if w := []string{"no-answer /rest/v1/broke", "no-answer /rest/v1/busy", "no-answer /rest/v1/closed", "no-answer /rest/v1/down", "too-large /rest/v1/huge", "no-answer /rest/v1/hungup", "no-answer /rest/v1/limited", "no-answer /rest/v1/slow"}; !slices.Equal(gaps, w) {

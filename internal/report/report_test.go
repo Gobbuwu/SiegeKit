@@ -17,7 +17,7 @@ func run(status Status, fs ...findings.Finding) *Run {
 	return &Run{
 		SiegeKitVersion: "0.0.0-test", Target: "./app", Mode: "local",
 		Started:  time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC),
-		Plugins:  []PluginResult{{ID: "gitleaks", Family: "secrets", Tool: "gitleaks", Version: "8", Status: Ran}, {ID: "semgrep", Family: "sast", Tool: "semgrep", Version: "1", Status: status}},
+		Plugins:  []PluginResult{{ID: "gitleaks", Family: "secrets", Tool: "gitleaks", Version: "8", s: shown{Status: Ran}}, {ID: "semgrep", Family: "sast", Tool: "semgrep", Version: "1", s: shown{Status: status}}},
 		Findings: fs,
 	}
 }
@@ -139,8 +139,8 @@ func TestAgentFacingFields(t *testing.T) {
 // (ADR 0023), escaped.
 func TestHTMLShowsProxyCounts(t *testing.T) {
 	r := run(Ran)
-	r.Plugins[1].Requests, r.Plugins[1].Refused, r.Plugins[1].RefusedTo = 94, 2, []string{"CONNECT other.test:443", "GET <b>x"}
-	r.Plugins[1].Input = "OpenAPI spec <x>.yaml"
+	r.Plugins[1].s.Requests, r.Plugins[1].s.Refused, r.Plugins[1].s.RefusedTo = 94, 2, []string{"CONNECT other.test:443", "GET <b>x"}
+	r.Plugins[1].s.Input = "OpenAPI spec <x>.yaml"
 	var b bytes.Buffer
 	if err := WriteHTML(&b, r); err != nil {
 		t.Fatal(err)
@@ -162,19 +162,19 @@ func TestHTMLShowsProxyCounts(t *testing.T) {
 // an acceptable skip (ADR 0041).
 func TestCheckCauses(t *testing.T) {
 	r := &Run{Plugins: []PluginResult{
-		{ID: "a", Status: Skipped, Cause: CauseNoFiles, Reason: "no files matching *.go"},
-		{ID: "b", Status: Skipped, Reason: "no cause"},
-		{ID: "c", Status: Skipped, Cause: "no files", Reason: "misspelled cause"},
-		{ID: "d", Status: Ran},
-		{ID: "e", Status: Failed, Reason: "tool error"},
+		{ID: "a", s: shown{Status: Skipped, Cause: CauseNoFiles, Reason: "no files matching *.go"}},
+		{ID: "b", s: shown{Status: Skipped, Reason: "no cause"}},
+		{ID: "c", s: shown{Status: Skipped, Cause: "no files", Reason: "misspelled cause"}},
+		{ID: "d", s: shown{Status: Ran}},
+		{ID: "e", s: shown{Status: Failed, Reason: "tool error"}},
 	}}
 	if bad := r.CheckCauses(); !slices.Equal(bad, []string{"b", "c"}) {
 		t.Fatalf("CheckCauses = %v", bad)
 	}
-	if r.Plugins[0].Status != Skipped || r.Plugins[1].Status != Failed || r.Plugins[2].Status != Failed || r.Plugins[4].Status != Failed {
+	if r.Plugins[0].Status() != Skipped || r.Plugins[1].Status() != Failed || r.Plugins[2].Status() != Failed || r.Plugins[4].Status() != Failed {
 		t.Errorf("statuses: %+v", r.Plugins)
 	}
-	if !strings.Contains(r.Plugins[1].Reason, "SiegeKit bug") || r.Complete() {
+	if !strings.Contains(r.Plugins[1].Reason(), "SiegeKit bug") || r.Complete() {
 		t.Errorf("a skip with no cause must make the run incomplete: %+v", r.Plugins[1])
 	}
 	for _, c := range Causes {
@@ -193,17 +193,24 @@ func TestCheckCauses(t *testing.T) {
 
 func TestGapsAndRequireComplete(t *testing.T) {
 	r := run(Ran)
-	r.Plugins = []PluginResult{{ID: "a", Status: Ran}, {ID: "b", Status: Ran}, {ID: "c", Status: Failed, Stop: StopMemoryKill}}
+	a, b, c := NewFinish("a", "", "", ""), NewFinish("b", "", "", ""), NewFinish("c", "", "", "")
+	a.Ran(0)
 	for i := 0; i < MaxGaps+3; i++ {
-		r.Plugins[0].AddGap(Gap{Cause: GapTooLarge, Path: fmt.Sprintf("big%d.json", i)})
+		a.AddGap(Gap{Cause: GapTooLarge, Path: fmt.Sprintf("big%d.json", i)})
 	}
-	r.Plugins[1].Completeness = Complete
-	r.MarkCompleteness()
-	if p := r.Plugins[0]; p.GapCount != MaxGaps+3 || len(p.Gaps) != MaxGaps || p.Completeness != WithGaps {
-		t.Fatalf("gaps %d listed %d completeness %q", p.GapCount, len(p.Gaps), p.Completeness)
+	// A gap wins over a completeness signal (ADR 0067).
+	a.MarkComplete()
+	b.Ran(0)
+	b.MarkComplete()
+	c.Ran(0)
+	c.MarkComplete()
+	c.Stop(StopMemoryKill, "the kernel killed it")
+	r.Plugins = []PluginResult{a.Done(), b.Done(), c.Done()}
+	if p := r.Plugins[0]; p.GapCount() != MaxGaps+3 || len(p.Gaps()) != MaxGaps || p.Completeness() != WithGaps {
+		t.Fatalf("gaps %d listed %d completeness %q", p.GapCount(), len(p.Gaps()), p.Completeness())
 	}
-	if r.Plugins[1].Completeness != Complete || r.Plugins[2].Completeness != "" {
-		t.Fatalf("completeness %q %q", r.Plugins[1].Completeness, r.Plugins[2].Completeness)
+	if r.Plugins[1].Completeness() != Complete || r.Plugins[2].Completeness() != "" {
+		t.Fatalf("completeness %q %q", r.Plugins[1].Completeness(), r.Plugins[2].Completeness())
 	}
 	if !strings.Contains(r.Plugins[0].GapNote(), "203 not checked: big0.json (too-large)") {
 		t.Errorf("note %q", r.Plugins[0].GapNote())
@@ -215,17 +222,17 @@ func TestGapsAndRequireComplete(t *testing.T) {
 	if got := r.ExitCode(findings.Medium, true); got != ExitIncomplete {
 		t.Errorf("gaps with --require-complete: exit %d, want %d", got, ExitIncomplete)
 	}
-	plain := run(Ran)
-	plain.MarkCompleteness()
-	if plain.Plugins[0].Completeness != NotProven {
-		t.Errorf("a check with no signal must be not proven, got %q", plain.Plugins[0].Completeness)
+	plain := NewFinish("plain", "", "", "")
+	plain.Ran(0)
+	if p := plain.Done(); p.Completeness() != NotProven {
+		t.Errorf("a check with no signal must be not proven, got %q", p.Completeness())
 	}
-	var b bytes.Buffer
-	if err := WriteJSON(&b, r); err != nil {
+	var j bytes.Buffer
+	if err := WriteJSON(&j, r); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{`"gapCount": 203`, `"cause": "too-large"`, `"completeness": "gaps"`} {
-		if !strings.Contains(b.String(), want) {
+		if !strings.Contains(j.String(), want) {
 			t.Errorf("report.json lacks %s", want)
 		}
 	}

@@ -164,7 +164,7 @@ func Comparison(id string, prev, cur *report.Run) *report.Comparison {
 	// one skipped for its profile was left out by --profile.
 	leftOut := map[string]bool{}
 	for _, p := range cur.Plugins {
-		leftOut[p.ID] = p.Status == report.Skipped && p.Cause == report.CauseProfile
+		leftOut[p.ID] = p.Status() == report.Skipped && p.Cause() == report.CauseProfile
 	}
 	for _, f := range d.Still {
 		switch {
@@ -192,7 +192,7 @@ type Diff struct {
 func Compare(prev, cur *report.Run) Diff {
 	ranInCur := map[string]bool{}
 	for _, p := range cur.Plugins {
-		if p.Status == report.Ran {
+		if p.Status() == report.Ran {
 			ranInCur[p.ID] = true
 		}
 	}

@@ -65,7 +65,7 @@ func TestCredentialsRedactedOnEveryExit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p := r.Plugins[0]; p.Stop != tc.stop || p.Findings != 1 || len(r.Findings) != 1 {
+		if p := r.Plugins[0]; p.Stop() != tc.stop || p.Findings() != 1 || len(r.Findings) != 1 {
 			t.Fatalf("%s: %+v, %d finding(s)", name, p, len(r.Findings))
 		}
 		checkNoSecret(t, "zap, "+name, r, zapSecret)
@@ -94,7 +94,7 @@ func TestCredentialsRedactedOnEveryExit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p := r.Plugins[0]; p.Stop != tc.stop || p.Findings == 0 || !strings.Contains(fmtFindings(r), "B105") {
+		if p := r.Plugins[0]; p.Stop() != tc.stop || p.Findings() == 0 || !strings.Contains(fmtFindings(r), "B105") {
 			t.Fatalf("bandit, %s: %+v", name, p)
 		}
 		checkNoSecret(t, "bandit, "+name, r, banditSecret)
@@ -175,8 +175,8 @@ func TestStoppedRunDoesEveryStep(t *testing.T) {
 			t.Fatal(err)
 		}
 		gl, tv := r.Plugins[0], r.Plugins[1]
-		if gl.Findings != 1 || gl.Suppressed != 1 || !slices.Equal(gl.RepoSettings, []string{".gitleaksignore"}) || gl.IgnoreMarkers != 1 ||
-			!strings.Contains(gl.Reason, "could not read 1 path(s): secret.txt") {
+		if gl.Findings() != 1 || gl.Suppressed() != 1 || !slices.Equal(gl.RepoSettings(), []string{".gitleaksignore"}) || gl.IgnoreMarkers() != 1 ||
+			!strings.Contains(gl.Reason(), "could not read 1 path(s): secret.txt") {
 			t.Errorf("%s: gitleaks %+v", name, gl)
 		}
 		var noted bool
@@ -186,7 +186,7 @@ func TestStoppedRunDoesEveryStep(t *testing.T) {
 		if !noted {
 			t.Errorf("%s: no git-ignored note: %+v", name, r.Findings)
 		}
-		if tv.Findings == 0 || !strings.Contains(tv.Reason, "data is 10 days old") || !strings.Contains(tv.Reason, "The input note.") {
+		if tv.Findings() == 0 || !strings.Contains(tv.Reason(), "data is 10 days old") || !strings.Contains(tv.Reason(), "The input note.") {
 			t.Errorf("%s: trivy %+v", name, tv)
 		}
 	}
@@ -218,7 +218,7 @@ func TestIgnoreCountFailureKeepsFindings(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := r.Plugins[0]
-		if p.Status != tc.status || p.Findings != 1 || len(r.Findings) != 1 || !strings.Contains(p.Reason, "open pgdata: permission denied") || r.Complete() {
+		if p.Status() != tc.status || p.Findings() != 1 || len(r.Findings) != 1 || !strings.Contains(p.Reason(), "open pgdata: permission denied") || r.Complete() {
 			t.Errorf("%s: %+v, %d finding(s)", name, p, len(r.Findings))
 		}
 	}
@@ -269,7 +269,7 @@ func TestFailedEndNamesUnreadableFiles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p := r.Plugins[0]; p.Status != report.Failed || p.Findings != tc.findings || !strings.Contains(p.Reason, "could not read 1 path(s): private.go") {
+		if p := r.Plugins[0]; p.Status() != report.Failed || p.Findings() != tc.findings || !strings.Contains(p.Reason(), "could not read 1 path(s): private.go") {
 			t.Errorf("%s: %+v", name, p)
 		}
 	}
@@ -294,7 +294,7 @@ func TestReasonCountIsTheCheckCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := r.Plugins[0]
-	if p.Findings != 2 || len(r.Findings) != 1 || p.Reason != "stopped after 600 seconds, its time limit; the 2 finding(s) reported before the stop are kept" {
+	if p.Findings() != 2 || len(r.Findings) != 1 || p.Reason() != "stopped after 600 seconds, its time limit; the 2 finding(s) reported before the stop are kept" {
 		t.Errorf("%+v, %d finding(s)", p, len(r.Findings))
 	}
 }
@@ -330,13 +330,15 @@ func TestHostBlockedKeepsEveryEarlierReason(t *testing.T) {
 		if tc.fromBlockPage {
 			r.Findings[0].Answers = []findings.Answer{{Status: 403, Length: 25000}}
 		}
-		p, fs := HostBlocked(r.Plugins[0], block, r.Findings)
+		pf, _ := r.Plugins[0].Reopen()
+		fs := HostBlocked(pf, block, r.Findings)
+		p := pf.Done()
 		for _, want := range []string{"stopped by SiegeKit: the host stopped serving the app", "the tool was also cut short: ", "stopped after 600 seconds, its time limit", "open pgdata: permission denied", "The input note.", tc.kept} {
-			if !strings.Contains(p.Reason, want) {
-				t.Errorf("%s: reason %q lacks %q", name, p.Reason, want)
+			if !strings.Contains(p.Reason(), want) {
+				t.Errorf("%s: reason %q lacks %q", name, p.Reason(), want)
 			}
 		}
-		if strings.Count(p.Reason, "are kept") > 1 || (tc.fromBlockPage && strings.Contains(p.Reason, "are kept")) || p.Findings != len(fs) || p.Stop != report.StopHostBlocked {
+		if strings.Count(p.Reason(), "are kept") > 1 || (tc.fromBlockPage && strings.Contains(p.Reason(), "are kept")) || p.Findings() != len(fs) || p.Stop() != report.StopHostBlocked {
 			t.Errorf("%s: %+v, %d finding(s)", name, p, len(fs))
 		}
 	}
@@ -365,11 +367,11 @@ func TestRunURLRecordsFailures(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := r.Plugins[0]
-		if f := p.Failures; f == nil || *f != (report.Failures{ServerErrors: 2, Timeout: 3, Reset: 1}) {
-			t.Errorf("%s: failures %+v", name, p.Failures)
+		if f := p.Failures(); f == nil || *f != (report.Failures{ServerErrors: 2, Timeout: 3, Reset: 1}) {
+			t.Errorf("%s: failures %+v", name, p.Failures())
 		}
-		if !strings.Contains(p.Reason, "cleanup failed, a container may still be running: rm: engine did not answer") {
-			t.Errorf("%s: reason %q", name, p.Reason)
+		if !strings.Contains(p.Reason(), "cleanup failed, a container may still be running: rm: engine did not answer") {
+			t.Errorf("%s: reason %q", name, p.Reason())
 		}
 		if h := r.Headline(); !strings.Contains(h, "4 request(s) got no answer in 1 check(s), so those checks tested less than they tried. 2 request(s) in 1 check(s) got a server error (5xx) from the target or its backend.") {
 			t.Errorf("%s: headline %q", name, h)
@@ -393,8 +395,8 @@ func TestRunURLKeepsCountsOnError(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := r.Plugins[0]
-	if p.Status != report.Failed || p.Requests != 40 || p.Failures == nil || p.Failures.Requests() != 3 {
-		t.Errorf("plugin %+v failures %+v", p, p.Failures)
+	if p.Status() != report.Failed || p.Requests() != 40 || p.Failures() == nil || p.Failures().Requests() != 3 {
+		t.Errorf("plugin %+v failures %+v", p, p.Failures())
 	}
 
 	rm := errors.New("SiegeKit could not remove container siegekit-x")

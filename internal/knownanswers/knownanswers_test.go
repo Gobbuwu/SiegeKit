@@ -35,9 +35,9 @@ func run(engine string) *report.Run {
 	return &report.Run{
 		Environment: &report.Environment{OS: "linux", Arch: "amd64", Engine: &report.Engine{Name: engine, Version: "1", Rootless: engine == "podman", Cgroup: "v2"}},
 		Plugins: []report.PluginResult{
-			{ID: "gosec", Status: report.Ran, Findings: 2},
-			{ID: "zap-active", Status: report.Ran, Requests: 3443, Findings: 1},
-			{ID: "bandit", Status: report.Skipped, Cause: report.CauseNoFiles, Reason: "no files matching *.py"},
+			saved("gosec", report.Ran, "", "", 0, 2),
+			saved("zap-active", report.Ran, "", "", 3443, 1),
+			saved("bandit", report.Skipped, report.CauseNoFiles, "no files matching *.py", 0, 0),
 		},
 		Findings: []findings.Finding{
 			{RuleID: "a", Location: findings.Location{URI: "main.go", StartLine: 3}, Sources: []findings.Source{{Plugin: "gosec", RuleID: "G401"}}},
@@ -74,15 +74,19 @@ func TestCompareShortfalls(t *testing.T) {
 		change func(r *report.Run, a *Answers)
 		want   string
 	}{
-		"cut short": {func(r *report.Run, _ *Answers) { r.Plugins[1].Requests = 944 }, "zap-active: sent 944 requests, a complete run sends at least 3000"},
+		"cut short": {func(r *report.Run, _ *Answers) { r.Plugins[1] = saved("zap-active", report.Ran, "", "", 944, 1) }, "zap-active: sent 944 requests, a complete run sends at least 3000"},
 		"dropped":   {func(r *report.Run, _ *Answers) { r.Findings = r.Findings[1:] }, "gosec: missed G401 main.go:3"},
 		"new": {func(_ *report.Run, a *Answers) {
 			a.Checks["gosec"] = Check{Status: "ran", Match: Exact, Findings: []string{"G401 main.go:3"}}
 		}, "gosec: new finding G104 x.go:1, not in the known answer"},
-		"count":     {func(r *report.Run, _ *Answers) { r.Plugins[0].Findings = 1 }, "gosec: 1 findings, known answer is 2"},
-		"failed":    {func(r *report.Run, _ *Answers) { r.Plugins[0].Status, r.Plugins[0].Reason = report.Failed, "exit 137" }, "gosec: failed exit 137, known answer is ran"},
-		"reason":    {func(r *report.Run, _ *Answers) { r.Plugins[2].Reason = "disabled" }, `bandit: reason "disabled", known answer contains "no files matching"`},
-		"cause":     {func(r *report.Run, _ *Answers) { r.Plugins[2].Cause = report.CauseDeclined }, `bandit: cause "declined", known answer is "no-files"`},
+		"count":  {func(r *report.Run, _ *Answers) { r.Plugins[0] = saved("gosec", report.Ran, "", "", 0, 1) }, "gosec: 1 findings, known answer is 2"},
+		"failed": {func(r *report.Run, _ *Answers) { r.Plugins[0] = saved("gosec", report.Failed, "", "exit 137", 0, 2) }, "gosec: failed exit 137, known answer is ran"},
+		"reason": {func(r *report.Run, _ *Answers) {
+			r.Plugins[2] = saved("bandit", report.Skipped, report.CauseNoFiles, "disabled", 0, 0)
+		}, `bandit: reason "disabled", known answer contains "no files matching"`},
+		"cause": {func(r *report.Run, _ *Answers) {
+			r.Plugins[2] = saved("bandit", report.Skipped, report.CauseDeclined, "no files matching *.py", 0, 0)
+		}, `bandit: cause "declined", known answer is "no-files"`},
 		"no answer": {func(_ *report.Run, a *Answers) { delete(a.Checks, "bandit") }, "bandit: no known answer for this check on test"},
 		"missing":   {func(r *report.Run, _ *Answers) { r.Plugins = r.Plugins[:2] }, "bandit: not in the report"},
 		"met now": {func(r *report.Run, _ *Answers) {
@@ -283,4 +287,17 @@ func TestEngineOf(t *testing.T) {
 	if _, err := EngineOf(&report.Run{}); err == nil {
 		t.Error("no checks, no engine: accepted")
 	}
+}
+
+// saved is a report line as read from a saved run's report.json.
+func saved(id string, status report.Status, cause report.Cause, reason string, requests, found int) report.PluginResult {
+	b, err := json.Marshal(map[string]any{"id": id, "status": status, "cause": cause, "reason": reason, "requests": requests, "findings": found})
+	var p report.PluginResult
+	if err == nil {
+		err = json.Unmarshal(b, &p)
+	}
+	if err != nil {
+		panic(err)
+	}
+	return p
 }

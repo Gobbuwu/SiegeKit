@@ -123,7 +123,7 @@ func TestScanURLWriteReplay(t *testing.T) {
 		!strings.Contains(out, "access-control-write not run - off unless asked for") || strings.Contains(out, "test accounts") {
 		t.Errorf("off: exit %d\n%s", code, out)
 	}
-	if p := plugin(authz.WriteID); p.Status != report.Skipped || p.Cause != report.CauseNoInput {
+	if p := plugin(authz.WriteID); p.Status() != report.Skipped || p.Cause() != report.CauseNoInput {
 		t.Errorf("off: %+v", p)
 	}
 
@@ -146,7 +146,7 @@ func TestScanURLWriteReplay(t *testing.T) {
 		reads := useAuthz(t, authz.Result{ATried: 1, Requests: 3, BTested: true}, nil)
 		code, out := scanIn(c.tty, c.input, "--har", harFile, "--replay-writes", "--authorized-host", "localhost", "--only", "access-control,access-control-write,zap", "http://localhost:3000/")
 		p := plugin(authz.WriteID)
-		if len(*calls) != 0 || code != report.ExitClean || p.Status != report.Skipped || p.Cause != report.CauseNotConfirmed || !strings.Contains(p.Reason, c.want) || (len(*reads) == 1) != c.readRan {
+		if len(*calls) != 0 || code != report.ExitClean || p.Status() != report.Skipped || p.Cause() != report.CauseNotConfirmed || !strings.Contains(p.Reason(), c.want) || (len(*reads) == 1) != c.readRan {
 			t.Errorf("%v %q: exit %d, %d writes, %d reads, %+v\n%s", c.tty, c.input, code, len(*calls), len(*reads), p, out)
 		}
 	}
@@ -170,8 +170,8 @@ func TestScanURLWriteReplay(t *testing.T) {
 		t.Errorf("call %+v", c)
 	}
 	p := plugin(authz.WriteID)
-	if p.Status != report.Ran || p.Requests != 9 || p.Findings != 1 || p.Input != "a.har, 2 write(s) recorded as account A, 2 tried on A's objects; account B from SIEGEKIT_SESSION_B" ||
-		!strings.Contains(p.Result, "1 not replayed because they could log in, log out or lock an account out: POST /logout") || !strings.Contains(p.Result, "PUT /api/items/8 as account B") {
+	if p.Status() != report.Ran || p.Requests() != 9 || p.Findings() != 1 || p.Input() != "a.har, 2 write(s) recorded as account A, 2 tried on A's objects; account B from SIEGEKIT_SESSION_B" ||
+		!strings.Contains(p.Result(), "1 not replayed because they could log in, log out or lock an account out: POST /logout") || !strings.Contains(p.Result(), "PUT /api/items/8 as account B") {
 		t.Errorf("plugin %+v", p)
 	}
 	b, err := os.ReadFile(filepath.Join(data, "siegekit", "audit.log"))
@@ -201,7 +201,7 @@ func TestScanURLWriteReplay(t *testing.T) {
 	if len(*calls) != 1 || (*calls)[0].c.Get("Authorization") != "Bearer C" || (*calls)[0].b.Get("Authorization") != "Bearer B" ||
 		!strings.Contains(out, "on account A's objects, as account C, with no login and as account B, each on a copy") ||
 		!strings.Contains(out, "Each is sent as account C, with no login and as account B; where") ||
-		!strings.HasSuffix(plugin(authz.WriteID).Input, "; account B from SIEGEKIT_SESSION_B; account C from SIEGEKIT_SESSION_C") {
+		!strings.HasSuffix(plugin(authz.WriteID).Input(), "; account B from SIEGEKIT_SESSION_B; account C from SIEGEKIT_SESSION_C") {
 		t.Errorf("C: exit %d, %d calls\n%s", code, len(*calls), out)
 	}
 	os.Unsetenv(authz.SessionEnvC)
