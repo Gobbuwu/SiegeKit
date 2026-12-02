@@ -162,6 +162,17 @@ func Selectable() []checks.Check {
 	return out
 }
 
+// QuickLeavesOut lists the checks --profile quick leaves out, in run order.
+func QuickLeavesOut() []string {
+	var out []string
+	for _, c := range checkList {
+		if c.Attack {
+			out = append(out, c.ID)
+		}
+	}
+	return out
+}
+
 // Inputs are what the CLI read and checked before any request.
 type Inputs struct {
 	Target   *target.URL
