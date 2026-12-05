@@ -2,7 +2,7 @@
 
 - Status: Accepted (coordinator, full control of 2026-12-01; plan approved 2026-12-05 22:00Z: aliases from the scanner's output, no alias data in answer files, the "since last run" comparison fixed too, aliases shown in report.json and the HTML report, aliases validated as untrusted)
 - Date: 2026-12-05
-- Amends: [0039](0039-known-answers-and-engine-parity.md) (how a known answer is met)
+- Amends: [0039](0039-known-answers-and-engine-parity.md) (how a known answer is met), [0013](0013-run-storage.md) (how a finding is matched with the previous run)
 - Related: [0063](0063-repo-gitleaks-rules-supabase-keys-trivy-dev-deps.md) (Trivy's JSON report), threat model T7
 - Serves: DoD 5: End to end (the real-repository gate), DoD 2: Root causes first
 
@@ -20,10 +20,10 @@ So any comparison keyed by one ID, the tool's primary ID of the day, sees the is
 
 ## Decision
 
-1. Aliases come from the scanner's own output. `internal/trivy` keeps `VendorIDs` as `Finding.Aliases` (report.json `aliases`; the HTML report shows "Also known as"). They are untrusted tool output (T7): only IDs matching `^[A-Za-z][A-Za-z0-9]{0,19}-[A-Za-z0-9._:-]{1,64}$` are kept, without the primary ID or repeats, sorted, at most 32 (`MaxAliases`); `FuzzTrivy` checks this. A dropped alias can only make a match fail, never pass. The fingerprint stays the primary ID's, so deduplication and SARIF are unchanged.
+1. Aliases come from the scanner's own output. `internal/trivy` keeps `VendorIDs` as `Finding.Aliases` (report.json `aliases`; the HTML report shows "Also known as"). They are untrusted tool output (T7): only IDs matching `^[A-Za-z][A-Za-z0-9]{0,19}-[A-Za-z0-9._:-]{1,64}$` are kept, without the primary ID or repeats, sorted, at most 32 (`findings.MaxAliases`, after a sort, so the cost stays near-linear); `FuzzTrivy` checks this. When deduplication merges two findings of the same ID (one advisory in two packages at one place, as in `uv.lock`, where every package is on line 1), the merged finding keeps both findings' aliases. A dropped alias can only make a match fail, never pass. The fingerprint stays the primary ID's, so deduplication and SARIF are unchanged.
 2. A known answer is met when its recorded ID, at the same place, is the run's primary ID or one of that finding's aliases. A run's finding is new (exact checks) only when none of its IDs is in the answer. The same holds for `byRule`, `unstable` and `notMetYet`. Answer files keep the ID they were recorded with; nothing is backfilled.
 3. The comparison with the previous run matches a dependency finding by its fingerprint or by the fingerprint it has under any of its aliases (`Finding.MatchKeys`). A report saved before this change has no aliases, but the new run carries the old ID as an alias, so the rename is still matched.
-4. A missed answer names what the run reports at the same place (`missed CVE-1 uv.lock:1; at the same place the run reports GHSA-x or PYSEC-y`), so the one-line fix to the answer is plain.
+4. A missed answer (not a `byRule` one, which has no place) names what the run reports at the same place (`missed CVE-1 uv.lock:1; at the same place the run reports GHSA-x or PYSEC-y`), so the one-line fix to the answer is plain.
 
 ## What happens when the alias data changes
 
@@ -40,6 +40,6 @@ So any comparison keyed by one ID, the tool's primary ID of the day, sees the is
 
 ## Verification
 
-- Unit tests: `TestAliases` and `FuzzTrivy` (trivy), `TestCompareAliases`, `TestAliasesInNotMetYetAndByRule`, `TestObserveAliasesOnlyOfOwnID` (knownanswers, including the flask case and the accepted limitation), `TestCompareRenamedAdvisory` (store).
+- Unit tests: `TestAliases` and `FuzzTrivy` (trivy), `TestCompareAliases`, `TestAliasesInNotMetYetAndByRule`, `TestObserveAliasesOnlyOfOwnID` (knownanswers, including the flask case and the accepted limitation), `TestCompareRenamedAdvisory` (store), `TestDedupeMergesAliases` and `TestSortAliasesCaps` (findings), `TestMissedByRuleNamesNoPlace`.
 - Through SiegeKit (environment above): the new binary's flask report meets the trivy answer, which still names `GHSA-6q48-6c7w-9gw2`; the old binary's report fails with `missed GHSA-6q48-6c7w-9gw2 uv.lock:1; at the same place the run reports CVE-2026-144304`.
 - The PR's gate run: every repository job on both engines and both chips, flask included with its answer unchanged.

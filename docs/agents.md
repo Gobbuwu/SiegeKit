@@ -115,7 +115,7 @@ Top level:
 - `findings`: the deduplicated findings, most severe first.
 - `comparison`: present when a saved run of the same `target` exists (runs are saved unless `--no-save` is given). It compares this run with the most recent one:
   - `previousRun`, `previousStarted`, `previousVersion`: that run's ID, start time and SiegeKit version. If the version differs, some changes may come from the upgrade.
-  - `new`: the `fingerprint` of each finding in this run that the previous run did not report.
+  - `new`: the `fingerprint` of each finding in this run that the previous run did not report (a dependency finding counts as reported when one of its IDs matches at the same place).
   - `fixed`: findings the previous run reported that are gone, and whose check ran to completion in this run.
   - `notRechecked`: findings the previous run reported that are gone, but whose check could not run (for example a missing dependency) or did not complete in this run. Do not treat these as fixed.
   - `notRun`: findings the previous run reported that are gone because every check that reported them was left out of this run with `--only`, `--skip` or `--profile`. They are still open; run those checks to recheck them.
@@ -132,14 +132,14 @@ Each finding:
 - `sources`: which `plugin` and `ruleId` reported it. One finding can come from several tools.
 - `confidence`: when the tool gives one.
 - `helpUri`: the tool's page about the rule, when it has one. It explains the issue and the fix.
-- `fingerprint`: a stable ID for the same issue across runs. Use it to check that a fix removed the finding.
+- `fingerprint`: a stable ID for the same issue across runs. Use it to check that a fix removed the finding. A dependency finding's fingerprint comes from its main ID, which can change when its advisory gets a CVE: treat a dependency finding as the same when one of its IDs (`ruleId` or `aliases`) matches at the same `location`. The `comparison` already does this.
 
 ## A fix loop that works
 
 1. Run `siegekit scan DIR --no-save`.
 2. Check `plugins`. Report any check that was skipped or failed, with its `reason`, instead of treating the run as clean.
 3. Fix the findings, most severe first. Read `helpUri` when it is set. Make the smallest change that removes the cause, and keep the app working.
-4. Scan again and compare fingerprints. A finding that is gone was fixed. A new one may come from your change.
+4. Scan again and compare fingerprints (for dependency findings, also `aliases`, as above). A finding that is gone was fixed. A new one may come from your change.
 5. Tell the person what you changed, what is still open, and what SiegeKit does not test.
 
 Do not silence a finding by deleting the check, adding a suppression comment or ignore file, or moving the code out of the scanned directory, unless the person agrees that it is a false positive. SiegeKit obeys such suppressions but counts them in `report.json`, so tell the person about any `suppressed`, `repoSettings` or `ignoreMarkers` you see.

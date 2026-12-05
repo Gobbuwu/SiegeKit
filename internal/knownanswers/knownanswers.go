@@ -369,6 +369,9 @@ func names(o Observed, byRule bool) map[string]bool {
 // dropped from it, ADR 0083) shows what to record instead.
 func samePlace(k string, unknown [][]string) string {
 	_, place, _ := strings.Cut(k, " ")
+	if place == "" {
+		return "" // byRule: a rule has no place
+	}
 	var at []string
 	for _, g := range unknown {
 		if _, p, _ := strings.Cut(g[0], " "); p == place {

@@ -154,7 +154,7 @@ func FuzzTrivy(f *testing.F) {
 			if x.RuleID == "" || x.Fingerprint == "" || x.Location.StartLine < 1 {
 				t.Fatalf("finding %+v", x)
 			}
-			if len(x.Aliases) > MaxAliases || !slices.IsSorted(x.Aliases) || slices.Contains(x.Aliases, x.RuleID) || len(slices.Compact(slices.Clone(x.Aliases))) != len(x.Aliases) {
+			if len(x.Aliases) > findings.MaxAliases || !slices.IsSorted(x.Aliases) || slices.Contains(x.Aliases, x.RuleID) || len(slices.Compact(slices.Clone(x.Aliases))) != len(x.Aliases) {
 				t.Fatalf("aliases %q of %s", x.Aliases, x.RuleID)
 			}
 			for _, a := range x.Aliases {
@@ -171,8 +171,8 @@ func FuzzTrivy(f *testing.F) {
 // 2026-12-05: CVE-2026-144304 with VendorIDs ["GHSA-6q48-6c7w-9gw2"]).
 // They are untrusted: only IDs of the expected shape are kept (ADR 0083).
 func TestAliases(t *testing.T) {
-	many := make([]string, 0, MaxAliases+5)
-	for i := MaxAliases + 4; i >= 0; i-- {
+	many := make([]string, 0, findings.MaxAliases+5)
+	for i := findings.MaxAliases + 4; i >= 0; i-- {
 		many = append(many, fmt.Sprintf("GHSA-%04d", i))
 	}
 	for name, c := range map[string]struct {
@@ -182,7 +182,7 @@ func TestAliases(t *testing.T) {
 		"measured": {[]string{"GHSA-6q48-6c7w-9gw2"}, []string{"GHSA-6q48-6c7w-9gw2"}},
 		"shapes":   {[]string{"RHSA-2024:1234", "openSUSE-SU-2024:1234-1", "PYSEC-2026-4320", "GO-2024-1"}, []string{"GO-2024-1", "PYSEC-2026-4320", "RHSA-2024:1234", "openSUSE-SU-2024:1234-1"}},
 		"dropped":  {[]string{"CVE-2026-144304", "GHSA-a", "GHSA-a", "", "x", "GHSA-a b", "GHSA-<i>", "-1", "GHSA-" + strings.Repeat("a", 65), "GHSA-\u202e", "GHSA-a\n"}, []string{"GHSA-a"}},
-		"capped":   {many, slices.Sorted(slices.Values(many))[:MaxAliases]},
+		"capped":   {many, slices.Sorted(slices.Values(many))[:findings.MaxAliases]},
 		"none":     {nil, nil},
 	} {
 		if got := aliases(vuln{VulnerabilityID: "CVE-2026-144304", VendorIDs: c.ids}); !slices.Equal(got, c.want) {

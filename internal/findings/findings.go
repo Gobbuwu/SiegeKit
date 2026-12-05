@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -131,6 +132,19 @@ func (f *Finding) ComputeFingerprint() {
 	f.Fingerprint = hex.EncodeToString(sum[:16])
 }
 
+// MaxAliases is the most other IDs kept per finding.
+const MaxAliases = 32
+
+// SortAliases sorts ids, drops repeats and keeps at most MaxAliases.
+func SortAliases(ids []string) []string {
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	if len(ids) > MaxAliases {
+		ids = ids[:MaxAliases]
+	}
+	return slices.Clip(ids)
+}
+
 // MatchKeys returns the keys under which f is the same issue as a finding
 // of another run: its fingerprint and, for a dependency finding, the
 // fingerprint it has under each of its aliases. An advisory whose primary
@@ -172,6 +186,12 @@ func Dedupe(in []Finding) []Finding {
 			continue
 		}
 		existing := &out[i]
+		// The same advisory from two packages at one place: keep the
+		// other IDs both carry (ADR 0083).
+		var aliases []string
+		if f.RuleID == existing.RuleID {
+			aliases = SortAliases(slices.Concat(existing.Aliases, f.Aliases))
+		}
 		if f.Severity > existing.Severity {
 			kept, help := existing.Sources, existing.HelpURI
 			*existing = f
@@ -181,6 +201,9 @@ func Dedupe(in []Finding) []Finding {
 			}
 		} else if existing.HelpURI == "" {
 			existing.HelpURI = f.HelpURI
+		}
+		if aliases != nil {
+			existing.Aliases = aliases
 		}
 		for _, s := range f.Sources {
 			if !containsSource(existing.Sources, s) {

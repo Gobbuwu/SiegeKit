@@ -85,9 +85,6 @@ var reCWE = regexp.MustCompile(`^CWE-[1-9][0-9]{0,4}$`)
 // RHSA-2024:1234 or openSUSE-SU-2024:1234-1.
 var reAlias = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,19}-[A-Za-z0-9._:-]{1,64}$`)
 
-// MaxAliases is the most other IDs kept per finding.
-const MaxAliases = 32
-
 // ToFindings reads a Trivy JSON report (schema version 2) and converts every
 // vulnerability.
 func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
@@ -217,17 +214,13 @@ func cwes(ids []string) []string {
 // Trivy's database makes a CVE the primary ID once the advisory has one and
 // moves the advisory's own ID (GHSA, PYSEC) here, so the same issue can
 // change its primary ID between database updates (ADR 0083). Only IDs of the
-// expected shape are kept, sorted, at most MaxAliases.
+// expected shape are kept, sorted, at most findings.MaxAliases.
 func aliases(v vuln) []string {
 	var out []string
 	for _, id := range v.VendorIDs {
-		if reAlias.MatchString(id) && id != v.VulnerabilityID && !slices.Contains(out, id) {
+		if reAlias.MatchString(id) && id != v.VulnerabilityID {
 			out = append(out, id)
 		}
 	}
-	slices.Sort(out)
-	if len(out) > MaxAliases {
-		out = out[:MaxAliases]
-	}
-	return out
+	return findings.SortAliases(out)
 }

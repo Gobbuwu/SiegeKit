@@ -369,3 +369,14 @@ func TestObserveAliasesOnlyOfOwnID(t *testing.T) {
 		t.Errorf("another rule took the advisory's aliases: %q", obs["other"].Aliases)
 	}
 }
+
+// A missed byRule answer has no place, so it names nothing "at the same
+// place" (review of PR #118).
+func TestMissedByRuleNamesNoPlace(t *testing.T) {
+	a := answers()
+	a.Checks["zap-active"] = Check{Status: "ran", Match: Includes, ByRule: true, Findings: []string{"10038"}, Why: "crawl varies"}
+	got := Compare(a, run("podman"), "podman").Failures
+	if !slices.Equal(got, []string{"zap-active: missed 10038"}) {
+		t.Errorf("failures = %q", got)
+	}
+}

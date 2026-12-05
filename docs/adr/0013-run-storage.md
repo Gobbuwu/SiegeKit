@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-18
 - Amends: [0007](0007-findings-format.md) (storage only)
+- Amended by: [0083](0083-advisory-aliases.md) (a dependency finding matches the previous run by any of its IDs)
 
 ## Context
 
