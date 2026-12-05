@@ -22,17 +22,8 @@ type Hooks struct {
 // Sender sends one request as SendHeader does.
 type Sender func(ctx context.Context, cfg Config, method, path string, header http.Header, body []byte, max int64) (*Answer, error)
 
-func (c Hooks) now() time.Time {
-	if c.Now == nil {
-		return time.Now()
-	}
-	return c.Now()
-}
-
-func (c Hooks) sleep(ctx context.Context, d time.Duration) error {
-	if c.Sleep != nil {
-		return c.Sleep(ctx, d)
-	}
+// sleep is the real clock's wait: d, or until ctx ends.
+func sleep(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
@@ -59,9 +50,17 @@ type Session struct {
 	last time.Time // the previous Pace
 }
 
-// NewSession is a session for cfg's host (the zero Hooks are the real
-// clock and transport).
+// NewSession is a session for cfg's host; a nil hook is the real one.
 func NewSession(cfg Config, hooks Hooks) *Session {
+	if hooks.Now == nil {
+		hooks.Now = time.Now
+	}
+	if hooks.Sleep == nil {
+		hooks.Sleep = sleep
+	}
+	if hooks.Send == nil {
+		hooks.Send = SendHeader
+	}
 	return &Session{cfg: cfg, hooks: hooks}
 }
 
@@ -70,11 +69,11 @@ func NewSession(cfg Config, hooks Hooks) *Session {
 func (s *Session) Config() Config { return s.cfg }
 
 // Now is the session clock's time.
-func (s *Session) Now() time.Time { return s.hooks.now() }
+func (s *Session) Now() time.Time { return s.hooks.Now() }
 
 // Sleep waits d on the session's clock, or until ctx ends.
 func (s *Session) Sleep(ctx context.Context, d time.Duration) error {
-	return s.hooks.sleep(ctx, d)
+	return s.hooks.Sleep(ctx, d)
 }
 
 // Pace waits until every has passed since the previous Pace (the first
@@ -82,11 +81,11 @@ func (s *Session) Sleep(ctx context.Context, d time.Duration) error {
 // a few requests, per every. It returns ctx's error when ctx ends first.
 func (s *Session) Pace(ctx context.Context, every time.Duration) error {
 	if !s.last.IsZero() {
-		if err := s.hooks.sleep(ctx, every-s.hooks.now().Sub(s.last)); err != nil {
+		if err := s.hooks.Sleep(ctx, every-s.hooks.Now().Sub(s.last)); err != nil {
 			return err
 		}
 	}
-	s.last = s.hooks.now()
+	s.last = s.hooks.Now()
 	return nil
 }
 
@@ -96,11 +95,7 @@ func (s *Session) Pace(ctx context.Context, every time.Duration) error {
 // host watch (IsBlocked) is SiegeKit's, not how the request ended: an
 // answer that came is decided as itself.
 func (s *Session) Send(ctx context.Context, method, path string, header http.Header, body []byte, max int64) (*Answer, errkind.Outcome, error) {
-	send := s.hooks.Send
-	if send == nil {
-		send = SendHeader
-	}
-	a, err := send(ctx, s.cfg, method, path, header, body, max)
+	a, err := s.hooks.Send(ctx, s.cfg, method, path, header, body, max)
 	facts := errkind.Request{Err: err, ToolClosed: ctx.Err() != nil}
 	if a != nil {
 		facts.Status = a.Status

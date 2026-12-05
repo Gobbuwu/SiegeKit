@@ -140,7 +140,7 @@ type fakeAnswer struct {
 // send, sleep and now, when set, are the transport and clock of the
 // sessions sess makes.
 var (
-	send  func(ctx context.Context, cfg egress.Config, method, path string, h http.Header, body []byte, max int64) (*egress.Answer, error)
+	send  egress.Sender
 	sleep func(context.Context, time.Duration) error
 	now   func() time.Time
 )

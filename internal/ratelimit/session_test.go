@@ -1,5 +1,8 @@
 package ratelimit
 
+// This harness is copied in internal/login and internal/ratelimit (a shared
+// test-only package would be dead code to deadcode, ADR 0082): change both.
+
 import (
 	"context"
 	"errors"
@@ -20,7 +23,7 @@ import (
 // server that cfg's host dials, so ReadOnly, the extra headers, the body
 // cap and the watch apply as in a scan. A nil send leaves cfg as it is.
 var (
-	send  func(ctx context.Context, cfg egress.Config, method, path string, h http.Header, body []byte, max int64) (*egress.Answer, error)
+	send  egress.Sender
 	sleep func(context.Context, time.Duration) error
 	now   func() time.Time
 )
@@ -68,7 +71,7 @@ const tookHeader = "X-Siegekit-Test-Took"
 // An error answer closes the connection, unless it is egress.ErrTooLarge:
 // then a body over MaxAnswer is sent. An answer's Took is sent in
 // tookHeader.
-func fakeTarget(t *testing.T, cfg egress.Config, fake func(context.Context, egress.Config, string, string, http.Header, []byte, int64) (*egress.Answer, error)) func(context.Context, string, string) (net.Conn, error) {
+func fakeTarget(t *testing.T, cfg egress.Config, fake egress.Sender) func(context.Context, string, string) (net.Conn, error) {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)

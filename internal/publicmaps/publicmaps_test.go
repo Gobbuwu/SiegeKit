@@ -22,7 +22,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
-// getter is a fake target: one GET's status and body, as egress.Get.
+// getter is a fake target: one GET's status and body, as the spec probe reads it (status 0: no answer).
 type getter func(ctx context.Context, cfg egress.Config, path string, max int64) (int, []byte, error)
 
 // sleep and now, when set, are the probe session's clock.
@@ -332,7 +332,7 @@ func TestSpecPathAnswer(t *testing.T) {
 	}
 }
 
-// The real errors egress.Get gives, not stand-ins: a decision on the
+// The real errors egress.SendHeader gives, not stand-ins: a decision on the
 // dialer's own error (*net.OpError) passed every test built on errkind's
 // bare kinds (fresh review round 7, PR #102). A refused spec path is
 // unknown, never "none here".

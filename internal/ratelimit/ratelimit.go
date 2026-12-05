@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
-	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/mailcatcher"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
@@ -281,7 +280,7 @@ func Check(ctx context.Context, sess *egress.Session, e *Endpoint, n int) (Resul
 	var baseLoc string
 	if r.guarded() && !e.Form {
 		g, o, err := sess.Send(ctx, http.MethodGet, e.Path, http.Header{"Accept": {htmlAccept}}, nil, MaxAnswer)
-		if g == nil || err != nil && o != errkind.TooLarge {
+		if !usable(g, o, err) {
 			if ctx.Err() != nil {
 				return r, ctx.Err()
 			}

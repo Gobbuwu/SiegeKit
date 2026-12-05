@@ -74,7 +74,7 @@ const zapSARIF = `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"ZAP","ru
 type fakeActive struct {
 	specs []sandbox.Spec
 	cfgs  []egress.Config
-	// served maps paths on the target to the bodies specGet returns;
+	// served maps paths on the target to the bodies specSend answers with;
 	// other paths answer 404. got lists the paths asked for.
 	served map[string]string
 	got    []string

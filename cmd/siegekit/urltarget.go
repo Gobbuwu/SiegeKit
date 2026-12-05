@@ -596,7 +596,11 @@ func findSpec(ctx context.Context, cfg egress.Config, src specSource, deployed b
 		if err != nil {
 			return nil, err
 		}
-		status, b := a.Status, a.Body
+		var status int // a replaced Sender may give no answer and no error
+		var b []byte
+		if a != nil {
+			status, b = a.Status, a.Body
+		}
 		if status != 200 {
 			return nil, fmt.Errorf("answered %d", status)
 		}

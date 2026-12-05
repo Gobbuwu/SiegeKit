@@ -117,7 +117,7 @@ func (e *Endpoint) try(ctx context.Context, sess *egress.Session, wrong, name st
 		}
 	}
 	a, o, err := sess.Send(ctx, method, path, h, body, MaxAnswer)
-	if a == nil || err != nil && o != errkind.TooLarge {
+	if !usable(a, o, err) {
 		return nil, err
 	}
 	s.a = a
@@ -132,7 +132,7 @@ func (e *Endpoint) try(ctx context.Context, sess *egress.Session, wrong, name st
 	if cookie != "" {
 		nh.Set("Cookie", cookie)
 	}
-	if s.next, o, err = sess.Send(ctx, http.MethodGet, next, nh, nil, MaxAnswer); s.next == nil || err != nil && o != errkind.TooLarge {
+	if s.next, o, err = sess.Send(ctx, http.MethodGet, next, nh, nil, MaxAnswer); !usable(s.next, o, err) {
 		return nil, err
 	}
 	r.Reads++
@@ -195,4 +195,10 @@ func differs(a, page webform.Shape) bool {
 		}
 	}
 	return false
+}
+
+// usable reports whether a request got an answer this check reads: one
+// with no error, or one longer than MaxAnswer, which still counts.
+func usable(a *egress.Answer, o errkind.Outcome, err error) bool {
+	return a != nil && (err == nil || o == errkind.TooLarge)
 }
