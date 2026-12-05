@@ -26,7 +26,7 @@ func TestPublicMapsFindsPlantedIssues(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
-	p, err := publicmaps.ProbeSpecs(context.Background(), egress.Get, cfg, 100)
+	p, err := publicmaps.ProbeSpecs(context.Background(), egress.NewSession(cfg, egress.Hooks{}), 100)
 	if err != nil || p.Tried != len(publicmaps.Paths()) || p.Requests != p.Tried {
 		t.Fatalf("probe %+v %v", p, err)
 	}
@@ -34,7 +34,7 @@ func TestPublicMapsFindsPlantedIssues(t *testing.T) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	res, err := served.Collect(context.Background(), cfg, 100, dir)
+	res, err := served.Collect(context.Background(), egress.NewSession(cfg, egress.Hooks{}), 100, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

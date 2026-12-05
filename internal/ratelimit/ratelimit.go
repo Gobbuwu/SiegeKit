@@ -253,24 +253,6 @@ func (r Result) summary(planned int) string {
 	return s
 }
 
-// send and sleep are replaced in tests.
-var (
-	send  = egress.SendHeader
-	sleep = func(ctx context.Context, d time.Duration) error {
-		t := time.NewTimer(d)
-		defer t.Stop()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-t.C:
-			return nil
-		}
-	}
-	// now is the clock the request pacing reads; tests fix it, so the
-	// waits they check do not depend on how fast the machine is.
-	now = time.Now
-)
-
 // Check sends n requests, at most one per Interval, and stops at the first
 // sign of a limit: a 429 or 503 answer, or a RateLimit-*, X-RateLimit-* or
 // Retry-After header (answer 7a). The first answer must be a success or a
@@ -281,15 +263,14 @@ var (
 // is a valid first answer there; a sign-up's first answer must be below
 // 400, or no account was made (ADR 0055 item 4). Data-changing requests
 // (POST) need a configuration that allows them.
-func Check(ctx context.Context, cfg egress.Config, e *Endpoint, n int) (Result, error) {
+func Check(ctx context.Context, sess *egress.Session, e *Endpoint, n int) (Result, error) {
 	if n < MinRequests || n > MaxRequests {
 		return Result{}, fmt.Errorf("requests must be from %d to %d", MinRequests, MaxRequests)
 	}
-	if cfg.ReadOnly && e.Method != http.MethodGet {
+	if sess.Config().ReadOnly && e.Method != http.MethodGet {
 		return Result{}, errors.New("the rate-limit check would send POST requests, which this target does not allow")
 	}
 	r := Result{page: e.Page}
-	var last time.Time
 	var baseWords []string // limit words the first answer already had
 	// A reset's or sign-up's limit may show only in its redirect or on the
 	// page it names (ADR 0069), and its "no limit" needs an answer that
@@ -298,8 +279,8 @@ func Check(ctx context.Context, cfg egress.Config, e *Endpoint, n int) (Result, 
 	var pageWords, baseNext []string
 	var baseLoc string
 	if r.guarded() && !e.Form {
-		g, err := send(ctx, cfg, http.MethodGet, e.Path, http.Header{"Accept": {htmlAccept}}, nil, MaxAnswer)
-		if g == nil || err != nil && !errors.Is(err, egress.ErrTooLarge) {
+		g, o, err := sess.Send(ctx, http.MethodGet, e.Path, http.Header{"Accept": {htmlAccept}}, nil, MaxAnswer)
+		if !usable(g, o, err) {
 			if ctx.Err() != nil {
 				return r, ctx.Err()
 			}
@@ -310,12 +291,9 @@ func Check(ctx context.Context, cfg egress.Config, e *Endpoint, n int) (Result, 
 	}
 	what := "the " + e.Page.What()
 	for i := range n {
-		if i > 0 {
-			if err := sleep(ctx, Interval-now().Sub(last)); err != nil {
-				return r, err
-			}
+		if err := sess.Pace(ctx, Interval); err != nil {
+			return r, err
 		}
-		last = now()
 		wrong, name := wrongGuess(), newName()
 		if e.Page == Reset || e.Page == SignUp {
 			sent := e.bodyFor(wrong, name)
@@ -328,7 +306,7 @@ func Check(ctx context.Context, cfg egress.Config, e *Endpoint, n int) (Result, 
 				}
 			}
 		}
-		s, err := e.try(ctx, cfg, wrong, name, &r)
+		s, err := e.try(ctx, sess, wrong, name, &r)
 		if err != nil || s == nil {
 			if ctx.Err() != nil {
 				return r, ctx.Err()
@@ -375,7 +353,7 @@ func Check(ctx context.Context, cfg egress.Config, e *Endpoint, n int) (Result, 
 			r.Accepted++
 		}
 		if sig := Signal(a.Status, a.Header); sig != "" {
-			r.Limited, r.Signal, r.Limit, r.Window = true, sig, LimitNumber(a.Header), Window(a.Header, now())
+			r.Limited, r.Signal, r.Limit, r.Window = true, sig, LimitNumber(a.Header), Window(a.Header, sess.Now())
 			if i == 0 {
 				r.Signal += ", already at the first request"
 			}
@@ -386,7 +364,7 @@ func Check(ctx context.Context, cfg egress.Config, e *Endpoint, n int) (Result, 
 			// Kratos: 400 "The request was submitted too often" after 5
 			// wrong codes), as login-throttle reads them.
 			if w := NewWord(LimitWords(a.Body), baseWords); w != "" {
-				r.Limited, r.Signal, r.Window = true, "the answer has "+Said(w), Window(a.Header, now())
+				r.Limited, r.Signal, r.Window = true, "the answer has "+Said(w), Window(a.Header, sess.Now())
 				return r, nil
 			}
 		}

@@ -142,7 +142,7 @@ func TestCheckNoLimit(t *testing.T) {
 	l, cfg := testLogin(t)
 	var f fake
 	f.install(t, func(int) (*egress.Answer, error) { return answer(401, `{"error":"Invalid email or password."}`), nil })
-	r, err := Check(context.Background(), cfg, l, DefaultAttempts, right)
+	r, err := Check(context.Background(), sess(t, cfg), l, DefaultAttempts, right)
 	if err != nil || r.Limited || r.Attempts != DefaultAttempts || r.Baseline != 401 {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -233,7 +233,7 @@ func TestCheckLimited(t *testing.T) {
 				}
 				return answer(401, "Invalid password"), nil
 			})
-			r, err := Check(context.Background(), cfg, l, DefaultAttempts, right)
+			r, err := Check(context.Background(), sess(t, cfg), l, DefaultAttempts, right)
 			if err != nil || !r.Limited || r.Attempts != 4 || !strings.Contains(r.Signal, c.want) {
 				t.Fatalf("%+v %v, want signal %q", r, err, c.want)
 			}
@@ -257,7 +257,7 @@ func TestCheckLimited(t *testing.T) {
 		}
 		return a, nil
 	})
-	if r, err := Check(context.Background(), cfg, l, 5, right); err != nil || r.Limited || r.Attempts != 5 {
+	if r, err := Check(context.Background(), sess(t, cfg), l, 5, right); err != nil || r.Limited || r.Attempts != 5 {
 		t.Errorf("%+v %v", r, err)
 	}
 }
@@ -290,7 +290,7 @@ func TestCheckFails(t *testing.T) {
 			l, cfg := testLogin(t)
 			var f fake
 			f.install(t, c.answer)
-			if _, err := Check(context.Background(), cfg, l, DefaultAttempts, right); err == nil || !strings.Contains(err.Error(), c.want) {
+			if _, err := Check(context.Background(), sess(t, cfg), l, DefaultAttempts, right); err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("%v, want %q", err, c.want)
 			}
 			if len(f.bodies) != c.sent {
@@ -304,7 +304,7 @@ func TestCheckFails(t *testing.T) {
 		l, cfg := testLogin(t)
 		f := fake{rightErr: io.EOF}
 		f.install(t, func(int) (*egress.Answer, error) { return answer(401, ""), nil })
-		if _, err := Check(context.Background(), cfg, l, DefaultAttempts, right); err == nil || !strings.Contains(err.Error(), "the login URL did not answer") || f.rights != 1 || len(f.bodies) != 0 {
+		if _, err := Check(context.Background(), sess(t, cfg), l, DefaultAttempts, right); err == nil || !strings.Contains(err.Error(), "the login URL did not answer") || f.rights != 1 || len(f.bodies) != 0 {
 			t.Errorf("first login unanswered: %v, %d right, %d wrong", err, f.rights, len(f.bodies))
 		}
 	}
@@ -312,7 +312,7 @@ func TestCheckFails(t *testing.T) {
 	l, cfg := testLogin(t)
 	f := fake{rightAnswer: answer(429, "")}
 	f.install(t, func(int) (*egress.Answer, error) { return answer(429, ""), nil })
-	r, err := Check(context.Background(), cfg, l, DefaultAttempts, right)
+	r, err := Check(context.Background(), sess(t, cfg), l, DefaultAttempts, right)
 	if err != nil || !r.Limited || r.Attempts != 0 || r.Requests != 1 || !strings.Contains(r.Signal, "already at the first login") {
 		t.Errorf("%+v %v", r, err)
 	}
@@ -326,7 +326,7 @@ func TestCheckFails(t *testing.T) {
 	} {
 		f := fake{rightAnswer: c.a}
 		f.install(t, func(int) (*egress.Answer, error) { return answer(401, ""), nil })
-		if _, err := Check(context.Background(), cfg, l, DefaultAttempts, right); err == nil || !strings.Contains(err.Error(), c.want) || len(f.bodies) != 0 {
+		if _, err := Check(context.Background(), sess(t, cfg), l, DefaultAttempts, right); err == nil || !strings.Contains(err.Error(), c.want) || len(f.bodies) != 0 {
 			t.Errorf("%v, want %q", err, c.want)
 		}
 	}
@@ -339,19 +339,19 @@ func TestCheckLimits(t *testing.T) {
 	var f fake
 	f.install(t, func(int) (*egress.Answer, error) { return answer(401, ""), nil })
 	for _, n := range []int{-1, 0, 1, MaxAttempts + 1, 1000} {
-		if _, err := Check(context.Background(), cfg, l, n, right); err == nil {
+		if _, err := Check(context.Background(), sess(t, cfg), l, n, right); err == nil {
 			t.Errorf("%d attempts accepted", n)
 		}
 	}
 	cfg.ReadOnly = true
-	if _, err := Check(context.Background(), cfg, l, DefaultAttempts, right); err == nil || !strings.Contains(err.Error(), "does not allow") {
+	if _, err := Check(context.Background(), sess(t, cfg), l, DefaultAttempts, right); err == nil || !strings.Contains(err.Error(), "does not allow") {
 		t.Errorf("read-only target: %v", err)
 	}
 	if len(f.bodies) != 0 {
 		t.Errorf("%d logins sent", len(f.bodies))
 	}
 	cfg.ReadOnly = false
-	if r, err := Check(context.Background(), cfg, l, MaxAttempts, right); err != nil || r.Attempts != MaxAttempts || len(f.bodies) != MaxAttempts {
+	if r, err := Check(context.Background(), sess(t, cfg), l, MaxAttempts, right); err != nil || r.Attempts != MaxAttempts || len(f.bodies) != MaxAttempts {
 		t.Errorf("%+v %v, %d sent", r, err, len(f.bodies))
 	}
 }
@@ -379,7 +379,7 @@ func TestCheckRate(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
-	r, err := Check(context.Background(), cfg, l, 3, right)
+	r, err := Check(context.Background(), sess(t, cfg), l, 3, right)
 	if err != nil || r.Limited || r.Attempts != 3 {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -394,7 +394,7 @@ func TestCheckRate(t *testing.T) {
 	// Interrupting the run stops the wait.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := Check(ctx, cfg, l, 3, right); err == nil {
+	if _, err := Check(ctx, sess(t, cfg), l, 3, right); err == nil {
 		t.Error("a cancelled run kept going")
 	}
 }
@@ -430,7 +430,7 @@ func TestSpray(t *testing.T) {
 	l, cfg := testLogin(t)
 	var f fake
 	f.install(t, func(int) (*egress.Answer, error) { return answer(401, `{"error":"Invalid user"}`), nil })
-	r, err := Spray(context.Background(), cfg, l, DefaultAttempts, Result{})
+	r, err := Spray(context.Background(), sess(t, cfg), l, DefaultAttempts, Result{})
 	if err != nil || r.Limited || r.Attempts != DefaultAttempts || r.Baseline != 401 || len(f.waits) != DefaultAttempts-1 {
 		t.Fatalf("%+v %v waits %v", r, err, f.waits)
 	}
@@ -461,7 +461,7 @@ func TestSpray(t *testing.T) {
 		}
 		return answer(401, ""), nil
 	})
-	if r, err := Spray(context.Background(), cfg, l, 4, Result{}); err != nil || !r.Limited || r.Attempts != 3 || len(SprayFindings(l, r, 4)) != 0 {
+	if r, err := Spray(context.Background(), sess(t, cfg), l, 4, Result{}); err != nil || !r.Limited || r.Attempts != 3 || len(SprayFindings(l, r, 4)) != 0 {
 		t.Errorf("limited: %+v %v", r, err)
 	}
 	// An email login gets invented addresses at example.com.

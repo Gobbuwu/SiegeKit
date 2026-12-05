@@ -93,12 +93,13 @@ func TestScanURLHostBlocked(t *testing.T) {
 	h := useHostPage(t, f)
 	t.Setenv("SIEGEKIT_EXTRA_HEADERS", "X-Bypass: secret-value")
 	oldCollect := servedCollect
-	servedCollect = func(ctx context.Context, cfg egress.Config, rate float64, dir string) (served.Result, error) {
+	servedCollect = func(ctx context.Context, sess *egress.Session, rate float64, dir string) (served.Result, error) {
+		cfg := sess.Config()
 		if cfg.Watch == nil {
 			t.Error("the fetch of the start page and its files is not watched")
 		}
 		h.blocked.Store(true)
-		return oldCollect(ctx, cfg, rate, dir) // the fake's files
+		return oldCollect(ctx, sess, rate, dir) // the fake's files
 	}
 	t.Cleanup(func() { servedCollect = oldCollect })
 	var out, errb bytes.Buffer
@@ -125,13 +126,13 @@ func TestScanURLHostBlocked(t *testing.T) {
 	useData(t)
 	h = useHostPage(t, f)
 	calls := useRateLimit(t, ratelimit.Result{}, nil)
-	oldGet := specGet
-	specGet = func(ctx context.Context, cfg egress.Config, p string, max int64) (int, []byte, error) {
+	oldSend := specSend
+	specSend = func(ctx context.Context, cfg egress.Config, method, p string, hd http.Header, body []byte, max int64) (*egress.Answer, error) {
 		if cfg.Watch == nil {
 			t.Error("the spec probe is not watched")
 		}
 		h.blocked.Store(true)
-		return oldGet(ctx, cfg, p, max)
+		return oldSend(ctx, cfg, method, p, hd, body, max)
 	}
 	f.served = map[string]string{} // no spec
 	out.Reset()
@@ -147,6 +148,6 @@ func TestScanURLHostBlocked(t *testing.T) {
 	if code != report.ExitIncomplete || len(*calls) != 0 || len(f.specs) != 0 {
 		t.Errorf("exit %d, %d rate-limit runs, %d tool runs\n%s%s", code, len(*calls), len(f.specs), out.String(), errb.String())
 	}
-	specGet = oldGet
+	specSend = oldSend
 
 }

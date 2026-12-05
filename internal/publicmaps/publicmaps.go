@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -140,62 +141,39 @@ func notTried(paths []string) []Failed {
 	return out
 }
 
-// Getter sends one GET and returns the status and body, as egress.Get.
-type Getter func(ctx context.Context, cfg egress.Config, path string, max int64) (int, []byte, error)
-
-// sleep and now are replaced in tests.
-var (
-	sleep = func(ctx context.Context, d time.Duration) error {
-		t := time.NewTimer(d)
-		defer t.Stop()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-t.C:
-			return nil
-		}
-	}
-	now = time.Now
-)
-
-// ProbeSpecs sends one GET with get (egress.Get outside tests) for each of
-// Paths, no faster than rate per second, following no redirects and
+// ProbeSpecs sends one GET through sess for each of Paths, no faster than
+// rate per second, following no redirects and
 // reading at most openapi.MaxSize bytes, and returns every spec found. It
 // fails only when ctx ends, and stops early when the host stopped serving
 // the app (egress.BlockedError).
-func ProbeSpecs(ctx context.Context, get Getter, cfg egress.Config, rate float64) (Probe, error) {
+func ProbeSpecs(ctx context.Context, sess *egress.Session, rate float64) (Probe, error) {
 	var p Probe
 	var interval time.Duration
 	if rate > 0 {
 		interval = time.Duration(float64(time.Second) / rate)
 	}
-	var last time.Time
 	paths := Paths()
 	for i, path := range paths {
-		if !last.IsZero() {
-			if err := sleep(ctx, interval-now().Sub(last)); err != nil {
-				return p, err
-			}
+		if err := sess.Pace(ctx, interval); err != nil {
+			return p, err
 		}
 		if err := ctx.Err(); err != nil {
 			return p, err
 		}
-		last = now()
 		p.Tried++
-		status, b, err := get(ctx, cfg, path, openapi.MaxSize)
-		// A block is SiegeKit's watch stopping the check, not how the
-		// request ended: an answer that came is decided as itself.
-		blocked := egress.IsBlocked(err)
-		// A probe this check ended itself (an interrupt) is its own, not
-		// the target's (owner review of PR #102).
-		facts := errkind.Request{Status: status, Err: err, ToolClosed: ctx.Err() != nil}
-		if blocked {
-			facts.Err = nil
+		// Decided once, by the session: the count and the path's answer
+		// read the same outcome (fresh review round 4, PR #102: an answer
+		// that broke off was counted as answered and as a timeout). A
+		// probe this check ended itself (an interrupt) is its own, not
+		// the target's (owner review of PR #102), and a block is
+		// SiegeKit's watch stopping the check, not how the request ended.
+		ans, o, err := sess.Send(ctx, http.MethodGet, path, nil, nil, openapi.MaxSize)
+		var status int
+		var b []byte
+		if ans != nil {
+			status, b = ans.Status, ans.Body
 		}
-		// Decided once: the count and the path's answer read the same
-		// outcome (fresh review round 4, PR #102: an answer that broke off
-		// was counted as answered and as a timeout).
-		o := errkind.OutcomeOf(facts)
+		blocked := egress.IsBlocked(err)
 		if o == errkind.ToolGaveUp {
 			return p, ctx.Err()
 		}
@@ -242,7 +220,7 @@ func ProbeSpecs(ctx context.Context, get Getter, cfg egress.Config, rate float64
 			continue
 		}
 		b = spec
-		u := cfg.Target.Origin() + path
+		u := sess.Config().Target.Origin() + path
 		source := u
 		if embedded {
 			source += " (the spec in the Swagger UI setup script)"

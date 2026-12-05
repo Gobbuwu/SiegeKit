@@ -33,7 +33,8 @@ func useBackend(t *testing.T, res backend.Result) *[]backendCall {
 	t.Helper()
 	var calls []backendCall
 	old := backendCheck
-	backendCheck = func(_ context.Context, cfg egress.Config, _ *backend.Backend, kind backend.Kind, key string, names []string, _ int) (backend.Result, error) {
+	backendCheck = func(_ context.Context, sess *egress.Session, _ *backend.Backend, kind backend.Kind, key string, names []string, _ int) (backend.Result, error) {
+		cfg := sess.Config()
 		calls = append(calls, backendCall{cfg, kind, key, names})
 		res.Kind = kind
 		return res, nil

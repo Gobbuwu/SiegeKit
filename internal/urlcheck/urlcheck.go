@@ -225,17 +225,18 @@ type Inputs struct {
 // the CLI passes its own, which tests replace.
 type Deps struct {
 	Resolver       target.Resolver
-	LoginCheck     func(context.Context, egress.Config, *login.Login, int, string) (login.Result, error)
-	SprayCheck     func(context.Context, egress.Config, *login.Login, int, login.Result) (login.Result, error)
-	RateLimitCheck func(context.Context, egress.Config, *ratelimit.Endpoint, int) (ratelimit.Result, error)
+	LoginCheck     func(context.Context, *egress.Session, *login.Login, int, string) (login.Result, error)
+	SprayCheck     func(context.Context, *egress.Session, *login.Login, int, login.Result) (login.Result, error)
+	RateLimitCheck func(context.Context, *egress.Session, *ratelimit.Endpoint, int) (ratelimit.Result, error)
 	OpenCatcher    func(context.Context, target.Resolver, *target.URL, string) (*mailcatcher.Catcher, error)
-	Collect        func(context.Context, egress.Config, float64, string) (served.Result, error)
-	SpecGet        publicmaps.Getter
-	BackendCheck   func(context.Context, egress.Config, *backend.Backend, backend.Kind, string, []string, int) (backend.Result, error)
-	KeyCheck       func(context.Context, egress.Config, string) (int, errkind.Outcome, error)
-	StorageWrite   func(context.Context, egress.Config, backend.StorageKind, string, []backend.Location, int) (backend.StorageResult, error)
-	AuthzCheck     func(context.Context, egress.Config, []authz.Request, authz.Accounts, float64) (authz.Result, error)
-	WriteCheck     func(context.Context, egress.Config, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error)
+	Collect        func(context.Context, *egress.Session, float64, string) (served.Result, error)
+	// SpecSend is the spec probe's transport (nil: egress.SendHeader).
+	SpecSend     egress.Sender
+	BackendCheck func(context.Context, *egress.Session, *backend.Backend, backend.Kind, string, []string, int) (backend.Result, error)
+	KeyCheck     func(context.Context, *egress.Session, string) (int, errkind.Outcome, error)
+	StorageWrite func(context.Context, *egress.Session, backend.StorageKind, string, []backend.Location, int) (backend.StorageResult, error)
+	AuthzCheck   func(context.Context, egress.Config, []authz.Request, authz.Accounts, float64) (authz.Result, error)
+	WriteCheck   func(context.Context, egress.Config, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error)
 	// ConfirmStorage asks the person before storage-write's first upload
 	// and returns the audit entry's values, or why it does not run.
 	ConfirmStorage func(StorageAsk, io.Writer) (verification, confirmed, reason string)
@@ -445,6 +446,9 @@ func byID(id string) *Check {
 	}
 	panic("urlcheck: no check " + id) // the lists above name only declared checks (TestOrders)
 }
+
+// newSession is a target session (ADR 0082) for cfg, on the real clock.
+func newSession(cfg egress.Config) *egress.Session { return egress.NewSession(cfg, egress.Hooks{}) }
 
 // config is the egress configuration for a request to the target.
 func (s *Scan) config() egress.Config {

@@ -144,7 +144,7 @@ func TestFormPageUnreached(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := Check(context.Background(), cfg, e, DefaultRequests)
+	r, err := Check(context.Background(), sess(t, cfg), e, DefaultRequests)
 	if err != nil || r.Limited || r.Requests != 20 || r.Reads != 1 || r.Reached != "" || a.runs != 0 || len(Findings(e, r, DefaultRequests)) != 0 {
 		t.Fatalf("%+v %v, %d runs", r, err, a.runs)
 	}
@@ -161,7 +161,7 @@ func TestFormPage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, err := Check(context.Background(), cfg, e, n)
+		r, err := Check(context.Background(), sess(t, cfg), e, n)
 		return e, r, err
 	}
 	// The limit shows only in the redirect: the same 303 to another page.
@@ -258,7 +258,7 @@ func TestFormPageFails(t *testing.T) {
 			})
 			tu, cfg := serveSignup(t, h)
 			e, _ := ParsePageForm(SignUp, tu.Origin()+"/signup", signupFields, tu)
-			r, err := Check(context.Background(), cfg, e, 10)
+			r, err := Check(context.Background(), sess(t, cfg), e, 10)
 			if c.lim {
 				if err != nil || !r.Limited || !strings.Contains(r.Signal, c.want) {
 					t.Errorf("%+v %v", r, err)
@@ -290,7 +290,7 @@ func TestLocationOnlyOnRedirects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := Check(context.Background(), cfg, e, DefaultRequests)
+	r, err := Check(context.Background(), sess(t, cfg), e, DefaultRequests)
 	if err != nil || r.Limited || r.Requests != 20 || r.Reads != 1 || r.Reached != "an answer (answered 201) differed from the page's own answer to a GET (answered 401)" || len(Findings(e, r, DefaultRequests)) != 1 {
 		t.Fatalf("%+v %v", r, err)
 	}

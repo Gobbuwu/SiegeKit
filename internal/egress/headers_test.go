@@ -103,10 +103,10 @@ func TestExtraHeadersSent(t *testing.T) {
 			t.Fatal(err)
 		}
 		check("Reachable", true)
-		if _, err := Send(context.Background(), cfg, http.MethodGet, "/s", "", nil, 100); err != nil {
+		if _, _, err := NewSession(cfg, Hooks{}).Send(context.Background(), http.MethodGet, "/s", nil, nil, 100); err != nil {
 			t.Fatal(err)
 		}
-		check("Send", true)
+		check("Session.Send", true)
 		if _, err := SendHeader(context.Background(), cfg, http.MethodGet, "/s", http.Header{"Cookie": {"a=b"}, "X-Vercel-Protection-Bypass": {"from-a-check"}}, nil, 100); err != nil {
 			t.Fatal(err)
 		}
@@ -115,9 +115,9 @@ func TestExtraHeadersSent(t *testing.T) {
 			t.Errorf("%s SendHeader: check's own header lost: %v", scheme, r.Header)
 		}
 		cfg.Header = nil
-		if _, err := Send(context.Background(), cfg, http.MethodGet, "/s", "", nil, 100); err != nil {
+		if _, _, err := NewSession(cfg, Hooks{}).Send(context.Background(), http.MethodGet, "/s", nil, nil, 100); err != nil {
 			t.Fatal(err)
 		}
-		check("Send without extra headers", false)
+		check("Session.Send without extra headers", false)
 	}
 }

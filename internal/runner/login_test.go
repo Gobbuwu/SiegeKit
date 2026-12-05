@@ -35,7 +35,7 @@ func TestLoginFindsPlantedIssue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := login.Check(context.Background(), cfg, l, full, vulnAppPassword)
+	r, err := login.Check(context.Background(), egress.NewSession(cfg, egress.Hooks{}), l, full, vulnAppPassword)
 	if err != nil || r.Limited || r.Attempts != full {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -50,7 +50,7 @@ func TestLoginFindsPlantedIssue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err = login.Check(context.Background(), cfg, l, full, vulnAppPassword)
+	r, err = login.Check(context.Background(), egress.NewSession(cfg, egress.Hooks{}), l, full, vulnAppPassword)
 	if err != nil || r.Limited || r.Attempts != full || r.Redirect != "/account/form-sign-in?error=invalid_credentials" {
 		t.Fatalf("form: %+v %v", r, err)
 	}
@@ -70,7 +70,7 @@ func TestLoginFindsPlantedIssue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r, err = login.Check(context.Background(), cfg, l, attempts, vulnAppPassword); err == nil || !strings.Contains(err.Error(), "were both answered 200") {
+	if r, err = login.Check(context.Background(), egress.NewSession(cfg, egress.Hooks{}), l, attempts, vulnAppPassword); err == nil || !strings.Contains(err.Error(), "were both answered 200") {
 		t.Errorf("ignored login: %+v %v", r, err)
 	}
 
@@ -78,7 +78,7 @@ func TestLoginFindsPlantedIssue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err = login.Check(context.Background(), cfg, l, attempts, vulnAppPassword)
+	r, err = login.Check(context.Background(), egress.NewSession(cfg, egress.Hooks{}), l, attempts, vulnAppPassword)
 	if err != nil || !r.Limited || r.Attempts != 3 || r.Signal != "answered 423" || len(login.Findings(l, r, attempts)) != 0 {
 		t.Errorf("limited login: %+v %v", r, err)
 	}

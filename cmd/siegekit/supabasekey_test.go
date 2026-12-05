@@ -35,7 +35,8 @@ func useKeyOutcome(t *testing.T, o errkind.Outcome, err error) *[]keyCall {
 	t.Helper()
 	var calls []keyCall
 	old := keyCheck
-	keyCheck = func(_ context.Context, cfg egress.Config, key string) (int, errkind.Outcome, error) {
+	keyCheck = func(_ context.Context, sess *egress.Session, key string) (int, errkind.Outcome, error) {
+		cfg := sess.Config()
 		calls = append(calls, keyCall{cfg, key})
 		return 1, o, err
 	}

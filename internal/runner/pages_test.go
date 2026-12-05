@@ -88,7 +88,7 @@ func TestPagesFindPlantedIssues(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		r, err := ratelimit.Check(context.Background(), cfg, e, n)
+		r, err := ratelimit.Check(context.Background(), egress.NewSession(cfg, egress.Hooks{}), e, n)
 		if c.mail && err == nil {
 			tl, err := catcher.Settle(context.Background(), mark, r.To)
 			if err != nil {
@@ -115,11 +115,11 @@ func TestPagesFindPlantedIssues(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r, err := login.Check(context.Background(), cfg, l, n, vulnAppPassword); err != nil || !r.Limited {
+		if r, err := login.Check(context.Background(), egress.NewSession(cfg, egress.Hooks{}), l, n, vulnAppPassword); err != nil || !r.Limited {
 			t.Fatalf("%s: login-throttle %+v %v", c.path, r, err)
 		}
 		// Too few logins give no finding (issue #79).
-		r, err := login.Spray(context.Background(), cfg, l, login.DefaultAttempts, login.Result{})
+		r, err := login.Spray(context.Background(), egress.NewSession(cfg, egress.Hooks{}), l, login.DefaultAttempts, login.Result{})
 		fs := login.SprayFindings(l, r, login.DefaultAttempts)
 		if err != nil || r.Limited == c.wantFinding || (len(fs) > 0) != c.wantFinding {
 			t.Errorf("%s: spray %+v %v %v", c.path, r, err, fs)

@@ -83,6 +83,7 @@ Each significant design decision is recorded as a short ADR before code is writt
 | [0079](0079-download-retry.md) | A pinned file's download is retried when GitHub's answer can change: up to 4 attempts (waits 1, 2, 4 s) on transport or read errors and any status but 200, 403 and 404, never on a refused redirect, a cancel or a pin mismatch; one 30-minute limit; errors name hosts, never a signed URL (amends 0024) | Accepted |
 | [0080](0080-self-scan-test-targets.md) | The self-scan fails on SiegeKit's code and shipped dependencies; Trivy's advisories in the gate's test apps (`.github/gate/`, an explicit list) are warnings, and every run checks the split and that `go.mod`/`go.sum` are in the blocking scan (amends 0059) | Accepted |
 | [0081](0081-image-pull-retry.md) | A container image pull is retried when another attempt can change the answer: up to 4 attempts (waits 1, 2, 4 s), never on not found, refused, a pull limit, a full disk or a cancel; same digest every attempt; the gate pulls its own images through `.github/gate/pull.sh` (amends 0016) | Accepted |
+| [0082](0082-target-session.md) | SiegeKit's own URL checks send through a target session (`egress.Session`): `SendHeader`, one pacing rule, an injected clock and one place that decides each request's outcome; limit, login-wall and size judgements and request counting stay with each check (plan 03a) | Accepted |
 
 ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 

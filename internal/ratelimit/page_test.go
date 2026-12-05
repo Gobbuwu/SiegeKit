@@ -289,7 +289,7 @@ func TestCheckPage(t *testing.T) {
 	for _, p := range []Page{Reset, Code} {
 		e, cfg := pageEndpoint(t, p, `{"email":"me@x.test","answer":"{wrong}"}`)
 		bodies := installPage(t, e, func(int) *egress.Answer { return answer(401, nil) })
-		r, err := Check(context.Background(), cfg, e, 5)
+		r, err := Check(context.Background(), sess(t, cfg), e, 5)
 		if err != nil || r.Limited || r.Requests != 5 || r.Baseline != 401 || r.Accepted != 0 || r.Changed != 0 {
 			t.Fatalf("%s: %+v %v", p, r, err)
 		}
@@ -306,18 +306,18 @@ func TestCheckPage(t *testing.T) {
 	// GET but shows nothing reached the app: no finding (ADR 0069).
 	e, cfg := pageEndpoint(t, Reset, `{"email":"me@x.test"}`)
 	installPage(t, e, func(int) *egress.Answer { return answer(403, nil) })
-	r, err := Check(context.Background(), cfg, e, 20)
+	r, err := Check(context.Background(), sess(t, cfg), e, 20)
 	if err != nil || r.Reached != "" || r.Requests != 20 || len(Findings(e, r, 20)) != 0 || !strings.Contains(r.Summary(20), "cannot tell that its requests reached the app's password-reset code") {
 		t.Errorf("refused reset: %+v %v %q", r, err, r.Summary(20))
 	}
 	// A sign-up that is refused made no account: the check fails.
 	e, cfg = pageEndpoint(t, SignUp, `{"email":"{new}@x.test"}`)
 	installPage(t, e, func(int) *egress.Answer { return answer(400, nil) })
-	if _, err := Check(context.Background(), cfg, e, 5); err == nil || !strings.Contains(err.Error(), "the sign-up answered 400, so it made no account") {
+	if _, err := Check(context.Background(), sess(t, cfg), e, 5); err == nil || !strings.Contains(err.Error(), "the sign-up answered 400, so it made no account") {
 		t.Errorf("sign-up 400: %v", err)
 	}
 	installPage(t, e, func(int) *egress.Answer { return answer(401, nil) })
-	if _, err := Check(context.Background(), cfg, e, 5); err == nil || !strings.Contains(err.Error(), "needs a login") {
+	if _, err := Check(context.Background(), sess(t, cfg), e, 5); err == nil || !strings.Contains(err.Error(), "needs a login") {
 		t.Errorf("sign-up 401: %v", err)
 	}
 	// Accepted sign-ups are counted; a later change of status is not
@@ -328,7 +328,7 @@ func TestCheckPage(t *testing.T) {
 		}
 		return answer(201, nil)
 	})
-	r, err = Check(context.Background(), cfg, e, 5)
+	r, err = Check(context.Background(), sess(t, cfg), e, 5)
 	if err != nil || r.Limited || r.Accepted != 3 || r.Changed != 2 || len(Findings(e, r, 5)) != 0 || !strings.Contains(r.Summary(5), "2 answered a status other than the first answer's 201") {
 		t.Errorf("changed: %+v %v %q", r, err, r.Summary(5))
 	}
@@ -341,7 +341,7 @@ func TestCheckPage(t *testing.T) {
 		}
 		return answer(200, nil), nil
 	})
-	if r, err := Check(context.Background(), gcfg, g, 3); err != nil || r.Changed != 1 || len(Findings(g, r, 3)) != 0 {
+	if r, err := Check(context.Background(), sess(t, gcfg), g, 3); err != nil || r.Changed != 1 || len(Findings(g, r, 3)) != 0 {
 		t.Errorf("rate-limit changed: %+v %v", r, err)
 	}
 	// A limit said in words with the same status (Ory Kratos 1.3.1's
@@ -356,13 +356,13 @@ func TestCheckPage(t *testing.T) {
 		}
 		return a
 	})
-	r, err = Check(context.Background(), ccfg, c, 20)
+	r, err = Check(context.Background(), sess(t, ccfg), c, 20)
 	if err != nil || !r.Limited || r.Requests != 6 || r.Signal != `the answer has the limit word "too often"` || len(Findings(c, r, 20)) != 0 {
 		t.Errorf("words: %+v %v", r, err)
 	}
 	// A header's limit number is kept.
 	installPage(t, c, func(int) *egress.Answer { return answer(401, http.Header{"X-Ratelimit-Limit": {"100"}}) })
-	r, err = Check(context.Background(), ccfg, c, 5)
+	r, err = Check(context.Background(), sess(t, ccfg), c, 5)
 	if err != nil || !r.Limited || r.Limit != 100 || r.Requests != 1 || !strings.HasSuffix(r.Summary(5), "(limit 100)") {
 		t.Errorf("limit number: %+v %v", r, err)
 	}
@@ -530,19 +530,19 @@ func TestMailCount(t *testing.T) {
 	// new one; none from a code page or --rate-limit-url.
 	e, cfg := pageEndpoint(t, Reset, "email=Tester%40shop.test&answer={wrong}")
 	installPage(t, e, func(int) *egress.Answer { return answer(200, nil) })
-	r, err := Check(context.Background(), cfg, e, 5)
+	r, err := Check(context.Background(), sess(t, cfg), e, 5)
 	if err != nil || !slices.Equal(r.To, []string{"tester@shop.test"}) {
 		t.Errorf("reset: %q %v", r.To, err)
 	}
 	e, cfg = pageEndpoint(t, SignUp, `{"email":"{new}@example.com"}`)
 	installPage(t, e, func(int) *egress.Answer { return answer(201, nil) })
-	r, err = Check(context.Background(), cfg, e, 5)
+	r, err = Check(context.Background(), sess(t, cfg), e, 5)
 	if err != nil || len(r.To) != 5 || !strings.HasPrefix(r.To[0], "siegekit-new-") || r.To[0] == r.To[1] {
 		t.Errorf("sign-up: %q %v", r.To, err)
 	}
 	e, cfg = pageEndpoint(t, Code, `{"email":"me@x.test","code":"{wrong}"}`)
 	installPage(t, e, func(int) *egress.Answer { return answer(401, nil) })
-	if r, err = Check(context.Background(), cfg, e, 5); err != nil || r.To != nil {
+	if r, err = Check(context.Background(), sess(t, cfg), e, 5); err != nil || r.To != nil {
 		t.Errorf("code: %q %v", r.To, err)
 	}
 

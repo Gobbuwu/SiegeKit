@@ -74,7 +74,7 @@ const zapSARIF = `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"ZAP","ru
 type fakeActive struct {
 	specs []sandbox.Spec
 	cfgs  []egress.Config
-	// served maps paths on the target to the bodies specGet returns;
+	// served maps paths on the target to the bodies specSend answers with;
 	// other paths answer 404. got lists the paths asked for.
 	served map[string]string
 	got    []string
@@ -139,7 +139,8 @@ func useActive(t *testing.T) *fakeActive {
 		return &sandbox.Result{Status: sandbox.Completed}, os.WriteFile(filepath.Join(s.OutDir, "gitleaks.sarif"), []byte(f.leaks), 0o644)
 	})}, nil)
 	oldCollect := servedCollect
-	servedCollect = func(_ context.Context, cfg egress.Config, _ float64, dir string) (served.Result, error) {
+	servedCollect = func(_ context.Context, sess *egress.Session, _ float64, dir string) (served.Result, error) {
+		cfg := sess.Config()
 		f.servedCfg = append(f.servedCfg, cfg)
 		for _, file := range f.collected.Files {
 			body, ok := f.content[file.Name]
@@ -156,7 +157,7 @@ func useActive(t *testing.T) *fakeActive {
 	// These tests check the Linux path on every host; macOS is refused
 	// (TestScanURLNotRun).
 	f.served = map[string]string{"/openapi.json": testSpec}
-	oldReach, oldFetch, oldOS, oldGet, oldWatch := reachable, deps.FetchFile, hostOS, specGet, newWatch
+	oldReach, oldFetch, oldOS, oldGet, oldWatch := reachable, deps.FetchFile, hostOS, specSend, newWatch
 	reachable, hostOS = func(context.Context, egress.Config) error { return nil }, "linux"
 	// No watch on the host unless a test sets one (ADR 0071): the fake
 	// target has no start page.
@@ -167,21 +168,21 @@ func useActive(t *testing.T) *fakeActive {
 		}
 		return nil
 	}
-	specGet = func(_ context.Context, _ egress.Config, p string, _ int64) (int, []byte, error) {
+	specSend = func(_ context.Context, _ egress.Config, _, p string, _ http.Header, _ []byte, _ int64) (*egress.Answer, error) {
 		f.got = append(f.got, p)
 		if b, ok := f.served[p]; ok {
 			if b == answer503 {
-				return 503, []byte("busy"), nil
+				return &egress.Answer{Status: 503, Body: []byte("busy")}, nil
 			}
-			return 200, []byte(b), nil
+			return &egress.Answer{Status: 200, Body: []byte(b)}, nil
 		}
-		return 404, []byte("not found"), nil
+		return &egress.Answer{Status: 404, Body: []byte("not found")}, nil
 	}
 	deps.FetchFile = func(context.Context, string, manifest.Artifact) error {
 		return errors.New("tests download nothing")
 	}
 	t.Cleanup(func() {
-		activeRunner, reachable, deps.FetchFile, hostOS, specGet, newWatch = old, oldReach, oldFetch, oldOS, oldGet, oldWatch
+		activeRunner, reachable, deps.FetchFile, hostOS, specSend, newWatch = old, oldReach, oldFetch, oldOS, oldGet, oldWatch
 	})
 	t.Chdir(t.TempDir()) // reports go to ./siegekit-report
 	return f
@@ -714,7 +715,8 @@ func useLogin(t *testing.T, res login.Result, err error) *[]egress.Config {
 	var calls []egress.Config
 	old := loginCheck
 	t.Setenv(login.PasswordEnv, testPassword)
-	loginCheck = func(_ context.Context, cfg egress.Config, l *login.Login, attempts int, right string) (login.Result, error) {
+	loginCheck = func(_ context.Context, sess *egress.Session, l *login.Login, attempts int, right string) (login.Result, error) {
+		cfg := sess.Config()
 		calls = append(calls, cfg)
 		if l.User != "tester" || l.Path != "/rest/user/login" || attempts != 20 || right != testPassword {
 			t.Errorf("login check %+v, %d attempts", l, attempts)
@@ -879,7 +881,7 @@ func TestScanURLLogin(t *testing.T) {
 	old2 := loginCheck
 	t.Cleanup(func() { loginCheck = old2 })
 	t.Setenv(login.PasswordEnv, testPassword)
-	loginCheck = func(_ context.Context, cfg egress.Config, l *login.Login, attempts int, right string) (login.Result, error) {
+	loginCheck = func(_ context.Context, sess *egress.Session, l *login.Login, attempts int, right string) (login.Result, error) {
 		pages = append(pages, l)
 		return login.Result{Attempts: 20, Requests: 16, Baseline: 303, Redirect: "/error", Right: "answered 303 to /", URL: "http://localhost:3000/login", Form: `multipart/form-data, button "Log in"`}, nil
 	}
