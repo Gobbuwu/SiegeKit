@@ -333,8 +333,8 @@ func TestURLChecksGolden(t *testing.T) {
 		{name: "authz-blocked-during", tty: true, input: "test accounts\n", env: sessions, set: func(t *testing.T, g *goldenEnv) []string {
 			useAuthz(t, authzRes, nil)
 			stub := authzCheck
-			authzCheck = func(ctx context.Context, cfg egress.Config, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
-				res, _ := stub(ctx, cfg, reqs, acc, rate)
+			authzCheck = func(ctx context.Context, sess *egress.Session, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
+				res, _ := stub(ctx, sess, reqs, acc, rate)
 				g.h.blocked.Store(true)
 				return res, broke
 			}
@@ -358,9 +358,9 @@ func TestURLChecksGolden(t *testing.T) {
 			useAuthz(t, authz.Result{ATried: 1, Requests: 2}, nil)
 			useWriteCheck(t, authz.WriteResult{Requests: 6})
 			stub := authzCheck
-			authzCheck = func(ctx context.Context, cfg egress.Config, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
+			authzCheck = func(ctx context.Context, sess *egress.Session, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
 				g.h.blocked.Store(true)
-				return stub(ctx, cfg, reqs, acc, rate)
+				return stub(ctx, sess, reqs, acc, rate)
 			}
 			return only("access-control,access-control-write", "--har", writesHAR(t), "--replay-writes")
 		}},

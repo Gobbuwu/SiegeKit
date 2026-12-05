@@ -57,7 +57,7 @@ func TestAuthzFindsPlantedIssues(t *testing.T) {
 		t.Fatalf("%+v %v", h, err)
 	}
 	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
-	res, err := authz.Check(context.Background(), cfg, h.Requests, authz.Accounts{B: http.Header{"Authorization": {"Bearer token-b"}}}, 100)
+	res, err := authz.Check(context.Background(), egress.NewSession(cfg, egress.Hooks{}), h.Requests, authz.Accounts{B: http.Header{"Authorization": {"Bearer token-b"}}}, 100)
 	// 21, and A's /api/my/orders again: B's answer has A's shape (the same
 	// slots, as many values each: another owner), so A's is read twice
 	// (ADR 0074 item 3); and the control of /api/orders/7 and /item?id=1,
@@ -121,7 +121,7 @@ func TestAuthzWriteFindsPlantedIssue(t *testing.T) {
 	if r, tried := w.Recorded(); err != nil || r != 3 || tried != 1 || w.Duplicate != 1 || w.Writes[1].Create == nil || w.Writes[2].Create == nil || w.Writes[3].Create == nil {
 		t.Fatalf("%+v %v", w, err)
 	}
-	res, err := authz.WriteCheck(context.Background(), cfg, w.Writes, authz.Accounts{B: http.Header{"Authorization": {"Bearer token-b"}}}, "alice@shop.test", 100, target.Local)
+	res, err := authz.WriteCheck(context.Background(), egress.NewSession(cfg, egress.Hooks{}), w.Writes, authz.Accounts{B: http.Header{"Authorization": {"Bearer token-b"}}}, "alice@shop.test", 100, target.Local)
 	if err != nil {
 		t.Fatal(err)
 	}

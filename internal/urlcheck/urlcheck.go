@@ -235,8 +235,8 @@ type Deps struct {
 	BackendCheck func(context.Context, *egress.Session, *backend.Backend, backend.Kind, string, []string, int) (backend.Result, error)
 	KeyCheck     func(context.Context, *egress.Session, string) (int, errkind.Outcome, error)
 	StorageWrite func(context.Context, *egress.Session, backend.StorageKind, string, []backend.Location, int) (backend.StorageResult, error)
-	AuthzCheck   func(context.Context, egress.Config, []authz.Request, authz.Accounts, float64) (authz.Result, error)
-	WriteCheck   func(context.Context, egress.Config, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error)
+	AuthzCheck   func(context.Context, *egress.Session, []authz.Request, authz.Accounts, float64) (authz.Result, error)
+	WriteCheck   func(context.Context, *egress.Session, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error)
 	// ConfirmStorage asks the person before storage-write's first upload
 	// and returns the audit entry's values, or why it does not run.
 	ConfirmStorage func(StorageAsk, io.Writer) (verification, confirmed, reason string)

@@ -81,7 +81,7 @@ func TestCheckStopsWhenBlocked(t *testing.T) {
 	// recorded request is sent once, as A. The 10th block page in a row
 	// (the 16th request, recorded request 12) stops the check; the other 18
 	// are neither sent nor waited for.
-	res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, 10)
+	res, err := Check(context.Background(), sess(cfg), h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, 10)
 	if !egress.IsBlocked(err) {
 		t.Fatalf("err %v, want a BlockedError", err)
 	}
@@ -115,7 +115,7 @@ func TestWriteCheckStopsWhenBlocked(t *testing.T) {
 		return old(ctx, cfg, method, path, h, body, max)
 	}
 	t.Cleanup(func() { send = old })
-	res, err := WriteCheck(context.Background(), cfg, w.Writes, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, "alice", 10, target.Local)
+	res, err := WriteCheck(context.Background(), sess(cfg), w.Writes, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, "alice", 10, target.Local)
 	if !egress.IsBlocked(err) {
 		t.Fatalf("err %v, want a BlockedError", err)
 	}
@@ -139,7 +139,7 @@ func TestCheckBlockedOnAgain(t *testing.T) {
 	// Request 1 as A, B and with no login, then A again: the 4th request,
 	// the first block page; then the control (ADR 0074 card 9), the 5th.
 	// Request 2 gets it as A and goes no further.
-	res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, 10)
+	res, err := Check(context.Background(), sess(cfg), h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestWriteCheckBlockedAfterWrite(t *testing.T) {
 	}
 	t.Cleanup(func() { send = old })
 	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
-	res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{B: sessB, C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+	res, err := WriteCheck(context.Background(), sess(cfg), ws.Writes, Accounts{B: sessB, C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
 	if !egress.IsBlocked(err) {
 		t.Fatalf("err %v, want a BlockedError", err)
 	}

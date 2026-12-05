@@ -32,7 +32,8 @@ func useWriteCheck(t *testing.T, res authz.WriteResult) *[]writeCall {
 	t.Helper()
 	var calls []writeCall
 	old := writeCheck
-	writeCheck = func(_ context.Context, cfg egress.Config, ws []authz.Write, acc authz.Accounts, loginName string, rate float64, mode target.Mode) (authz.WriteResult, error) {
+	writeCheck = func(_ context.Context, sess *egress.Session, ws []authz.Write, acc authz.Accounts, loginName string, rate float64, mode target.Mode) (authz.WriteResult, error) {
+		cfg := sess.Config()
 		calls = append(calls, writeCall{cfg, ws, acc.B, acc.C, loginName, rate, mode})
 		return res, nil
 	}

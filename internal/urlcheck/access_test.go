@@ -26,8 +26,9 @@ type authzCall struct {
 	rate float64
 }
 
-func authzFake(res authz.Result, err error, calls *[]authzCall) func(context.Context, egress.Config, []authz.Request, authz.Accounts, float64) (authz.Result, error) {
-	return func(_ context.Context, cfg egress.Config, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
+func authzFake(res authz.Result, err error, calls *[]authzCall) func(context.Context, *egress.Session, []authz.Request, authz.Accounts, float64) (authz.Result, error) {
+	return func(_ context.Context, sess *egress.Session, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
+		cfg := sess.Config()
 		*calls = append(*calls, authzCall{cfg, reqs, acc.B, acc.C, rate})
 		return res, err
 	}
@@ -183,8 +184,9 @@ type writeCall struct {
 	mode      target.Mode
 }
 
-func writeFake(res authz.WriteResult, calls *[]writeCall) func(context.Context, egress.Config, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error) {
-	return func(_ context.Context, cfg egress.Config, ws []authz.Write, acc authz.Accounts, loginName string, rate float64, mode target.Mode) (authz.WriteResult, error) {
+func writeFake(res authz.WriteResult, calls *[]writeCall) func(context.Context, *egress.Session, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error) {
+	return func(_ context.Context, sess *egress.Session, ws []authz.Write, acc authz.Accounts, loginName string, rate float64, mode target.Mode) (authz.WriteResult, error) {
+		cfg := sess.Config()
 		*calls = append(*calls, writeCall{cfg, ws, acc.B, acc.C, loginName, rate, mode})
 		return res, nil
 	}

@@ -140,13 +140,13 @@ func newScan(t *testing.T, in Inputs, d Deps, ids ...string) *Scan {
 		}
 	}
 	if d.AuthzCheck == nil {
-		d.AuthzCheck = func(context.Context, egress.Config, []authz.Request, authz.Accounts, float64) (authz.Result, error) {
+		d.AuthzCheck = func(context.Context, *egress.Session, []authz.Request, authz.Accounts, float64) (authz.Result, error) {
 			unexpected("AuthzCheck")
 			return authz.Result{}, nil
 		}
 	}
 	if d.WriteCheck == nil {
-		d.WriteCheck = func(context.Context, egress.Config, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error) {
+		d.WriteCheck = func(context.Context, *egress.Session, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error) {
 			unexpected("WriteCheck")
 			return authz.WriteResult{}, nil
 		}

@@ -198,7 +198,7 @@ func TestDeployedNoControl(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, 10)
+		res, err := Check(context.Background(), sess(cfg), h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, 10)
 		if err != nil {
 			t.Fatal(err)
 		}

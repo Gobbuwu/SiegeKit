@@ -252,7 +252,7 @@ func TestCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := http.Header{"Authorization": {"Bearer B"}}
-	res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: b}, 10)
+	res, err := Check(context.Background(), sess(cfg), h.Requests, Accounts{B: b}, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,6 +269,11 @@ func TestCheck(t *testing.T) {
 	}
 	if len(*waits) != 33 || (*waits)[0] != 100*time.Millisecond {
 		t.Errorf("waits %v", *waits)
+	}
+	// With no rate there is no wait: the fixed clock gives every wait 0.
+	*waits = nil
+	if _, err := Check(context.Background(), sess(cfg), h.Requests[:2], Accounts{}, 0); err != nil || len(*waits) == 0 || slices.ContainsFunc(*waits, func(d time.Duration) bool { return d != 0 }) {
+		t.Errorf("rate 0: waits %v, %v", *waits, err)
 	}
 	// A's own headers stay for B and no login; only the session changes.
 	if (*seen)[0] != "GET /rest/basket/1 alice@x.test kept" || (*seen)[1] != "GET /rest/basket/1 bob@x.test kept" || (*seen)[2] != "GET /rest/basket/1  kept" {
@@ -314,7 +319,7 @@ func TestCheckWithoutB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := Check(context.Background(), cfg, h.Requests, Accounts{}, 10)
+	res, err := Check(context.Background(), sess(cfg), h.Requests, Accounts{}, 10)
 	if err != nil || res.BTested || len(*seen) != 4 {
 		t.Fatalf("%+v %v %v", res, err, *seen)
 	}
@@ -333,7 +338,7 @@ func TestCheckBRefused(t *testing.T) {
 	tu := mustTarget(t, srv.URL+"/")
 	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	h, _ := ParseHAR(har(t, []entry{{"GET", srv.URL + "/rest/basket/1"}}, map[string]string{"Authorization": "Bearer A"}), tu)
-	res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer expired"}}}, 10)
+	res, err := Check(context.Background(), sess(cfg), h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer expired"}}}, 10)
 	if err != nil || res.BRefused != 1 {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -346,7 +351,7 @@ func TestCheckBRefused(t *testing.T) {
 }
 
 func TestCheckRefusesWritableConfig(t *testing.T) {
-	if _, err := Check(context.Background(), egress.Config{Local: true}, []Request{{Method: "GET", Path: "/"}}, Accounts{}, 1); err == nil || !strings.Contains(err.Error(), "read-only") {
+	if _, err := Check(context.Background(), sess(egress.Config{Local: true}), []Request{{Method: "GET", Path: "/"}}, Accounts{}, 1); err == nil || !strings.Contains(err.Error(), "read-only") {
 		t.Errorf("%v", err)
 	}
 }
@@ -359,7 +364,7 @@ func TestCheckStopsWhenCancelled(t *testing.T) {
 	old := sleep
 	sleep = func(context.Context, time.Duration) error { cancel(); return context.Canceled }
 	t.Cleanup(func() { sleep = old })
-	_, err := Check(ctx, cfg, []Request{{Method: "GET", Path: "/rest/basket/1"}, {Method: "GET", Path: "/api/Users"}}, Accounts{}, 1)
+	_, err := Check(ctx, sess(cfg), []Request{{Method: "GET", Path: "/rest/basket/1"}, {Method: "GET", Path: "/api/Users"}}, Accounts{}, 1)
 	if err == nil {
 		t.Error("not stopped")
 	}
@@ -580,7 +585,7 @@ func TestCheckPrefetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := Check(context.Background(), cfg, h.Requests, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, 10)
+	res, err := Check(context.Background(), sess(cfg), h.Requests, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -642,7 +647,7 @@ func TestCheckShuffledRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := Check(context.Background(), cfg, h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, 10)
+		res, err := Check(context.Background(), sess(cfg), h.Requests, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, 10)
 		srv.Close()
 		if err != nil {
 			t.Fatal(err)
