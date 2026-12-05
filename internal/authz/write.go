@@ -968,8 +968,8 @@ func plainCreate(w Write, loginName string) bool {
 // WriteCheck replays each write with no login, then as account C, then as
 // account B (acc, each nil for none), one request at a time, at most rate
 // per second (ADR 0074 item 5, amending ADR 0051). It changes data, so
-// it runs only on local targets with a configuration that allows writes
-// (ADR 0049).
+// it runs only on local targets with a session whose configuration allows
+// writes (ADR 0049).
 func WriteCheck(ctx context.Context, sess *egress.Session, ws []Write, acc Accounts, loginName string, rate float64, mode target.Mode) (WriteResult, error) {
 	if mode != target.Local {
 		return WriteResult{}, errors.New("the write replay runs only on local targets")

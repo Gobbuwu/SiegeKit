@@ -458,8 +458,8 @@ type Result struct {
 
 // Check replays the requests one at a time, at most rate per second. acc
 // holds accounts B's and C's sessions; with neither, only requests with
-// no login are tested. C is sent before B (ADR 0051). cfg must
-// be read-only: only GET and HEAD are sent. A request whose URL names an
+// no login are tested. C is sent before B (ADR 0051). sess must be
+// read-only: only GET and HEAD are sent. A request whose URL names an
 // action (ActionReason) is refused: ParseHAR and AddSpecRoutes leave them
 // out (ADR 0048).
 func Check(ctx context.Context, sess *egress.Session, reqs []Request, acc Accounts, rate float64) (Result, error) {
