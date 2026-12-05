@@ -191,22 +191,35 @@ type Observed struct {
 	Requests int
 	Count    int      // the plugin's own finding count
 	Findings []string // sorted, unique keys
+	// Aliases maps a finding's key to its keys under the other IDs the
+	// tool gives the same advisory (ADR 0083), at the same place.
+	Aliases map[string][]string
 }
 
 // Observe collects each check's results from r.
 func Observe(r *report.Run) map[string]Observed {
 	keys := map[string]map[string]bool{}
+	aliases := map[string]map[string][]string{}
 	for _, f := range r.Findings {
 		for _, s := range f.Sources {
 			if keys[s.Plugin] == nil {
-				keys[s.Plugin] = map[string]bool{}
+				keys[s.Plugin], aliases[s.Plugin] = map[string]bool{}, map[string][]string{}
 			}
-			keys[s.Plugin][Key(s.RuleID, f.Location.URI, f.Location.StartLine)] = true
+			k := Key(s.RuleID, f.Location.URI, f.Location.StartLine)
+			keys[s.Plugin][k] = true
+			if s.RuleID != f.RuleID {
+				continue // the aliases are those of the finding's own ID
+			}
+			for _, a := range f.Aliases {
+				if ak := Key(a, f.Location.URI, f.Location.StartLine); !slices.Contains(aliases[s.Plugin][k], ak) {
+					aliases[s.Plugin][k] = append(aliases[s.Plugin][k], ak)
+				}
+			}
 		}
 	}
 	out := map[string]Observed{}
 	for _, p := range r.Plugins {
-		o := Observed{Status: string(p.Status()), Reason: p.Reason(), Cause: string(p.Cause()), Requests: p.Requests(), Count: p.Findings()}
+		o := Observed{Status: string(p.Status()), Reason: p.Reason(), Cause: string(p.Cause()), Requests: p.Requests(), Count: p.Findings(), Aliases: aliases[p.ID]}
 		for k := range keys[p.ID] {
 			o.Findings = append(o.Findings, k)
 		}
@@ -258,7 +271,7 @@ func Compare(a *Answers, r *report.Run, engine string) Result {
 		}
 	}
 	for _, g := range a.NotMetYet {
-		if slices.Contains(obs[g.Check].Findings, g.Finding) {
+		if names(obs[g.Check], false)[g.Finding] {
 			res.Failures = append(res.Failures, fmt.Sprintf("%s: now finds %q, listed as not met yet (%s): move it into the check's findings", g.Check, g.Finding, g.Needs))
 			continue
 		}
@@ -282,33 +295,94 @@ func compareCheck(id string, want Check, got Observed) []string {
 	if got.Requests < want.MinRequests {
 		fails = append(fails, fmt.Sprintf("%s: sent %d requests, a complete run sends at least %d", id, got.Requests, want.MinRequests))
 	}
-	have := got.Findings
-	if want.ByRule {
-		have = rules(have)
+	// A finding is met under its own ID or any of its aliases (ADR 0083).
+	groups := got.groups(want.ByRule)
+	have := names(got, want.ByRule)
+	wanted := map[string]bool{}
+	for _, k := range slices.Concat(want.Findings, want.Unstable) {
+		wanted[k] = true
 	}
-	var missing, extra []string
-	for _, k := range want.Findings {
-		if !slices.Contains(have, k) {
-			missing = append(missing, k)
-		}
-	}
-	if want.Match == Exact || want.Match == "" {
-		for _, k := range have {
-			if !slices.Contains(want.Findings, k) && !slices.Contains(want.Unstable, k) {
-				extra = append(extra, k)
-			}
+	// unknown are the run's findings that no ID of the answer names.
+	var unknown [][]string
+	for _, g := range groups {
+		if !slices.ContainsFunc(g, func(k string) bool { return wanted[k] }) {
+			unknown = append(unknown, g)
 		}
 	}
 	if want.Count > 0 && got.Count != want.Count {
 		fails = append(fails, fmt.Sprintf("%s: %d findings, known answer is %d", id, got.Count, want.Count))
 	}
-	for _, k := range missing {
-		fails = append(fails, fmt.Sprintf("%s: missed %s", id, k))
+	for _, k := range want.Findings {
+		if !have[k] {
+			fails = append(fails, fmt.Sprintf("%s: missed %s%s", id, k, samePlace(k, unknown)))
+		}
 	}
-	for _, k := range extra {
-		fails = append(fails, fmt.Sprintf("%s: new finding %s, not in the known answer", id, k))
+	if want.Match == Exact || want.Match == "" {
+		for _, g := range unknown {
+			fails = append(fails, fmt.Sprintf("%s: new finding %s, not in the known answer", id, g[0]))
+		}
 	}
 	return fails
+}
+
+// groups returns each finding of o as its key followed by its alias keys,
+// sorted by key. byRule keeps only the rule IDs, one group per rule.
+func (o Observed) groups(byRule bool) [][]string {
+	var out [][]string
+	at := map[string]int{}
+	for _, k := range o.Findings {
+		g := append([]string{k}, o.Aliases[k]...)
+		if !byRule {
+			out = append(out, g)
+			continue
+		}
+		for i := range g {
+			g[i], _, _ = strings.Cut(g[i], " ")
+		}
+		i, ok := at[g[0]]
+		if !ok {
+			at[g[0]], out = len(out), append(out, g[:1])
+			i = at[g[0]]
+		}
+		for _, r := range g[1:] {
+			if !slices.Contains(out[i], r) {
+				out[i] = append(out[i], r)
+			}
+		}
+	}
+	return out
+}
+
+// names is the set of every key, and alias key, o found.
+func names(o Observed, byRule bool) map[string]bool {
+	out := map[string]bool{}
+	for _, g := range o.groups(byRule) {
+		for _, k := range g {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+// samePlace names the run's unknown findings at k's place, so a missed
+// answer whose advisory now goes by an ID the answer does not know (a CVE
+// dropped from it, ADR 0083) shows what to record instead.
+func samePlace(k string, unknown [][]string) string {
+	_, place, _ := strings.Cut(k, " ")
+	var at []string
+	for _, g := range unknown {
+		if _, p, _ := strings.Cut(g[0], " "); p == place {
+			ids := make([]string, len(g))
+			for i, k := range g {
+				ids[i], _, _ = strings.Cut(k, " ")
+			}
+			at = append(at, strings.Join(ids, " or "))
+		}
+	}
+	if len(at) == 0 {
+		return ""
+	}
+	return "; at the same place the run reports " + strings.Join(at, ", ")
 }
 
 // rules returns the sorted, unique rule IDs of keys.

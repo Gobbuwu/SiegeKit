@@ -179,7 +179,8 @@ func Comparison(id string, prev, cur *report.Run) *report.Comparison {
 	return c
 }
 
-// Diff compares two runs by finding fingerprint.
+// Diff compares two runs by finding fingerprint, and dependency findings
+// also by their aliases (ADR 0083).
 type Diff struct {
 	New   []findings.Finding `json:"new"`
 	Fixed []findings.Finding `json:"fixed"`
@@ -196,15 +197,10 @@ func Compare(prev, cur *report.Run) Diff {
 			ranInCur[p.ID] = true
 		}
 	}
-	inCur := map[string]bool{}
-	for _, f := range cur.Findings {
-		inCur[f.Fingerprint] = true
-	}
-	inPrev := map[string]bool{}
+	inCur, inPrev := matchKeys(cur.Findings), matchKeys(prev.Findings)
 	var d Diff
 	for _, f := range prev.Findings {
-		inPrev[f.Fingerprint] = true
-		if inCur[f.Fingerprint] {
+		if anyIn(f, inCur) {
 			continue
 		}
 		recheck := false
@@ -220,7 +216,7 @@ func Compare(prev, cur *report.Run) Diff {
 		}
 	}
 	for _, f := range cur.Findings {
-		if inPrev[f.Fingerprint] {
+		if anyIn(f, inPrev) {
 			d.Still = append(d.Still, f)
 		} else {
 			d.New = append(d.New, f)
@@ -230,6 +226,22 @@ func Compare(prev, cur *report.Run) Diff {
 	findings.Sort(d.Fixed)
 	findings.Sort(d.Still)
 	return d
+}
+
+// matchKeys is the set of every finding's match keys.
+func matchKeys(fs []findings.Finding) map[string]bool {
+	keys := map[string]bool{}
+	for _, f := range fs {
+		for _, k := range f.MatchKeys() {
+			keys[k] = true
+		}
+	}
+	return keys
+}
+
+// anyIn says whether one of f's match keys is in keys.
+func anyIn(f findings.Finding, keys map[string]bool) bool {
+	return slices.ContainsFunc(f.MatchKeys(), func(k string) bool { return keys[k] })
 }
 
 var reSlug = regexp.MustCompile(`[^a-z0-9]+`)

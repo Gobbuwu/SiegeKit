@@ -125,6 +125,7 @@ Each finding:
 - `ruleId`, `title`, `message`.
 - `severity`: `critical`, `high`, `medium`, `low` or `info`.
 - `cwes`: for example `CWE-89`.
+- `aliases`: other IDs of the same advisory, for dependency findings (for example a GHSA ID beside a CVE). The main ID can change when an advisory gets a CVE.
 - `location`: `uri`, the file path relative to the scanned directory, and `startLine`. For URL scans, `uri` is the page's URL.
 - `snippet`: the code at that line. Secrets are masked.
 - `family`: `secrets`, `sast`, `sca`, `iac` or `dast` (web tests).

@@ -2,6 +2,8 @@ package trivy
 
 import (
 	"bytes"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -139,7 +141,7 @@ func TestRejects(t *testing.T) {
 // whole run (measured 2026-11-23: 10 inputs in 30 s; with this seed and an
 // empty cache, 6.1 and 6.8 million in two 30 s runs).
 const fuzzSeed = `{"SchemaVersion":2,"ArtifactName":"/t","Results":[{"Target":"p","Packages":[{"Name":"a","Version":"1","Dev":true,"Identifier":{"UID":"u"},"Locations":[{"StartLine":5}]}],
-"Vulnerabilities":[{"VulnerabilityID":"CVE-1","PkgName":"a","PkgIdentifier":{"UID":"u"},"InstalledVersion":"1","Severity":"HIGH","SeveritySource":"n","CVSS":{"n":{"V3Score":9.1}},"CweIDs":["CWE-1"]}]}]}`
+"Vulnerabilities":[{"VulnerabilityID":"CVE-1","VendorIDs":["GHSA-1","CVE-1"],"PkgName":"a","PkgIdentifier":{"UID":"u"},"InstalledVersion":"1","Severity":"HIGH","SeveritySource":"n","CVSS":{"n":{"V3Score":9.1}},"CweIDs":["CWE-1"]}]}]}`
 
 func FuzzTrivy(f *testing.F) {
 	f.Add([]byte(fuzzSeed))
@@ -152,6 +154,39 @@ func FuzzTrivy(f *testing.F) {
 			if x.RuleID == "" || x.Fingerprint == "" || x.Location.StartLine < 1 {
 				t.Fatalf("finding %+v", x)
 			}
+			if len(x.Aliases) > MaxAliases || !slices.IsSorted(x.Aliases) || slices.Contains(x.Aliases, x.RuleID) || len(slices.Compact(slices.Clone(x.Aliases))) != len(x.Aliases) {
+				t.Fatalf("aliases %q of %s", x.Aliases, x.RuleID)
+			}
+			for _, a := range x.Aliases {
+				if !reAlias.MatchString(a) {
+					t.Fatalf("alias %q", a)
+				}
+			}
 		}
 	})
+}
+
+// Trivy's database makes a CVE the primary ID and keeps the advisory's own
+// IDs in VendorIDs (measured on flask, Trivy 0.76.2, database of
+// 2026-12-05: CVE-2026-144304 with VendorIDs ["GHSA-6q48-6c7w-9gw2"]).
+// They are untrusted: only IDs of the expected shape are kept (ADR 0083).
+func TestAliases(t *testing.T) {
+	many := make([]string, 0, MaxAliases+5)
+	for i := MaxAliases + 4; i >= 0; i-- {
+		many = append(many, fmt.Sprintf("GHSA-%04d", i))
+	}
+	for name, c := range map[string]struct {
+		ids  []string
+		want []string
+	}{
+		"measured": {[]string{"GHSA-6q48-6c7w-9gw2"}, []string{"GHSA-6q48-6c7w-9gw2"}},
+		"shapes":   {[]string{"RHSA-2024:1234", "openSUSE-SU-2024:1234-1", "PYSEC-2026-4320", "GO-2024-1"}, []string{"GO-2024-1", "PYSEC-2026-4320", "RHSA-2024:1234", "openSUSE-SU-2024:1234-1"}},
+		"dropped":  {[]string{"CVE-2026-144304", "GHSA-a", "GHSA-a", "", "x", "GHSA-a b", "GHSA-<i>", "-1", "GHSA-" + strings.Repeat("a", 65), "GHSA-\u202e", "GHSA-a\n"}, []string{"GHSA-a"}},
+		"capped":   {many, slices.Sorted(slices.Values(many))[:MaxAliases]},
+		"none":     {nil, nil},
+	} {
+		if got := aliases(vuln{VulnerabilityID: "CVE-2026-144304", VendorIDs: c.ids}); !slices.Equal(got, c.want) {
+			t.Errorf("%s: aliases = %q, want %q", name, got, c.want)
+		}
+	}
 }

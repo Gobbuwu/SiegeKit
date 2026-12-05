@@ -56,6 +56,7 @@ type identifier struct {
 
 type vuln struct {
 	VulnerabilityID  string     `json:"VulnerabilityID"`
+	VendorIDs        []string   `json:"VendorIDs"`
 	PkgName          string     `json:"PkgName"`
 	PkgPath          string     `json:"PkgPath"`
 	PkgIdentifier    identifier `json:"PkgIdentifier"`
@@ -79,6 +80,13 @@ type Options struct {
 }
 
 var reCWE = regexp.MustCompile(`^CWE-[1-9][0-9]{0,4}$`)
+
+// reAlias is an advisory ID such as GHSA-6q48-6c7w-9gw2, PYSEC-2026-4320,
+// RHSA-2024:1234 or openSUSE-SU-2024:1234-1.
+var reAlias = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,19}-[A-Za-z0-9._:-]{1,64}$`)
+
+// MaxAliases is the most other IDs kept per finding.
+const MaxAliases = 32
 
 // ToFindings reads a Trivy JSON report (schema version 2) and converts every
 // vulnerability.
@@ -119,6 +127,7 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 				Message:  message(v),
 				Severity: severity(v),
 				CWEs:     cwes(v.CweIDs),
+				Aliases:  aliases(v),
 				Location: findings.Location{URI: sarif.RelURI(path, opt.MountPath), StartLine: loc},
 				HelpURI:  findings.SafeHelpURI(v.PrimaryURL),
 				Family:   opt.Family,
@@ -200,6 +209,25 @@ func cwes(ids []string) []string {
 		if reCWE.MatchString(id) && !slices.Contains(out, id) {
 			out = append(out, id)
 		}
+	}
+	return out
+}
+
+// aliases returns the other IDs Trivy gives the vulnerability (VendorIDs).
+// Trivy's database makes a CVE the primary ID once the advisory has one and
+// moves the advisory's own ID (GHSA, PYSEC) here, so the same issue can
+// change its primary ID between database updates (ADR 0083). Only IDs of the
+// expected shape are kept, sorted, at most MaxAliases.
+func aliases(v vuln) []string {
+	var out []string
+	for _, id := range v.VendorIDs {
+		if reAlias.MatchString(id) && id != v.VulnerabilityID && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	if len(out) > MaxAliases {
+		out = out[:MaxAliases]
 	}
 	return out
 }

@@ -82,6 +82,10 @@ type Finding struct {
 	Confidence string   `json:"confidence,omitempty"`
 	// HelpURI is the tool's page about the rule (https only), for fixing it.
 	HelpURI string `json:"helpUri,omitempty"`
+	// Aliases are other IDs of the same advisory, from the tool (Trivy's
+	// VendorIDs): the primary ID can change when the advisory gets a CVE
+	// (ADR 0083). They are not part of the fingerprint.
+	Aliases []string `json:"aliases,omitempty"`
 	// Fingerprint identifies the same issue across runs and tools.
 	Fingerprint string `json:"fingerprint"`
 	// Answers are the answers a URL finding was read from, when the check
@@ -125,6 +129,27 @@ func (f *Finding) key() string {
 func (f *Finding) ComputeFingerprint() {
 	sum := sha256.Sum256([]byte(f.key()))
 	f.Fingerprint = hex.EncodeToString(sum[:16])
+}
+
+// MatchKeys returns the keys under which f is the same issue as a finding
+// of another run: its fingerprint and, for a dependency finding, the
+// fingerprint it has under each of its aliases. An advisory whose primary
+// ID changed between runs (a GHSA that got a CVE) then still matches
+// (ADR 0083).
+func (f *Finding) MatchKeys() []string {
+	if f.Fingerprint == "" {
+		f.ComputeFingerprint()
+	}
+	keys := []string{f.Fingerprint}
+	if f.Family != "sca" {
+		return keys
+	}
+	for _, a := range f.Aliases {
+		g := Finding{RuleID: a, Family: f.Family, Location: f.Location, Variant: f.Variant}
+		g.ComputeFingerprint()
+		keys = append(keys, g.Fingerprint)
+	}
+	return keys
 }
 
 // Dedupe merges findings with the same fingerprint, keeping the most
