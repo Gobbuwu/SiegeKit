@@ -36,7 +36,8 @@ Not measured through SiegeKit: the options above. The change is Go code around t
 - Each package's existing tests pass, changed only in how they reach the target (login's and ratelimit's through the real egress, the others through `Hooks`), with their expectations unchanged. `TestOneOutcomeRule` passes with its allow list unchanged.
 - The pacing difference is tested: `TestCheckPace` and `TestWriteStoragePace` (fixed clock, 50 ms requests) expect 150 ms waits and none before the first request; a seeded `Pace(ctx, 0)` fails both, and so would main's fixed 200 ms sleep.
 - New `internal/egress/session_test.go`: outcomes through a real server (answered, too large, 429, 5xx, cut, interrupted), ReadOnly and extra headers through the session, a watch block decided as the answer that came, and `Pace`'s waits on a fixed clock and on the real clock with a cancel.
-- Gate: in the PR.
+- CI run 47572767532 (head 8d922b4, GitHub runners, cgroup v2): the four Linux `Test` jobs and macOS passed. Gate run 47572767582: 126 of 134 jobs passed, every URL-check job among them (form logins, reset/sign-up/code pages, the preview-login, host-block and by-URL Juice Shop scans, mail count, storage write on firebase and supabase, write replay, access checks; podman and docker, amd64 and arm64). The 8 `Scan pallets/flask` and `Scan pallets/click` jobs failed only on `trivy: missed GHSA-6q48-6c7w-9gw2 uv.lock:1`: trivy's data now reports that certifi advisory as CVE-2026-144304, an alias osv.dev added 2026-12-03; this change touches no code-scan path, and the fix (known answers that match an advisory by its aliases) is PR #118. The coordinator accepted those 8 jobs by name for this PR (2026-12-05).
+- Reviews (2026-12-05): `/code-review` (findSpec nil guard fixed; the two points above recorded), `/simplify` (applied), `/security-review` (no findings), and the critical review sweep (nothing new). Claude Security's change scan did not run: the coordinator accepted that gap by name (2026-12-05), since `/security-review` covered the same diff and the change adds nothing an attacker can reach, so no attack surface analysis either.
 
 Environment: Claude cloud session, linux/amd64, go1.26.0 (CI: Go 1.27.4), no container engine, 2026-12-02.
 
@@ -55,4 +56,4 @@ Two more points for 03b, which counts failures from these outcomes (`/code-revie
 
 ## Unverified
 
-- None of the goldens makes a real request; the package tests and the gate cover the requests.
+- None. The goldens make no real request; the package tests and the gate run above cover the requests.
