@@ -2,6 +2,10 @@
 
 <!-- What changes and why. -->
 
+## Definition of done
+
+<!-- Items this PR serves (`DoD 1.7`, `DoD 5: Self-scan`), or `DoD: none` and why. -->
+
 ## Related ADRs and threat model
 
 <!-- ADR numbers this change follows or adds. Threat-model rows affected, or "none". -->
