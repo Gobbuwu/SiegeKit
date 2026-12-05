@@ -94,6 +94,7 @@ ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 
 - Status: Proposed | Accepted | Superseded by NNNN
 - Date: YYYY-MM-DD
+- Serves: DoD items (`DoD 1.7`, `DoD 5: Self-scan`), or `DoD: none` and why
 
 ## Context
 What problem or force requires a decision.
