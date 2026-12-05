@@ -156,10 +156,7 @@ func Comparison(id string, prev, cur *report.Run) *report.Comparison {
 	for _, f := range d.New {
 		c.New = append(c.New, f.Fingerprint)
 	}
-	inCur := map[string]bool{}
-	for _, f := range cur.Findings {
-		inCur[f.Fingerprint] = true
-	}
+	inCur := matchKeys(cur.Findings)
 	// A check that is not in cur at all was left out by --only or --skip;
 	// one skipped for its profile was left out by --profile.
 	leftOut := map[string]bool{}
@@ -168,7 +165,7 @@ func Comparison(id string, prev, cur *report.Run) *report.Comparison {
 	}
 	for _, f := range d.Still {
 		switch {
-		case inCur[f.Fingerprint]:
+		case anyIn(f.MatchKeys(), inCur):
 			c.StillPresent++
 		case slices.ContainsFunc(f.Sources, func(s findings.Source) bool { out, listed := leftOut[s.Plugin]; return listed && !out }):
 			c.NotRechecked = append(c.NotRechecked, f)
@@ -197,10 +194,11 @@ func Compare(prev, cur *report.Run) Diff {
 			ranInCur[p.ID] = true
 		}
 	}
-	inCur, inPrev := matchKeys(cur.Findings), matchKeys(prev.Findings)
+	curKeys, prevKeys := keysOf(cur.Findings), keysOf(prev.Findings)
+	inCur, inPrev := set(curKeys), set(prevKeys)
 	var d Diff
-	for _, f := range prev.Findings {
-		if anyIn(f, inCur) {
+	for i, f := range prev.Findings {
+		if anyIn(prevKeys[i], inCur) {
 			continue
 		}
 		recheck := false
@@ -215,8 +213,8 @@ func Compare(prev, cur *report.Run) Diff {
 			d.Still = append(d.Still, f)
 		}
 	}
-	for _, f := range cur.Findings {
-		if anyIn(f, inPrev) {
+	for i, f := range cur.Findings {
+		if anyIn(curKeys[i], inPrev) {
 			d.Still = append(d.Still, f)
 		} else {
 			d.New = append(d.New, f)
@@ -228,20 +226,31 @@ func Compare(prev, cur *report.Run) Diff {
 	return d
 }
 
-// matchKeys is the set of every finding's match keys.
-func matchKeys(fs []findings.Finding) map[string]bool {
-	keys := map[string]bool{}
-	for _, f := range fs {
-		for _, k := range f.MatchKeys() {
-			keys[k] = true
-		}
+// keysOf returns each finding's match keys.
+func keysOf(fs []findings.Finding) [][]string {
+	out := make([][]string, len(fs))
+	for i, f := range fs {
+		out[i] = f.MatchKeys()
 	}
-	return keys
+	return out
 }
 
-// anyIn says whether one of f's match keys is in keys.
-func anyIn(f findings.Finding, keys map[string]bool) bool {
-	return slices.ContainsFunc(f.MatchKeys(), func(k string) bool { return keys[k] })
+// matchKeys is the set of every finding's match keys.
+func matchKeys(fs []findings.Finding) map[string]bool { return set(keysOf(fs)) }
+
+func set(keys [][]string) map[string]bool {
+	out := map[string]bool{}
+	for _, ks := range keys {
+		for _, k := range ks {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+// anyIn says whether one of keys is in in.
+func anyIn(keys []string, in map[string]bool) bool {
+	return slices.ContainsFunc(keys, func(k string) bool { return in[k] })
 }
 
 var reSlug = regexp.MustCompile(`[^a-z0-9]+`)

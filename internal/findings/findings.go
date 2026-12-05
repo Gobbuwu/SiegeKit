@@ -110,10 +110,13 @@ type Answer struct {
 // their rule IDs differ, so they deduplicate across tools. Dependency
 // findings are keyed by advisory ID instead: one manifest line can carry many
 // different vulnerabilities that share a CWE.
-func (f *Finding) key() string {
-	what := "rule:" + f.RuleID
+func (f *Finding) key() string { return f.keyFor(f.RuleID) }
+
+// keyFor is the key f has under the rule or advisory ID id.
+func (f *Finding) keyFor(id string) string {
+	what := "rule:" + id
 	if f.Family == "sca" {
-		what = "advisory:" + f.RuleID
+		what = "advisory:" + id
 	} else if len(f.CWEs) > 0 {
 		c := append([]string(nil), f.CWEs...)
 		sort.Strings(c)
@@ -127,9 +130,11 @@ func (f *Finding) key() string {
 }
 
 // ComputeFingerprint sets f.Fingerprint from its key.
-func (f *Finding) ComputeFingerprint() {
-	sum := sha256.Sum256([]byte(f.key()))
-	f.Fingerprint = hex.EncodeToString(sum[:16])
+func (f *Finding) ComputeFingerprint() { f.Fingerprint = fingerprint(f.key()) }
+
+func fingerprint(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:16])
 }
 
 // MaxAliases is the most other IDs kept per finding.
@@ -150,18 +155,17 @@ func SortAliases(ids []string) []string {
 // fingerprint it has under each of its aliases. An advisory whose primary
 // ID changed between runs (a GHSA that got a CVE) then still matches
 // (ADR 0083).
-func (f *Finding) MatchKeys() []string {
-	if f.Fingerprint == "" {
-		f.ComputeFingerprint()
+func (f Finding) MatchKeys() []string {
+	fp := f.Fingerprint
+	if fp == "" {
+		fp = fingerprint(f.key())
 	}
-	keys := []string{f.Fingerprint}
+	keys := []string{fp}
 	if f.Family != "sca" {
 		return keys
 	}
 	for _, a := range f.Aliases {
-		g := Finding{RuleID: a, Family: f.Family, Location: f.Location, Variant: f.Variant}
-		g.ComputeFingerprint()
-		keys = append(keys, g.Fingerprint)
+		keys = append(keys, fingerprint(f.keyFor(a)))
 	}
 	return keys
 }

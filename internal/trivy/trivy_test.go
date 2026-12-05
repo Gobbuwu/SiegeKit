@@ -154,7 +154,7 @@ func FuzzTrivy(f *testing.F) {
 			if x.RuleID == "" || x.Fingerprint == "" || x.Location.StartLine < 1 {
 				t.Fatalf("finding %+v", x)
 			}
-			if len(x.Aliases) > findings.MaxAliases || !slices.IsSorted(x.Aliases) || slices.Contains(x.Aliases, x.RuleID) || len(slices.Compact(slices.Clone(x.Aliases))) != len(x.Aliases) {
+			if !slices.Equal(x.Aliases, findings.SortAliases(slices.Clone(x.Aliases))) || slices.Contains(x.Aliases, x.RuleID) {
 				t.Fatalf("aliases %q of %s", x.Aliases, x.RuleID)
 			}
 			for _, a := range x.Aliases {

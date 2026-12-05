@@ -210,16 +210,19 @@ func Observe(r *report.Run) map[string]Observed {
 			if s.RuleID != f.RuleID {
 				continue // the aliases are those of the finding's own ID
 			}
+			_, place := splitKey(k)
 			for _, a := range f.Aliases {
-				if ak := Key(a, f.Location.URI, f.Location.StartLine); !slices.Contains(aliases[s.Plugin][k], ak) {
-					aliases[s.Plugin][k] = append(aliases[s.Plugin][k], ak)
-				}
+				aliases[s.Plugin][k] = append(aliases[s.Plugin][k], a+" "+place)
 			}
 		}
 	}
 	out := map[string]Observed{}
 	for _, p := range r.Plugins {
 		o := Observed{Status: string(p.Status()), Reason: p.Reason(), Cause: string(p.Cause()), Requests: p.Requests(), Count: p.Findings(), Aliases: aliases[p.ID]}
+		for k, as := range o.Aliases { // two findings can share a key
+			slices.Sort(as)
+			o.Aliases[k] = slices.Compact(as)
+		}
 		for k := range keys[p.ID] {
 			o.Findings = append(o.Findings, k)
 		}
@@ -270,8 +273,12 @@ func Compare(a *Answers, r *report.Run, engine string) Result {
 			res.Unstable = append(res.Unstable, fmt.Sprintf("%s: %d findings vary between identical runs, not compared (%s): %s", id, len(want.Unstable), want.Why, strings.Join(want.Unstable, ", ")))
 		}
 	}
+	found := map[string]map[string]bool{}
 	for _, g := range a.NotMetYet {
-		if names(obs[g.Check], false)[g.Finding] {
+		if found[g.Check] == nil {
+			found[g.Check] = names(obs[g.Check].groups(false))
+		}
+		if found[g.Check][g.Finding] {
 			res.Failures = append(res.Failures, fmt.Sprintf("%s: now finds %q, listed as not met yet (%s): move it into the check's findings", g.Check, g.Finding, g.Needs))
 			continue
 		}
@@ -297,16 +304,22 @@ func compareCheck(id string, want Check, got Observed) []string {
 	}
 	// A finding is met under its own ID or any of its aliases (ADR 0083).
 	groups := got.groups(want.ByRule)
-	have := names(got, want.ByRule)
+	have := names(groups)
 	wanted := map[string]bool{}
 	for _, k := range slices.Concat(want.Findings, want.Unstable) {
 		wanted[k] = true
 	}
-	// unknown are the run's findings that no ID of the answer names.
+	// unknown are the run's findings that no ID of the answer names;
+	// atPlace names them by place, for the line of a missed answer.
 	var unknown [][]string
+	atPlace := map[string][]string{}
 	for _, g := range groups {
-		if !slices.ContainsFunc(g, func(k string) bool { return wanted[k] }) {
-			unknown = append(unknown, g)
+		if slices.ContainsFunc(g, func(k string) bool { return wanted[k] }) {
+			continue
+		}
+		unknown = append(unknown, g)
+		if _, place := splitKey(g[0]); place != "" { // a byRule key has no place
+			atPlace[place] = append(atPlace[place], strings.Join(rules(g), " or "))
 		}
 	}
 	if want.Count > 0 && got.Count != want.Count {
@@ -314,7 +327,14 @@ func compareCheck(id string, want Check, got Observed) []string {
 	}
 	for _, k := range want.Findings {
 		if !have[k] {
-			fails = append(fails, fmt.Sprintf("%s: missed %s%s", id, k, samePlace(k, unknown)))
+			_, place := splitKey(k)
+			at := ""
+			if ids := atPlace[place]; len(ids) > 0 {
+				// The advisory may now go by an ID the answer does not
+				// know (a CVE dropped from it, ADR 0083).
+				at = "; at the same place the run reports " + strings.Join(ids, ", ")
+			}
+			fails = append(fails, fmt.Sprintf("%s: missed %s%s", id, k, at))
 		}
 	}
 	if want.Match == Exact || want.Match == "" {
@@ -336,16 +356,15 @@ func (o Observed) groups(byRule bool) [][]string {
 			out = append(out, g)
 			continue
 		}
-		for i := range g {
-			g[i], _, _ = strings.Cut(g[i], " ")
-		}
-		i, ok := at[g[0]]
+		rule, _ := splitKey(k)
+		i, ok := at[rule]
 		if !ok {
-			at[g[0]], out = len(out), append(out, g[:1])
-			i = at[g[0]]
+			i = len(out)
+			at[rule] = i
+			out = append(out, []string{rule})
 		}
-		for _, r := range g[1:] {
-			if !slices.Contains(out[i], r) {
+		for _, a := range g[1:] {
+			if r, _ := splitKey(a); !slices.Contains(out[i], r) {
 				out[i] = append(out[i], r)
 			}
 		}
@@ -353,10 +372,10 @@ func (o Observed) groups(byRule bool) [][]string {
 	return out
 }
 
-// names is the set of every key, and alias key, o found.
-func names(o Observed, byRule bool) map[string]bool {
+// names is the set of every key in groups.
+func names(groups [][]string) map[string]bool {
 	out := map[string]bool{}
-	for _, g := range o.groups(byRule) {
+	for _, g := range groups {
 		for _, k := range g {
 			out[k] = true
 		}
@@ -364,36 +383,18 @@ func names(o Observed, byRule bool) map[string]bool {
 	return out
 }
 
-// samePlace names the run's unknown findings at k's place, so a missed
-// answer whose advisory now goes by an ID the answer does not know (a CVE
-// dropped from it, ADR 0083) shows what to record instead.
-func samePlace(k string, unknown [][]string) string {
-	_, place, _ := strings.Cut(k, " ")
-	if place == "" {
-		return "" // byRule: a rule has no place
-	}
-	var at []string
-	for _, g := range unknown {
-		if _, p, _ := strings.Cut(g[0], " "); p == place {
-			ids := make([]string, len(g))
-			for i, k := range g {
-				ids[i], _, _ = strings.Cut(k, " ")
-			}
-			at = append(at, strings.Join(ids, " or "))
-		}
-	}
-	if len(at) == 0 {
-		return ""
-	}
-	return "; at the same place the run reports " + strings.Join(at, ", ")
+// splitKey is Key taken apart: the rule and its place ("" for a byRule
+// key, which is a rule alone).
+func splitKey(k string) (rule, place string) {
+	rule, place, _ = strings.Cut(k, " ")
+	return rule, place
 }
 
 // rules returns the sorted, unique rule IDs of keys.
 func rules(keys []string) []string {
 	var out []string
 	for _, k := range keys {
-		r, _, _ := strings.Cut(k, " ")
-		if !slices.Contains(out, r) {
+		if r, _ := splitKey(k); !slices.Contains(out, r) {
 			out = append(out, r)
 		}
 	}
