@@ -88,8 +88,7 @@ func page(body string) *egress.Answer {
 func useSite(t *testing.T, s site) *[]string {
 	t.Helper()
 	var got []string
-	oldSend, oldSleep := send, sleep
-	send = func(_ context.Context, cfg egress.Config, method, path, _ string, _ []byte, max int64) (*egress.Answer, error) {
+	hooks.Send = func(_ context.Context, cfg egress.Config, method, path string, _ http.Header, _ []byte, max int64) (*egress.Answer, error) {
 		if method != http.MethodGet {
 			t.Errorf("method %s", method)
 		}
@@ -110,9 +109,17 @@ func useSite(t *testing.T, s site) *[]string {
 		}
 		return a, nil
 	}
-	sleep = func(context.Context, time.Duration) error { return nil }
-	t.Cleanup(func() { send, sleep = oldSend, oldSleep })
+	hooks.Sleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { hooks = egress.Hooks{} })
 	return &got
+}
+
+// hooks are the fake transport and clock of the sessions sessFor makes.
+var hooks egress.Hooks
+
+// sessFor is a session for the fake target raw.
+func sessFor(t *testing.T, raw string) *egress.Session {
+	return egress.NewSession(cfgFor(t, raw), hooks)
 }
 
 func cfgFor(t *testing.T, raw string) egress.Config {
@@ -150,7 +157,7 @@ func TestCollect(t *testing.T) {
 		"/off":            {Status: 302, Header: http.Header{"Location": {"https://evil.example/z.js"}}},
 	})
 	dir := t.TempDir()
-	r, err := Collect(context.Background(), cfgFor(t, "http://app.test:8080/app/"), 100, dir)
+	r, err := Collect(context.Background(), sessFor(t, "http://app.test:8080/app/"), 100, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +208,7 @@ func TestCollectLimit(t *testing.T) {
 	}
 	s["/"] = page(links.String())
 	got := useSite(t, s)
-	r, err := Collect(context.Background(), cfgFor(t, "http://app.test/"), 0, t.TempDir())
+	r, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 0, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,14 +229,14 @@ func TestCollectStartPage(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			useSite(t, s)
-			if _, err := Collect(context.Background(), cfgFor(t, "http://app.test/"), 0, t.TempDir()); err == nil {
+			if _, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 0, t.TempDir()); err == nil {
 				t.Error("no error")
 			}
 		})
 	}
 	// A redirect on the same origin is followed for the start page too.
 	useSite(t, site{"/": {Status: 301, Header: http.Header{"Location": {"/home"}}}, "/home": page(`<script src="a.js"></script>`), "/a.js": page("x")})
-	r, err := Collect(context.Background(), cfgFor(t, "http://app.test/"), 0, t.TempDir())
+	r, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 0, t.TempDir())
 	if err != nil || len(r.Files) != 2 || r.Files[0].URL != "http://app.test/home" || r.Files[1].URL != "http://app.test/a.js" {
 		t.Errorf("redirect: %v %+v", err, r)
 	}
@@ -238,16 +245,15 @@ func TestCollectStartPage(t *testing.T) {
 func TestCollectRate(t *testing.T) {
 	useSite(t, site{"/": page(`<script src="/a.js"></script><script src="/b.js"></script>`), "/a.js": page("a"), "/b.js": page("b")})
 	var waits []time.Duration
-	sleep = func(_ context.Context, d time.Duration) error {
+	hooks.Sleep = func(_ context.Context, d time.Duration) error {
 		waits = append(waits, d)
 		return nil
 	}
 	// A fixed clock: the wait is the whole interval however long the
 	// fake requests take (they took 13 ms on a macOS runner).
-	oldNow, start := now, time.Now()
-	now = func() time.Time { return start }
-	t.Cleanup(func() { now = oldNow })
-	if _, err := Collect(context.Background(), cfgFor(t, "http://app.test/"), 10, t.TempDir()); err != nil {
+	start := time.Now()
+	hooks.Now = func() time.Time { return start }
+	if _, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 10, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	// Two scripts, then a "<file>.map" for each (ADR 0046).
@@ -264,11 +270,11 @@ func TestCollectRate(t *testing.T) {
 func TestCollectCanceled(t *testing.T) {
 	useSite(t, site{"/": page(`<script src="/a.js"></script>`), "/a.js": page("a")})
 	ctx, cancel := context.WithCancel(context.Background())
-	sleep = func(ctx context.Context, _ time.Duration) error {
+	hooks.Sleep = func(ctx context.Context, _ time.Duration) error {
 		cancel()
 		return ctx.Err()
 	}
-	if _, err := Collect(ctx, cfgFor(t, "http://app.test/"), 1, t.TempDir()); !errors.Is(err, context.Canceled) {
+	if _, err := Collect(ctx, sessFor(t, "http://app.test/"), 1, t.TempDir()); !errors.Is(err, context.Canceled) {
 		t.Errorf("err %v", err)
 	}
 }
@@ -334,8 +340,8 @@ func TestCollectStopsWhenBlocked(t *testing.T) {
 		"/d.js": page("var d = 1;"),
 	})
 	waits := 0
-	sleep = func(context.Context, time.Duration) error { waits++; return nil }
-	res, err := Collect(context.Background(), cfgFor(t, "http://app.test/"), 10, t.TempDir())
+	hooks.Sleep = func(context.Context, time.Duration) error { waits++; return nil }
+	res, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 10, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

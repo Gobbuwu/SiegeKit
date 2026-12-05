@@ -28,12 +28,12 @@ const localOnly = "runs only on local targets until request limits are measured 
 // loginLocalOnly is localOnly as the login checks say it.
 const loginLocalOnly = "runs only on local targets: deployed targets get only GET and HEAD requests until request limits are measured (M2.10)"
 
-// throttleConfig is the target's configuration for a throttle check:
-// writes are allowed on local targets only.
-func (s *Scan) throttleConfig() egress.Config {
+// throttleSession is a throttle check's session on the target: writes
+// are allowed on local targets only.
+func (s *Scan) throttleSession() *egress.Session {
 	c := s.config()
 	c.ReadOnly = s.deployed()
-	return c
+	return newSession(c)
 }
 
 var loginCheck = &Check{
@@ -67,7 +67,7 @@ var loginCheck = &Check{
 		lg := s.Login
 		f.SetInput(fmt.Sprintf("%s as %q", loginTarget(lg), lg.User))
 		fmt.Fprintf(w, "%s: sending 1 login with the right password, then %d with a wrong one, one per second.\n", login.ID, s.LoginAttempts)
-		res, err := s.LoginCheck(ctx, s.throttleConfig(), lg, s.LoginAttempts, s.LoginPassword)
+		res, err := s.LoginCheck(ctx, s.throttleSession(), lg, s.LoginAttempts, s.LoginPassword)
 		if ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}
@@ -127,7 +127,7 @@ var sprayCheck = &Check{
 		lg := s.Login
 		f.SetInput(fmt.Sprintf("%s as %s and on", loginTarget(lg), login.SprayUser(lg, 1)))
 		fmt.Fprintf(w, "%s: sending %d logins for invented user names, one per second.\n", login.SprayID, s.LoginAttempts)
-		res, err := s.SprayCheck(ctx, s.throttleConfig(), lg, s.LoginAttempts, s.loginRes)
+		res, err := s.SprayCheck(ctx, s.throttleSession(), lg, s.LoginAttempts, s.loginRes)
 		if ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}
@@ -183,7 +183,7 @@ var rateCheck = &Check{
 		e := s.RateEndpoint
 		f.SetInput(e.Method + " " + e.URL)
 		fmt.Fprintf(w, "%s: sending up to %d requests, one per second.\n", ratelimit.ID, s.RateRequests)
-		res, err := s.RateLimitCheck(ctx, s.throttleConfig(), e, s.RateRequests)
+		res, err := s.RateLimitCheck(ctx, s.throttleSession(), e, s.RateRequests)
 		if ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}
@@ -262,7 +262,7 @@ func pageCheck(p ratelimit.Page) *Check {
 			if markErr != nil {
 				err = fmt.Errorf("%v; no request was sent to the %s", markErr, p.What())
 			} else {
-				res, err = s.RateLimitCheck(ctx, s.throttleConfig(), e, n)
+				res, err = s.RateLimitCheck(ctx, s.throttleSession(), e, n)
 			}
 			if err == nil && counted && res.Accepted > 0 {
 				fmt.Fprintf(w, "%s: counting the emails at %s.\n", p.ID(), s.catcher)

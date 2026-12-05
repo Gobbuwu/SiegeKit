@@ -67,7 +67,7 @@ func TestMailCatcher(t *testing.T) {
 	srv := httptest.NewServer(box)
 	defer srv.Close()
 	var pages []ratelimit.Page
-	check := func(_ context.Context, _ egress.Config, e *ratelimit.Endpoint, n int) (ratelimit.Result, error) {
+	check := func(_ context.Context, _ *egress.Session, e *ratelimit.Endpoint, n int) (ratelimit.Result, error) {
 		pages = append(pages, e.Page)
 		r := ratelimit.Result{Requests: n, Baseline: 200, Accepted: n}
 		switch e.Page {

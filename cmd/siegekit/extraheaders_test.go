@@ -99,13 +99,13 @@ func TestScanURLExtraHeaders(t *testing.T) {
 	p := &fakeProver{published: map[string]string{"shop.example": verify.Value(tok)}}
 	useProver(t, p)
 	var reachCfg, specCfg egress.Config
-	oldReach, oldSpec := reachable, specGet
+	oldReach, oldSpec := reachable, specSend
 	reachable = func(_ context.Context, c egress.Config) error { reachCfg = c; return nil }
-	specGet = func(ctx context.Context, c egress.Config, path string, max int64) (int, []byte, error) {
+	specSend = func(ctx context.Context, c egress.Config, method, path string, h http.Header, body []byte, max int64) (*egress.Answer, error) {
 		specCfg = c
-		return oldSpec(ctx, c, path, max)
+		return oldSpec(ctx, c, method, path, h, body, max)
 	}
-	t.Cleanup(func() { reachable, specGet = oldReach, oldSpec })
+	t.Cleanup(func() { reachable, specSend = oldReach, oldSpec })
 	// The target echoes request headers: ZAP's finding quotes the value.
 	tool := activeRunner
 	activeRunner = func(ctx context.Context, s sandbox.Spec, c egress.Config) (*runner.ActiveResult, error) {

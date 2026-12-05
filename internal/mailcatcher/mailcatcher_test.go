@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Gobbuwu/SiegeKit/internal/egress"
 )
 
 // fakeMailpit answers Mailpit's API as v1.27.11 does (testdata holds its
@@ -284,11 +286,19 @@ func TestCount(t *testing.T) {
 func TestSettle(t *testing.T) {
 	ctx := context.Background()
 	clock := time.Unix(0, 0)
-	oldNow, oldSleep := now, sleep
-	t.Cleanup(func() { now, sleep = oldNow, oldSleep })
-	now = func() time.Time { return clock }
 	f := &fakeMailpit{}
 	c := open(t, f, "/")
+	// sleep is the session's wait; nil waits for nothing but a cancel.
+	var sleep func(context.Context, time.Duration) error
+	c.sess = egress.NewSession(c.sess.Config(), egress.Hooks{
+		Now: func() time.Time { return clock },
+		Sleep: func(ctx context.Context, d time.Duration) error {
+			if sleep == nil {
+				return ctx.Err()
+			}
+			return sleep(ctx, d)
+		},
+	})
 	m, _ := c.Mark(ctx)
 	// Two emails arrive 1 s and 3 s after the last request.
 	polls := 0
@@ -319,7 +329,7 @@ func TestSettle(t *testing.T) {
 	// A cancel stops it.
 	cctx, cancel := context.WithCancel(ctx)
 	cancel()
-	sleep = oldSleep
+	sleep = nil
 	if _, err := c.Settle(cctx, m, nil); err == nil {
 		t.Error("cancelled: no error")
 	}

@@ -30,8 +30,9 @@ type storageCall struct {
 
 // storageFake accepts every upload and deletes every file, except in the
 // folders left, and records its calls.
-func storageFake(calls *[]storageCall, left ...string) func(context.Context, egress.Config, backend.StorageKind, string, []backend.Location, int) (backend.StorageResult, error) {
-	return func(_ context.Context, cfg egress.Config, kind backend.StorageKind, key string, locs []backend.Location, leftOut int) (backend.StorageResult, error) {
+func storageFake(calls *[]storageCall, left ...string) func(context.Context, *egress.Session, backend.StorageKind, string, []backend.Location, int) (backend.StorageResult, error) {
+	return func(_ context.Context, sess *egress.Session, kind backend.StorageKind, key string, locs []backend.Location, leftOut int) (backend.StorageResult, error) {
+		cfg := sess.Config()
 		*calls = append(*calls, storageCall{cfg, kind, key, locs})
 		r := backend.StorageResult{Kind: kind, LeftOut: leftOut, Requests: 4 * len(locs)}
 		for _, l := range locs {
@@ -59,8 +60,9 @@ type keyCall struct {
 	key string
 }
 
-func keyFake(o errkind.Outcome, err error, calls *[]keyCall) func(context.Context, egress.Config, string) (int, errkind.Outcome, error) {
-	return func(_ context.Context, cfg egress.Config, key string) (int, errkind.Outcome, error) {
+func keyFake(o errkind.Outcome, err error, calls *[]keyCall) func(context.Context, *egress.Session, string) (int, errkind.Outcome, error) {
+	return func(_ context.Context, sess *egress.Session, key string) (int, errkind.Outcome, error) {
+		cfg := sess.Config()
 		*calls = append(*calls, keyCall{cfg, key})
 		return 1, o, err
 	}

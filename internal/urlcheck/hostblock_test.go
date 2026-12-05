@@ -45,12 +45,13 @@ func TestHostBlocked(t *testing.T) {
 	// StartPage: the block begins during the fetch.
 	var h *hostPage
 	fetch := collect(startPage, nil, nil)
-	s := newScan(t, Inputs{}, Deps{Collect: func(ctx context.Context, cfg egress.Config, rate float64, dir string) (served.Result, error) {
+	s := newScan(t, Inputs{}, Deps{Collect: func(ctx context.Context, sess *egress.Session, rate float64, dir string) (served.Result, error) {
+		cfg := sess.Config()
 		if cfg.Watch == nil {
 			t.Error("the fetch of the start page and its files is not watched")
 		}
 		h.blocked.Store(true)
-		return fetch(ctx, cfg, rate, dir)
+		return fetch(ctx, sess, rate, dir)
 	}}, served.ID, "public-maps")
 	gitleaks(t, s, noLeaks)
 	h = watchHost(t, s)
@@ -172,13 +173,13 @@ func TestInterrupted(t *testing.T) {
 		d  func(stop func()) Deps
 	}{
 		{ratelimit.ID, rateInputs, func(stop func()) Deps {
-			return Deps{RateLimitCheck: func(context.Context, egress.Config, *ratelimit.Endpoint, int) (ratelimit.Result, error) {
+			return Deps{RateLimitCheck: func(context.Context, *egress.Session, *ratelimit.Endpoint, int) (ratelimit.Result, error) {
 				stop()
 				return ratelimit.Result{}, context.Canceled
 			}}
 		}},
 		{login.ID, loginInputs, func(stop func()) Deps {
-			return Deps{LoginCheck: func(context.Context, egress.Config, *login.Login, int, string) (login.Result, error) {
+			return Deps{LoginCheck: func(context.Context, *egress.Session, *login.Login, int, string) (login.Result, error) {
 				stop()
 				return login.Result{}, context.Canceled
 			}}
@@ -196,7 +197,7 @@ func TestInterrupted(t *testing.T) {
 			}}
 		}},
 		{served.ID, func(*testing.T) Inputs { return Inputs{} }, func(stop func()) Deps {
-			return Deps{Collect: func(context.Context, egress.Config, float64, string) (served.Result, error) {
+			return Deps{Collect: func(context.Context, *egress.Session, float64, string) (served.Result, error) {
 				stop()
 				return served.Result{}, context.Canceled
 			}}

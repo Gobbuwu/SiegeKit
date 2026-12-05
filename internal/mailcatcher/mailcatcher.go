@@ -63,14 +63,11 @@ type Catcher struct {
 	URL     *target.URL
 	Addrs   []netip.Addr
 	Version string // Mailpit's version, from its API
-	cfg     egress.Config
+	sess    *egress.Session
 }
 
 // String names the catcher in plans and reports.
 func (c *Catcher) String() string { return fmt.Sprintf("%s (Mailpit %s)", c.URL, c.Version) }
-
-// get is replaced in tests.
-var get = egress.SendHeader
 
 // Open resolves the catcher once and asks Mailpit for its version. It must
 // be on this machine or the local network, as a local target is (ADR
@@ -85,7 +82,7 @@ func Open(ctx context.Context, r target.Resolver, u *target.URL, version string)
 			return nil, fmt.Errorf("the mail catcher %s resolves to %s, which is not on this machine or a private network; SiegeKit counts emails only at a local Mailpit", u, a)
 		}
 	}
-	c := &Catcher{URL: u, Addrs: addrs, cfg: egress.Config{Target: u, Addrs: addrs, Version: version, ReadOnly: true}}
+	c := &Catcher{URL: u, Addrs: addrs, sess: egress.NewSession(egress.Config{Target: u, Addrs: addrs, Version: version, ReadOnly: true}, egress.Hooks{})}
 	var info struct {
 		Version  string
 		Messages *int
@@ -106,7 +103,7 @@ func (c *Catcher) path(p string) string {
 }
 
 func (c *Catcher) getJSON(ctx context.Context, p string, v any) error {
-	a, err := get(ctx, c.cfg, http.MethodGet, c.path(p), http.Header{"Accept": {"application/json"}}, nil, maxAnswer)
+	a, _, err := c.sess.Send(ctx, http.MethodGet, c.path(p), http.Header{"Accept": {"application/json"}}, nil, maxAnswer)
 	if err != nil {
 		return fmt.Errorf("the mail catcher %s did not answer: %v", c.URL, err)
 	}
@@ -210,33 +207,18 @@ type Tally struct {
 	Waited  time.Duration
 }
 
-// sleep and now are replaced in tests.
-var (
-	sleep = func(ctx context.Context, d time.Duration) error {
-		t := time.NewTimer(d)
-		defer t.Stop()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-t.C:
-			return nil
-		}
-	}
-	now = time.Now
-)
-
 // Settle counts after a check's last request, once per Poll, until no new
 // email arrived for Quiet or Max has passed: apps send mail from a queue,
 // a little after they answer.
 func (c *Catcher) Settle(ctx context.Context, m Mark, to []string) (Tally, error) {
-	start := now()
+	start := c.sess.Now()
 	last, changed := -1, start
 	for {
 		n, err := c.Count(ctx, m, to)
 		if err != nil {
 			return Tally{}, err
 		}
-		t := now()
+		t := c.sess.Now()
 		if n != last {
 			last, changed = n, t
 		}
@@ -246,7 +228,7 @@ func (c *Catcher) Settle(ctx context.Context, m Mark, to []string) (Tally, error
 		if t.Sub(start) >= Max {
 			return Tally{Emails: n, Waited: t.Sub(start)}, nil
 		}
-		if err := sleep(ctx, Poll); err != nil {
+		if err := c.sess.Sleep(ctx, Poll); err != nil {
 			return Tally{}, err
 		}
 	}

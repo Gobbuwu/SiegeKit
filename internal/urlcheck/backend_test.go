@@ -27,8 +27,9 @@ type backendCall struct {
 }
 
 // backendFake returns a fake backend check that records its calls.
-func backendFake(res backend.Result, err error, calls *[]backendCall) func(context.Context, egress.Config, *backend.Backend, backend.Kind, string, []string, int) (backend.Result, error) {
-	return func(_ context.Context, cfg egress.Config, _ *backend.Backend, kind backend.Kind, key string, names []string, _ int) (backend.Result, error) {
+func backendFake(res backend.Result, err error, calls *[]backendCall) func(context.Context, *egress.Session, *backend.Backend, backend.Kind, string, []string, int) (backend.Result, error) {
+	return func(_ context.Context, sess *egress.Session, _ *backend.Backend, kind backend.Kind, key string, names []string, _ int) (backend.Result, error) {
+		cfg := sess.Config()
 		*calls = append(*calls, backendCall{cfg, kind, key, names})
 		res.Kind = kind
 		return res, err
@@ -172,9 +173,9 @@ func TestBackendLive(t *testing.T) {
 	fetch := collect(appFiles, map[string]string{"002-main.js": script}, nil)
 	in = backendInputs(t, hostedBackend)
 	in.Source, in.Repo = repo, src
-	s = newScan(t, in, Deps{Resolver: backendResolver, BackendCheck: backendFake(backend.Result{Tested: 2, Requests: 2}, nil, &calls), Collect: func(ctx context.Context, cfg egress.Config, rate float64, dir string) (served.Result, error) {
+	s = newScan(t, in, Deps{Resolver: backendResolver, BackendCheck: backendFake(backend.Result{Tested: 2, Requests: 2}, nil, &calls), Collect: func(ctx context.Context, sess *egress.Session, rate float64, dir string) (served.Result, error) {
 		h.blocked.Store(true)
-		return fetch(ctx, cfg, rate, dir)
+		return fetch(ctx, sess, rate, dir)
 	}}, backend.ID)
 	h = watchHost(t, s)
 	s.BackendConfirmed = "abcdefghijklmnop.supabase.co"

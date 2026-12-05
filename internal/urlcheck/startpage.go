@@ -78,7 +78,7 @@ func (s *Scan) collect(ctx context.Context, cfg egress.Config) *collected {
 	if c.err = os.Chmod(c.files, 0o755); c.err != nil { // #nosec G302 -- read by the tool's user; the parent is private
 		return c
 	}
-	c.res, c.err = s.Collect(ctx, cfg, s.Limits.Rate, c.files)
+	c.res, c.err = s.Collect(ctx, newSession(cfg), s.Limits.Rate, c.files)
 	return c
 }
 
@@ -226,7 +226,7 @@ func (s *Scan) ProbeSpecs(ctx context.Context) func() (publicmaps.Probe, error) 
 			if s.probeBlock = w.Block(); s.probeBlock == nil {
 				cfg := s.config()
 				cfg.ReadOnly, cfg.Watch = true, w
-				p, err = publicmaps.ProbeSpecs(ctx, s.SpecGet, cfg, s.Limits.Rate)
+				p, err = publicmaps.ProbeSpecs(ctx, egress.NewSession(cfg, egress.Hooks{Send: s.SpecSend}), s.Limits.Rate)
 				s.probeBlock = w.End(ctx)
 			}
 			if s.probeBlock != nil {

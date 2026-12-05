@@ -140,7 +140,7 @@ func TestCheckNoLimit(t *testing.T) {
 	e, cfg := testEndpoint(t, "")
 	var f fake
 	f.install(t, e, func(int) (*egress.Answer, error) { return answer(200, nil), nil })
-	r, err := Check(context.Background(), cfg, e, DefaultRequests)
+	r, err := Check(context.Background(), sess(t, cfg), e, DefaultRequests)
 	if err != nil || r.Limited || r.Requests != DefaultRequests || r.Baseline != 200 {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -178,14 +178,14 @@ func TestCheckNoLimit(t *testing.T) {
 	// parameter) is still a baseline: the same request, never limited.
 	f = fake{}
 	f.install(t, e, func(int) (*egress.Answer, error) { return answer(400, nil), nil })
-	if r, err := Check(context.Background(), cfg, e, 3); err != nil || r.Limited || r.Baseline != 400 {
+	if r, err := Check(context.Background(), sess(t, cfg), e, 3); err != nil || r.Limited || r.Baseline != 400 {
 		t.Errorf("400: %+v %v", r, err)
 	}
 	// A POST sends its body each time.
 	p, cfg := testEndpoint(t, `{"q":"x"}`)
 	f = fake{}
 	f.install(t, p, func(int) (*egress.Answer, error) { return answer(201, nil), nil })
-	if r, err := Check(context.Background(), cfg, p, DefaultRequests); err != nil || r.Requests != DefaultRequests || f.sent != DefaultRequests || !strings.Contains(Findings(p, r, DefaultRequests)[0].Message, "20 POST requests") {
+	if r, err := Check(context.Background(), sess(t, cfg), p, DefaultRequests); err != nil || r.Requests != DefaultRequests || f.sent != DefaultRequests || !strings.Contains(Findings(p, r, DefaultRequests)[0].Message, "20 POST requests") {
 		t.Errorf("POST: %+v %v", r, err)
 	}
 }
@@ -211,7 +211,7 @@ func TestCheckLimited(t *testing.T) {
 				}
 				return answer(200, nil), nil
 			})
-			r, err := Check(context.Background(), cfg, e, DefaultRequests)
+			r, err := Check(context.Background(), sess(t, cfg), e, DefaultRequests)
 			if err != nil || !r.Limited || r.Requests != 4 || !strings.Contains(r.Signal, c.want) {
 				t.Fatalf("%+v %v, want signal %q", r, err, c.want)
 			}
@@ -231,7 +231,7 @@ func TestCheckLimited(t *testing.T) {
 	f.install(t, e, func(int) (*egress.Answer, error) {
 		return answer(200, http.Header{"X-Ratelimit-Limit": {"100"}, "X-Ratelimit-Remaining": {"99"}}), nil
 	})
-	r, err := Check(context.Background(), cfg, e, DefaultRequests)
+	r, err := Check(context.Background(), sess(t, cfg), e, DefaultRequests)
 	if err != nil || !r.Limited || r.Requests != 1 || f.sent != 1 || !strings.Contains(r.Signal, "already at the first request") {
 		t.Errorf("%+v %v", r, err)
 	}
@@ -268,7 +268,7 @@ func TestCheckFails(t *testing.T) {
 			e, cfg := testEndpoint(t, "")
 			var f fake
 			f.install(t, e, c.answer)
-			if _, err := Check(context.Background(), cfg, e, DefaultRequests); err == nil || !strings.Contains(err.Error(), c.want) {
+			if _, err := Check(context.Background(), sess(t, cfg), e, DefaultRequests); err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("%v, want %q", err, c.want)
 			}
 			if f.sent != c.sent {
@@ -280,7 +280,7 @@ func TestCheckFails(t *testing.T) {
 	e, cfg := testEndpoint(t, "")
 	var f fake
 	f.install(t, e, func(int) (*egress.Answer, error) { return answer(200, nil), egress.ErrTooLarge })
-	if r, err := Check(context.Background(), cfg, e, 3); err != nil || r.Requests != 3 {
+	if r, err := Check(context.Background(), sess(t, cfg), e, 3); err != nil || r.Requests != 3 {
 		t.Errorf("too large: %+v %v", r, err)
 	}
 }
@@ -292,26 +292,26 @@ func TestCheckLimits(t *testing.T) {
 	var f fake
 	f.install(t, e, func(int) (*egress.Answer, error) { return answer(200, nil), nil })
 	for _, n := range []int{-1, 0, 1, MaxRequests + 1, 1000} {
-		if _, err := Check(context.Background(), cfg, e, n); err == nil {
+		if _, err := Check(context.Background(), sess(t, cfg), e, n); err == nil {
 			t.Errorf("%d requests accepted", n)
 		}
 	}
 	cfg.ReadOnly = true
-	if _, err := Check(context.Background(), cfg, e, DefaultRequests); err == nil || !strings.Contains(err.Error(), "does not allow") {
+	if _, err := Check(context.Background(), sess(t, cfg), e, DefaultRequests); err == nil || !strings.Contains(err.Error(), "does not allow") {
 		t.Errorf("read-only target: %v", err)
 	}
 	if f.sent != 0 {
 		t.Errorf("%d requests sent", f.sent)
 	}
 	cfg.ReadOnly = false
-	if r, err := Check(context.Background(), cfg, e, MaxRequests); err != nil || r.Requests != MaxRequests || f.sent != MaxRequests {
+	if r, err := Check(context.Background(), sess(t, cfg), e, MaxRequests); err != nil || r.Requests != MaxRequests || f.sent != MaxRequests {
 		t.Errorf("%+v %v, %d sent", r, err, f.sent)
 	}
 	g, cfg := testEndpoint(t, "")
 	cfg.ReadOnly = true
 	f = fake{}
 	f.install(t, g, func(int) (*egress.Answer, error) { return answer(200, nil), nil })
-	if r, err := Check(context.Background(), cfg, g, 2); err != nil || r.Requests != 2 {
+	if r, err := Check(context.Background(), sess(t, cfg), g, 2); err != nil || r.Requests != 2 {
 		t.Errorf("read-only GET: %+v %v", r, err)
 	}
 }
@@ -337,7 +337,7 @@ func TestCheckRate(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
-	r, err := Check(context.Background(), cfg, e, 3)
+	r, err := Check(context.Background(), sess(t, cfg), e, 3)
 	if err != nil || r.Limited || r.Requests != 3 || r.Baseline != 200 {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -352,7 +352,7 @@ func TestCheckRate(t *testing.T) {
 	// Interrupting the run stops the wait.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := Check(ctx, cfg, e, 3); err == nil {
+	if _, err := Check(ctx, sess(t, cfg), e, 3); err == nil {
 		t.Error("a cancelled run kept going")
 	}
 }
@@ -431,7 +431,7 @@ func TestCheckLoginWall(t *testing.T) {
 				}
 				return answer(c.status, h), nil
 			})
-			r, err := Check(context.Background(), cfg, e, DefaultRequests)
+			r, err := Check(context.Background(), sess(t, cfg), e, DefaultRequests)
 			if c.want == "" {
 				if err != nil || r.Limited || r.Requests != DefaultRequests || r.Baseline != c.status {
 					t.Errorf("%+v %v", r, err)
@@ -456,7 +456,7 @@ func TestCheckLoginWallPages(t *testing.T) {
 	login := func(int) *egress.Answer { return answer(302, http.Header{"Location": {"/users/sign_in"}}) }
 	e, cfg := pageEndpoint(t, Code, `{"otp":"{wrong}"}`)
 	sent := installPage(t, e, login)
-	if _, err := Check(context.Background(), cfg, e, DefaultRequests); err == nil || !strings.Contains(err.Error(), "redirected to a login page (/users/sign_in): it needs a login") || len(*sent) != 1 {
+	if _, err := Check(context.Background(), sess(t, cfg), e, DefaultRequests); err == nil || !strings.Contains(err.Error(), "redirected to a login page (/users/sign_in): it needs a login") || len(*sent) != 1 {
 		t.Errorf("code page: %v, %d sent", err, len(*sent))
 	}
 	for p, body := range map[Page]string{Reset: `{"email":"me@x.test"}`, SignUp: `{"email":"{new}@x.test"}`} {
@@ -469,7 +469,7 @@ func TestCheckLoginWallPages(t *testing.T) {
 			}
 			return page(ctx, cfg, method, path, h, body, max)
 		}
-		if r, err := Check(context.Background(), cfg, e, DefaultRequests); err != nil || r.Requests != DefaultRequests || r.Baseline != 302 {
+		if r, err := Check(context.Background(), sess(t, cfg), e, DefaultRequests); err != nil || r.Requests != DefaultRequests || r.Baseline != 302 {
 			t.Errorf("%s: %+v %v", p, r, err)
 		}
 	}
