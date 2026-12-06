@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -91,44 +92,45 @@ func TestOneOutcomeRule(t *testing.T) {
 	// allowed lists, by "dir/file.go:func: decision", the decisions in that
 	// reach that are allowed.
 	allowed := map[string]string{
-		"publicmaps/publicmaps.go:SpecPathAnswer: status == 200":                       "what an answer at a spec path shows (ADR 0076 item 5)",
-		"publicmaps/publicmaps.go:SpecPathAnswer: status == 404":                       "what an answer at a spec path shows (ADR 0076 item 5)",
-		"publicmaps/publicmaps.go:SpecPathAnswer: status == 410":                       "what an answer at a spec path shows (ADR 0076 item 5)",
-		"siegekit/urltarget.go:findSpec: status != 200":                                "a spec URL the person named must answer 200; anything else fails, as on main",
-		"backend/backend.go:Check: status == http.StatusOK":                            "a too-large 200 holds data (what an answer shows, after OutcomeOf)",
-		"backend/backend.go:Check: a.Status == http.StatusOK":                          "what an answered request for a name shows, after OutcomeOf",
-		"backend/backend.go:Check: a.Status == http.StatusUnauthorized":                "what an answered request for a name shows, after OutcomeOf",
-		"backend/backend.go:Check: a.Status == http.StatusForbidden":                   "what an answered request for a name shows, after OutcomeOf",
-		"backend/backend.go:Check: a.Status == http.StatusNotFound":                    "what an answered request for a name shows, after OutcomeOf",
-		"verify/verify.go:checkWellKnown: resp.StatusCode != http.StatusOK":            "the ownership proof must answer 200; anything else fails it",
-		"ratelimit/form.go:differs: a.Status != page.Status":                           "an answer's shape against the form page's own (guard G1, ADR 0069), not how a request ended",
-		"egress/watch.go:Like: a.Status != b.Status":                                   "the host-block watch compares an answer's shape with the block page (ADR 0071), not an outcome",
-		"egress/watch.go:Matches: b.Page.Status != 0":                                  "the host-block watch compares an answer with the block page (ADR 0071), not an outcome",
-		"egress/watch.go:Matches: status == b.Page.Status":                             "the host-block watch compares an answer with the block page (ADR 0071), not an outcome",
-		"egress/watch.go:Begin: s.Status != w.base.Status":                             "the host-block watch compares the start page with its baseline (ADR 0071), not an outcome",
-		"egress/watch.go:End: page.Status != base.Status":                              "the host-block watch compares the start page with its baseline (ADR 0071), not an outcome",
-		"egress/watch.go:Read: err == io.EOF":                                          "the watch's count of a body read to its end (ADR 0071), not an outcome",
-		"egress/egress.go:IsBlocked: errors.As(err, &b)":                               "SiegeKit's own stop on a block page (ADR 0071), not how a request ended",
-		"egress/egress.go:forward: resp.StatusCode != http.StatusSwitchingProtocols":   "a protocol switch has no answer to judge; whether ReverseProxy switched decides it (ADR 0076 item 11)",
-		"egress/egress.go:RoundTrip: resp.StatusCode == http.StatusSwitchingProtocols": "a protocol switch has no answer to judge; whether ReverseProxy switched decides it (ADR 0076 item 11)",
-		"egress/egress.go:facts: t.answer.StatusCode == http.StatusSwitchingProtocols": "a protocol switch has no answer to judge; whether ReverseProxy switched decides it (ADR 0076 item 11)",
-		"egress/egress.go:Read: err != io.EOF":                                         "the tool's body ended, which is no failed read: a fact OutcomeOf decides on (ADR 0076 item 11)",
-		"egress/egress.go:Read: errors.Is(err, http.ErrBodyReadAfterClose)":            "a read after the transport closed the tool's body is not the tool giving up: a fact (ADR 0076 item 11)",
-		"egress/egress.go:Read: err != io.EOF #2":                                      "the target's body ended, which is no failed read: a fact OutcomeOf decides on (ADR 0076 item 11)",
-		"egress/egress.go:Read: errors.Is(err, http.ErrBodyReadAfterClose) #2":         "a read after the proxy closed the target's body is not the target's failure: a fact (ADR 0076 item 11)",
-		"relay/relay.go:Serve: errors.Is(err, net.ErrClosed)":                          "the relay's own listener closing, not a request",
-		"runner/active.go:RunTargetOnly: errors.Is(err, http.ErrServerClosed)":         "the proxy's own server closing, not a request",
-		"runner/active.go:withoutCanceled: err.(interface{ Unwrap() []error })":        "splits a joined error to drop the run's own cancel, not a request",
-		"runner/runner.go:Run: errors.As(err, &na)":                                    "a check that does not apply to the source, not a request",
-		"runner/runner.go:Run: errors.Is(err, checks.ErrTooManyFiles)":                 "the file cap (ADR 0067), not a request",
-		"runner/runner.go:runPlugin: errors.Is(err, checks.ErrTooManyFiles)":           "the file cap (ADR 0067), not a request",
-		"runner/runner.go:repoIgnores: errors.Is(err, checks.ErrTooManyFiles)":         "the file cap (ADR 0067), not a request",
-		"runner/gitleaks.go:readRepoConfig: errors.Is(err, syscall.ELOOP)":             "a file that is a link, not a request",
-		"checks/checks.go:HasFile: errors.Is(err, errFound)":                           "the file walk's own stop when it finds a match, not a request",
-		"sandbox/sandbox.go:Run: runCtx.Err() == context.DeadlineExceeded":             "a container's own time limit, not a request",
-		"sandbox/sandbox.go:Run: errors.As(runErr, &exitErr)":                          "a container's exit code, not a request",
-		"sandbox/sandbox.go:failure: errors.Is(context.Cause(c.ctx), errEngineLimit)":  "the engine command's own time limit (ADR 0076 item 7), not a request",
-		"waiter/waiter.go:ParseStatus: errors.Is(err, io.EOF)":                         "the end of the waiter's status file, not a request",
+		"publicmaps/publicmaps.go:SpecPathAnswer: status == 200":                            "what an answer at a spec path shows (ADR 0076 item 5)",
+		"publicmaps/publicmaps.go:SpecPathAnswer: status == 404":                            "what an answer at a spec path shows (ADR 0076 item 5)",
+		"publicmaps/publicmaps.go:SpecPathAnswer: status == 410":                            "what an answer at a spec path shows (ADR 0076 item 5)",
+		"siegekit/urltarget.go:findSpec: status != 200":                                     "a spec URL the person named must answer 200; anything else fails, as on main",
+		"backend/backend.go:Check: status == http.StatusOK":                                 "a too-large 200 holds data (what an answer shows, after OutcomeOf)",
+		"backend/backend.go:Check: a.Status == http.StatusOK":                               "what an answered request for a name shows, after OutcomeOf",
+		"backend/backend.go:Check: a.Status == http.StatusUnauthorized":                     "what an answered request for a name shows, after OutcomeOf",
+		"backend/backend.go:Check: a.Status == http.StatusForbidden":                        "what an answered request for a name shows, after OutcomeOf",
+		"backend/backend.go:Check: a.Status == http.StatusNotFound":                         "what an answered request for a name shows, after OutcomeOf",
+		"verify/verify.go:checkWellKnown: errkind.Status(resp.StatusCode) != http.StatusOK": "the ownership proof must answer 200; anything else fails it",
+		"ratelimit/form.go:differs: a.Status != page.Status":                                "an answer's shape against the form page's own (guard G1, ADR 0069), not how a request ended",
+		"egress/watch.go:Like: a.Status != b.Status":                                        "the host-block watch compares an answer's shape with the block page (ADR 0071), not an outcome",
+		"egress/watch.go:Matches: b.Page.Status != 0":                                       "the host-block watch compares an answer with the block page (ADR 0071), not an outcome",
+		"egress/watch.go:Matches: status == b.Page.Status":                                  "the host-block watch compares an answer with the block page (ADR 0071), not an outcome",
+		"egress/watch.go:Begin: s.Status != w.base.Status":                                  "the host-block watch compares the start page with its baseline (ADR 0071), not an outcome",
+		"egress/watch.go:End: page.Status != base.Status":                                   "the host-block watch compares the start page with its baseline (ADR 0071), not an outcome",
+		"egress/watch.go:Read: err == io.EOF":                                               "the watch's count of a body read to its end (ADR 0071), not an outcome",
+		"runner/runner.go:HostBlocked: slices.ContainsFunc(x.Answers, func(a findings.Answer) bool { return b.Matches(a.Status, a.Length) })": "a tool's answers against the block page (ADR 0071), not an outcome",
+		"egress/egress.go:IsBlocked: errors.As(err, &b)":                              "SiegeKit's own stop on a block page (ADR 0071), not how a request ended",
+		"egress/egress.go:forward: st != http.StatusSwitchingProtocols":               "a protocol switch has no answer to judge; whether ReverseProxy switched decides it (ADR 0076 item 11)",
+		"egress/egress.go:RoundTrip: t.status == http.StatusSwitchingProtocols":       "a protocol switch has no answer to judge; whether ReverseProxy switched decides it (ADR 0076 item 11)",
+		"egress/egress.go:facts: t.status == http.StatusSwitchingProtocols":           "a protocol switch has no answer to judge; whether ReverseProxy switched decides it (ADR 0076 item 11)",
+		"egress/egress.go:Read: err != io.EOF":                                        "the tool's body ended, which is no failed read: a fact OutcomeOf decides on (ADR 0076 item 11)",
+		"egress/egress.go:Read: errors.Is(err, http.ErrBodyReadAfterClose)":           "a read after the transport closed the tool's body is not the tool giving up: a fact (ADR 0076 item 11)",
+		"egress/egress.go:Read: err != io.EOF #2":                                     "the target's body ended, which is no failed read: a fact OutcomeOf decides on (ADR 0076 item 11)",
+		"egress/egress.go:Read: errors.Is(err, http.ErrBodyReadAfterClose) #2":        "a read after the proxy closed the target's body is not the target's failure: a fact (ADR 0076 item 11)",
+		"relay/relay.go:Serve: errors.Is(err, net.ErrClosed)":                         "the relay's own listener closing, not a request",
+		"runner/active.go:RunTargetOnly: errors.Is(err, http.ErrServerClosed)":        "the proxy's own server closing, not a request",
+		"runner/active.go:withoutCanceled: err.(interface{ Unwrap() []error })":       "splits a joined error to drop the run's own cancel, not a request",
+		"runner/runner.go:Run: errors.As(err, &na)":                                   "a check that does not apply to the source, not a request",
+		"runner/runner.go:Run: errors.Is(err, checks.ErrTooManyFiles)":                "the file cap (ADR 0067), not a request",
+		"runner/runner.go:runPlugin: errors.Is(err, checks.ErrTooManyFiles)":          "the file cap (ADR 0067), not a request",
+		"runner/runner.go:repoIgnores: errors.Is(err, checks.ErrTooManyFiles)":        "the file cap (ADR 0067), not a request",
+		"runner/gitleaks.go:readRepoConfig: errors.Is(err, syscall.ELOOP)":            "a file that is a link, not a request",
+		"checks/checks.go:HasFile: errors.Is(err, errFound)":                          "the file walk's own stop when it finds a match, not a request",
+		"sandbox/sandbox.go:Run: runCtx.Err() == context.DeadlineExceeded":            "a container's own time limit, not a request",
+		"sandbox/sandbox.go:Run: errors.As(runErr, &exitErr)":                         "a container's exit code, not a request",
+		"sandbox/sandbox.go:failure: errors.Is(context.Cause(c.ctx), errEngineLimit)": "the engine command's own time limit (ADR 0076 item 7), not a request",
+		"waiter/waiter.go:ParseStatus: errors.Is(err, io.EOF)":                        "the end of the waiter's status file, not a request",
 	}
 
 	root := filepath.Join("..", "..")
@@ -138,7 +140,7 @@ func TestOneOutcomeRule(t *testing.T) {
 	}
 	pkgs, prog, all, cg := loadProgram(t, root)
 	scope := feedsCounts(cg, sinks)
-	ds := flowDecisions(prog, all, cg, pkgs, func(f *ssa.Function) bool { return scope[funcKey(f)] || pkgPath(f) == probePath })
+	ds := typedDecisions(prog, all, cg, pkgs, func(f *ssa.Function) bool { return scope[funcKey(f)] || pkgPath(f) == probePath })
 	used := map[string]bool{}
 	occurs := map[string]int{}
 	probeLines := map[int][]string{}
@@ -199,11 +201,17 @@ func TestOneOutcomeRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, l := range strings.Split(string(src), "\n") {
-		want := strings.Contains(l, "// decides")
-		if got := probeLines[i+1]; want && got == nil {
-			t.Errorf("probe.go:%d decides but is not found: %s", i+1, strings.TrimSpace(l))
-		} else if !want && got != nil {
-			t.Errorf("probe.go:%d is found but does not decide: %v", i+1, got)
+		want := 0
+		if _, mark, ok := strings.Cut(l, "// decides"); ok {
+			want = 1
+			digits := strings.TrimSpace(mark)
+			digits = digits[:len(digits)-len(strings.TrimLeft(digits, "0123456789"))]
+			if n, err := strconv.Atoi(digits); err == nil {
+				want = n
+			}
+		}
+		if got := probeLines[i+1]; len(got) != want {
+			t.Errorf("probe.go:%d is found %d times, want %d: %s %v", i+1, len(got), want, strings.TrimSpace(l), got)
 		}
 	}
 	// The proxy records each request from one place (forward's deferred

@@ -1,13 +1,17 @@
 // Package probe holds the ways TestOneOutcomeRule must find a request's
-// outcome decided, and code it must not flag. A line that decides is
-// marked "decides" in a line comment; no other line may be found. Fresh review round 8 of PR #102
-// named the forms K1 to K10, E3 and J10.
+// outcome decided, or a status leaving its type, and code it must not
+// flag. A line marked "decides" in a line comment is found once, "decides
+// N" N times; no other line may be found. Fresh review round 8 of PR #102
+// named the forms K1 to K10, E3 and J10; the two code reviews of PR #122
+// found the others.
 package probe
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -22,59 +26,83 @@ import (
 )
 
 var (
-	tooMany        = 429
-	tryAgain       = map[int]bool{408: true}
-	refused  error = syscall.ECONNREFUSED
+	tooMany  errkind.Status = 429
+	tryAgain                = map[errkind.Status]bool{408: true}
+	refused  error          = syscall.ECONNREFUSED
 )
 
 type answer struct {
-	code int
+	code errkind.Status
 	note string
 }
 
+type code errkind.Status
+
 // Status decides by a status, however it is held.
 func Status(resp *http.Response) {
-	status := resp.StatusCode
-	_ = status != 0                                    // decides: round 4's answer that broke off
-	_ = status/100 == 5                                // decides
-	_ = status == 503                                  // decides
-	_ = status == tooMany                              // decides K1: a var, not a const
-	_ = map[int]bool{408: true}[status]                // decides K2: a map keyed by status
-	_ = tryAgain[status]                               // decides K2b: the same map in a package var
-	_ = status-500 >= 0                                // decides K3: arithmetic
-	_ = http.StatusText(status) == "Too Many Requests" // decides K9
-	_ = strconv.Itoa(status)[0] == '5'                 // decides K10
-	_ = strings.HasPrefix(resp.Status, "5")            // decides: the status line's text
-	_ = slices.Contains([]int{500, 503}, status)       // decides
+	status := errkind.Status(resp.StatusCode)
+	_ = status != 0                                            // decides: round 4's answer that broke off
+	_ = status/100 == 5                                        // decides 2: arithmetic and a comparison
+	_ = status == 503                                          // decides
+	_ = status == tooMany                                      // decides K1: a var, not a const
+	_ = map[errkind.Status]bool{408: true}[status]             // decides K2: a map keyed by status
+	_ = tryAgain[status]                                       // decides K2b: the same map in a package var
+	_ = status-500 >= 0                                        // decides 2 K3: arithmetic
+	_ = http.StatusText(int(status)) == "Gateway Timeout"      // decides K9: a conversion out of Status
+	_ = strconv.Itoa(int(status))[0] == '5'                    // decides K10: a conversion out of Status
+	_ = fmt.Sprint(status) == "503"                            // decides: the status's text
+	_ = strings.HasPrefix(resp.Status, "5")                    // decides: the status line's text
+	_ = slices.Contains([]errkind.Status{500, 503}, status)    // decides
+	if slices.Index([]errkind.Status{500, 503}, status) >= 0 { // decides 2: a number made from statuses
+	}
 	switch status {
 	case http.StatusTooManyRequests: // decides
 	}
 	_ = busy(status)
 	_ = later(answer{code: status})
-	var boxed any = status
-	_ = boxed.(int) // decides: a status out of an any
-	ch := make(chan int, 1)
+	_ = answer{code: status} == answer{code: 503} // decides: a struct that holds a status
+	_ = same(status, 503)
+	_ = code(status) == 503    // decides: a conversion to another named type
+	boxed := any(status)       // decides: a status in an any
+	_ = boxed.(errkind.Status) // decides: a status out of an any
+	ch := make(chan errkind.Status, 1)
 	ch <- status
 	_ = <-ch > 499 // decides: through a channel
 	over := func() bool {
 		return status >= 500 // decides: in a closure
 	}
 	_ = over()
-	var held int
+	var held errkind.Status
 	setStatus(&held, resp)
 	_ = held == 429           // decides: written through a pointer
-	_ = max(status, 0) == 503 // decides: through a built-in
+	_ = max(status, 0) == 503 // decides 2: through a built-in
 	var cnt atomic.Int64
-	cnt.Store(int64(status))
-	_ = cnt.Load() == 503 // decides: kept in outside state
+	cnt.Store(int64(status)) // decides: kept in outside state
 	var m sync.Map
-	m.Store("s", status)
-	v, _ := m.Load("s") // decides: a bool from state that holds a status
-	_ = v.(int)         // decides: through a sync.Map
-	// Not decisions: a status shown or counted, and an outcome compared
-	// once OutcomeOf decided it.
+	m.Store("s", status) // decides: through a sync.Map
+	arr := [2]errkind.Status{status}
+	_ = arr[:][0] == 503 // decides: through arr[:]
+	got := map[string]errkind.Status{}
+	put(got, status)
+	_ = got["s"] == 503 // decides: written into a map inside a helper
+	sl := make([]errkind.Status, 1)
+	fill(sl, status)
+	_ = sl[0] == 503 // decides: written into a slice inside a helper
+	sent := make(chan errkind.Status, 1)
+	send(sent, status)
+	_ = <-sent == 503 // decides: sent on a channel inside a helper
+	codes := []errkind.Status{status, 404}
+	slices.SortFunc(codes, func(a, b errkind.Status) int {
+		return int(a - b) // decides 2: a standard-library callback
+	})
+	_ = slices.ContainsFunc(codes, func(s errkind.Status) bool { // decides
+		return s == 503 // decides
+	})
+	_ = []string{"a"}[status] // decides: an index by a status
+	// Not decisions: a status shown, logged, kept or counted, and an
+	// outcome compared once OutcomeOf decided it.
 	_ = fmt.Sprintf("answered %d", status)
-	codes := []int{status}
+	slog.Info("answered", "status", status)
 	_ = len(codes) > 0
 	_ = len(resp.Header) > 100
 	o := errkind.OutcomeOf(errkind.Request{Status: status})
@@ -82,20 +110,50 @@ func Status(resp *http.Response) {
 	_ = errkind.OutcomeOf(errkind.Request{Status: status}) // decides: a second OutcomeOf
 }
 
-func busy(s int) bool { return s == 503 } // decides: a parameter
+func busy(s errkind.Status) bool { return s == 503 } // decides: a parameter
 
 func later(a answer) bool { return a.code >= 500 } // decides: a struct field
 
-func setStatus(p *int, resp *http.Response) { *p = resp.StatusCode }
+func same[T comparable](a, b T) bool { return a == b } // decides: generic code
+
+func setStatus(p *errkind.Status, resp *http.Response) { *p = errkind.Status(resp.StatusCode) }
+
+func put(m map[string]errkind.Status, s errkind.Status) { m["s"] = s }
+
+func fill(sl []errkind.Status, s errkind.Status) { sl[0] = s }
+
+func send(ch chan<- errkind.Status, s errkind.Status) { ch <- s }
+
+// Raw reads a status without its type.
+func Raw(resp *http.Response, r http.Response) {
+	_ = resp.StatusCode == 503 // decides: a StatusCode read as an int
+	_ = r.StatusCode > 499     // decides: from a Response value
+	p := &resp.StatusCode      // decides: its address
+	_ = *p > 0
+	resp.StatusCode = 200 // a status SiegeKit writes
+}
 
 // Writer wraps a ResponseWriter, as the proxy does.
 type Writer struct{ http.ResponseWriter }
 
 // WriteHeader gets a status from net/http, not from a Response.
-func (w Writer) WriteHeader(code int) {
-	_ = code >= 500 // decides: a status net/http hands to WriteHeader
+func (w Writer) WriteHeader(code int) { // decides: a status net/http hands to WriteHeader
+	_ = code >= 500
 	w.ResponseWriter.WriteHeader(code)
 }
+
+// Passer hands the code on and converts it: not a failure.
+type Passer struct{ http.ResponseWriter }
+
+// WriteHeader passes the code on.
+func (w Passer) WriteHeader(code int) {
+	w.ResponseWriter.WriteHeader(code)
+	_ = busy(errkind.Status(code))
+}
+
+type probeErr struct{}
+
+func (probeErr) Error() string { return "busy" }
 
 // Errors decides by an error, however it is matched.
 func Errors(err error) {
@@ -113,10 +171,19 @@ func Errors(err error) {
 			break
 		}
 	}
+	var ne net.Error
+	if errors.As(err, &ne) { // decides
+		_ = ne.Timeout() // decides: a net.Error's method
+	}
+	var pe probeErr
+	_ = strings.Contains(pe.Error(), "busy")           // decides: an own error's text
 	_ = errors.Is(errkind.Of(err), errkind.ErrTimeout) // decides
 	_ = os.IsTimeout(err)                              // decides
 	_ = strings.Contains(err.Error(), "refused")       // decides J10: the error's text
 	_ = strings.Contains(fmt.Sprint(err), "reset")     // decides
+	_ = strings.Contains(fmt.Sprint(pe), "busy")       // decides: a concrete error's text
+	var x any = err
+	_ = x == any(io.EOF) // decides: an error in an any
 	// Not decisions: whether there is an error, errors that say how a run
 	// or a file read ended (ADR 0085), and an error shown.
 	_ = err != nil
@@ -124,12 +191,13 @@ func Errors(err error) {
 	_ = errors.Is(err, os.ErrNotExist)
 	_ = os.IsNotExist(err)
 	_ = fmt.Errorf("probe: %w", err)
+	fmt.Fprintln(os.Stderr, err)
 }
 
 // Slips is what the rule does not follow (ADR 0085): a status's or an
 // error's text kept and matched in another function.
 func Slips(resp *http.Response, err error) {
-	a := answer{note: strconv.Itoa(resp.StatusCode)}
+	a := answer{note: fmt.Sprint(errkind.Status(resp.StatusCode))}
 	_ = matched(a)
 	_ = matched(answer{note: err.Error()})
 }
@@ -138,41 +206,39 @@ func matched(a answer) bool {
 	return strings.HasPrefix(a.note, "5") || strings.Contains(a.note, "refused")
 }
 
-// Gaps holds forms found in the review of PR #122: a select, an atomic
+// Gaps holds forms found in the reviews of PR #122: a select, an atomic
 // function, a pointer field to outside state and copy.
 func Gaps(resp *http.Response) {
-	sc := make(chan int, 1)
+	st := errkind.Status(resp.StatusCode)
+	sc := make(chan errkind.Status, 1)
 	select {
-	case sc <- resp.StatusCode:
+	case sc <- st:
 	case <-resp.Request.Context().Done():
 	}
 	_ = <-sc == 503 // decides: a select's send
 	var n int64
-	atomic.StoreInt64(&n, int64(resp.StatusCode))
-	_ = atomic.LoadInt64(&n) == 503 // decides: an atomic function
-	ch := make(chan int, 1)
-	ch <- resp.StatusCode
+	atomic.StoreInt64(&n, int64(st)) // decides: an atomic function
 	select {
-	case v := <-ch:
+	case v := <-sc:
 		_ = v == 503 // decides: a select's receive
 	case <-resp.Request.Context().Done():
 	}
 	h := &holder{cnt: new(atomic.Int64)}
-	h.cnt.Store(int64(resp.StatusCode))
-	_ = h.read()
-	codes := make([]int, 1)
-	copy(codes, []int{resp.StatusCode})
+	h.cnt.Store(int64(st)) // decides: a pointer field to outside state
+	codes := make([]errkind.Status, 1)
+	copy(codes, []errkind.Status{st})
 	_ = codes[0] == 503 // decides: copy
 }
 
 type holder struct{ cnt *atomic.Int64 }
 
-func (h *holder) read() bool { return h.cnt.Load() == 503 } // decides: a pointer field to outside state
-
-// Drift holds text forms: an error's text indexed, and a status's text in
-// an any.
+// Drift holds text forms: an error's text indexed, a status's text in an
+// any, and a number read back from a status's text.
 func Drift(resp *http.Response, err error) {
+	st := errkind.Status(resp.StatusCode)
 	_ = err.Error()[0] == 'd' // decides: an error's text indexed
-	var x any = strconv.Itoa(resp.StatusCode)
-	_ = x == "503" // decides: a status's text in an any
+	var x any = fmt.Sprint(st)
+	_ = x == "503"                       // decides: a status's text in an any
+	n, _ := strconv.Atoi(fmt.Sprint(st)) // decides: a number from a status's text
+	_ = n == 503                         // decides
 }
