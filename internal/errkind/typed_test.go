@@ -145,6 +145,7 @@ type rule struct {
 	rw     *types.Interface
 	out    []found
 	textOf map[*ssa.Function]map[ssa.Value]bool
+	inside map[*ssa.Function]bool
 }
 
 type found struct {
@@ -252,6 +253,16 @@ func (r *rule) bareStatus(t types.Type) bool {
 		return r.bareStatus(u.Elem())
 	}
 	return false
+}
+
+// decidesIn: decidesInside, once for each function.
+func (r *rule) decidesIn(f *ssa.Function) bool {
+	d, ok := r.inside[f]
+	if !ok {
+		d = r.decidesInside(f, map[*ssa.Function]bool{})
+		r.inside[f] = d
+	}
+	return d
 }
 
 // decidesInside: code that is not SiegeKit's, instantiated with a Status
@@ -689,7 +700,7 @@ func (r *rule) decide(fn *ssa.Function, ins ssa.Instruction) {
 		}
 		// Outside code instantiated with a status may compare, order or
 		// key by it whatever it returns (slices.Max, slices.Sort).
-		if slices.ContainsFunc(r.callees(fn, in), func(f *ssa.Function) bool { return r.decidesInside(f, map[*ssa.Function]bool{}) }) {
+		if slices.ContainsFunc(r.callees(fn, in), r.decidesIn) {
 			r.add(fn, in.Pos(), "a call that reads a status or an error")
 			return
 		}
@@ -705,7 +716,7 @@ func (r *rule) decide(fn *ssa.Function, ins ssa.Instruction) {
 // by its package folder, file, top function and source text.
 func typedDecisions(prog *ssa.Program, all map[*ssa.Function]bool, cg *callgraph.Graph, pkgs []*packages.Package, inScope func(*ssa.Function) bool) []decision {
 	http := prog.ImportedPackage("net/http").Pkg.Scope()
-	r := &rule{cg: cg, textOf: map[*ssa.Function]map[ssa.Value]bool{}, status: prog.ImportedPackage(errkindPath).Pkg.Scope().Lookup("Status").Type(), rw: http.Lookup("ResponseWriter").Type().Underlying().(*types.Interface)}
+	r := &rule{cg: cg, textOf: map[*ssa.Function]map[ssa.Value]bool{}, inside: map[*ssa.Function]bool{}, status: prog.ImportedPackage(errkindPath).Pkg.Scope().Lookup("Status").Type(), rw: http.Lookup("ResponseWriter").Type().Underlying().(*types.Interface)}
 	resp := http.Lookup("Response").Type().Underlying().(*types.Struct)
 	for i := range resp.NumFields() {
 		switch f := resp.Field(i); f.Name() {
