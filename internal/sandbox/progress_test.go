@@ -315,7 +315,9 @@ func TestPullStallRealEngine(t *testing.T) {
 	}
 	t.Setenv("CONTAINERS_REGISTRIES_CONF", conf) // Podman: plain HTTP to this test registry only; Docker allows 127.0.0.0/8
 	oldStall := pullStall
-	pullStall = 5 * time.Second
+	// 10 s: on CI's rootless Podman (amd64, under the parallel package
+	// tests' load) a 5 s limit once ended the slow pull below.
+	pullStall = 10 * time.Second
 	t.Cleanup(func() { pullStall = oldStall })
 	img := reg.host + "/siegekit/stall-test@" + reg.digest
 	rmi := func() {
@@ -326,18 +328,16 @@ func TestPullStallRealEngine(t *testing.T) {
 	rmi()
 	t.Cleanup(rmi)
 
-	// 3 MB at 300 kB/s: about 10 s, twice the stall limit.
-	reg.rate.Store(300_000)
+	// 3 MB at 150 kB/s: about 20 s, twice the stall limit. One attempt
+	// only, so an ended pull shows what the engine showed last.
+	reg.rate.Store(150_000)
 	start := time.Now()
-	if err := e.Pull(context.Background(), img); err != nil {
-		t.Fatalf("a slow pull that kept moving was ended: %v", err)
+	if out, err := e.pullOnce(context.Background(), img); err != nil {
+		t.Fatalf("a slow pull that kept moving was ended after %s: %v\nengine output:\n%s", time.Since(start), err, out)
 	}
 	took := time.Since(start)
 	if took < pullStall {
 		t.Fatalf("pull took %s, shorter than the stall limit: the test shows nothing", took)
-	}
-	if n := reg.blobGets.Load(); n != 1 {
-		t.Errorf("%d layer downloads, want 1 (not repeated)", n)
 	}
 	t.Logf("slow pull: %s", took)
 	rmi()
