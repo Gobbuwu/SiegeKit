@@ -9,12 +9,14 @@
 package probe
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -307,4 +309,33 @@ func Drift(resp *http.Response, err error) {
 	var a answer
 	a.note = err.Error()
 	_ = a.note == "EOF" // a gap, text: an error's text in a local struct
+}
+
+// Round3 holds the forms fresh review 3 of PR #122 found the deny-list
+// version missed, and its false flag.
+func Round3(resp *http.Response, err error, errs []error) {
+	st := errkind.Status(resp.StatusCode)
+	_ = err == syscall.ECONNRESET // decides: a typed constant error (main caught it)
+	switch err {
+	case syscall.ECONNREFUSED: // decides
+	}
+	pending := map[errkind.Status]bool{500: true, 503: true}
+	delete(pending, st) // decides: a delete keyed by a status
+	_ = len(pending) < 2
+	kinds := map[error]bool{io.EOF: true}                                   // a table of sentinels decides nothing
+	delete(kinds, err)                                                      // decides
+	_ = len(slices.Compact([]answer{{code: st}, {code: 503}})) > 1          // decides: outside code compares answers
+	_ = len(slices.Compact(errs)) > 1                                       // decides: outside code compares errors
+	maps.Copy(pending, map[errkind.Status]bool{st: true})                   // decides 2: a map keyed by a status, outside code keying by it
+	slices.SortFunc([]errkind.Status{st, 404}, cmp.Compare[errkind.Status]) // decides: an outside comparator handed on
+	x := any(st)                                                            // decides: printed, and kept
+	fmt.Println(x)
+	var m sync.Map
+	m.Store("s", x)
+	g := slog.Group("g", "status", st) // decides: slog.Group keeps it
+	_ = g
+	var y any = err
+	if t, ok := y.(interface{ Timeout() bool }); ok && t.Timeout() { // decides: an any's error asserted to an interface
+	}
+	_ = len(make([]byte, st)) > 499 // decides: a size from a status
 }
