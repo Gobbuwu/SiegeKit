@@ -31,7 +31,7 @@ func TestSweepRateLimitAndNotes(t *testing.T) {
 	tu := mustTarget(t, srv.URL+"/")
 	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
 	reqs := []Request{{Method: "GET", Path: "/api/v1/chat.getDeletedMessages?roomId=r1", Header: http.Header{"Authorization": {"Bearer A"}}}}
-	res, err := Check(context.Background(), cfg, reqs, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, 10)
+	res, err := Check(context.Background(), sess(cfg), reqs, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, 10)
 	if err != nil {
 		t.Fatal(err)
 	}

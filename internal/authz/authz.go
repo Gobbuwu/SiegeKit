@@ -456,32 +456,14 @@ type Result struct {
 	CTested bool
 }
 
-// send and sleep are replaced in tests.
-var (
-	send  = egress.SendHeader
-	sleep = func(ctx context.Context, d time.Duration) error {
-		t := time.NewTimer(d)
-		defer t.Stop()
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-t.C:
-			return nil
-		}
-	}
-	// now is the clock the request pacing reads; tests fix it, so the
-	// waits they check do not depend on how fast the machine is.
-	now = time.Now
-)
-
 // Check replays the requests one at a time, at most rate per second. acc
 // holds accounts B's and C's sessions; with neither, only requests with
-// no login are tested. C is sent before B (ADR 0051). cfg must
-// be read-only: only GET and HEAD are sent. A request whose URL names an
+// no login are tested. C is sent before B (ADR 0051). sess must be
+// read-only: only GET and HEAD are sent. A request whose URL names an
 // action (ActionReason) is refused: ParseHAR and AddSpecRoutes leave them
 // out (ADR 0048).
-func Check(ctx context.Context, cfg egress.Config, reqs []Request, acc Accounts, rate float64) (Result, error) {
-	if !cfg.ReadOnly {
+func Check(ctx context.Context, sess *egress.Session, reqs []Request, acc Accounts, rate float64) (Result, error) {
+	if !sess.Config().ReadOnly {
 		return Result{}, errors.New("the access-control check sends only GET and HEAD: pass a read-only configuration")
 	}
 	var interval time.Duration
@@ -495,15 +477,12 @@ func Check(ctx context.Context, cfg egress.Config, reqs []Request, acc Accounts,
 		}
 	}
 	res := Result{BTested: acc.B != nil, CTested: acc.C != nil}
-	var last time.Time
+	local := sess.Config().Local
 	do := func(r Request, h http.Header) (Answer, error) {
-		if !last.IsZero() {
-			if err := sleep(ctx, interval-now().Sub(last)); err != nil {
-				return Answer{}, err
-			}
+		if err := sess.Pace(ctx, interval); err != nil {
+			return Answer{}, err
 		}
-		last = now()
-		a, err := send(ctx, cfg, r.Method, r.Path, h, nil, MaxAnswer)
+		a, _, err := sess.Send(ctx, r.Method, r.Path, h, nil, MaxAnswer)
 		if ctx.Err() != nil {
 			return Answer{}, ctx.Err()
 		}
@@ -569,7 +548,7 @@ func Check(ctx context.Context, cfg egress.Config, reqs []Request, acc Accounts,
 		// read whenever the control is read or an answer lines up with
 		// A's with other values.
 		compared := rp.needsAgain() || same(rp.A, rp.C) || same(rp.A, rp.B) || same(rp.A, rp.None)
-		guess := cfg.Local && compared
+		guess := local && compared
 		if (guess && hasID(r.Path)) || rp.needsAgain() {
 			o, err := observe(rp.A, r.Path, guess, func(p string) (Answer, error) {
 				kr := r

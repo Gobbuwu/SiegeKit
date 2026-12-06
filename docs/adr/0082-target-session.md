@@ -3,7 +3,7 @@
 - Status: Accepted (coordinator under the owner's full-control rule, 2026-12-02; plan Q21-Q29 settled by the maintainer 2026-11-30)
 - Date: 2026-12-02
 - Serves: DoD 1.7 (one place for each check's request outcomes, which 03b counts as failures) and DoD 5: Trust-boundary review (SiegeKit's own checks reach ReadOnly and the extra headers through one egress path)
-- Amends: nothing
+- Amends: nothing. Amended by plan step 03c (2026-12-05, below).
 - Related: ADR [0018](0018-egress-proxy.md) (egress), [0070](0070-extra-headers.md) (extra headers), [0071](0071-host-block-detector.md) (host watch), [0076](0076-failures-counted-and-bounded.md) (request outcome), [0078](0078-url-checks-module.md) (URL checks); plan [03](../agents/plan-01-02-03.md) step 03a; threat model T31
 
 ## Context
@@ -49,10 +49,18 @@ Two more points for 03b, which counts failures from these outcomes (`/code-revie
 - A request `SendHeader` refuses before sending (the watch had already blocked, a method a ReadOnly config does not allow, a bad path) has no answer, so the session decides it `NoAnswer`, as backend-live and public-maps did on main. Every caller today returns on the block, or checks ReadOnly first, before reading it; a count in 03b must decide such a request `NotSent` (`ToolGaveUp`) instead, and handle that outcome where callers now treat `ToolGaveUp` as an interrupt.
 - The key check is not paced against the request after it (backend-live's first table read, storage-write's first upload), as on main: `Pace` paces from the previous `Pace`, and `KeyAccepted` sends one request without one. So "at most one request per 200 ms" holds for the table reads and the uploads, not for the key check and the request after it.
 
+## Amendment: access-control on the session (plan 03c, 2026-12-05)
+
+- Serves: DoD 1.7 (one place for each request's outcome, so 03b counts access-control's failures with every other own check's) and DoD 5: Trust-boundary review (the access checks reach ReadOnly, the extra headers and the host watch through the same egress path as the other own checks).
+- Order: 03c before 03b (coordinator, 2026-12-05 23:12Z), so 03b counts every own check in one place and access-control needs no counting code of its own first. 03c had waited on #102's access-control count, which is now part of 03b.
+- `authz.Check` and `authz.WriteCheck` take a `*egress.Session`; their `send`, `sleep` and `now` variables are gone, and their pacing ("wait the rest of the interval since the previous request") is the session's `Pace`, the same rule (rate 0 is no wait in both). `internal/urlcheck` builds a read-only session for access-control and a write session for access-control-write from the configs it built before; `Deps.AuthzCheck` and `Deps.WriteCheck` take the session. authz reads each answer and SendHeader's error as before (the outcome is not read), so the host watch's block still ends the replay with what it read so far; the session's rule for a blocked request (decided by the answer that came, "Not reached today" above) first matters when 03b counts these outcomes.
+- authz's tests reach the target through `Hooks` (plan 03c C2, coordinator): their fakes and fixed clock are unchanged, and the write replay's waits are now checked to be the whole interval. Seeded `Pace(ctx, 0)` in both entry points fails `TestCheck` and `TestWriteCheck`; a seeded wait before the first request fails both (2026-12-05).
+- Equivalence (plan 03c C1): gate run 47581918338 (head 1efe8bf, GitHub runners; podman and docker, amd64 and arm64; Go 1.27.4) built SiegeKit from main and from the branch and ran both against the same app, HAR and accounts; a temporary job printed each `report.json`'s `access-control` and `access-control-write` rows, then was reverted. Juice Shop (write replay): the rows match on all four legs. Next.js Server Actions fixture (both checks): the rows match on all four legs once the per-run workspace UUIDs and Server Action ids, which differ per app build and per created object, are removed. Gitea (write replay): every field matches but `requests` (main 50/48/48/50, branch 49/50/49/50 on docker, podman, podman arm64, docker arm64). The same spread shows between legs with no authz change (8d922b4: 48, 49, 48, 50; 35abcd7: 48 on all four), so it predates this change; its cause is unverified and goes to 03b, which counts these requests (accepted by the coordinator by name for this PR, 2026-12-06).
+
 ## Consequences
 
 - A new request in one of these checks goes through its session; ReadOnly, the extra headers, the cap, the watch and the outcome rule come with it.
-- 03b counts every check's failed requests from the session's outcomes; 03c moves authz (its `send`, `sleep`, `now` and pacing) onto the session.
+- 03b counts every own check's failed requests, access-control's included, from the session's outcomes.
 
 ## Unverified
 

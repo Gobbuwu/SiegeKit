@@ -35,7 +35,7 @@ func runWrites(t *testing.T, u string, es []writeEntry) WriteResult {
 		t.Fatal(err)
 	}
 	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
-	res, err := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+	res, err := WriteCheck(context.Background(), sess(cfg), ws.Writes, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -546,7 +546,7 @@ func TestMethodCheckStopped(t *testing.T) {
 	}
 	t.Cleanup(func() { send = old })
 	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
-	res, _ := WriteCheck(context.Background(), cfg, ws.Writes, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+	res, _ := WriteCheck(context.Background(), sess(cfg), ws.Writes, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
 	rp := replayAs(res, AsC, false)
 	if rp == nil || rp.MethodCheck != methodUnclear || rp.judge() != vUndetermined || !strings.Contains(rp.undeterminedProof(), "were stopped") {
 		t.Fatalf("a stopped method check: %+v", rp)

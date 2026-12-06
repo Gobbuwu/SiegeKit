@@ -32,7 +32,8 @@ func useAuthz(t *testing.T, res authz.Result, err error) *[]authzCall {
 	t.Helper()
 	var calls []authzCall
 	old := authzCheck
-	authzCheck = func(_ context.Context, cfg egress.Config, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
+	authzCheck = func(_ context.Context, sess *egress.Session, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
+		cfg := sess.Config()
 		calls = append(calls, authzCall{cfg, reqs, acc.B, acc.C, rate})
 		return res, err
 	}

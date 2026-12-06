@@ -92,7 +92,7 @@ var authzCheck = &Check{
 		fmt.Fprintf(w, "%s: replaying %d request(s).\n", authz.ID, len(h.Requests))
 		cfg := s.config()
 		cfg.Local, cfg.ReadOnly, cfg.Watch = !s.deployed(), true, u
-		res, err := s.AuthzCheck(ctx, cfg, h.Requests, authz.Accounts{B: s.SessionB, C: s.SessionC}, s.Limits.Rate)
+		res, err := s.AuthzCheck(ctx, newSession(cfg), h.Requests, authz.Accounts{B: s.SessionB, C: s.SessionC}, s.Limits.Rate)
 		if ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}
@@ -170,7 +170,7 @@ var writeCheck = &Check{
 		}
 		fmt.Fprintf(w, "%s: replaying %d write(s).\n", authz.WriteID, len(s.Writes.Writes))
 		cfg := egress.Config{Target: s.Target, Addrs: s.Addrs, Header: s.Header, Version: s.Version, Watch: u}
-		res, err := s.WriteCheck(ctx, cfg, s.Writes.Writes, authz.Accounts{B: s.SessionB, C: s.SessionC}, s.HARUser, s.Limits.Rate, s.Mode)
+		res, err := s.WriteCheck(ctx, newSession(cfg), s.Writes.Writes, authz.Accounts{B: s.SessionB, C: s.SessionC}, s.HARUser, s.Limits.Rate, s.Mode)
 		if ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}

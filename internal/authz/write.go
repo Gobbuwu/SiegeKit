@@ -968,13 +968,13 @@ func plainCreate(w Write, loginName string) bool {
 // WriteCheck replays each write with no login, then as account C, then as
 // account B (acc, each nil for none), one request at a time, at most rate
 // per second (ADR 0074 item 5, amending ADR 0051). It changes data, so
-// it runs only on local targets with a configuration that allows writes
-// (ADR 0049).
-func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts, loginName string, rate float64, mode target.Mode) (WriteResult, error) {
+// it runs only on local targets with a session whose configuration allows
+// writes (ADR 0049).
+func WriteCheck(ctx context.Context, sess *egress.Session, ws []Write, acc Accounts, loginName string, rate float64, mode target.Mode) (WriteResult, error) {
 	if mode != target.Local {
 		return WriteResult{}, errors.New("the write replay runs only on local targets")
 	}
-	if cfg.ReadOnly {
+	if sess.Config().ReadOnly {
 		return WriteResult{}, errors.New("the write replay sends POST, PUT, PATCH and DELETE: a read-only configuration cannot")
 	}
 	var interval time.Duration
@@ -982,17 +982,13 @@ func WriteCheck(ctx context.Context, cfg egress.Config, ws []Write, acc Accounts
 		interval = time.Duration(float64(time.Second) / rate)
 	}
 	res := WriteResult{BTested: acc.B != nil, CTested: acc.C != nil}
-	var last time.Time
 	var lastHeader http.Header
 	do := func(method, p string, h http.Header, body []byte) (Answer, error) {
 		lastHeader = nil
-		if !last.IsZero() {
-			if err := sleep(ctx, interval-now().Sub(last)); err != nil {
-				return Answer{}, err
-			}
+		if err := sess.Pace(ctx, interval); err != nil {
+			return Answer{}, err
 		}
-		last = now()
-		a, err := send(ctx, cfg, method, p, h, body, MaxAnswer)
+		a, _, err := sess.Send(ctx, method, p, h, body, MaxAnswer)
 		if ctx.Err() != nil {
 			return Answer{}, ctx.Err()
 		}

@@ -97,12 +97,13 @@ func TestHostBlocked(t *testing.T) {
 	// and keeps the finding it made before.
 	var ac []authzCall
 	stub := authzFake(basketLeak, nil, &ac)
-	s = newScan(t, basketInputs(t), Deps{AuthzCheck: func(ctx context.Context, cfg egress.Config, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
+	s = newScan(t, basketInputs(t), Deps{AuthzCheck: func(ctx context.Context, sess *egress.Session, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
+		cfg := sess.Config()
 		if cfg.Watch == nil {
 			t.Error("access-control is not watched")
 		}
 		h.blocked.Store(true)
-		return stub(ctx, cfg, reqs, acc, rate)
+		return stub(ctx, sess, reqs, acc, rate)
 	}}, authz.ID)
 	h = watchHost(t, s)
 	o = run(t, s)
@@ -113,8 +114,9 @@ func TestHostBlocked(t *testing.T) {
 
 	// WholeRun, the block seen in the replay (D3): the replay ends at the
 	// 10th block page.
-	s = newScan(t, basketInputs(t), Deps{AuthzCheck: func(ctx context.Context, cfg egress.Config, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
-		res, _ := stub(ctx, cfg, reqs, acc, rate)
+	s = newScan(t, basketInputs(t), Deps{AuthzCheck: func(ctx context.Context, sess *egress.Session, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
+		cfg := sess.Config()
+		res, _ := stub(ctx, sess, reqs, acc, rate)
 		h.blocked.Store(true)
 		c := cfg
 		c.Target, c.Addrs = h.url, []netip.Addr{netip.MustParseAddr("127.0.0.1")}
@@ -141,11 +143,11 @@ func TestErrorThenBlock(t *testing.T) {
 	const broke = "the replay broke: connection reset by peer"
 	var h *hostPage
 	for id, d := range map[string]Deps{
-		authz.ID: {AuthzCheck: func(context.Context, egress.Config, []authz.Request, authz.Accounts, float64) (authz.Result, error) {
+		authz.ID: {AuthzCheck: func(context.Context, *egress.Session, []authz.Request, authz.Accounts, float64) (authz.Result, error) {
 			h.blocked.Store(true)
 			return authz.Result{Requests: 2}, errors.New(broke)
 		}},
-		authz.WriteID: {WriteCheck: func(context.Context, egress.Config, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error) {
+		authz.WriteID: {WriteCheck: func(context.Context, *egress.Session, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error) {
 			h.blocked.Store(true)
 			return authz.WriteResult{Requests: 2}, errors.New(broke)
 		}},
@@ -185,13 +187,13 @@ func TestInterrupted(t *testing.T) {
 			}}
 		}},
 		{authz.ID, basketInputs, func(stop func()) Deps {
-			return Deps{AuthzCheck: func(context.Context, egress.Config, []authz.Request, authz.Accounts, float64) (authz.Result, error) {
+			return Deps{AuthzCheck: func(context.Context, *egress.Session, []authz.Request, authz.Accounts, float64) (authz.Result, error) {
 				stop()
 				return authz.Result{}, context.Canceled
 			}}
 		}},
 		{authz.WriteID, func(t *testing.T) Inputs { in := writesInputs(t); in.ReplayWrites = true; return in }, func(stop func()) Deps {
-			return Deps{WriteCheck: func(context.Context, egress.Config, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error) {
+			return Deps{WriteCheck: func(context.Context, *egress.Session, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error) {
 				stop()
 				return authz.WriteResult{}, context.Canceled
 			}}
