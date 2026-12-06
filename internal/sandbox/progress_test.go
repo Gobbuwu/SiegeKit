@@ -203,6 +203,21 @@ func TestPullStall(t *testing.T) {
 	}
 }
 
+// TestPullWithoutTerminal: where no terminal can be opened, the pull still
+// runs, quietly and with no progress limit, as before ADR 0086.
+func TestPullWithoutTerminal(t *testing.T) {
+	e, calls := stallEngine(t, 200*time.Millisecond, `echo "$@" > "$(dirname "$0")/args"; sleep 1`)
+	openTerminal = func() (*os.File, *os.File, error) { return nil, nil, errors.New("no ptys left") }
+	t.Cleanup(func() { openTerminal = openPTY })
+	if err := e.Pull(context.Background(), testImage); err != nil || calls() != 1 {
+		t.Errorf("err %v, %d pulls", err, calls())
+	}
+	args, _ := os.ReadFile(filepath.Join(filepath.Dir(e.Bin), "args"))
+	if strings.TrimSpace(string(args)) != "pull --quiet "+testImage {
+		t.Errorf("engine args %q", args)
+	}
+}
+
 // TestPullChildHoldsTerminal: an engine that leaves a child holding the
 // terminal does not hold the pull past waitDelay.
 func TestPullChildHoldsTerminal(t *testing.T) {

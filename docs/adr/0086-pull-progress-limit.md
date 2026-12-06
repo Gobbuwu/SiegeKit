@@ -31,18 +31,20 @@ Measured on 2026-12-06 in the development sandbox (Ubuntu 24.04 container, linux
 5. The error says which image stalled, for how long, and what the engine showed last: `download failed: IMAGE stalled: no download progress for 5m0s; the engine last showed: LINE (attempt 4 of 4): timed out`, typed `errkind.ErrTimeout`. `deps.Install` reports it as today ("could not install TOOL: ..."). It names the download, never the target.
 6. The engine's error line is read from the same output with control sequences removed, so ADR 0081's words and hint apply unchanged (M7). A child of the engine that keeps the terminal open holds the pull at most `waitDelay` (5 s) after the engine exits.
 7. The gate's `.github/gate/pull.sh` keeps `pull -q`: it starts the gate's own apps, not a person's run.
+8. Once an image's download from a registry stalled on every attempt, `deps.Install` does not try that registry's other images; each of their checks says "not downloaded, because the download of TOOL from HOST stalled". Images from other registries are still tried. A stalled registry then costs one image's attempts (about 20 minutes), not every image's (review checklist 11: repeated failures from one host stop further calls). Other failures keep ADR 0081's rule: each image is tried.
+9. Where no pseudo-terminal can be opened (no `/dev/ptmx`, or none left), the pull runs as before, `pull --quiet` with no progress limit, rather than not at all.
 
 ## Consequences
 
 - A stalled registry no longer hangs a run; every check that needed the image says why it did not run.
-- Output on a terminal costs memory only for lines not seen before (at most 100,000 kept; past that they are forgotten, which can only make a stall look like progress once) and the last 64 KiB of text.
+- Output on a terminal costs memory only for lines not seen before (at most 100,000 kept, 8-byte hashes; past that they are forgotten, which can only make a stall look like progress once) and the last 64 KiB of text.
 - If an engine printed nothing on a terminal, every pull of it would be ended after 5 quiet minutes, so a pull longer than that would fail; `TestPullStallRealEngine` checks both engines in CI for this.
 
 ## Verification
 
 - `TestOpenPTY` (Linux and macOS): the child sees a terminal on stdout and stderr, 40 by 160.
 - `TestProgressRule`, `TestProgressOutput`: recorded Docker and Podman output (moving bytes, redraws, frozen and decaying speeds, ticking timers and ETAs, lines split across reads, an endless line); no control sequence is kept; the error line after bars is still final.
-- `TestPullStall` (fake engine, 400 ms limit): a pull that moves for 7.5 times the limit is not ended; silent and redrawn stalls are ended 4 times and typed; stall then success; no output; an error after progress is still final. `TestPullChildHoldsTerminal`.
+- `TestPullStall` (fake engine, 400 ms limit): a pull that moves for 7.5 times the limit is not ended; silent and redrawn stalls are ended 4 times and typed; stall then success; no output; an error after progress is still final. `TestPullChildHoldsTerminal`, `TestPullWithoutTerminal` (item 9). `TestInstallStopsAfterStall` (item 8; fails on the code before it).
 - `TestPullStallRealEngine` (container tests, 5 s limit, a local registry over plain HTTP): a 3 MB layer at 300 kB/s (about 10 s) is pulled in one attempt; a download that stalls after 1 MB is ended and the next attempt installs the image. Passed locally on Docker 29.9.3 and Podman 4.9.3 (rootful, amd64); with `--quiet` put back, the slow pull is ended on both, so the test tells the two apart. CI runs it on rootless Podman and Docker, amd64 and arm64.
 
 ## Unverified (accepted by name by the coordinator, 2026-12-06 18:55Z, unless verified in the PR)
@@ -50,6 +52,7 @@ Measured on 2026-12-06 in the development sandbox (Ubuntu 24.04 container, linux
 - A2: Docker's CLI on macOS (Colima, Docker Desktop) prints the same progress on a terminal. It is the same CLI; macOS CI runs no engine.
 - A3: Podman's remote client (podman machine on macOS) prints progress on a terminal. If it does not, a pull there longer than 5 minutes fails as stalled.
 - How long Podman's commit phase stays quiet on a slow disk (M5 is a fast machine).
+- Known gap: with no pseudo-terminal (item 9) a stalled pull still hangs until Ctrl+C, as before.
 
 ## Alternatives considered
 

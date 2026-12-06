@@ -387,6 +387,10 @@ func Install(ctx context.Context, eng Engine, ex runner.Executor, deps, chosen [
 	}
 	un := map[string]report.Unavailable{}
 	hasImage := map[string]bool{}
+	// stalled names, per registry, the image whose download stalled on
+	// every attempt (ADR 0086): the registry's other images are not tried,
+	// so a stalled registry costs one image's attempts, not every image's.
+	stalled := map[string]string{}
 	for _, d := range deps {
 		if d.Kind != Image {
 			continue
@@ -401,10 +405,20 @@ func Install(ctx context.Context, eng Engine, ex runner.Executor, deps, chosen [
 				un[m.ID] = notChosen(d)
 			}
 		default:
+			host, _, _ := strings.Cut(d.Image, "/")
+			if first, ok := stalled[host]; ok {
+				for _, m := range d.users() {
+					un[m.ID] = report.Fail(report.CauseMissingDependency, fmt.Sprintf("could not install %s: not downloaded, because the download of %s from %s stalled", d.Name(), first, host))
+				}
+				continue
+			}
 			fmt.Fprintf(out, "Downloading %s...\n", d.Name())
 			if err := eng.Pull(ctx, d.Image); err != nil {
 				if ctx.Err() != nil {
 					return nil, nil, ctx.Err()
+				}
+				if errkind.Of(err) == errkind.ErrTimeout {
+					stalled[host] = d.Name()
 				}
 				for _, m := range d.users() {
 					un[m.ID] = report.Fail(report.CauseMissingDependency, fmt.Sprintf("could not install %s: %v", d.Name(), err))

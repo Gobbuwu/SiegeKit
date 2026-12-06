@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/runner"
@@ -287,6 +288,73 @@ func TestInstallPullFailure(t *testing.T) {
 	cancel()
 	if _, _, err := Install(ctx, e, noRun{t}, ds, ds, Roots{Data: t.TempDir()}, func(Dep) report.Unavailable { return report.Unavailable{} }, &out); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled: %v", err)
+	}
+}
+
+type stallFirst struct {
+	eng
+	pulls []string
+}
+
+func (e *stallFirst) Pull(_ context.Context, image string) error {
+	e.pulls = append(e.pulls, image)
+	if len(e.pulls) == 1 {
+		return fmt.Errorf("download failed: %s stalled (attempt 4 of 4): %w", image, errkind.ErrTimeout)
+	}
+	return errors.New("registry unreachable")
+}
+
+// TestInstallStopsAfterStall: once a download from a registry stalled on
+// every attempt, that registry's other images are not tried and say why;
+// another failure does not stop the rest (ADR 0086).
+func TestInstallStopsAfterStall(t *testing.T) {
+	LookPath = func(string) (string, error) { return "", errors.New("none") }
+	t.Cleanup(func() { LookPath = defaultLookPath })
+	ms := builtins(t, "trivy", "gitleaks", "gosec", "bandit")
+	e := &stallFirst{eng: eng{have: map[string]bool{}}}
+	ds, err := Plan(context.Background(), e, ms, Roots{Data: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	un, _, err := Install(context.Background(), e, noRun{t}, ds, ds, Roots{Data: t.TempDir()}, func(Dep) report.Unavailable { return report.Unavailable{} }, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _, _ := strings.Cut(e.pulls[0], "/")
+	for _, p := range e.pulls[1:] {
+		if host, _, _ := strings.Cut(p, "/"); host == first {
+			t.Errorf("%s pulled after a stall on %s", p, first)
+		}
+	}
+	var skipped, otherHost int
+	for _, d := range ds {
+		if d.Kind != Image {
+			continue
+		}
+		host, _, _ := strings.Cut(d.Image, "/")
+		for _, m := range d.users() {
+			r := un[m.ID].Reason()
+			switch {
+			case d.Image == e.pulls[0]:
+				if !strings.Contains(r, "stalled") {
+					t.Errorf("%s: %q", m.ID, r)
+				}
+			case host == first:
+				skipped++
+				if un[m.ID].Status() != report.Failed || !strings.Contains(r, "not downloaded, because the download of") || !strings.Contains(r, "from "+first+" stalled") {
+					t.Errorf("%s: %q", m.ID, r)
+				}
+			default:
+				otherHost++
+				if !strings.Contains(r, "registry unreachable") {
+					t.Errorf("%s: %q", m.ID, r)
+				}
+			}
+		}
+	}
+	if skipped == 0 || otherHost == 0 {
+		t.Errorf("test shows nothing: %d skipped on %s, %d on another registry (pulls %v)", skipped, first, otherHost, e.pulls)
 	}
 }
 

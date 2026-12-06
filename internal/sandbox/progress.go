@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"errors"
+	"hash/maphash"
 	"os"
 	"regexp"
 	"sync"
@@ -31,9 +32,11 @@ var (
 // lineMax bounds a line kept while waiting for its end.
 const lineMax = 4 << 10
 
-// seenMax bounds the lines remembered; past it they are forgotten, which
-// can only make a stall look like progress once.
+// seenMax bounds the lines remembered (by hash, 8 bytes each); past it
+// they are forgotten, which can only make a stall look like progress once.
 const seenMax = 100_000
+
+var seenSeed = maphash.MakeSeed()
 
 // progress reads a pull's terminal output (ADR 0086). Progress is a line,
 // with its control sequences, speeds and timers taken out, that was not
@@ -43,13 +46,13 @@ const seenMax = 100_000
 type progress struct {
 	mu      sync.Mutex
 	partial []byte
-	seen    map[string]struct{}
+	seen    map[uint64]struct{}
 	tail    tailBuffer
 	moved   chan struct{}
 }
 
 func newProgress() *progress {
-	return &progress{seen: map[string]struct{}{}, moved: make(chan struct{}, 1)}
+	return &progress{seen: map[uint64]struct{}{}, moved: make(chan struct{}, 1)}
 }
 
 // readFrom reads f until it fails: EIO on Linux once every copy of the
@@ -99,8 +102,12 @@ func (p *progress) line(b []byte) {
 		return
 	}
 	p.tail.Write(append(text, '\n'))
-	key := string(bytes.TrimSpace(moving.ReplaceAll(text, nil)))
-	if _, ok := p.seen[key]; ok || key == "" {
+	moved := bytes.TrimSpace(moving.ReplaceAll(text, nil))
+	if len(moved) == 0 {
+		return
+	}
+	key := maphash.Bytes(seenSeed, moved)
+	if _, ok := p.seen[key]; ok {
 		return
 	}
 	if len(p.seen) >= seenMax {

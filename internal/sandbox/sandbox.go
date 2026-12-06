@@ -980,15 +980,25 @@ func (e *Engine) Pull(ctx context.Context, image string) error {
 	}
 }
 
+// openTerminal opens the pull's terminal; tests replace it.
+var openTerminal = openPTY
+
 // pullOnce runs one pull on a pseudo-terminal, where both engines print
 // byte progress (ADR 0086), and ends it when no progress shows for
 // pullStall. out is the engine's output without control sequences;
 // stalled says the stall ended it. image is checked against reImage by
 // Pull.
 func (e *Engine) pullOnce(ctx context.Context, image string) (out string, stalled bool, err error) {
-	ptm, pts, err := openPTY()
+	ptm, pts, err := openTerminal()
 	if err != nil {
-		return "", false, fmt.Errorf("open a terminal for the engine's progress: %w", err)
+		// No terminal to show progress on (no /dev/ptmx, or none left):
+		// the pull runs as before ADR 0086, with no progress limit, rather
+		// than not at all.
+		cmd := e.command(ctx, bounded, "pull", "--quiet", image)
+		var tail tailBuffer
+		cmd.Stdout, cmd.Stderr = io.Discard, &tail
+		err := cmd.Run()
+		return tail.String(), false, err
 	}
 	defer ptm.Close()
 	pctx, stop := context.WithCancelCause(ctx)
