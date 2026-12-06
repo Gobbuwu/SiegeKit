@@ -232,3 +232,39 @@ func saved(id string, status report.Status, cause report.Cause, reason string, r
 	}
 	return p
 }
+
+// An advisory that got a CVE between runs (Trivy then reports the CVE with
+// the old GHSA as an alias) is the same finding, not a new one and a fixed
+// one (ADR 0083), also against a report saved before aliases were kept.
+func TestCompareRenamedAdvisory(t *testing.T) {
+	dep := func(rule string, aliases ...string) findings.Finding {
+		x := findings.Finding{RuleID: rule, Aliases: aliases, Family: "sca", Location: findings.Location{URI: "uv.lock", StartLine: 1}, Sources: []findings.Source{{Plugin: "trivy", RuleID: rule}}}
+		x.ComputeFingerprint()
+		return x
+	}
+	trivy := []report.PluginResult{saved("trivy", report.Ran, "", "", 0, 1)}
+	for name, c := range map[string]struct{ prev, cur findings.Finding }{
+		"GHSA got a CVE":         {dep("GHSA-x"), dep("CVE-1", "GHSA-x")},
+		"CVE dropped":            {dep("CVE-1", "GHSA-x"), dep("GHSA-x")},
+		"both runs have aliases": {dep("CVE-1", "GHSA-x"), dep("GHSA-x", "PYSEC-1")},
+	} {
+		d := Compare(&report.Run{Findings: []findings.Finding{c.prev}}, &report.Run{Plugins: trivy, Findings: []findings.Finding{c.cur}})
+		if len(d.New) > 0 || len(d.Fixed) > 0 || len(d.Still) != 1 {
+			t.Errorf("%s: new %d, fixed %d, still %d", name, len(d.New), len(d.Fixed), len(d.Still))
+		}
+	}
+	// An alias names the advisory, not the place, and only dependency
+	// findings are compared by alias.
+	moved := dep("CVE-1", "GHSA-x")
+	moved.Location.StartLine = 2
+	moved.ComputeFingerprint()
+	notDep := dep("CVE-1", "GHSA-x")
+	notDep.Family = "sast"
+	notDep.ComputeFingerprint()
+	for name, cur := range map[string]findings.Finding{"another place": moved, "not a dependency": notDep} {
+		d := Compare(&report.Run{Findings: []findings.Finding{dep("GHSA-x")}}, &report.Run{Plugins: trivy, Findings: []findings.Finding{cur}})
+		if len(d.New) != 1 || len(d.Fixed) != 1 {
+			t.Errorf("%s: new %d, fixed %d", name, len(d.New), len(d.Fixed))
+		}
+	}
+}

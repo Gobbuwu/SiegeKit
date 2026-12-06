@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -82,6 +83,10 @@ type Finding struct {
 	Confidence string   `json:"confidence,omitempty"`
 	// HelpURI is the tool's page about the rule (https only), for fixing it.
 	HelpURI string `json:"helpUri,omitempty"`
+	// Aliases are other IDs of the same advisory, from the tool (Trivy's
+	// VendorIDs): the primary ID can change when the advisory gets a CVE
+	// (ADR 0083). They are not part of the fingerprint.
+	Aliases []string `json:"aliases,omitempty"`
 	// Fingerprint identifies the same issue across runs and tools.
 	Fingerprint string `json:"fingerprint"`
 	// Answers are the answers a URL finding was read from, when the check
@@ -105,10 +110,13 @@ type Answer struct {
 // their rule IDs differ, so they deduplicate across tools. Dependency
 // findings are keyed by advisory ID instead: one manifest line can carry many
 // different vulnerabilities that share a CWE.
-func (f *Finding) key() string {
-	what := "rule:" + f.RuleID
+func (f *Finding) key() string { return f.keyFor(f.RuleID) }
+
+// keyFor is the key f has under the rule or advisory ID id.
+func (f *Finding) keyFor(id string) string {
+	what := "rule:" + id
 	if f.Family == "sca" {
-		what = "advisory:" + f.RuleID
+		what = "advisory:" + id
 	} else if len(f.CWEs) > 0 {
 		c := append([]string(nil), f.CWEs...)
 		sort.Strings(c)
@@ -122,9 +130,44 @@ func (f *Finding) key() string {
 }
 
 // ComputeFingerprint sets f.Fingerprint from its key.
-func (f *Finding) ComputeFingerprint() {
-	sum := sha256.Sum256([]byte(f.key()))
-	f.Fingerprint = hex.EncodeToString(sum[:16])
+func (f *Finding) ComputeFingerprint() { f.Fingerprint = fingerprint(f.key()) }
+
+func fingerprint(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:16])
+}
+
+// MaxAliases is the most other IDs kept per finding.
+const MaxAliases = 32
+
+// SortAliases sorts ids, drops repeats and keeps at most MaxAliases.
+func SortAliases(ids []string) []string {
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	if len(ids) > MaxAliases {
+		ids = ids[:MaxAliases]
+	}
+	return slices.Clip(ids)
+}
+
+// MatchKeys returns the keys under which f is the same issue as a finding
+// of another run: its fingerprint and, for a dependency finding, the
+// fingerprint it has under each of its aliases. An advisory whose primary
+// ID changed between runs (a GHSA that got a CVE) then still matches
+// (ADR 0083).
+func (f Finding) MatchKeys() []string {
+	fp := f.Fingerprint
+	if fp == "" {
+		fp = fingerprint(f.key())
+	}
+	keys := []string{fp}
+	if f.Family != "sca" {
+		return keys
+	}
+	for _, a := range f.Aliases {
+		keys = append(keys, fingerprint(f.keyFor(a)))
+	}
+	return keys
 }
 
 // Dedupe merges findings with the same fingerprint, keeping the most
@@ -147,6 +190,12 @@ func Dedupe(in []Finding) []Finding {
 			continue
 		}
 		existing := &out[i]
+		// The same advisory from two packages at one place: keep the
+		// other IDs both carry (ADR 0083).
+		var aliases []string
+		if f.RuleID == existing.RuleID {
+			aliases = SortAliases(slices.Concat(existing.Aliases, f.Aliases))
+		}
 		if f.Severity > existing.Severity {
 			kept, help := existing.Sources, existing.HelpURI
 			*existing = f
@@ -156,6 +205,9 @@ func Dedupe(in []Finding) []Finding {
 			}
 		} else if existing.HelpURI == "" {
 			existing.HelpURI = f.HelpURI
+		}
+		if aliases != nil {
+			existing.Aliases = aliases
 		}
 		for _, s := range f.Sources {
 			if !containsSource(existing.Sources, s) {

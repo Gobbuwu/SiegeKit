@@ -301,3 +301,82 @@ func saved(id string, status report.Status, cause report.Cause, reason string, r
 	}
 	return p
 }
+
+// trivyRun is the gate's flask case (job 145839229432, 2026-12-05): the
+// answer recorded GHSA-6q48-6c7w-9gw2, then osv.dev gave the advisory a CVE
+// and Trivy's database made the CVE its primary ID, keeping the GHSA as a
+// vendor ID (ADR 0083).
+func trivyRun(rule string, aliases ...string) *report.Run {
+	return &report.Run{
+		Environment: &report.Environment{Engine: &report.Engine{Name: "docker"}},
+		Plugins:     []report.PluginResult{saved("trivy", report.Ran, "", "", 0, 1)},
+		Findings: []findings.Finding{{RuleID: rule, Aliases: aliases, Family: "sca", Location: findings.Location{URI: "uv.lock", StartLine: 1},
+			Sources: []findings.Source{{Plugin: "trivy", RuleID: rule}}}},
+	}
+}
+
+func TestCompareAliases(t *testing.T) {
+	answer := func(match string, keys ...string) *Answers {
+		return &Answers{Fixture: "f", Measured: "m", Checks: map[string]Check{"trivy": {Status: "ran", Match: match, Findings: keys}}}
+	}
+	const ghsa, cve = "GHSA-6q48-6c7w-9gw2", "CVE-2026-144304"
+	for name, c := range map[string]struct {
+		a    *Answers
+		r    *report.Run
+		want []string
+	}{
+		"renamed, answer has the old ID":        {answer(Includes, ghsa+" uv.lock:1"), trivyRun(cve, ghsa, "PYSEC-2026-4320"), nil},
+		"renamed, exact":                        {answer(Exact, ghsa+" uv.lock:1"), trivyRun(cve, ghsa), nil},
+		"same ID":                               {answer(Exact, cve+" uv.lock:1"), trivyRun(cve, ghsa), nil},
+		"CVE dropped, answer has the GHSA":      {answer(Exact, ghsa+" uv.lock:1"), trivyRun(ghsa), nil},
+		"alias at another place does not count": {answer(Includes, ghsa+" uv.lock:2"), trivyRun(cve, ghsa), []string{"trivy: missed " + ghsa + " uv.lock:2"}},
+		// Accepted limitation (ADR 0083): an answer recorded under a CVE
+		// misses once the CVE is dropped; the line says what to record.
+		"CVE dropped, answer has the CVE": {answer(Exact, cve+" uv.lock:1"), trivyRun(ghsa, "PYSEC-2026-4320"), []string{
+			"trivy: missed " + cve + " uv.lock:1; at the same place the run reports " + ghsa + " or PYSEC-2026-4320",
+			"trivy: new finding " + ghsa + " uv.lock:1, not in the known answer"}},
+		"no shared ID, includes": {answer(Includes, "GHSA-aaaa-bbbb-cccc uv.lock:1"), trivyRun(cve, ghsa), []string{
+			"trivy: missed GHSA-aaaa-bbbb-cccc uv.lock:1; at the same place the run reports " + cve + " or " + ghsa}},
+	} {
+		if got := Compare(c.a, c.r, "docker").Failures; !slices.Equal(got, c.want) {
+			t.Errorf("%s: failures = %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+func TestAliasesInNotMetYetAndByRule(t *testing.T) {
+	r := trivyRun("CVE-2", "GHSA-x")
+	a := &Answers{Fixture: "f", Measured: "m", Checks: map[string]Check{"trivy": {Status: "ran", Match: Includes, ByRule: true, Findings: []string{"GHSA-x"}, Why: "w"}}}
+	if got := Compare(a, r, "docker").Failures; len(got) > 0 {
+		t.Errorf("byRule under an alias: %q", got)
+	}
+	a.Checks["trivy"] = Check{Status: "ran"}
+	a.NotMetYet = []Gap{{Check: "trivy", Finding: "GHSA-x uv.lock:1", Needs: "n", Confirmed: "c"}}
+	if got := Compare(a, r, "docker").Failures; !slices.Contains(got, `trivy: now finds "GHSA-x uv.lock:1", listed as not met yet (n): move it into the check's findings`) {
+		t.Errorf("not met yet under an alias: %q", got)
+	}
+}
+
+func TestObserveAliasesOnlyOfOwnID(t *testing.T) {
+	r := trivyRun("CVE-2", "GHSA-x")
+	r.Findings[0].Sources = append(r.Findings[0].Sources, findings.Source{Plugin: "other", RuleID: "R1"})
+	r.Plugins = append(r.Plugins, saved("other", report.Ran, "", "", 0, 1))
+	obs := Observe(r)
+	if got := obs["trivy"].Aliases["CVE-2 uv.lock:1"]; !slices.Equal(got, []string{"GHSA-x uv.lock:1"}) {
+		t.Errorf("trivy aliases = %q", got)
+	}
+	if len(obs["other"].Aliases) > 0 {
+		t.Errorf("another rule took the advisory's aliases: %q", obs["other"].Aliases)
+	}
+}
+
+// A missed byRule answer has no place, so it names nothing "at the same
+// place" (review of PR #118).
+func TestMissedByRuleNamesNoPlace(t *testing.T) {
+	a := answers()
+	a.Checks["zap-active"] = Check{Status: "ran", Match: Includes, ByRule: true, Findings: []string{"10038"}, Why: "crawl varies"}
+	got := Compare(a, run("podman"), "podman").Failures
+	if !slices.Equal(got, []string{"zap-active: missed 10038"}) {
+		t.Errorf("failures = %q", got)
+	}
+}

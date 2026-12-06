@@ -1,6 +1,8 @@
 package findings
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -121,5 +123,41 @@ func TestDedupeKeepsHelpURI(t *testing.T) {
 	b.HelpURI = "https://example.com/b608"
 	if out := Dedupe([]Finding{a, b}); len(out) != 1 || out[0].HelpURI != b.HelpURI {
 		t.Fatalf("help link lost: %+v", out)
+	}
+}
+
+// One advisory in two packages of a lock file whose packages share a line
+// (uv.lock: line 1) is one finding; it keeps the other IDs of both, also
+// when the second is more severe (ADR 0083).
+func TestDedupeMergesAliases(t *testing.T) {
+	dep := func(sev Severity, aliases ...string) Finding {
+		return Finding{RuleID: "CVE-1", Severity: sev, Family: "sca", Aliases: aliases, Location: Location{URI: "uv.lock", StartLine: 1}, Sources: []Source{{Plugin: "trivy", RuleID: "CVE-1"}}}
+	}
+	for name, in := range map[string][]Finding{
+		"less severe second": {dep(High, "GHSA-b"), dep(Low, "GHSA-a", "GHSA-b")},
+		"more severe second": {dep(Low, "GHSA-b"), dep(High, "GHSA-a")},
+	} {
+		out := Dedupe(in)
+		if len(out) != 1 || !slices.Equal(out[0].Aliases, []string{"GHSA-a", "GHSA-b"}) {
+			t.Errorf("%s: %+v", name, out)
+		}
+	}
+	// Findings merged by CWE have different rule IDs: an alias belongs to
+	// its own rule's ID only.
+	a := Finding{RuleID: "G1", CWEs: []string{"CWE-89"}, Aliases: []string{"X-1"}, Location: Location{URI: "a.go", StartLine: 1}}
+	b := Finding{RuleID: "B2", CWEs: []string{"CWE-89"}, Severity: High, Aliases: []string{"Y-1"}, Location: Location{URI: "a.go", StartLine: 1}}
+	if out := Dedupe([]Finding{a, b}); len(out) != 1 || !slices.Equal(out[0].Aliases, []string{"Y-1"}) {
+		t.Errorf("CWE merge: %+v", out)
+	}
+}
+
+func TestSortAliasesCaps(t *testing.T) {
+	var ids []string
+	for i := range MaxAliases + 3 {
+		ids = append(ids, fmt.Sprintf("GHSA-%03d", MaxAliases+3-i), "GHSA-000")
+	}
+	got := SortAliases(ids)
+	if len(got) != MaxAliases || got[0] != "GHSA-000" || !slices.IsSorted(got) || len(slices.Compact(slices.Clone(got))) != MaxAliases {
+		t.Errorf("SortAliases = %q", got)
 	}
 }

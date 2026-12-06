@@ -156,10 +156,7 @@ func Comparison(id string, prev, cur *report.Run) *report.Comparison {
 	for _, f := range d.New {
 		c.New = append(c.New, f.Fingerprint)
 	}
-	inCur := map[string]bool{}
-	for _, f := range cur.Findings {
-		inCur[f.Fingerprint] = true
-	}
+	inCur := matchKeys(cur.Findings)
 	// A check that is not in cur at all was left out by --only or --skip;
 	// one skipped for its profile was left out by --profile.
 	leftOut := map[string]bool{}
@@ -168,7 +165,7 @@ func Comparison(id string, prev, cur *report.Run) *report.Comparison {
 	}
 	for _, f := range d.Still {
 		switch {
-		case inCur[f.Fingerprint]:
+		case anyIn(f.MatchKeys(), inCur):
 			c.StillPresent++
 		case slices.ContainsFunc(f.Sources, func(s findings.Source) bool { out, listed := leftOut[s.Plugin]; return listed && !out }):
 			c.NotRechecked = append(c.NotRechecked, f)
@@ -179,7 +176,8 @@ func Comparison(id string, prev, cur *report.Run) *report.Comparison {
 	return c
 }
 
-// Diff compares two runs by finding fingerprint.
+// Diff compares two runs by finding fingerprint, and dependency findings
+// also by their aliases (ADR 0083).
 type Diff struct {
 	New   []findings.Finding `json:"new"`
 	Fixed []findings.Finding `json:"fixed"`
@@ -196,15 +194,11 @@ func Compare(prev, cur *report.Run) Diff {
 			ranInCur[p.ID] = true
 		}
 	}
-	inCur := map[string]bool{}
-	for _, f := range cur.Findings {
-		inCur[f.Fingerprint] = true
-	}
-	inPrev := map[string]bool{}
+	curKeys, prevKeys := keysOf(cur.Findings), keysOf(prev.Findings)
+	inCur, inPrev := set(curKeys), set(prevKeys)
 	var d Diff
-	for _, f := range prev.Findings {
-		inPrev[f.Fingerprint] = true
-		if inCur[f.Fingerprint] {
+	for i, f := range prev.Findings {
+		if anyIn(prevKeys[i], inCur) {
 			continue
 		}
 		recheck := false
@@ -219,8 +213,8 @@ func Compare(prev, cur *report.Run) Diff {
 			d.Still = append(d.Still, f)
 		}
 	}
-	for _, f := range cur.Findings {
-		if inPrev[f.Fingerprint] {
+	for i, f := range cur.Findings {
+		if anyIn(curKeys[i], inPrev) {
 			d.Still = append(d.Still, f)
 		} else {
 			d.New = append(d.New, f)
@@ -230,6 +224,33 @@ func Compare(prev, cur *report.Run) Diff {
 	findings.Sort(d.Fixed)
 	findings.Sort(d.Still)
 	return d
+}
+
+// keysOf returns each finding's match keys.
+func keysOf(fs []findings.Finding) [][]string {
+	out := make([][]string, len(fs))
+	for i, f := range fs {
+		out[i] = f.MatchKeys()
+	}
+	return out
+}
+
+// matchKeys is the set of every finding's match keys.
+func matchKeys(fs []findings.Finding) map[string]bool { return set(keysOf(fs)) }
+
+func set(keys [][]string) map[string]bool {
+	out := map[string]bool{}
+	for _, ks := range keys {
+		for _, k := range ks {
+			out[k] = true
+		}
+	}
+	return out
+}
+
+// anyIn says whether one of keys is in in.
+func anyIn(keys []string, in map[string]bool) bool {
+	return slices.ContainsFunc(keys, func(k string) bool { return in[k] })
 }
 
 var reSlug = regexp.MustCompile(`[^a-z0-9]+`)
