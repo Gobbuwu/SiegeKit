@@ -630,10 +630,11 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 		Transport: way,
 		ModifyResponse: func(resp *http.Response) error {
 			// An upgraded connection has no answer to measure.
-			if p.cfg.Watch != nil && errkind.Status(resp.StatusCode) != http.StatusSwitchingProtocols {
+			st := errkind.Status(resp.StatusCode)
+			if p.cfg.Watch != nil && st != http.StatusSwitchingProtocols {
 				// The answer's shape is known once its body was copied to
 				// the tool.
-				shape := Shape{Status: errkind.Status(resp.StatusCode), Type: mediaType(resp.Header)}
+				shape := Shape{Status: st, Type: mediaType(resp.Header)}
 				resp.Body = &countingBody{ReadCloser: resp.Body, done: func(n int64, complete bool) {
 					shape.Len = n
 					if !complete || n > maxShapeBody {
@@ -986,6 +987,7 @@ type tried struct {
 	tool   context.Context // the tool's request
 	sent   bool
 	answer *http.Response
+	status errkind.Status // answer's status, converted once where it is read
 	err    error
 	body   *targetBody
 	// unanswered is set when the request was sent and the target gave no
@@ -1000,8 +1002,8 @@ func (t *tried) RoundTrip(req *http.Request) (*http.Response, error) {
 		t.err = err
 		return nil, err
 	}
-	t.answer = resp
-	if errkind.Status(resp.StatusCode) == http.StatusSwitchingProtocols {
+	t.answer, t.status = resp, errkind.Status(resp.StatusCode)
+	if t.status == http.StatusSwitchingProtocols {
 		return resp, nil // the body is the connection: the proxy needs it as it is
 	}
 	t.body = &targetBody{ReadCloser: resp.Body, tool: t.tool}
@@ -1019,14 +1021,14 @@ func (t *tried) facts(sw *switchWriter) (errkind.Request, string) {
 		return errkind.Request{Err: t.err}, "the tool gave up before the target answered"
 	case t.answer == nil:
 		return errkind.Request{Err: t.err}, "the target could not be reached: " + t.err.Error()
-	case errkind.Status(t.answer.StatusCode) == http.StatusSwitchingProtocols && !sw.switched && sw.err == nil:
+	case t.status == http.StatusSwitchingProtocols && !sw.switched && sw.err == nil:
 		err := errors.New("the target's switch to another protocol could not be used")
-		return errkind.Request{Status: errkind.Status(t.answer.StatusCode), Err: err}, err.Error()
+		return errkind.Request{Status: t.status, Err: err}, err.Error()
 	}
 	if err := t.body.failure(); err != nil {
-		return errkind.Request{Status: errkind.Status(t.answer.StatusCode), Err: err}, "the target's answer broke off: " + err.Error()
+		return errkind.Request{Status: t.status, Err: err}, "the target's answer broke off: " + err.Error()
 	}
-	return errkind.Request{Status: errkind.Status(t.answer.StatusCode)}, "the target answered " + t.answer.Status
+	return errkind.Request{Status: t.status}, "the target answered " + t.answer.Status
 }
 
 // failed reports whether reading the body from the tool failed.
