@@ -136,15 +136,17 @@ func TestOneOutcomeRule(t *testing.T) {
 	if len(files) < 80 {
 		t.Fatalf("read %d files", len(files))
 	}
-	pkgs, prog, cg := loadProgram(t, root)
+	pkgs, prog, all, cg := loadProgram(t, root)
 	scope := feedsCounts(cg, sinks)
-	const probe = "github.com/Gobbuwu/SiegeKit/internal/errkind/testdata/probe"
-	ds := flowDecisions(prog, cg, pkgs, func(f *ssa.Function) bool { return scope[funcKey(f)] || pkgPath(f) == probe })
+	ds := flowDecisions(prog, all, cg, pkgs, func(f *ssa.Function) bool { return scope[funcKey(f)] || pkgPath(f) == probePath })
 	used := map[string]bool{}
 	occurs := map[string]int{}
 	probeLines := map[int][]string{}
 	for _, d := range ds {
-		if d.dir == "probe" {
+		if d.pkg == probePath {
+			if d.file != "probe.go" {
+				t.Errorf("%s: the probe is one file, probe.go", d)
+			}
 			probeLines[d.line] = append(probeLines[d.line], d.String())
 			continue
 		}
@@ -225,8 +227,8 @@ func TestOneOutcomeRule(t *testing.T) {
 // decision is one outcome decision: where, what kind, the function it is
 // in and its source text.
 type decision struct {
-	pos, what, dir, file, fn, text string
-	line                           int
+	pos, pkg, what, dir, file, fn, text string
+	line                                int
 }
 
 func (d decision) String() string {
@@ -296,10 +298,10 @@ func countSinks(t *testing.T, root string) (map[string]bool, []string) {
 // functions it can reach, so a method net/http calls (a body's Read) or a
 // function passed as a value (RunTargetOnly) is in the reach (fresh review
 // round 6, PR #102: a reach by name missed both).
-func loadProgram(t *testing.T, root string) ([]*packages.Package, *ssa.Program, *callgraph.Graph) {
+func loadProgram(t *testing.T, root string) ([]*packages.Package, *ssa.Program, map[*ssa.Function]bool, *callgraph.Graph) {
 	t.Helper()
 	cfg := &packages.Config{Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedDeps | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes, Dir: root}
-	pkgs, err := packages.Load(cfg, "./cmd/...", "./internal/...", "./internal/errkind/testdata/probe")
+	pkgs, err := packages.Load(cfg, "./cmd/...", "./internal/...", "./"+strings.TrimPrefix(probePath, ownPath))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,21 +310,18 @@ func loadProgram(t *testing.T, root string) ([]*packages.Package, *ssa.Program, 
 	}
 	prog, _ := ssautil.AllPackages(pkgs, ssa.InstantiateGenerics)
 	prog.Build()
-	return pkgs, prog, vta.CallGraph(ssautil.AllFunctions(prog), cha.CallGraph(prog))
+	all := ssautil.AllFunctions(prog)
+	return pkgs, prog, all, vta.CallGraph(all, cha.CallGraph(prog))
 }
 
 // funcKey names a SiegeKit function as "pkg:func", a closure by the
 // function it is written in; anything else is "".
 func funcKey(f *ssa.Function) string {
-	f = top(f)
-	if f.Pkg == nil || !strings.HasPrefix(f.Pkg.Pkg.Path(), ownPath) {
+	p := pkgPath(f)
+	if !strings.HasPrefix(p, ownPath) {
 		return ""
 	}
-	n := f.Name()
-	if i := strings.IndexAny(n, "$["); i >= 0 {
-		n = n[:i]
-	}
-	return path.Base(f.Pkg.Pkg.Path()) + ":" + n
+	return path.Base(p) + ":" + funcName(f)
 }
 
 // feedsCounts returns, as "pkg:func", the sinks and every function they

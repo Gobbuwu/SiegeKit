@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/Gobbuwu/SiegeKit/internal/errkind"
@@ -60,10 +62,20 @@ func Status(resp *http.Response) {
 	_ = over()
 	var held int
 	setStatus(&held, resp)
-	_ = held == 429 // decides: written through a pointer
-	// Not decisions: a status shown, and an outcome compared once
-	// OutcomeOf decided it.
+	_ = held == 429           // decides: written through a pointer
+	_ = max(status, 0) == 503 // decides: through a built-in
+	var cnt atomic.Int64
+	cnt.Store(int64(status))
+	_ = cnt.Load() == 503 // decides: kept in outside state
+	var m sync.Map
+	m.Store("s", status)
+	v, _ := m.Load("s") // decides: a bool from state that holds a status
+	_ = v.(int)         // decides: through a sync.Map
+	// Not decisions: a status shown or counted, and an outcome compared
+	// once OutcomeOf decided it.
 	_ = fmt.Sprintf("answered %d", status)
+	codes := []int{status}
+	_ = len(codes) > 0
 	_ = len(resp.Header) > 100
 	o := errkind.OutcomeOf(errkind.Request{Status: status})
 	_ = o == errkind.ServerError
@@ -75,6 +87,15 @@ func busy(s int) bool { return s == 503 } // decides: a parameter
 func later(a answer) bool { return a.code >= 500 } // decides: a struct field
 
 func setStatus(p *int, resp *http.Response) { *p = resp.StatusCode }
+
+// Writer wraps a ResponseWriter, as the proxy does.
+type Writer struct{ http.ResponseWriter }
+
+// WriteHeader gets a status from net/http, not from a Response.
+func (w Writer) WriteHeader(code int) {
+	_ = code >= 500 // decides: a status net/http hands to WriteHeader
+	w.ResponseWriter.WriteHeader(code)
+}
 
 // Errors decides by an error, however it is matched.
 func Errors(err error) {
@@ -101,6 +122,7 @@ func Errors(err error) {
 	_ = err != nil
 	_ = errors.Is(err, context.Canceled)
 	_ = errors.Is(err, os.ErrNotExist)
+	_ = os.IsNotExist(err)
 	_ = fmt.Errorf("probe: %w", err)
 }
 
@@ -114,4 +136,43 @@ func Slips(resp *http.Response, err error) {
 
 func matched(a answer) bool {
 	return strings.HasPrefix(a.note, "5") || strings.Contains(a.note, "refused")
+}
+
+// Gaps holds forms found in the review of PR #122: a select, an atomic
+// function, a pointer field to outside state and copy.
+func Gaps(resp *http.Response) {
+	sc := make(chan int, 1)
+	select {
+	case sc <- resp.StatusCode:
+	case <-resp.Request.Context().Done():
+	}
+	_ = <-sc == 503 // decides: a select's send
+	var n int64
+	atomic.StoreInt64(&n, int64(resp.StatusCode))
+	_ = atomic.LoadInt64(&n) == 503 // decides: an atomic function
+	ch := make(chan int, 1)
+	ch <- resp.StatusCode
+	select {
+	case v := <-ch:
+		_ = v == 503 // decides: a select's receive
+	case <-resp.Request.Context().Done():
+	}
+	h := &holder{cnt: new(atomic.Int64)}
+	h.cnt.Store(int64(resp.StatusCode))
+	_ = h.read()
+	codes := make([]int, 1)
+	copy(codes, []int{resp.StatusCode})
+	_ = codes[0] == 503 // decides: copy
+}
+
+type holder struct{ cnt *atomic.Int64 }
+
+func (h *holder) read() bool { return h.cnt.Load() == 503 } // decides: a pointer field to outside state
+
+// Drift holds text forms: an error's text indexed, and a status's text in
+// an any.
+func Drift(resp *http.Response, err error) {
+	_ = err.Error()[0] == 'd' // decides: an error's text indexed
+	var x any = strconv.Itoa(resp.StatusCode)
+	_ = x == "503" // decides: a status's text in an any
 }

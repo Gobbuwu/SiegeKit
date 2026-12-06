@@ -14,7 +14,6 @@ import (
 	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
-	"golang.org/x/tools/go/ssa/ssautil"
 )
 
 // The outcome rule by data flow (ADR 0085, after fresh review round 8 of
@@ -34,7 +33,11 @@ import (
 // fmt.Sprint(err)) is followed only inside the function that makes it:
 // following text everywhere marked most of the report (ADR 0085, Q4).
 
-const ownPath = "github.com/Gobbuwu/SiegeKit/"
+const (
+	ownPath     = "github.com/Gobbuwu/SiegeKit/"
+	errkindPath = ownPath + "internal/errkind"
+	probePath   = errkindPath + "/testdata/probe"
+)
 
 var (
 	errType  = types.Universe.Lookup("error").Type()
@@ -53,6 +56,16 @@ func top(f *ssa.Function) *ssa.Function {
 	return f
 }
 
+// funcName is the name of the function f is written in, without a
+// closure's or an instance's suffix.
+func funcName(f *ssa.Function) string {
+	n := top(f).Name()
+	if i := strings.IndexAny(n, "$["); i >= 0 {
+		n = n[:i]
+	}
+	return n
+}
+
 func pkgPath(f *ssa.Function) string {
 	if f = top(f); f.Pkg == nil {
 		return ""
@@ -67,11 +80,11 @@ func followed(f *ssa.Function) bool {
 		return false
 	}
 	p := pkgPath(f)
-	return strings.HasPrefix(p, ownPath) && p != ownPath+"internal/errkind" || p == "" && f.Synthetic != ""
+	return strings.HasPrefix(p, ownPath) && p != errkindPath || p == "" && f.Synthetic != ""
 }
 
 func isOutcomeOf(f *ssa.Function) bool {
-	return f != nil && pkgPath(f) == ownPath+"internal/errkind" && f.Name() == "OutcomeOf"
+	return f != nil && pkgPath(f) == errkindPath && f.Name() == "OutcomeOf"
 }
 
 // numeric: what can hold a status: a number, or a pointer, slice, array,
@@ -81,7 +94,8 @@ func numeric(t types.Type) bool {
 	case *types.Basic:
 		return u.Info()&types.IsInteger != 0
 	case *types.Pointer:
-		return numeric(u.Elem())
+		n, ok := u.Elem().(*types.Named)
+		return numeric(u.Elem()) || ok && n.Obj().Pkg() != nil && !strings.HasPrefix(n.Obj().Pkg().Path(), ownPath)
 	case *types.Slice:
 		return numeric(u.Elem())
 	case *types.Array:
@@ -146,8 +160,10 @@ func (fl *flow) marked(v ssa.Value) bool {
 }
 
 func (fl *flow) mark(v ssa.Value) {
-	if _, ok := v.Type().(*types.Tuple); ok {
-		fl.markAll(v)
+	if tu, ok := v.Type().(*types.Tuple); ok {
+		for i := range tu.Len() {
+			fl.markAt(v, i)
+		}
 		return
 	}
 	if numeric(v.Type()) && !fl.status[v] {
@@ -167,22 +183,11 @@ func (fl *flow) markAt(v ssa.Value, i int) {
 	fl.changed = true
 }
 
-func (fl *flow) markAll(v ssa.Value) {
-	tu, ok := v.Type().(*types.Tuple)
-	if !ok {
-		fl.mark(v)
-		return
-	}
-	for i := range tu.Len() {
-		fl.markAt(v, i)
-	}
-}
-
 // store marks what a store of a status into addr reaches.
 func (fl *flow) store(addr ssa.Value) {
 	switch a := addr.(type) {
 	case *ssa.FieldAddr:
-		if f := fieldOf(a.X, a.Field); numeric(f.Type()) && !fl.field[f] {
+		if f := fieldOf(a.X, a.Field); !fl.field[f] {
 			fl.field[f] = true
 			fl.changed = true
 		}
@@ -199,45 +204,8 @@ func (fl *flow) store(addr ssa.Value) {
 	}
 }
 
-// isErr: v is an error or an error's text, in its function.
-func (fl *flow) isErr(v ssa.Value, seen map[ssa.Value]bool) bool {
-	if v == nil || seen[v] {
-		return false
-	}
-	seen[v] = true
-	switch v := v.(type) {
-	case *ssa.Const:
-		return false
-	case *ssa.Call:
-		c := v.Common()
-		if c.IsInvoke() && c.Method.Name() == "Error" && len(c.Args) == 0 ||
-			c.StaticCallee() != nil && c.StaticCallee().Name() == "Error" && len(c.Args) == 1 && fl.isErr(c.Args[0], seen) {
-			return true
-		}
-		if basic(v.Type(), types.IsString) && !followed(c.StaticCallee()) {
-			for _, a := range c.Args {
-				if fl.isErr(a, seen) || slices.ContainsFunc(variadic(a), func(e ssa.Value) bool { return fl.isErr(e, seen) }) {
-					return true // such as fmt.Sprint(err)
-				}
-			}
-		}
-	case *ssa.Phi:
-		for _, e := range v.Edges {
-			if fl.isErr(e, seen) {
-				return true
-			}
-		}
-	case *ssa.Convert:
-		return fl.isErr(v.X, seen)
-	case *ssa.ChangeType:
-		return fl.isErr(v.X, seen)
-	case *ssa.Slice:
-		return fl.isErr(v.X, seen)
-	case *ssa.MakeInterface:
-		return fl.isErr(v.X, seen)
-	case *ssa.ChangeInterface:
-		return fl.isErr(v.X, seen)
-	}
+// isErr: v is a value of an error type.
+func isErr(v ssa.Value) bool {
 	switch v.Type().Underlying().(type) {
 	case *types.Interface:
 		return types.Identical(v.Type(), errType)
@@ -271,19 +239,30 @@ func variadic(a ssa.Value) []ssa.Value {
 	return out
 }
 
-// isText: v is a status's text, in its function.
+// isText: v is a status's or an error's text, in its function.
 func (fl *flow) isText(v ssa.Value, seen map[ssa.Value]bool) bool {
 	if v == nil || seen[v] {
 		return false
 	}
 	seen[v] = true
+	src := func(a ssa.Value) bool {
+		if ci, ok := a.(*ssa.ChangeInterface); ok {
+			a = ci.X // fmt.Sprint(err)
+		}
+		return fl.marked(a) || isErr(a) || fl.isText(a, seen)
+	}
 	switch v := v.(type) {
 	case *ssa.Call:
-		if !followed(v.Common().StaticCallee()) {
-			for _, a := range v.Common().Args {
-				if fl.marked(a) {
-					return true // such as strconv.Itoa(status)
-				}
+		c := v.Common()
+		if c.IsInvoke() && c.Method.Name() == "Error" && len(c.Args) == 0 {
+			return true
+		}
+		if _, ok := c.Value.(*ssa.Builtin); ok || followed(c.StaticCallee()) {
+			return false
+		}
+		for _, a := range c.Args {
+			if src(a) || slices.ContainsFunc(variadic(a), src) {
+				return true // strconv.Itoa(status), fmt.Sprint(err), a static Error()
 			}
 		}
 	case *ssa.UnOp:
@@ -293,28 +272,16 @@ func (fl *flow) isText(v ssa.Value, seen map[ssa.Value]bool) bool {
 	case *ssa.Field:
 		return fieldOf(v.X, v.Field) == fl.text
 	case *ssa.Phi:
-		for _, e := range v.Edges {
-			if fl.isText(e, seen) {
-				return true
-			}
-		}
-	case *ssa.Convert:
-		return fl.isText(v.X, seen)
-	case *ssa.ChangeType:
-		return fl.isText(v.X, seen)
-	case *ssa.Slice:
-		return fl.isText(v.X, seen)
-	case *ssa.Index:
-		return fl.isText(v.X, seen)
-	case *ssa.Extract:
-		return fl.isText(v.Tuple, seen)
+		return slices.ContainsFunc(v.Edges, func(e ssa.Value) bool { return fl.isText(e, seen) })
+	case *ssa.Convert, *ssa.ChangeType, *ssa.Slice, *ssa.Index, *ssa.Extract, *ssa.MakeInterface, *ssa.ChangeInterface:
+		return fl.isText(*v.(ssa.Instruction).Operands(nil)[0], seen)
 	}
 	return false
 }
 
 // reads: v is a status, an error or the text of one.
 func (fl *flow) reads(v ssa.Value) bool {
-	return fl.marked(v) || fl.isErr(v, map[ssa.Value]bool{}) || fl.isText(v, map[ssa.Value]bool{})
+	return fl.marked(v) || v != nil && isErr(v) || fl.isText(v, map[ssa.Value]bool{})
 }
 
 func (fl *flow) callees(caller *ssa.Function, site ssa.CallInstruction) []*ssa.Function {
@@ -333,10 +300,18 @@ func (fl *flow) callees(caller *ssa.Function, site ssa.CallInstruction) []*ssa.F
 }
 
 // notRun: errors.Is with a target the SSA resolves to an error that says
-// how a run or a file read ended, not a request (ADR 0085, Q2).
+// how a run or a file read ended, not a request, or os.IsNotExist or
+// os.IsExist (ADR 0085, Q2).
 func notRun(c *ssa.CallCommon) bool {
 	f := c.StaticCallee()
-	if f == nil || f.Pkg == nil || f.Pkg.Pkg.Path() != "errors" || f.Name() != "Is" {
+	if f == nil || f.Pkg == nil {
+		return false
+	}
+	switch f.Pkg.Pkg.Path() + "." + f.Name() {
+	case "os.IsNotExist", "os.IsExist":
+		return true
+	}
+	if f.Pkg.Pkg.Path() != "errors" || f.Name() != "Is" {
 		return false
 	}
 	load, ok := c.Args[1].(*ssa.UnOp)
@@ -406,51 +381,20 @@ func (fl *flow) instr(fn *ssa.Function, ins ssa.Instruction, out *[]found) {
 				add(in.Pos(), "arithmetic on a status")
 			}
 		}
-	case *ssa.UnOp:
-		if fl.marked(in.X) {
-			fl.mark(in)
-		}
-	case *ssa.Phi:
-		for _, e := range in.Edges {
-			if fl.marked(e) {
-				fl.mark(in)
-			}
-		}
-	case *ssa.Convert, *ssa.ChangeType, *ssa.MakeInterface, *ssa.ChangeInterface, *ssa.MultiConvert, *ssa.SliceToArrayPointer, *ssa.Slice, *ssa.Range:
-		if fl.marked(*in.Operands(nil)[0]) {
-			fl.mark(in.(ssa.Value))
-		}
-	case *ssa.IndexAddr:
-		if fl.marked(in.X) {
-			fl.mark(in)
-		}
-		if fl.reads(in.Index) {
-			add(in.Pos(), "an index by a status")
-		}
-	case *ssa.Index:
-		if fl.marked(in.X) {
-			fl.mark(in)
-		}
-		if fl.reads(in.Index) {
-			add(in.Pos(), "an index by a status")
+	case *ssa.IndexAddr, *ssa.Index:
+		fl.propagate(ins)
+		if fl.reads(*ins.Operands(nil)[1]) {
+			add(ins.Pos(), "an index by a status")
 		}
 	case *ssa.Lookup:
-		if fl.marked(in.X) {
-			fl.mark(in)
-		}
+		fl.propagate(ins)
 		if fl.reads(in.Index) {
 			add(in.Pos(), "a lookup by a status or an error")
 		}
 	case *ssa.TypeAssert:
-		if fl.marked(in.X) {
-			fl.mark(in)
-		}
+		fl.propagate(ins)
 		if fl.reads(in.X) {
 			add(in.Pos(), "a type assertion on a status or an error")
-		}
-	case *ssa.Next:
-		if fl.marked(in.Iter) {
-			fl.mark(in)
 		}
 	case *ssa.Extract:
 		if fl.status[in.Tuple] || fl.tuple[in.Tuple][in.Index] {
@@ -476,8 +420,38 @@ func (fl *flow) instr(fn *ssa.Function, ins ssa.Instruction, out *[]found) {
 				fl.changed = true
 			}
 		}
+	case *ssa.Select:
+		j := 0
+		for _, st := range in.States {
+			if st.Dir == types.SendOnly {
+				if fl.marked(st.Send) {
+					fl.store(st.Chan)
+				}
+				continue
+			}
+			if fl.marked(st.Chan) {
+				fl.markAt(in, 2+j)
+			}
+			j++
+		}
 	case ssa.CallInstruction:
 		fl.call(fn, in, add)
+	default:
+		fl.propagate(ins)
+	}
+}
+
+// propagate: a value made from a status holds one.
+func (fl *flow) propagate(ins ssa.Instruction) {
+	v, ok := ins.(ssa.Value)
+	if !ok {
+		return
+	}
+	for _, op := range ins.Operands(nil) {
+		if fl.marked(*op) {
+			fl.mark(v)
+			return
+		}
 	}
 }
 
@@ -494,12 +468,17 @@ func (fl *flow) call(fn *ssa.Function, in ssa.CallInstruction, add func(token.Po
 	}
 	res, _ := in.(*ssa.Call)
 	if b, ok := c.Value.(*ssa.Builtin); ok {
-		if status && res != nil && b.Name() == "append" {
-			fl.mark(res)
+		switch b.Name() {
+		case "len", "cap": // a length is not a status
+		default: // append, copy, max, min
+			fl.storeArgs(args, status)
+			if status && res != nil {
+				fl.mark(res)
+			}
 		}
 		return
 	}
-	outside := false
+	out := false
 	cs := fl.callees(fn, in)
 	for _, callee := range cs {
 		switch {
@@ -527,10 +506,14 @@ func (fl *flow) call(fn *ssa.Function, in ssa.CallInstruction, add func(token.Po
 				}
 			}
 		default:
-			outside = true
+			out = true
+			// A status stored in outside state is in it: an
+			// atomic.Int64 given one returns one (code review of PR
+			// #122).
+			fl.storeArgs(args, status)
 		}
 	}
-	if res == nil || !outside && len(cs) > 0 {
+	if res == nil || !out && len(cs) > 0 {
 		return
 	}
 	// Code the flow does not read: what it returns is a status if a
@@ -556,7 +539,7 @@ func (fl *flow) call(fn *ssa.Function, in ssa.CallInstruction, add func(token.Po
 // flowDecisions lists the decisions in the functions inScope picks, sorted
 // by position, each named by its package folder, file, top function and
 // source text.
-func flowDecisions(prog *ssa.Program, cg *callgraph.Graph, pkgs []*packages.Package, inScope func(*ssa.Function) bool) []decision {
+func flowDecisions(prog *ssa.Program, all map[*ssa.Function]bool, cg *callgraph.Graph, pkgs []*packages.Package, inScope func(*ssa.Function) bool) []decision {
 	fl := &flow{cg: cg, status: map[ssa.Value]bool{}, tuple: map[ssa.Value]map[int]bool{}, field: map[*types.Var]bool{}, results: map[*ssa.Function]map[int]bool{}}
 	resp := prog.ImportedPackage("net/http").Pkg.Scope().Lookup("Response").Type().Underlying().(*types.Struct)
 	for i := range resp.NumFields() {
@@ -567,10 +550,17 @@ func flowDecisions(prog *ssa.Program, cg *callgraph.Graph, pkgs []*packages.Pack
 			fl.text = f
 		}
 	}
+	// The other way net/http hands SiegeKit a status: the code it passes
+	// to a ResponseWriter's WriteHeader (code review of PR #122).
+	rw := prog.ImportedPackage("net/http").Pkg.Scope().Lookup("ResponseWriter").Type().Underlying().(*types.Interface)
 	var fns []*ssa.Function
-	for f := range ssautil.AllFunctions(prog) {
-		if followed(f) {
-			fns = append(fns, f)
+	for f := range all {
+		if !followed(f) {
+			continue
+		}
+		fns = append(fns, f)
+		if r := f.Signature.Recv(); r != nil && f.Name() == "WriteHeader" && len(f.Params) == 2 && types.Implements(r.Type(), rw) {
+			fl.mark(f.Params[1])
 		}
 	}
 	walk := func(out *[]found) {
@@ -586,8 +576,8 @@ func flowDecisions(prog *ssa.Program, cg *callgraph.Graph, pkgs []*packages.Pack
 		fl.changed = false
 		walk(nil)
 	}
-	var all []found
-	walk(&all)
+	var finds []found
+	walk(&finds)
 
 	files := map[string]*ast.File{}
 	for _, p := range pkgs {
@@ -599,8 +589,8 @@ func flowDecisions(prog *ssa.Program, cg *callgraph.Graph, pkgs []*packages.Pack
 	seen := map[token.Pos]bool{}
 	var out []decision
 	outcomeOf := map[*ssa.Function]int{}
-	sort.Slice(all, func(i, j int) bool { return all[i].pos < all[j].pos })
-	for _, d := range all {
+	sort.Slice(finds, func(i, j int) bool { return finds[i].pos < finds[j].pos })
+	for _, d := range finds {
 		if !strings.HasPrefix(pkgPath(d.fn), ownPath) || !inScope(top(d.fn)) || seen[d.pos] {
 			continue
 		}
@@ -615,26 +605,43 @@ func flowDecisions(prog *ssa.Program, cg *callgraph.Graph, pkgs []*packages.Pack
 		}
 		p := prog.Fset.Position(d.pos)
 		text := "(no position)"
-		if f := files[p.Filename]; f != nil {
-			if srcs[p.Filename] == nil {
-				srcs[p.Filename], _ = os.ReadFile(p.Filename)
-			}
+		src, ok := srcs[p.Filename]
+		if !ok {
+			src, _ = os.ReadFile(p.Filename) // unread: "(no position)", which no allow key matches
+			srcs[p.Filename] = src
+		}
+		if f := files[p.Filename]; f != nil && len(src) > 0 {
 			path, _ := astutil.PathEnclosingInterval(f, d.pos, d.pos)
 			for _, n := range path {
-				switch n.(type) {
-				case *ast.BinaryExpr, *ast.CallExpr, *ast.IndexExpr, *ast.TypeAssertExpr, *ast.CaseClause:
-					text = strings.Join(strings.Fields(string(srcs[p.Filename][prog.Fset.Position(n.Pos()).Offset:prog.Fset.Position(n.End()).Offset])), " ")
+				switch c := n.(type) {
+				case *ast.CaseClause: // the case's value, not its body
+					for _, e := range c.List {
+						if e.Pos() <= d.pos && d.pos < e.End() {
+							n = e
+						}
+					}
+				case *ast.BinaryExpr, *ast.CallExpr, *ast.IndexExpr, *ast.TypeAssertExpr:
 				default:
 					continue
 				}
+				text = strings.Join(strings.Fields(string(src[prog.Fset.Position(n.Pos()).Offset:prog.Fset.Position(n.End()).Offset])), " ")
 				break
 			}
 		}
-		fn := top(d.fn).Name()
-		if i := strings.IndexAny(fn, "$["); i >= 0 {
-			fn = fn[:i]
-		}
-		out = append(out, decision{pos: p.String(), what: d.what, dir: filepath.Base(filepath.Dir(p.Filename)), file: filepath.Base(p.Filename), line: p.Line, fn: fn, text: text})
+		out = append(out, decision{pos: p.String(), pkg: pkgPath(d.fn), what: d.what, dir: filepath.Base(filepath.Dir(p.Filename)), file: filepath.Base(p.Filename), line: p.Line, fn: funcName(d.fn), text: text})
 	}
 	return out
+}
+
+// storeArgs: code the flow does not read, given a status, may keep it in
+// any number store or outside state it is given.
+func (fl *flow) storeArgs(args []ssa.Value, status bool) {
+	if !status {
+		return
+	}
+	for _, a := range args {
+		if _, ok := a.Type().Underlying().(*types.Basic); !ok && numeric(a.Type()) {
+			fl.store(a)
+		}
+	}
 }
