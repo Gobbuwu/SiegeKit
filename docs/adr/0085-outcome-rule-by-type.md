@@ -30,11 +30,17 @@ PR 2 (separate PR, rework of #122): the rule finds a decision by a `Status` oper
 
 - A request status can no longer become a plain `int` without a written conversion, which PR 2's rule will flag in its reach.
 - Code that builds statuses from a recorded or reported number must convert on purpose, which marks every place a recorded number meets a live one.
-- No behaviour change: unverified until the gate rows in "Measured" are filled in. `TestOneOutcomeRule` finds the same decisions on main (609d38b) and this branch, the text of the converted reads apart (local run, linux/amd64, Go 1.27.4, 2026-12-06; lists in the project files, `siegekit/typed-status/`).
+- No behaviour change: the gate rows in "Measured" are identical for every SiegeKit check, Gitea's by-design spread apart. `TestOneOutcomeRule` finds the same decisions on main (609d38b) and this branch, the text of the converted reads apart (local run, linux/amd64, Go 1.27.4, 2026-12-06; lists in the project files, `siegekit/typed-status/`).
 
 ## Measured
 
-To be filled from the gate run (main-vs-branch rows).
+Gate run 47608612519 (head 154c0ab, GitHub runners ubuntu-latest and ubuntu-24.04-arm, cgroup v2, Go 1.27.4; apps on rootless Podman and rootful Docker, amd64 and arm64): temporary legs built main (609d38b) and this branch and ran each of the 9 URL-check jobs on both, printing every `report.json` row's `id`, `status`, `requests` and `failures`; the legs were reverted before merge. 44 job pairs, 348 rows:
+
+- 324 rows identical. Every row's `status` is the same on main and the branch (252 ran, 56 skipped, 40 failed on each).
+- Every SiegeKit check's row is identical except Gitea's write replay, 48 on the branch and 49 on main on two legs: its 0-2 Settle reads, by design (ADR 0084), and 48-49 on both builds across the legs.
+- 22 rows of third-party tools (Nuclei, Nuclei intrusive, ZAP active) differ, in both directions. Each difference is in answers the proxy counted as 5xx or timeouts: Juice Shop's server errors vary from run to run. The same code shows the same spread: main's legs in this run and both legs of run 47596183217 (which changed no tool path) give Nuclei 11407-11432 requests, Nuclei intrusive two modes (991-994 with 56 server errors, 1011-1012 with 78 and 3 timeouts) and ZAP active 7475-7528. Every branch value is inside those ranges but one: Nuclei on the host-block job, Podman amd64, 11437 (552 server errors), 5 above the highest same-code value. The proxy forwards the same bytes on both builds (only the status's type changed), so that row is read as Juice Shop's variance (unverified; no A/A run of the same build was made).
+
+Lists: project files `siegekit/typed-status/` (`gate-rows-run-47608612519.txt`, `tool-rows-run-47596183217.txt`).
 
 ## Alternatives considered
 
