@@ -64,8 +64,8 @@ const (
 // Status is the HTTP status of an answer to a request SiegeKit, or a tool
 // through its proxy, sent. Every http.Response.StatusCode is converted to
 // a Status where it is read, so the type checker follows a status wherever
-// it goes and the outcome rule can find each decision made on one by its
-// type (build-plan-typed.md). A number that is not such an answer (a
+// it goes, and the outcome rule can then find each decision made on one by
+// its type (ADR 0085; that rule comes in a later change). A number that is not such an answer (a
 // recorded HAR entry's status, a tool's report, an exit code) stays an
 // int. Status has no String method, so it formats and encodes as the int.
 type Status int
