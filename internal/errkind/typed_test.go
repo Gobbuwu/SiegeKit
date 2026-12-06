@@ -1,6 +1,7 @@
 package errkind
 
 import (
+	"cmp"
 	"go/ast"
 	"go/token"
 	"go/types"
@@ -8,13 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 
 	"golang.org/x/tools/go/ast/astutil"
 	"golang.org/x/tools/go/callgraph"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/ssa"
+	"golang.org/x/tools/go/types/typeutil"
 )
 
 // The outcome rule by type (ADR 0085). A request's status has its own
@@ -82,6 +83,9 @@ func pkgPath(f *ssa.Function) string {
 	}
 	return f.Pkg.Pkg.Path()
 }
+
+// ownPkg: a package of SiegeKit's.
+func ownPkg(p *types.Package) bool { return p != nil && strings.HasPrefix(p.Path(), ownPath) }
 
 // own: SiegeKit's code, errkind's aside.
 func own(f *ssa.Function) bool {
@@ -154,76 +158,64 @@ type found struct {
 
 func (r *rule) isStatus(t types.Type) bool { return types.Identical(t, r.status) }
 
-// holds: a value of type t holds a Status or an error, its pointers
-// followed when ptr is set. A struct's fields are read in SiegeKit's own
-// types and unnamed ones: an outside type's are its own business (a
-// bufio.Scanner keeps an error).
-func (r *rule) holds(t types.Type, ptr bool, seen map[types.Type]bool) bool {
-	if r.isStatus(t) || isErr(t) || seen[t] {
-		return r.isStatus(t) || isErr(t)
-	}
-	seen[t] = true
-	if n, ok := t.(*types.Named); ok && (n.Obj().Pkg() == nil || !strings.HasPrefix(n.Obj().Pkg().Path(), ownPath)) {
-		if _, isStruct := t.Underlying().(*types.Struct); isStruct {
-			return false
-		}
-	}
-	switch u := t.Underlying().(type) {
-	case *types.Interface:
-		// An any may hold either; one inside a container or a struct is
-		// decoded data (a ZAP plan's jobs), not followed.
-		return u.Empty() && len(seen) == 1
-	case *types.Pointer:
-		return ptr && r.holds(u.Elem(), ptr, seen)
-	case *types.Slice:
-		return r.holds(u.Elem(), ptr, seen)
-	case *types.Array:
-		return r.holds(u.Elem(), ptr, seen)
-	case *types.Map:
-		return r.holds(u.Key(), ptr, seen) || r.holds(u.Elem(), ptr, seen)
-	case *types.Chan:
-		return r.holds(u.Elem(), ptr, seen)
-	case *types.Struct:
-		for i := range u.NumFields() {
-			if r.holds(u.Field(i).Type(), ptr, seen) {
-				return true
-			}
-		}
-	}
-	return false
+// look says what a type walk follows.
+type look struct {
+	err      bool // an error counts as well as a Status
+	ptr      bool // through pointers
+	fields   int  // struct fields: noFields, ownFields (SiegeKit's types and unnamed ones) or allFields
+	typeArgs bool // through a named type's type arguments (atomic.Pointer[Status])
+	anyTop   bool // an empty interface at the top may hold either
 }
 
-// holdsStatus: a value of type t holds a Status, through pointers,
-// containers, struct fields and type arguments (atomic.Pointer[Status]).
-func (r *rule) holdsStatus(t types.Type, seen map[types.Type]bool) bool {
-	if r.isStatus(t) {
+const (
+	noFields = iota
+	ownFields
+	allFields
+)
+
+// has: a value of type t holds what l looks for, through containers and
+// what l follows. One walk, so the three uses cannot drift (/simplify of
+// PR #122: a named container of statuses slipped one of three walkers).
+func (r *rule) has(t types.Type, l look, top bool, seen map[types.Type]bool) bool {
+	if r.isStatus(t) || l.err && isErr(t) {
 		return true
 	}
 	if seen[t] {
 		return false
 	}
 	seen[t] = true
-	if n, ok := t.(*types.Named); ok {
+	n, named := t.(*types.Named)
+	in := func(e types.Type) bool { return r.has(e, l, false, seen) }
+	if named && l.typeArgs {
 		for a := range n.TypeArgs().Types() {
-			if r.holdsStatus(a, seen) {
+			if in(a) {
 				return true
 			}
 		}
 	}
 	switch u := t.Underlying().(type) {
+	case *types.Interface:
+		// An any may hold either; one inside a container or a struct is
+		// decoded data (a ZAP plan's jobs), not followed.
+		return l.anyTop && top && u.Empty()
 	case *types.Pointer:
-		return r.holdsStatus(u.Elem(), seen)
+		return l.ptr && in(u.Elem())
 	case *types.Slice:
-		return r.holdsStatus(u.Elem(), seen)
+		return in(u.Elem())
 	case *types.Array:
-		return r.holdsStatus(u.Elem(), seen)
+		return in(u.Elem())
 	case *types.Map:
-		return r.holdsStatus(u.Key(), seen) || r.holdsStatus(u.Elem(), seen)
+		return in(u.Key()) || in(u.Elem())
 	case *types.Chan:
-		return r.holdsStatus(u.Elem(), seen)
+		return in(u.Elem())
 	case *types.Struct:
+		// An outside type's fields are its own business (a bufio.Scanner
+		// keeps an error).
+		if l.fields == noFields || l.fields == ownFields && named && !ownPkg(n.Obj().Pkg()) {
+			return false
+		}
 		for i := range u.NumFields() {
-			if r.holdsStatus(u.Field(i).Type(), seen) {
+			if in(u.Field(i).Type()) {
 				return true
 			}
 		}
@@ -231,74 +223,115 @@ func (r *rule) holdsStatus(t types.Type, seen map[types.Type]bool) bool {
 	return false
 }
 
-func (r *rule) hasStatus(t types.Type) bool { return r.holdsStatus(t, map[types.Type]bool{}) }
+// holds: a value of type t holds a Status or an error, its pointers
+// followed when ptr is set.
+func (r *rule) holds(t types.Type, ptr bool) bool {
+	return r.has(t, look{err: true, ptr: ptr, fields: ownFields, anyTop: true}, true, map[types.Type]bool{})
+}
+
+// hasStatus: a value of type t holds a Status, through pointers,
+// containers, struct fields and type arguments.
+func (r *rule) hasStatus(t types.Type) bool {
+	return r.has(t, look{ptr: true, fields: allFields, typeArgs: true}, true, map[types.Type]bool{})
+}
 
 // bareStatus: a Status, or a pointer to, or a container of, bare ones.
 func (r *rule) bareStatus(t types.Type) bool {
-	if r.isStatus(t) {
-		return true
-	}
-	switch u := t.(type) {
-	case *types.Pointer:
-		return r.bareStatus(u.Elem())
-	case *types.Slice:
-		return r.bareStatus(u.Elem())
-	case *types.Array:
-		return r.bareStatus(u.Elem())
-	case *types.Map:
-		return r.bareStatus(u.Key()) || r.bareStatus(u.Elem())
-	case *types.Chan:
-		return r.bareStatus(u.Elem())
-	}
-	return false
+	return r.has(t, look{ptr: true}, true, map[types.Type]bool{})
 }
 
-// decidesIn: decidesInside, once for each function.
+// decidesIn: decidesInside, once for each function. A walk that finds
+// nothing found nothing in every function it saw, so later walks stop
+// there.
 func (r *rule) decidesIn(f *ssa.Function) bool {
-	d, ok := r.inside[f]
-	if !ok {
-		d = r.decidesInside(f, map[*ssa.Function]bool{})
-		r.inside[f] = d
+	if d, ok := r.inside[f]; ok {
+		return d
 	}
+	seen := map[*ssa.Function]bool{}
+	d := r.decidesInside(f, seen)
+	if !d {
+		for g := range seen {
+			r.inside[g] = false
+		}
+	}
+	r.inside[f] = d
 	return d
 }
 
 // decidesInside: code that is not SiegeKit's, instantiated with a Status
 // (slices.Max, slices.Sort, slices.Contains, maps with Status keys),
-// compares, orders or keys by one in its own body or in what it calls.
+// compares, orders, indexes or keys by one in its own body or in what it
+// calls.
 func (r *rule) decidesInside(f *ssa.Function, seen map[*ssa.Function]bool) bool {
 	if f == nil || own(f) || isOutcomeOf(f) || seen[f] {
 		return false
 	}
+	if d, ok := r.inside[f]; ok {
+		return d
+	}
 	seen[f] = true
 	for _, b := range f.Blocks {
 		for _, ins := range b.Instrs {
-			switch in := ins.(type) {
-			case *ssa.BinOp:
-				if r.isStatus(in.X.Type()) || r.isStatus(in.Y.Type()) {
-					return true
-				}
-			case *ssa.Lookup:
-				if r.isStatus(in.Index.Type()) {
-					return true
-				}
-			case *ssa.MapUpdate:
-				if r.isStatus(in.Key.Type()) {
-					return true
-				}
-			case ssa.CallInstruction:
-				c := in.Common()
-				if bi, ok := c.Value.(*ssa.Builtin); ok {
-					if (bi.Name() == "min" || bi.Name() == "max") && slices.ContainsFunc(c.Args, func(a ssa.Value) bool { return r.isStatus(a.Type()) }) {
-						return true
-					}
-				} else if r.decidesInside(c.StaticCallee(), seen) {
-					return true
-				}
+			if r.byStatus(ins) != "" {
+				return true
+			}
+			if c, ok := ins.(ssa.CallInstruction); ok && r.decidesInside(c.Common().StaticCallee(), seen) {
+				return true
 			}
 		}
 	}
 	return false
+}
+
+// byStatus names what an instruction does by a value of type Status:
+// compares, computes, looks up, keys, indexes, slices, asserts, or takes
+// a built-in min or max. Outside code and SiegeKit's alike.
+func (r *rule) byStatus(ins ssa.Instruction) string {
+	st := func(v ssa.Value) bool {
+		_, isConst := v.(*ssa.Const)
+		return v != nil && !isConst && r.isStatus(v.Type())
+	}
+	switch in := ins.(type) {
+	case *ssa.BinOp:
+		if !st(in.X) && !st(in.Y) {
+			return ""
+		}
+		switch in.Op {
+		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
+			return "a comparison"
+		}
+		return "arithmetic on a status"
+	case *ssa.Lookup:
+		if st(in.Index) {
+			return "a lookup by a status or an error"
+		}
+	case *ssa.MapUpdate:
+		if st(in.Key) {
+			return "a map keyed by a status or an error"
+		}
+	case *ssa.Index:
+		if st(in.Index) {
+			return "an index by a status"
+		}
+	case *ssa.IndexAddr:
+		if st(in.Index) {
+			return "an index by a status"
+		}
+	case *ssa.Slice:
+		if st(in.Low) || st(in.High) || st(in.Max) {
+			return "a slice bound by a status"
+		}
+	case *ssa.TypeAssert:
+		if r.isStatus(in.AssertedType) {
+			return "a type assertion to a status or on an error"
+		}
+	case ssa.CallInstruction:
+		c := in.Common()
+		if b, ok := c.Value.(*ssa.Builtin); ok && (b.Name() == "min" || b.Name() == "max") && slices.ContainsFunc(c.Args, st) {
+			return "a built-in min or max of statuses"
+		}
+	}
+	return ""
 }
 
 // reads: v is, holds or wraps a status or an error.
@@ -314,7 +347,7 @@ func (r *rule) reads(v ssa.Value, ptr bool) bool {
 	case *ssa.ChangeInterface:
 		return r.reads(w.X, ptr)
 	}
-	return r.holds(v.Type(), ptr, map[types.Type]bool{}) || slices.ContainsFunc(variadic(v), func(e ssa.Value) bool { return r.reads(e, ptr) })
+	return r.holds(v.Type(), ptr) || slices.ContainsFunc(variadic(v), func(e ssa.Value) bool { return r.reads(e, ptr) })
 }
 
 func (r *rule) callees(caller *ssa.Function, site ssa.CallInstruction) []*ssa.Function {
@@ -335,7 +368,7 @@ func (r *rule) callees(caller *ssa.Function, site ssa.CallInstruction) []*ssa.Fu
 // outside: a call into code whose body the rule does not read: not
 // SiegeKit's, errkind's, a method called on an error (its type decides),
 // or a call through a value with no known callee.
-func (r *rule) outside(fn *ssa.Function, site ssa.CallInstruction) bool {
+func outside(site ssa.CallInstruction, cs []*ssa.Function) bool {
 	c := site.Common()
 	if _, ok := c.Value.(*ssa.Builtin); ok {
 		return false
@@ -348,7 +381,6 @@ func (r *rule) outside(fn *ssa.Function, site ssa.CallInstruction) bool {
 	if f := c.StaticCallee(); f != nil && f.Signature.Recv() != nil && f.Name() != "Error" && isErr(f.Signature.Recv().Type()) {
 		return true
 	}
-	cs := r.callees(fn, site)
 	return len(cs) == 0 || slices.ContainsFunc(cs, func(f *ssa.Function) bool { return !own(f) && !isOutcomeOf(f) })
 }
 
@@ -374,7 +406,7 @@ func callArgs(c *ssa.CallCommon) []ssa.Value {
 	return c.Args
 }
 
-func (r *rule) fieldOf(x ssa.Value, i int) *types.Var {
+func fieldOf(x ssa.Value, i int) *types.Var {
 	t := x.Type().Underlying()
 	if p, ok := t.(*types.Pointer); ok {
 		t = p.Elem().Underlying()
@@ -409,14 +441,14 @@ func answers(c *ssa.Call) bool {
 // os.IsExist (ADR 0085, Q2).
 func notRun(c *ssa.CallCommon) bool {
 	f := c.StaticCallee()
-	if f == nil || f.Pkg == nil {
+	if f == nil {
 		return false
 	}
-	switch f.Pkg.Pkg.Path() + "." + f.Name() {
+	switch pkgPath(f) + "." + f.Name() {
 	case "os.IsNotExist", "os.IsExist":
 		return true
-	}
-	if f.Pkg.Pkg.Path() != "errors" || f.Name() != "Is" {
+	case "errors.Is":
+	default:
 		return false
 	}
 	load, ok := c.Args[1].(*ssa.UnOp)
@@ -452,15 +484,25 @@ func posOf(v ssa.Value) token.Pos {
 	return token.NoPos
 }
 
+// isRW: a value of type t, or a pointer to one, is a ResponseWriter.
+func (r *rule) isRW(t types.Type) bool {
+	return types.Implements(t, r.rw) || !types.IsInterface(t) && types.Implements(types.NewPointer(t), r.rw)
+}
+
 // onlyToStatus: every use of v converts it to Status, or, with header,
-// hands it on to a WriteHeader.
+// hands it on to a ResponseWriter's WriteHeader (/simplify of PR #122: a
+// method by that name on any other type kept the int).
 func (r *rule) onlyToStatus(v ssa.Value, header bool) bool {
 	for _, ref := range *v.Referrers() {
 		if cv, ok := ref.(*ssa.ChangeType); ok && r.isStatus(cv.Type()) {
 			continue
 		}
 		if call, ok := ref.(ssa.CallInstruction); ok && header {
-			if c := call.Common(); c.IsInvoke() && c.Method.Name() == "WriteHeader" || c.StaticCallee() != nil && c.StaticCallee().Name() == "WriteHeader" {
+			c := call.Common()
+			if c.IsInvoke() && c.Method.Name() == "WriteHeader" && r.isRW(c.Value.Type()) {
+				continue
+			}
+			if f := c.StaticCallee(); f != nil && f.Name() == "WriteHeader" && f.Signature.Recv() != nil && r.isRW(f.Signature.Recv().Type()) {
 				continue
 			}
 		}
@@ -473,7 +515,7 @@ func (r *rule) onlyToStatus(v ssa.Value, header bool) bool {
 func (r *rule) boundary(fn *ssa.Function, ins ssa.Instruction, toText map[ssa.Value]bool) {
 	switch in := ins.(type) {
 	case *ssa.FieldAddr:
-		if r.fieldOf(in.X, in.Field) != r.code {
+		if fieldOf(in.X, in.Field) != r.code {
 			return
 		}
 		for _, ref := range *in.Referrers() {
@@ -487,7 +529,7 @@ func (r *rule) boundary(fn *ssa.Function, ins ssa.Instruction, toText map[ssa.Va
 			return
 		}
 	case *ssa.Field:
-		if r.fieldOf(in.X, in.Field) == r.code && !r.onlyToStatus(in, false) {
+		if fieldOf(in.X, in.Field) == r.code && !r.onlyToStatus(in, false) {
 			r.add(fn, in.Pos(), "a StatusCode read not converted to errkind.Status at once")
 		}
 	case *ssa.Convert, *ssa.ChangeType:
@@ -509,71 +551,55 @@ func (r *rule) boundary(fn *ssa.Function, ins ssa.Instruction, toText map[ssa.Va
 
 // decide checks one instruction in the reach for a decision.
 func (r *rule) decide(fn *ssa.Function, ins ssa.Instruction) {
+	if what := r.byStatus(ins); what != "" {
+		r.add(fn, ins.Pos(), what)
+		return
+	}
 	switch in := ins.(type) {
 	case *ssa.BinOp:
 		switch in.Op {
 		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
 			// Interfaces are equal only with the same dynamic type, so
 			// both sides must be able to hold a status or an error.
-			// A text in an any is matched against any value.
 			x, y := r.reads(in.X, false), r.reads(in.Y, false)
 			iface := types.IsInterface(in.X.Type())
 			if !isNil(in.X) && !isNil(in.Y) && (!iface && (x || y) || iface && x && y) {
 				r.add(fn, in.Pos(), "a comparison")
-			}
-		default:
-			if r.isStatus(in.X.Type()) || r.isStatus(in.Y.Type()) {
-				r.add(fn, in.Pos(), "arithmetic on a status")
 			}
 		}
 	case *ssa.Lookup:
 		if _, onString := in.X.Type().Underlying().(*types.Basic); !onString && r.reads(in.Index, false) {
 			r.add(fn, in.Pos(), "a lookup by a status or an error")
 		}
-	case *ssa.Index:
-		if r.isStatus(in.Index.Type()) {
-			r.add(fn, in.Pos(), "an index by a status")
-		}
-	case *ssa.IndexAddr:
-		if r.isStatus(in.Index.Type()) {
-			r.add(fn, in.Pos(), "an index by a status")
-		}
 	case *ssa.MapUpdate: // a set of statuses counts the distinct ones
 		if r.reads(in.Key, false) {
 			r.add(fn, in.Pos(), "a map keyed by a status or an error")
 		}
-	case *ssa.Slice:
-		if slices.ContainsFunc([]ssa.Value{in.Low, in.High, in.Max}, func(b ssa.Value) bool { return b != nil && r.isStatus(b.Type()) }) {
-			r.add(fn, in.Pos(), "a slice bound by a status")
-		}
 	case *ssa.TypeAssert:
-		if r.isStatus(in.AssertedType) || isErr(in.AssertedType) || isErr(in.X.Type()) {
+		if isErr(in.AssertedType) || isErr(in.X.Type()) {
 			r.add(fn, in.Pos(), "a type assertion to a status or on an error")
 		}
 	case ssa.CallInstruction:
 		c := in.Common()
-		if b, ok := c.Value.(*ssa.Builtin); ok {
-			if (b.Name() == "min" || b.Name() == "max") && slices.ContainsFunc(c.Args, func(a ssa.Value) bool { return r.isStatus(a.Type()) }) {
-				r.add(fn, in.Pos(), "a built-in min or max of statuses")
-			}
+		if _, ok := c.Value.(*ssa.Builtin); ok {
 			return
 		}
-		if slices.ContainsFunc(r.callees(fn, in), isOutcomeOf) {
+		cs := r.callees(fn, in)
+		if slices.ContainsFunc(cs, isOutcomeOf) {
 			r.add(fn, in.Pos(), "OutcomeOf")
 			return
 		}
-		if !r.outside(fn, in) {
+		if !outside(in, cs) {
 			return
 		}
-		args := callArgs(c)
 		// Outside code instantiated with a status may compare, order or
 		// key by it whatever it returns (slices.Max, slices.Sort).
-		if slices.ContainsFunc(r.callees(fn, in), r.decidesIn) {
+		if slices.ContainsFunc(cs, r.decidesIn) {
 			r.add(fn, in.Pos(), "a call that reads a status or an error")
 			return
 		}
 		call, ok := in.(*ssa.Call)
-		if ok && answers(call) && !notRun(c) && slices.ContainsFunc(args, func(a ssa.Value) bool { return r.reads(a, true) }) {
+		if ok && answers(call) && !notRun(c) && slices.ContainsFunc(callArgs(c), func(a ssa.Value) bool { return r.reads(a, true) }) {
 			r.add(fn, in.Pos(), "a call that reads a status or an error")
 		}
 	}
@@ -585,12 +611,8 @@ func (r *rule) decide(fn *ssa.Function, ins ssa.Instruction) {
 func typedDecisions(prog *ssa.Program, all map[*ssa.Function]bool, cg *callgraph.Graph, pkgs []*packages.Package, inScope func(*ssa.Function) bool) []decision {
 	http := prog.ImportedPackage("net/http").Pkg.Scope()
 	r := &rule{cg: cg, inside: map[*ssa.Function]bool{}, status: prog.ImportedPackage(errkindPath).Pkg.Scope().Lookup("Status").Type(), rw: http.Lookup("ResponseWriter").Type().Underlying().(*types.Interface)}
-	resp := http.Lookup("Response").Type().Underlying().(*types.Struct)
-	for i := range resp.NumFields() {
-		if f := resp.Field(i); f.Name() == "StatusCode" {
-			r.code = f
-		}
-	}
+	code, _, _ := types.LookupFieldOrMethod(http.Lookup("Response").Type(), false, nil, "StatusCode")
+	r.code = code.(*types.Var)
 	// Every method of SiegeKit's types, used or not: AllFunctions leaves
 	// out a method no code reaches, and a WriteHeader net/http calls may
 	// be one (injection of PR #122's WriteHeader form).
@@ -605,16 +627,13 @@ func typedDecisions(prog *ssa.Program, all map[*ssa.Function]bool, cg *callgraph
 		}
 	}
 	for _, p := range prog.AllPackages() {
-		if !strings.HasPrefix(p.Pkg.Path(), ownPath) {
+		if !ownPkg(p.Pkg) {
 			continue
 		}
 		for _, m := range p.Members {
 			if ty, ok := m.(*ssa.Type); ok && !types.IsInterface(ty.Type()) && ty.Type().(*types.Named).TypeParams() == nil {
-				for _, t := range []types.Type{ty.Type(), types.NewPointer(ty.Type())} {
-					ms := prog.MethodSets.MethodSet(t)
-					for i := range ms.Len() {
-						addFn(prog.MethodValue(ms.At(i)))
-					}
+				for _, sel := range typeutil.IntuitiveMethodSet(ty.Type(), &prog.MethodSets) {
+					addFn(prog.MethodValue(sel))
 				}
 			}
 		}
@@ -628,7 +647,7 @@ func typedDecisions(prog *ssa.Program, all map[*ssa.Function]bool, cg *callgraph
 		fns = append(fns, f)
 		// The code net/http hands an own ResponseWriter's WriteHeader is a
 		// status (code review of PR #122).
-		if rc := f.Signature.Recv(); rc != nil && f.Name() == "WriteHeader" && len(f.Params) == 2 && (types.Implements(rc.Type(), r.rw) || types.Implements(types.NewPointer(rc.Type()), r.rw)) && !r.onlyToStatus(f.Params[1], true) {
+		if rc := f.Signature.Recv(); rc != nil && f.Name() == "WriteHeader" && len(f.Params) == 2 && r.isRW(rc.Type()) && !r.onlyToStatus(f.Params[1], true) {
 			r.add(f, f.Params[1].Pos(), "a WriteHeader code not converted to errkind.Status at once")
 		}
 		for _, b := range f.Blocks {
@@ -669,7 +688,7 @@ func typedDecisions(prog *ssa.Program, all map[*ssa.Function]bool, cg *callgraph
 	var out []decision
 	outcomeOf := map[*ssa.Function]int{}
 	finds := r.out
-	sort.SliceStable(finds, func(i, j int) bool { return finds[i].pos < finds[j].pos })
+	slices.SortStableFunc(finds, func(a, b found) int { return cmp.Compare(a.pos, b.pos) })
 	for _, d := range finds {
 		k := at{d.pos, d.what, nil}
 		if !d.pos.IsValid() {
@@ -688,31 +707,38 @@ func typedDecisions(prog *ssa.Program, all map[*ssa.Function]bool, cg *callgraph
 			d.what = "a second OutcomeOf"
 		}
 		p := prog.Fset.Position(d.pos)
-		text := "(no position)"
-		src, ok := srcs[p.Filename]
-		if !ok {
-			src, _ = os.ReadFile(p.Filename) // unread: "(no position)", which no allow key matches
-			srcs[p.Filename] = src
-		}
-		if f := files[p.Filename]; f != nil && len(src) > 0 {
-			path, _ := astutil.PathEnclosingInterval(f, d.pos, d.pos)
-			for _, n := range path {
-				switch c := n.(type) {
-				case *ast.CaseClause: // the case's value, not its body
-					for _, e := range c.List {
-						if e.Pos() <= d.pos && d.pos < e.End() {
-							n = e
-						}
-					}
-				case *ast.BinaryExpr, *ast.CallExpr, *ast.IndexExpr, *ast.SliceExpr, *ast.TypeAssertExpr, *ast.SelectorExpr, *ast.Field, *ast.KeyValueExpr, *ast.CompositeLit, *ast.UnaryExpr, *ast.StarExpr:
-				default:
-					continue
-				}
-				text = strings.Join(strings.Fields(string(src[prog.Fset.Position(n.Pos()).Offset:prog.Fset.Position(n.End()).Offset])), " ")
-				break
-			}
-		}
+		text := sourceText(prog.Fset, files[p.Filename], srcs, d.pos)
 		out = append(out, decision{pos: p.String(), pkg: pkgPath(d.fn), what: d.what, dir: filepath.Base(filepath.Dir(p.Filename)), file: filepath.Base(p.Filename), line: p.Line, fn: funcName(d.fn), text: text})
 	}
 	return out
+}
+
+// sourceText is the source of the expression at pos, on one line, or "(no
+// position)", which no allow key matches.
+func sourceText(fset *token.FileSet, f *ast.File, srcs map[string][]byte, pos token.Pos) string {
+	p := fset.Position(pos)
+	src, ok := srcs[p.Filename]
+	if !ok {
+		src, _ = os.ReadFile(p.Filename)
+		srcs[p.Filename] = src
+	}
+	if f == nil || len(src) == 0 {
+		return "(no position)"
+	}
+	path, _ := astutil.PathEnclosingInterval(f, pos, pos)
+	for _, n := range path {
+		switch c := n.(type) {
+		case *ast.CaseClause: // the case's value, not its body
+			for _, e := range c.List {
+				if e.Pos() <= pos && pos < e.End() {
+					n = e
+				}
+			}
+		case *ast.BinaryExpr, *ast.CallExpr, *ast.IndexExpr, *ast.SliceExpr, *ast.TypeAssertExpr, *ast.SelectorExpr, *ast.Field, *ast.KeyValueExpr, *ast.CompositeLit, *ast.UnaryExpr, *ast.StarExpr:
+		default:
+			continue
+		}
+		return strings.Join(strings.Fields(string(src[fset.Position(n.Pos()).Offset:fset.Position(n.End()).Offset])), " ")
+	}
+	return "(no position)"
 }

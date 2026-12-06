@@ -44,6 +44,8 @@ type code errkind.Status
 
 type wire struct{ Code errkind.Status }
 
+type statuses []errkind.Status
+
 // Status decides by a status, however it is held.
 func Status(resp *http.Response) {
 	status := errkind.Status(resp.StatusCode)
@@ -115,6 +117,7 @@ func Status(resp *http.Response) {
 	distinct[status] = true // decides: a set of statuses
 	_ = len(distinct) > 1
 	_ = codes[:status]                            // decides: a slice bound by a status
+	_ = any(statuses{status}) != nil              // decides: a named container of statuses in an any (/simplify)
 	_ = slices.Insert([]any(nil), 0, any(status)) // decides: a bare status kept in an ...any that is not printing
 	raw, _ := json.Marshal(wire{status})
 	var pl struct{ Code int }
@@ -184,6 +187,19 @@ type Passer struct{ http.ResponseWriter }
 func (w Passer) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 	_ = busy(errkind.Status(code))
+}
+
+// notRW has a WriteHeader but is no ResponseWriter.
+type notRW struct{}
+
+func (notRW) WriteHeader(int) {}
+
+// Fake hands net/http's code to a method that only shares the name.
+type Fake struct{ http.ResponseWriter }
+
+// WriteHeader keeps the code as an int (/simplify).
+func (w Fake) WriteHeader(code int) { // decides
+	notRW{}.WriteHeader(code)
 }
 
 type probeErr struct{ late bool }
