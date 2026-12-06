@@ -30,11 +30,11 @@ type report struct {
 }
 
 type result struct {
-	Status      int    `json:"status"`
-	Length      int64  `json:"length"`
-	ContentType string `json:"content-type"`
-	Redirect    string `json:"redirectlocation"`
-	URL         string `json:"url"`
+	Status      errkind.Status `json:"status"`
+	Length      int64          `json:"length"`
+	ContentType string         `json:"content-type"`
+	Redirect    string         `json:"redirectlocation"`
+	URL         string         `json:"url"`
 }
 
 // Options control conversion.
@@ -91,7 +91,7 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 			Location: findings.Location{URI: res.URL},
 			Family:   opt.Family,
 			Sources:  []findings.Source{{Plugin: opt.Plugin, RuleID: RuleID}},
-			Answers:  []findings.Answer{{Status: errkind.Status(res.Status), Length: res.Length}},
+			Answers:  []findings.Answer{{Status: res.Status, Length: res.Length}},
 		}
 		f.ComputeFingerprint()
 		out = append(out, f)
