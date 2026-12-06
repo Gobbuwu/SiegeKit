@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 )
 
 // A host can stop serving the app partway through a run and answer every
@@ -46,7 +48,7 @@ const startPageAgent = " (start page check)"
 
 // Shape is what the watch compares answers by.
 type Shape struct {
-	Status int
+	Status errkind.Status
 	Type   string // media type, without parameters
 	Len    int64  // body length; -1 when unknown or over 2 MiB
 }
@@ -100,7 +102,7 @@ type Block struct {
 
 // Matches reports whether an answer with this status and body length was
 // the block page: the same status and a length within 5% (F2, ADR 0071).
-func (b *Block) Matches(status int, length int64) bool {
+func (b *Block) Matches(status errkind.Status, length int64) bool {
 	return b != nil && b.Page.Status != 0 && status == b.Page.Status && near(length, b.Page.Len)
 }
 
@@ -173,7 +175,7 @@ func (w *Watch) startPage(ctx context.Context) (Shape, error) {
 	if n > maxShapeBody {
 		n = -1
 	}
-	return Shape{Status: resp.StatusCode, Type: mediaType(resp.Header), Len: n}, nil
+	return Shape{Status: errkind.Status(resp.StatusCode), Type: mediaType(resp.Header), Len: n}, nil
 }
 
 // Unit watches one check. Its methods may be called from several

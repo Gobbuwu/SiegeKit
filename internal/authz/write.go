@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 	"github.com/Gobbuwu/SiegeKit/internal/webform"
@@ -1342,7 +1343,7 @@ func (r WriteReplay) outcomeMatch() match {
 	if ok && po.err {
 		return mOther // the action threw
 	}
-	ro, rok := actionOutcome(r.RecordedStatus, r.RecordedRedirect, r.RecordedBody)
+	ro, rok := actionOutcome(errkind.Status(r.RecordedStatus), r.RecordedRedirect, r.RecordedBody)
 	switch {
 	case !rok || ro.empty() || !ok:
 		return mNone
@@ -2469,7 +2470,7 @@ func actionVariant(w Write) string {
 // it redirected (path and query with ID-shaped parts as :id), the action's
 // return value (IDs as :id), and whether it answered an error.
 type outcome struct {
-	status          int
+	status          errkind.Status
 	redirect, value string
 	err             bool
 	// raw is the redirect and value as answered, before placeholders;
@@ -2488,7 +2489,7 @@ func (o outcome) empty() bool {
 // x-action-redirect header ("URL;type") and its flight rows, whose row 0
 // names the row of the action's return value ("a": "$@<row>"), an E row
 // there being an error. ok is false when the answer cannot be read so.
-func actionOutcome(status int, redirect string, body []byte) (outcome, bool) {
+func actionOutcome(status errkind.Status, redirect string, body []byte) (outcome, bool) {
 	o := outcome{status: status, raw: redirect + "\n"}
 	if redirect != "" {
 		u, typ, _ := strings.Cut(redirect, ";")

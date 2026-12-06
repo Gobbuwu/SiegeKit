@@ -58,7 +58,7 @@ type Probe struct {
 // Failed is one path whose answer does not show that no spec is there.
 type Failed struct {
 	Path    string
-	Status  int
+	Status  errkind.Status
 	Err     error
 	Outcome errkind.Outcome
 	Answer  PathAnswer
@@ -77,7 +77,7 @@ const (
 // SpecPathAnswer is the one table of what an answer at a spec path shows
 // (ADR 0076 item 5). Every consumer reads its result: ProbeSpecs, Note and
 // findSpec through Probe.Unknown.
-func SpecPathAnswer(o errkind.Outcome, status int) PathAnswer {
+func SpecPathAnswer(o errkind.Outcome, status errkind.Status) PathAnswer {
 	switch {
 	case o.Inconclusive():
 		// No answer, a 5xx, a 408 or 429, or too large to read.
@@ -165,7 +165,7 @@ func ProbeSpecs(ctx context.Context, sess *egress.Session, rate float64) (Probe,
 		// the target's (owner review of PR #102), and a block is
 		// SiegeKit's watch stopping the check, not how the request ended.
 		ans, o, err := sess.Send(ctx, http.MethodGet, path, nil, nil, openapi.MaxSize)
-		var status int
+		var status errkind.Status
 		var b []byte
 		if ans != nil {
 			status, b = ans.Status, ans.Body

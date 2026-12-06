@@ -61,10 +61,19 @@ const (
 	NumOutcomes
 )
 
+// Status is the HTTP status of an answer to a request SiegeKit, or a tool
+// through its proxy, sent. Every http.Response.StatusCode is converted to
+// a Status where it is read, so the type checker follows a status wherever
+// it goes, and the outcome rule can then find each decision made on one by
+// its type (ADR 0085; that rule comes in a later change). A number that is not such an answer (a
+// recorded HAR entry's status, a tool's report, an exit code) stays an
+// int. Status has no String method, so it formats and encodes as the int.
+type Status int
+
 // Request is what is known about one request when it ends.
 type Request struct {
-	Status int   // the answer's status, or 0 for none
-	Err    error // the error that ended it, if any
+	Status Status // the answer's status, or 0 for none
+	Err    error  // the error that ended it, if any
 	// ToolClosed is set when the tool's side of the request ended (its
 	// context is done); a cancel then is the tool's, not the target's.
 	ToolClosed bool

@@ -307,7 +307,7 @@ type Result struct {
 type Failed struct {
 	Name    string
 	Path    string // the request's path and query
-	Status  int
+	Status  errkind.Status
 	Err     error
 	Outcome errkind.Outcome
 }
@@ -395,7 +395,7 @@ func Check(ctx context.Context, sess *egress.Session, b *Backend, kind Kind, key
 		if err != nil {
 			lastErr = err
 		}
-		var status int
+		var status errkind.Status
 		if a != nil {
 			status = a.Status
 		}
