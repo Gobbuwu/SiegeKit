@@ -192,7 +192,7 @@ func fakeSend(_ context.Context, _ egress.Config, _, path string, _ http.Header,
 	case errkind.ToolGaveUp:
 		return nil, context.Canceled
 	case errkind.NotSent:
-		return nil, fmt.Errorf("refused: %w", egress.ErrNotSent)
+		return nil, fmt.Errorf("refused: %w", errkind.ErrNotSent)
 	}
 	return nil, io.ErrUnexpectedEOF // errkind.NoAnswer
 }

@@ -89,8 +89,8 @@ type shot struct {
 // {new}. With a page flag it first reads the page, with no cookie, then
 // sends its form with the cookies the page set and the target's Origin,
 // as a browser with no JavaScript does. A reset's or sign-up's redirect
-// is followed once. An answer longer than MaxAnswer still counts, as
-// before.
+// is followed once. An answer longer than MaxAnswer is still a usable
+// try (usable).
 func (e *Endpoint) try(ctx context.Context, sess *egress.Session, wrong, name string) (*shot, error) {
 	s := &shot{}
 	method, path, h, body, from, sent := e.Method, e.Path, http.Header{}, e.bodyFor(wrong, name), e.URL, ""

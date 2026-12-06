@@ -211,8 +211,8 @@ func (s *Scan) runBackend(ctx context.Context, c *collected, pr *report.Finish) 
 	}
 	res, err := s.BackendCheck(ctx, sess, s.Backend, kind, key.key, names, over)
 	// Noted before the error is read, so a check that failed because no
-	// name got a usable answer keeps its gaps and failures (fresh review
-	// round 7, PR #102), as public-maps does.
+	// name got a usable answer keeps its gaps (fresh review round 7, PR
+	// #102), as public-maps does; Run counts its failures from the session.
 	res.Note(pr)
 	if err != nil {
 		return failed("%v", err)

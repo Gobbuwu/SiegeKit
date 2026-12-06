@@ -157,13 +157,9 @@ func (f *Finish) AddGaps(gs ...Gap) {
 // answer, ADR 0076) as failures by kind. Others (refused before sending,
 // or ended by SiegeKit) are neither.
 func (f *Finish) AddTally(t errkind.Tally) {
-	f.f.Requests += t.Answered()
+	f.AddRequests(t.Answered())
 	for o, n := range t {
-		if errkind.Outcome(o).TargetFailed() {
-			for range n {
-				f.f.Failures.Add(errkind.Outcome(o))
-			}
-		}
+		f.f.Failures.addN(errkind.Outcome(o), n)
 	}
 }
 

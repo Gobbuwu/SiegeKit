@@ -375,15 +375,12 @@ func SendHeader(ctx context.Context, cfg Config, method, path string, header htt
 	return a, nil
 }
 
-// ErrNotSent marks an error SendHeader returned before sending anything:
-// the request never reached the target (errkind.NotSent, plan 03b Q4).
-var ErrNotSent = errkind.ErrNotSent
-
-// notSent is an error SendHeader returned before sending: its text is the
-// error's own, and it is also ErrNotSent.
+// notSent is an error SendHeader returned before sending anything: the
+// request never reached the target (errkind.NotSent, plan 03b Q4). Its
+// text is the error's own, and it is also errkind.ErrNotSent.
 type notSent struct{ error }
 
-func (e notSent) Unwrap() []error { return []error{e.error, ErrNotSent} }
+func (e notSent) Unwrap() []error { return []error{e.error, errkind.ErrNotSent} }
 
 // BlockedError is returned by SendHeader once the check's watch saw the host stop
 // serving the app (ADR 0071).

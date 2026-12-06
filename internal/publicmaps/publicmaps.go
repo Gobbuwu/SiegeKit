@@ -131,7 +131,7 @@ func notTried(paths []string) []Failed {
 		out = append(out, Failed{
 			Path:    path,
 			Err:     errors.New("not tried: an earlier spec path timed out, so SiegeKit stopped probing"),
-			Outcome: errkind.OutcomeOf(errkind.Request{NotSent: true}),
+			Outcome: errkind.NotSent,
 			Answer:  PathUnknown,
 		})
 	}

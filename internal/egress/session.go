@@ -107,7 +107,7 @@ func (s *Session) Pace(ctx context.Context, every time.Duration) error {
 // check's own ctx ended is the check's (errkind.ToolGaveUp). A stop by the
 // host watch (IsBlocked) is SiegeKit's, not how the request ended: an
 // answer that came is decided as itself, and a request refused before it
-// was sent (ErrNotSent) is errkind.NotSent.
+// was sent (errkind.ErrNotSent) is errkind.NotSent.
 func (s *Session) Send(ctx context.Context, method, path string, header http.Header, body []byte, max int64) (*Answer, errkind.Outcome, error) {
 	a, err := s.hooks.Send(ctx, s.cfg, method, path, header, body, max)
 	facts := errkind.Request{Err: err, ToolClosed: ctx.Err() != nil}
