@@ -1,7 +1,9 @@
 // Package probe holds the ways TestOneOutcomeRule must find a request's
 // outcome decided, or a status leaving its type, and code it must not
 // flag. A line marked "decides" in a line comment is found once, "decides
-// N" N times; no other line may be found. Fresh review round 8 of PR #102
+// N" N times; no other line may be found. Lines marked "a gap" decide on
+// a status's or an error's text, which the rule does not follow (ADR
+// 0085), as on main. Fresh review round 8 of PR #102
 // named the forms K1 to K10, E3 and J10; the two code reviews of PR #122
 // found the others.
 package probe
@@ -54,10 +56,10 @@ func Status(resp *http.Response) {
 	_ = status-500 >= 0                                        // decides 2 K3: arithmetic
 	_ = http.StatusText(int(status)) == "Gateway Timeout"      // decides K9: a conversion out of Status
 	_ = strconv.Itoa(int(status))[0] == '5'                    // decides K10: a conversion out of Status
-	_ = fmt.Sprint(status) == "503"                            // decides: the status's text
-	_ = strings.HasPrefix(resp.Status, "5")                    // decides: the status line's text
+	_ = fmt.Sprint(status) == "503"                            // a gap, text: the status's text
+	_ = strings.HasPrefix(resp.Status, "5")                    // a gap, text: the status line's text
 	_ = slices.Contains([]errkind.Status{500, 503}, status)    // decides
-	if slices.Index([]errkind.Status{500, 503}, status) >= 0 { // decides 2: a number made from statuses
+	if slices.Index([]errkind.Status{500, 503}, status) >= 0 { // decides: a number made from statuses
 	}
 	switch status {
 	case http.StatusTooManyRequests: // decides
@@ -116,7 +118,7 @@ func Status(resp *http.Response) {
 	raw, _ := json.Marshal(wire{status})
 	var pl struct{ Code int }
 	_ = json.Unmarshal(raw, &pl)
-	_ = pl.Code == 503 // decides: a status's text decoded back
+	_ = pl.Code == 503 // a gap, text: a status's text decoded back
 	// Not decisions: a status shown, logged, kept or counted, and an
 	// outcome compared once OutcomeOf decided it.
 	_ = fmt.Sprintf("answered %d", status)
@@ -212,13 +214,13 @@ func Errors(err error) {
 	}
 	pe := probeErr{late: err != nil}
 	_ = pe.Timeout()                                   // decides: an own error type's method
-	_ = len(err.Error()) == 3                          // decides: the length of an error's text
-	_ = strings.Contains(pe.Error(), "busy")           // decides: an own error's text
+	_ = len(err.Error()) == 3                          // a gap, text: the length of an error's text
+	_ = strings.Contains(pe.Error(), "busy")           // a gap, text: an own error's text
 	_ = errors.Is(errkind.Of(err), errkind.ErrTimeout) // decides
 	_ = os.IsTimeout(err)                              // decides
-	_ = strings.Contains(err.Error(), "refused")       // decides J10: the error's text
-	_ = strings.Contains(fmt.Sprint(err), "reset")     // decides
-	_ = strings.Contains(fmt.Sprint(pe), "busy")       // decides: a concrete error's text
+	_ = strings.Contains(err.Error(), "refused")       // a gap, text: J10: the error's text
+	_ = strings.Contains(fmt.Sprint(err), "reset")     // a gap, text: matched
+	_ = strings.Contains(fmt.Sprint(pe), "busy")       // a gap, text: a concrete error's text
 	var x any = err
 	_ = x == any(io.EOF)     // decides: an error in an any
 	_ = sameAny(err, io.EOF) // an error in an any, compared in sameAny
@@ -277,15 +279,15 @@ type holder struct{ cnt *atomic.Int64 }
 // any, and a number read back from a status's text.
 func Drift(resp *http.Response, err error) {
 	st := errkind.Status(resp.StatusCode)
-	_ = err.Error()[0] == 'd' // decides: an error's text indexed
+	_ = err.Error()[0] == 'd' // a gap, text: an error's text indexed
 	var x any = fmt.Sprint(st)
-	_ = x == "503"                       // decides: a status's text in an any
-	n, _ := strconv.Atoi(fmt.Sprint(st)) // decides: a number from a status's text
-	_ = n == 503                         // decides
+	_ = x == "503"                       // a gap, text: a status's text in an any
+	n, _ := strconv.Atoi(fmt.Sprint(st)) // a gap, text: a number from a status's text
+	_ = n == 503                         // a gap, text: matched
 	var m int
 	_, _ = fmt.Sscan(fmt.Sprint(st), &m)
-	_ = m == 503 // decides: a number scanned from a status's text
+	_ = m == 503 // a gap, text: a number scanned from a status's text
 	var a answer
 	a.note = err.Error()
-	_ = a.note == "EOF" // decides: an error's text in a local struct
+	_ = a.note == "EOF" // a gap, text: an error's text in a local struct
 }

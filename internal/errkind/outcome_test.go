@@ -110,6 +110,8 @@ func TestOneOutcomeRule(t *testing.T) {
 		"egress/watch.go:End: page.Status != base.Status":                                   "the host-block watch compares the start page with its baseline (ADR 0071), not an outcome",
 		"egress/watch.go:Read: err == io.EOF":                                               "the watch's count of a body read to its end (ADR 0071), not an outcome",
 		"runner/runner.go:HostBlocked: slices.ContainsFunc(x.Answers, func(a findings.Answer) bool { return b.Matches(a.Status, a.Length) })": "a tool's answers against the block page (ADR 0071), not an outcome",
+		"ffuf/ffuf.go:ToFindings: res.Status < 100":                                   "ffuf's report line is read only with a real status (ADR 0085: its status is a Status since PR 2)",
+		"ffuf/ffuf.go:ToFindings: res.Status > 599":                                   "ffuf's report line is read only with a real status (ADR 0085: its status is a Status since PR 2)",
 		"egress/egress.go:IsBlocked: errors.As(err, &b)":                              "SiegeKit's own stop on a block page (ADR 0071), not how a request ended",
 		"egress/egress.go:forward: st != http.StatusSwitchingProtocols":               "a protocol switch has no answer to judge; whether ReverseProxy switched decides it (ADR 0076 item 11)",
 		"egress/egress.go:RoundTrip: t.status == http.StatusSwitchingProtocols":       "a protocol switch has no answer to judge; whether ReverseProxy switched decides it (ADR 0076 item 11)",
@@ -130,7 +132,6 @@ func TestOneOutcomeRule(t *testing.T) {
 		"sandbox/sandbox.go:Run: runCtx.Err() == context.DeadlineExceeded":            "a container's own time limit, not a request",
 		"sandbox/sandbox.go:Run: errors.As(runErr, &exitErr)":                         "a container's exit code, not a request",
 		"sandbox/sandbox.go:failure: errors.Is(context.Cause(c.ctx), errEngineLimit)": "the engine command's own time limit (ADR 0076 item 7), not a request",
-		"sandbox/sandbox.go:lastLine: len(l) > 300":                                   "cuts an engine error's last line to 300 bytes for the report, not a request",
 		"waiter/waiter.go:ParseStatus: errors.Is(err, io.EOF)":                        "the end of the waiter's status file, not a request",
 	}
 
