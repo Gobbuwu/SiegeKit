@@ -31,15 +31,17 @@ import (
 // makes text.
 //
 // The decisions, inside the reach: a comparison of values that hold a
-// Status, an error or an any (nil aside); arithmetic on a Status; a
-// built-in min or max of statuses; a lookup or index keyed by one; a type
-// assertion to Status or on an error; a call into code that is not
-// SiegeKit's (or into errkind, OutcomeOf aside), or a method called on an
-// error, that reads a status or an error and returns a bool or a number
-// that is used (errors.Is and As, os.IsTimeout, slices.Index); and a
-// second OutcomeOf in one function. A status's or an error's text
-// (fmt.Sprint, http.StatusText, Response.Status, Error()) is followed only
-// inside the function that makes it (ADR 0085, Q4).
+// Status or an error (two interfaces when both sides can hold one; nil
+// aside); arithmetic on a Status; a built-in min or max of statuses; a
+// lookup or index keyed by one; a type assertion to Status, to an error
+// type or on an error; a call into code that is not SiegeKit's (or into
+// errkind, OutcomeOf aside), or a method called on an error, that reads a
+// status or an error and returns a bool, or a number that is used
+// (errors.Is and As, os.IsTimeout, slices.Index); and a second OutcomeOf
+// in one function. A status's or an error's text (fmt.Sprint,
+// http.StatusText, Response.Status, Error()) is followed only inside the
+// function that makes it, through its values and local variables (ADR
+// 0085, Q4).
 
 const (
 	ownPath     = "github.com/Gobbuwu/SiegeKit/"
@@ -142,10 +144,9 @@ type rule struct {
 }
 
 type found struct {
-	fn       *ssa.Function
-	pos      token.Pos
-	what     string
-	boundary bool // a boundary failure: checked in all of SiegeKit's code
+	fn   *ssa.Function
+	pos  token.Pos
+	what string
 }
 
 func (r *rule) isStatus(t types.Type) bool { return types.Identical(t, r.status) }
@@ -411,8 +412,8 @@ func notRun(c *ssa.CallCommon) bool {
 	return false
 }
 
-func (r *rule) add(fn *ssa.Function, pos token.Pos, what string, boundary bool) {
-	r.out = append(r.out, found{fn, pos, what, boundary})
+func (r *rule) add(fn *ssa.Function, pos token.Pos, what string) {
+	r.out = append(r.out, found{fn, pos, what})
 }
 
 // posOf: an instruction's position, or that of the first instruction that
@@ -460,21 +461,21 @@ func (r *rule) boundary(fn *ssa.Function, ins ssa.Instruction, toText map[ssa.Va
 			if ld, ok := ref.(*ssa.UnOp); ok && ld.Op == token.MUL && r.onlyToStatus(ld, false) {
 				continue
 			}
-			r.add(fn, in.Pos(), "a StatusCode read not converted to errkind.Status at once", true)
+			r.add(fn, in.Pos(), "a StatusCode read not converted to errkind.Status at once")
 			return
 		}
 	case *ssa.Field:
 		if r.fieldOf(in.X, in.Field) == r.code && !r.onlyToStatus(in, false) {
-			r.add(fn, in.Pos(), "a StatusCode read not converted to errkind.Status at once", true)
+			r.add(fn, in.Pos(), "a StatusCode read not converted to errkind.Status at once")
 		}
 	case *ssa.Convert, *ssa.ChangeType:
 		v := ins.(ssa.Value)
 		if x := *ins.Operands(nil)[0]; r.isStatus(x.Type()) && !r.isStatus(v.Type()) {
-			r.add(fn, posOf(v), "a Status converted to another type", true)
+			r.add(fn, posOf(v), "a Status converted to another type")
 		}
 	case *ssa.MakeInterface:
 		if r.isStatus(in.X.Type()) && !toText[in] {
-			r.add(fn, posOf(in), "a Status put in an interface", true)
+			r.add(fn, posOf(in), "a Status put in an interface")
 		}
 	}
 }
@@ -491,39 +492,39 @@ func (r *rule) decide(fn *ssa.Function, ins ssa.Instruction) {
 			x, y := r.reads(in.X, false), r.reads(in.Y, false)
 			iface := types.IsInterface(in.X.Type())
 			if !isNil(in.X) && !isNil(in.Y) && (!iface && (x || y) || iface && (x && y || r.isText(in.X, map[ssa.Value]bool{}) || r.isText(in.Y, map[ssa.Value]bool{}))) {
-				r.add(fn, in.Pos(), "a comparison", false)
+				r.add(fn, in.Pos(), "a comparison")
 			}
 		default:
 			if r.isStatus(in.X.Type()) || r.isStatus(in.Y.Type()) {
-				r.add(fn, in.Pos(), "arithmetic on a status", false)
+				r.add(fn, in.Pos(), "arithmetic on a status")
 			}
 		}
 	case *ssa.Lookup:
 		if _, onString := in.X.Type().Underlying().(*types.Basic); !onString && r.reads(in.Index, false) {
-			r.add(fn, in.Pos(), "a lookup by a status or an error", false)
+			r.add(fn, in.Pos(), "a lookup by a status or an error")
 		}
 	case *ssa.Index:
 		if r.isStatus(in.Index.Type()) {
-			r.add(fn, in.Pos(), "an index by a status", false)
+			r.add(fn, in.Pos(), "an index by a status")
 		}
 	case *ssa.IndexAddr:
 		if r.isStatus(in.Index.Type()) {
-			r.add(fn, in.Pos(), "an index by a status", false)
+			r.add(fn, in.Pos(), "an index by a status")
 		}
 	case *ssa.TypeAssert:
 		if r.isStatus(in.AssertedType) || isErr(in.AssertedType) || isErr(in.X.Type()) {
-			r.add(fn, in.Pos(), "a type assertion to a status or on an error", false)
+			r.add(fn, in.Pos(), "a type assertion to a status or on an error")
 		}
 	case ssa.CallInstruction:
 		c := in.Common()
 		if b, ok := c.Value.(*ssa.Builtin); ok {
 			if (b.Name() == "min" || b.Name() == "max") && slices.ContainsFunc(c.Args, func(a ssa.Value) bool { return r.isStatus(a.Type()) }) {
-				r.add(fn, in.Pos(), "a built-in min or max of statuses", false)
+				r.add(fn, in.Pos(), "a built-in min or max of statuses")
 			}
 			return
 		}
 		if slices.ContainsFunc(r.callees(fn, in), isOutcomeOf) {
-			r.add(fn, in.Pos(), "OutcomeOf", false)
+			r.add(fn, in.Pos(), "OutcomeOf")
 			return
 		}
 		call, ok := in.(*ssa.Call)
@@ -535,7 +536,7 @@ func (r *rule) decide(fn *ssa.Function, ins ssa.Instruction) {
 			args = append([]ssa.Value{c.Value}, args...)
 		}
 		if slices.ContainsFunc(args, func(a ssa.Value) bool { return r.reads(a, true) }) {
-			r.add(fn, in.Pos(), "a call that reads a status or an error", false)
+			r.add(fn, in.Pos(), "a call that reads a status or an error")
 		}
 	}
 }
@@ -593,7 +594,7 @@ func typedDecisions(prog *ssa.Program, all map[*ssa.Function]bool, cg *callgraph
 		// The code net/http hands an own ResponseWriter's WriteHeader is a
 		// status (code review of PR #122).
 		if rc := f.Signature.Recv(); rc != nil && f.Name() == "WriteHeader" && len(f.Params) == 2 && types.Implements(rc.Type(), r.rw) && !r.onlyToStatus(f.Params[1], true) {
-			r.add(f, f.Params[1].Pos(), "a WriteHeader code not converted to errkind.Status at once", true)
+			r.add(f, f.Params[1].Pos(), "a WriteHeader code not converted to errkind.Status at once")
 		}
 		for _, b := range f.Blocks {
 			for _, ins := range b.Instrs {

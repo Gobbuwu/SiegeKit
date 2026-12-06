@@ -80,8 +80,8 @@ func TestOutcomeOf(t *testing.T) {
 // counted into decides a request outcome itself instead of calling
 // OutcomeOf (fresh reviews of PR #102 found the same answer judged
 // differently in three places, and decisions in files a list of files left
-// out). It finds a decision by data flow, not by how it is written
-// (flowDecisions, ADR 0085). allowed lists the decisions that are the one
+// out). It finds a decision by type, not by how it is written
+// (typedDecisions, ADR 0085). allowed lists the decisions that are the one
 // place for their own rule, or that read a status or an error for something
 // other than how a request ended.
 func TestOneOutcomeRule(t *testing.T) {

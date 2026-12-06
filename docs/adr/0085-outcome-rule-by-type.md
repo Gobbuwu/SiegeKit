@@ -1,9 +1,9 @@
 # 0085. The outcome rule by type: request statuses are `errkind.Status`
 
-- Status: Accepted (coordinator, full control of 2026-12-01; design chosen 2026-12-06 04:20Z, "Option 1", two PRs in sequence; PR 1 check-in approved 2026-12-06 04:22Z with downloads, registry and verify converted too)
+- Status: Accepted (coordinator, full control of 2026-12-01; design chosen 2026-12-06 04:20Z, "Option 1", two PRs in sequence; PR 1 check-in approved 2026-12-06 04:22Z with downloads, registry and verify converted too; PR 2, #122 rebuilt on main after PR 1 merged, 2026-12-06)
 - Date: 2026-12-06
-- Amends: [0076](0076-failures-counted-and-bounded.md) item 9 (what the outcome rule can tell a status by)
-- Related: build plan `build-plan-typed.md` (project files, `siegekit/outcome-flow/`); draft PR #122 (the data-flow guard this replaces); threat model unchanged (no new input, output or permission)
+- Amends: [0076](0076-failures-counted-and-bounded.md) items 9 and 11 (what the outcome rule can tell a status and an error by, and its allow list)
+- Related: build plan `build-plan-typed.md` (project files, `siegekit/outcome-flow/`); PR #123 (PR 1) and PR #122 (PR 2, which first held the data-flow guard this replaces); fresh review round 8 of PR #102, finding 2; threat model unchanged (no new input, output or permission)
 - Serves: DoD 2: Root causes first
 
 ## Context
@@ -24,17 +24,25 @@ PR 1:
    - `served.Findings` writes `findings.Answer{Status: http.StatusOK}` for a served file: the status of SiegeKit's own fetch of that file, which keeps a file only when it answered 200 (`served.go`, `a.Status != http.StatusOK` skips it), so it is a live status.
 5. Tests changed only the types of their fakes' status fields and helpers (and `w.WriteHeader(int(a.Status))` in two fake servers); no expected value changed.
 
-PR 2 (separate PR, rework of #122): the rule finds a decision by a `Status` operand (comparison, arithmetic, conversion out, lookup, assertion, outside bool call) and adds the boundary rule above over the whole of `cmd` and `internal`. This ADR is amended there.
+PR 2 (#122, rebuilt on PR 1): `TestOneOutcomeRule` reads types in the SSA it already builds (`internal/errkind/typed_test.go`), in two parts. The reach (ADR 0076 item 11), the allow-list form and the one-`record` check are unchanged.
+
+6. **The boundary, over all of SiegeKit's code** (`cmd`, `internal` and the probe, errkind aside; every method of SiegeKit's types, used or not). A status enters as a `Status` and stays one. It fails the test when a read of `http.Response.StatusCode` is used other than converted to `errkind.Status` at once (a status SiegeKit writes into a response is not a read); when the code `net/http` hands an own `ResponseWriter`'s `WriteHeader` is used other than converted at once or handed on to a `WriteHeader`; when a `Status` is converted to another type (`int(st)`, `int64(st)`, another named type); and when a `Status` is put in an interface (`any(st)`, `sync.Map.Store`, `json.Marshal(st)`) other than as an element of an outside call's `...any` argument (`fmt`, `slog`), which only makes text. Real code has none of these, so the boundary has no allow entry.
+7. **The decisions, inside the reach.** A comparison of values that hold a `Status` or an error (a struct or array that holds one included; two interfaces only when both sides can hold one, since interfaces are equal only with the same dynamic type; `nil` aside); arithmetic on a `Status`; a built-in `min` or `max` of statuses; a lookup or index keyed by a status or an error; a type assertion to `Status`, to an error type, or on an error; a call into code that is not SiegeKit's (or into errkind, `OutcomeOf` aside), or a method called on an error, that takes a value holding a status or an error (through pointers, slices, maps, channels and SiegeKit's structs; an outside type's fields are its own) and returns a bool, or a number that is used (`errors.Is` and `As`, `os.IsTimeout`, `net.Error.Timeout`, `slices.Contains`, `slices.Index`); and a second `OutcomeOf` in one function. The six errors that say how a run or a file read ended (`os.ErrNotExist`, `fs.ErrNotExist`, `os.ErrExist`, `fs.ErrExist`, `context.Canceled`, `flag.ErrHelp`) are matched by the value the SSA resolves `errors.Is`'s target to, and `os.IsNotExist` and `os.IsExist` are not decisions (Q2 of the first plan).
+8. **Text inside one function** (Q4 of the first plan). A status's or an error's text is what an outside call makes from one (`fmt.Sprint(st)`, `http.StatusText`, `strconv`), `Response.Status`, and any error type's `Error()`, SiegeKit's own included; it is followed through the values made from it and through local variables (a field of a local struct, a number `fmt.Sscan` writes), and a comparison, lookup or outside bool or number call on it decides. Text kept and matched in another function is not followed: `Slips` in the probe plants it.
+9. **The probe** (`internal/errkind/testdata/probe`) holds every form the reviews found: rounds 7 and 8 of PR #102 (K1 to K10, E3, J10, a helper), both review rounds of the data-flow version (`WriteHeader`'s code, outside state, built-ins, a status written into a map, slice or channel parameter inside a helper, `arr[:]`, a standard-library callback, `net.Error`, an own `Error()`'s text, `fmt.Sprint` of a concrete error, `select`, atomic functions, `copy`), the boundary's forms and the non-decisions (`err != nil`, `len`, a status in `fmt.Sprintf` or `slog`, an outcome compared after `OutcomeOf`, the run errors). A line marked `// decides` must be found once, `// decides N` N times, and no other line at all.
+10. **The allow list** has 39 entries, each with its reason: the 38 the data-flow version had, their text as PR 1 left it (`errkind.Status(resp.StatusCode) != http.StatusOK`, `t.status == http.StatusSwitchingProtocols`), and `HostBlocked`'s `slices.ContainsFunc` over a tool's answers, which the block-page match decides (ADR 0071). Exit codes, ffuf's report and a recorded HAR left the list with the data-flow version: they are not `Status`.
 
 ## Consequences
 
-- A request status can no longer become a plain `int` without a written conversion, which PR 2's rule will flag in its reach.
+- A request status can no longer become a plain `int` without a written conversion, which the boundary flags anywhere in SiegeKit's code.
+- The rule no longer approximates where a status goes: the type checker decides it, so a new way of storing or passing one (a container, a callback, a generic function) keeps the type and its decisions are found. Errors are found by their type too.
+- What it does not follow (the gaps, also in M2): a status's or an error's text kept and matched in another function (planted in the probe's `Slips`); a status that does not come from `net/http` (a raw socket, a tool's own report: those are `int` by design and converted where they join a live status); an `any` inside a container or a struct (decoded data); a whole response's text (`httputil.DumpResponse`); reflection, `unsafe` and cgo; and, as before, decisions outside the reach.
 - Code that builds statuses from a recorded or reported number must convert on purpose, which marks every place a recorded number meets a live one.
 - No behaviour change: the gate rows in "Measured" are identical for every SiegeKit check, Gitea's by-design spread apart. `TestOneOutcomeRule` finds the same decisions on main (609d38b) and this branch, the text of the converted reads apart (local run, linux/amd64, Go 1.27.4, 2026-12-06; lists in the project files, `siegekit/typed-status/`).
 
 ## Measured
 
-Gate run 47608612519 (head 154c0ab, GitHub runners ubuntu-latest and ubuntu-24.04-arm, cgroup v2, Go 1.27.4; apps on rootless Podman and rootful Docker, amd64 and arm64): temporary legs built main (609d38b) and this branch and ran each of the 9 URL-check jobs on both, printing every `report.json` row's `id`, `status`, `requests` and `failures`; the legs were reverted before merge. 44 job pairs, 348 rows:
+PR 1: gate run 47608612519 (head 154c0ab, GitHub runners ubuntu-latest and ubuntu-24.04-arm, cgroup v2, Go 1.27.4; apps on rootless Podman and rootful Docker, amd64 and arm64): temporary legs built main (609d38b) and this branch and ran each of the 9 URL-check jobs on both, printing every `report.json` row's `id`, `status`, `requests` and `failures`; the legs were reverted before merge. 44 job pairs, 348 rows:
 
 - 324 rows identical. Every row's `status` is the same on main and the branch (252 ran, 56 skipped, 40 failed on each).
 - Every SiegeKit check's row is identical except Gitea's write replay, 48 on the branch and 49 on main on two legs: its 0-2 Settle reads, by design (ADR 0084), and 48-49 on both builds across the legs.
@@ -42,7 +50,12 @@ Gate run 47608612519 (head 154c0ab, GitHub runners ubuntu-latest and ubuntu-24.0
 
 Lists: project files `siegekit/typed-status/` (`gate-rows-run-47608612519.txt`, `tool-rows-run-47596183217.txt`).
 
+PR 2 (#122 at its rebuilt head; linux/amd64, 4 CPUs, Go 1.27.4, 2026-12-06):
+
+- Each form injected alone into real code fails the test, naming the injected line: round 8's K1, K2, K2b, K3, K3b, K4, K6, K6b, K7, K8, K9, K10, J10 and a helper in `publicmaps.ProbeSpecs`, E3 and K5 in `targetBody.Read`, and the data-flow version's review forms (`WriteHeader`'s code, outside state, built-ins, map parameter, `arr[:]`, callback, `net.Error`, own `Error()` text, `fmt.Sprint` of a concrete error) plus a status's text, a conversion, an `any` and `slices.Index`: 29 of 29. Script and output: project files `siegekit/outcome-flow/typed/`.
+- `TestOneOutcomeRule` alone, 3 runs each on the same machine: main (9fc4448) 2.8 to 3.4 s and 0.91 to 0.93 GiB, this PR 3.2 to 3.5 s and 0.91 to 0.97 GiB; with `-race` main 13.2 to 14.1 s and 2.53 to 2.77 GiB, this PR 13.1 to 13.4 s and 2.54 to 2.69 GiB. CI's four runners run it in the required `Test` jobs; their memory is not measured.
+
 ## Alternatives considered
 
-- Keep the data flow (PR #122): two review rounds found 9 missed flows; the class is open-ended.
+- Keep the data flow (PR #122's first version): it caught all 16 of round 8's injections at the same cost as main (3.1 to 3.4 s, 0.94 to 0.98 GiB; `-race` 13.6 to 14.5 s, 2.75 to 2.81 GiB), but two `/code-review` rounds found 9 flows it missed; the class is open-ended.
 - Leave downloads, registry and verify as `int`: PR 2's boundary rule would need an allow list of three files, each a place a new status read could be missed.
