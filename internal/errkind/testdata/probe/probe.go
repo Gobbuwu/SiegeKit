@@ -114,7 +114,8 @@ func Status(resp *http.Response) {
 	distinct := map[errkind.Status]bool{}
 	distinct[status] = true // decides: a set of statuses
 	_ = len(distinct) > 1
-	_ = codes[:status] // decides: a slice bound by a status
+	_ = codes[:status]                            // decides: a slice bound by a status
+	_ = slices.Insert([]any(nil), 0, any(status)) // decides: a bare status kept in an ...any that is not printing
 	raw, _ := json.Marshal(wire{status})
 	var pl struct{ Code int }
 	_ = json.Unmarshal(raw, &pl)
@@ -238,7 +239,7 @@ func Errors(err error) {
 }
 
 // Slips is what the rule does not follow (ADR 0085): a status's or an
-// error's text kept and matched in another function.
+// error's text, here kept and matched in another function.
 func Slips(resp *http.Response, err error) {
 	a := answer{note: fmt.Sprint(errkind.Status(resp.StatusCode))}
 	_ = matched(a)
@@ -275,8 +276,8 @@ func Gaps(resp *http.Response) {
 
 type holder struct{ cnt *atomic.Int64 }
 
-// Drift holds text forms: an error's text indexed, a status's text in an
-// any, and a number read back from a status's text.
+// Drift holds text forms, all gaps (ADR 0085): an error's text indexed, a
+// status's text in an any, and a number read back from a status's text.
 func Drift(resp *http.Response, err error) {
 	st := errkind.Status(resp.StatusCode)
 	_ = err.Error()[0] == 'd' // a gap, text: an error's text indexed

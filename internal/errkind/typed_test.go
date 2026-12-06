@@ -565,10 +565,7 @@ func (r *rule) decide(fn *ssa.Function, ins ssa.Instruction) {
 		if !r.outside(fn, in) {
 			return
 		}
-		args := c.Args
-		if c.IsInvoke() {
-			args = append([]ssa.Value{c.Value}, args...)
-		}
+		args := callArgs(c)
 		// Outside code instantiated with a status may compare, order or
 		// key by it whatever it returns (slices.Max, slices.Sort).
 		if slices.ContainsFunc(r.callees(fn, in), r.decidesIn) {
