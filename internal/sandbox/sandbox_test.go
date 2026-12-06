@@ -1247,16 +1247,32 @@ func TestPullHidesSignedURL(t *testing.T) {
 
 // fakePuller is an engine whose pulls print the given answers in turn and
 // fail, except an empty answer, which succeeds. It counts its calls.
+// fakePuller is a fake engine whose pull number N prints answers[N-1] on
+// stderr and fails, or succeeds when that answer is empty or past the end.
 func fakePuller(t *testing.T, answers ...string) (*Engine, func() int) {
 	t.Helper()
 	dir := t.TempDir()
-	script := "#!/bin/sh\nn=$(($(cat " + dir + "/n 2>/dev/null || echo 0)+1))\necho $n > " + dir + "/n\n"
+	steps := make([]string, 0, len(answers)+1)
 	for i, a := range answers {
-		if err := os.WriteFile(filepath.Join(dir, fmt.Sprint(i+1)), []byte(a), 0o600); err != nil {
+		f := filepath.Join(dir, fmt.Sprint(i+1))
+		if err := os.WriteFile(f, []byte(a), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		steps = append(steps, "[ -s "+f+" ] || exit 0\ncat "+f+" >&2\nexit 1")
 	}
-	script += "f=" + dir + "/$n\n[ -s \"$f\" ] || exit 0\ncat \"$f\" >&2\nexit 1\n"
+	return scriptEngine(t, append(steps, "exit 0")...)
+}
+
+// scriptEngine is a fake engine whose pull number N runs the shell steps
+// steps[N-1], the last repeated, with ADR 0081's waits cut to 1 ms; calls
+// counts its pulls.
+func scriptEngine(t *testing.T, steps ...string) (*Engine, func() int) {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\nn=$(($(cat " + dir + "/n 2>/dev/null || echo 0)+1))\necho $n > " + dir + "/n\n"
+	for i, s := range steps {
+		script += fmt.Sprintf("if [ $n -eq %d ] || [ $n -gt %d -a %d -eq %d ]; then\n%s\nfi\n", i+1, len(steps), i+1, len(steps), s)
+	}
 	bin := filepath.Join(dir, "engine")
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)

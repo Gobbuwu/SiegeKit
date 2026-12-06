@@ -131,29 +131,13 @@ func TestProgressOutput(t *testing.T) {
 	}
 }
 
-// stallEngine is a fake engine whose pulls run the shell steps given for
-// each attempt, the last repeated.
+// stallEngine is scriptEngine with pullStall set to stall.
 func stallEngine(t *testing.T, stall time.Duration, attempts ...string) (*Engine, func() int) {
 	t.Helper()
-	dir := t.TempDir()
-	script := "#!/bin/sh\nn=$(($(cat " + dir + "/n 2>/dev/null || echo 0)+1))\necho $n > " + dir + "/n\n"
-	for i, a := range attempts {
-		script += fmt.Sprintf("if [ $n -eq %d ] || [ $n -gt %d -a %d -eq %d ]; then\n%s\nfi\n", i+1, len(attempts), i+1, len(attempts), a)
-	}
-	bin := filepath.Join(dir, "engine")
-	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	oldWaits, oldStall := pullWaits, pullStall
-	pullWaits = []time.Duration{time.Millisecond, time.Millisecond, time.Millisecond}
+	old := pullStall
 	pullStall = stall
-	t.Cleanup(func() { pullWaits, pullStall = oldWaits, oldStall })
-	return &Engine{Bin: bin}, func() int {
-		b, _ := os.ReadFile(filepath.Join(dir, "n"))
-		var n int
-		fmt.Sscan(string(b), &n)
-		return n
-	}
+	t.Cleanup(func() { pullStall = old })
+	return scriptEngine(t, attempts...)
 }
 
 // TestPullStall: a pull is ended when its output stops moving for
@@ -196,8 +180,8 @@ func TestPullStall(t *testing.T) {
 			if c.stalled && !strings.Contains(fmt.Sprint(err), testImage+" stalled: no download progress for 400ms") {
 				t.Errorf("err %v does not say which image stalled and for how long", err)
 			}
-			// Each attempt ends at most a second after its stall.
-			if limit := time.Duration(c.calls)*(stall+time.Second) + 3*time.Second; took > limit {
+			// Each stalled attempt ends at most a second after its stall.
+			if limit := time.Duration(c.calls)*(stall+time.Second) + 3*time.Second; c.stalled && took > limit {
 				t.Errorf("took %s, want at most %s", took, limit)
 			}
 		})

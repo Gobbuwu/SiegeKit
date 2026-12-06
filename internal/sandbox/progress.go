@@ -19,6 +19,12 @@ var pullStall = 5 * time.Minute
 // errNoProgress is the cause of a pull ended by pullStall.
 var errNoProgress = errors.New("no download progress")
 
+// stallError is a pull ended by pullStall: the image, how long, and the
+// engine's last line. Pull repeats it and types the last as a timeout.
+type stallError struct{ msg string }
+
+func (s stallError) Error() string { return s.msg }
+
 var (
 	// escape is a terminal control sequence: CSI (cursor moves, line
 	// clears), OSC (titles, ended by BEL or ST) or a two-byte escape.
@@ -74,19 +80,21 @@ func (p *progress) write(b []byte) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.partial = append(p.partial, b...)
+	start := 0
 	for {
-		i := bytes.IndexAny(p.partial, "\r\n")
+		i := bytes.IndexAny(p.partial[start:], "\r\n")
 		if i < 0 {
 			break
 		}
-		p.line(p.partial[:i])
-		p.partial = p.partial[i+1:]
+		p.line(p.partial[start : start+i])
+		start += i + 1
 	}
+	// The unended rest moves to the front: one buffer for the whole pull.
+	p.partial = p.partial[:copy(p.partial, p.partial[start:])]
 	if len(p.partial) > lineMax {
 		p.line(p.partial)
-		p.partial = nil
+		p.partial = p.partial[:0]
 	}
-	p.partial = append([]byte(nil), p.partial...)
 }
 
 // end takes a last line that has no line end.
@@ -97,13 +105,22 @@ func (p *progress) end() {
 	p.partial = nil
 }
 
+// line takes one line; b is only read (it may be p.partial's).
 func (p *progress) line(b []byte) {
-	text := bytes.TrimSpace(escape.ReplaceAll(b, nil))
+	text := b
+	if bytes.IndexByte(text, 0x1b) >= 0 {
+		text = escape.ReplaceAll(text, nil)
+	}
+	text = bytes.TrimSpace(text)
 	if len(text) == 0 {
 		return
 	}
-	p.tail.Write(append(text, '\n'))
-	moved := bytes.TrimSpace(moving.ReplaceAll(text, nil))
+	p.tail.Write(text)
+	p.tail.Write([]byte{'\n'})
+	moved := text
+	if bytes.Contains(moved, []byte("B/s")) {
+		moved = bytes.TrimSpace(moving.ReplaceAll(moved, nil))
+	}
 	if len(moved) == 0 {
 		return
 	}

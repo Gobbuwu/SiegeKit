@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"errors"
 	"os"
 	"strconv"
 	"syscall"
@@ -8,7 +9,8 @@ import (
 )
 
 // tiocgptpeer is TIOCGPTPEER, _IO('T', 0x41) on amd64 and arm64 (Linux
-// 4.13; the syscall package has no name for it).
+// 4.13, include/uapi/asm-generic/ioctls.h; the syscall package has no name
+// for it).
 const tiocgptpeer = 0x5441
 
 // openPeer opens the pty's terminal end from the master itself
@@ -20,24 +22,14 @@ func openPeer(ptm *os.File) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := ptm.SyscallConn()
-	if err != nil {
-		return nil, err
-	}
-	var fd uintptr
-	var errno syscall.Errno
-	if err := c.Control(func(m uintptr) {
-		fd, _, errno = syscall.Syscall(syscall.SYS_IOCTL, m, tiocgptpeer, uintptr(os.O_RDWR|syscall.O_NOCTTY|syscall.O_CLOEXEC))
-	}); err != nil {
-		return nil, err
-	}
-	switch errno {
-	case 0:
+	fd, err := ioctl(ptm, tiocgptpeer, uintptr(os.O_RDWR|syscall.O_NOCTTY|syscall.O_CLOEXEC))
+	switch {
+	case err == nil:
 		return os.NewFile(fd, name), nil
-	case syscall.ENOTTY, syscall.EINVAL:
-		return os.OpenFile(name, os.O_RDWR|syscall.O_NOCTTY, 0) // #nosec G304 -- the kernel's name for this pty's terminal end
+	case errors.Is(err, syscall.ENOTTY), errors.Is(err, syscall.EINVAL):
+		return openByName(name)
 	default:
-		return nil, errno
+		return nil, err
 	}
 }
 
@@ -45,11 +37,11 @@ func openPeer(ptm *os.File) (*os.File, error) {
 // TIOCGPTN).
 func ptsName(ptm *os.File) (string, error) {
 	var unlock int32
-	if err := ioctl(ptm, syscall.TIOCSPTLCK, unsafe.Pointer(&unlock)); err != nil { // #nosec G103 -- the unlock ioctl reads this value
+	if _, err := ioctl(ptm, syscall.TIOCSPTLCK, uintptr(unsafe.Pointer(&unlock))); err != nil { // #nosec G103 -- the unlock ioctl reads this value
 		return "", err
 	}
 	var n uint32
-	if err := ioctl(ptm, syscall.TIOCGPTN, unsafe.Pointer(&n)); err != nil { // #nosec G103 -- the ioctl writes the pty number here
+	if _, err := ioctl(ptm, syscall.TIOCGPTN, uintptr(unsafe.Pointer(&n))); err != nil { // #nosec G103 -- the ioctl writes the pty number here
 		return "", err
 	}
 	return "/dev/pts/" + strconv.FormatUint(uint64(n), 10), nil

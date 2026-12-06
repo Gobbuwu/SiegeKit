@@ -940,20 +940,19 @@ func (e *Engine) Pull(ctx context.Context, image string) error {
 		return fmt.Errorf("image %q must be pinned by digest", image)
 	}
 	for attempt := 1; ; attempt++ {
-		out, stalled, err := e.pullOnce(ctx, image)
+		out, err := e.pullOnce(ctx, image)
 		if err == nil {
 			return nil
 		}
-		line, final, limit := pullAnswer(image, out)
-		msg := lastLine(line, err)
-		if stalled {
-			// The last line is a progress bar, not an answer.
-			shown := "nothing"
-			if line != "" {
-				shown = msg
-			}
-			msg = fmt.Sprintf("%s stalled: no download progress for %s; the engine last showed: %s", image, pullStall, shown)
-			final, limit = false, false
+		var msg string
+		var final, limit bool
+		var kind error // the error kind a last attempt carries
+		if s := (stallError{}); errors.As(err, &s) {
+			msg, kind = s.msg, errkind.ErrTimeout
+		} else {
+			var line string
+			line, final, limit = pullAnswer(image, out)
+			msg = lastLine(line, err)
 		}
 		if attempt > 1 {
 			msg += fmt.Sprintf(" (attempt %d of %d)", attempt, len(pullWaits)+1)
@@ -965,8 +964,8 @@ func (e *Engine) Pull(ctx context.Context, image string) error {
 			if limit {
 				msg += pullLimitHint(image)
 			}
-			if stalled {
-				return fmt.Errorf("download failed: %s: %w", msg, errkind.ErrTimeout)
+			if kind != nil {
+				return fmt.Errorf("download failed: %s: %w", msg, kind)
 			}
 			return fmt.Errorf("download failed: %s", msg)
 		}
@@ -985,10 +984,9 @@ var openTerminal = openPTY
 
 // pullOnce runs one pull on a pseudo-terminal, where both engines print
 // byte progress (ADR 0086), and ends it when no progress shows for
-// pullStall. out is the engine's output without control sequences;
-// stalled says the stall ended it. image is checked against reImage by
-// Pull.
-func (e *Engine) pullOnce(ctx context.Context, image string) (out string, stalled bool, err error) {
+// pullStall, with a stallError. out is the engine's output without
+// control sequences. image is checked against reImage by Pull.
+func (e *Engine) pullOnce(ctx context.Context, image string) (out string, err error) {
 	ptm, pts, err := openTerminal()
 	if err != nil {
 		// No terminal to show progress on (no /dev/ptmx, or none left):
@@ -998,7 +996,7 @@ func (e *Engine) pullOnce(ctx context.Context, image string) (out string, stalle
 		var tail tailBuffer
 		cmd.Stdout, cmd.Stderr = io.Discard, &tail
 		err := cmd.Run()
-		return tail.String(), false, err
+		return tail.String(), err
 	}
 	defer ptm.Close()
 	pctx, stop := context.WithCancelCause(ctx)
@@ -1008,7 +1006,7 @@ func (e *Engine) pullOnce(ctx context.Context, image string) (out string, stalle
 	err = cmd.Start()
 	pts.Close()
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	p := newProgress()
 	read := make(chan struct{})
@@ -1046,7 +1044,12 @@ func (e *Engine) pullOnce(ctx context.Context, image string) (out string, stalle
 		case <-time.After(time.Second):
 		}
 	}
-	return p.output(), err != nil && errors.Is(context.Cause(pctx), errNoProgress), err
+	out = p.output()
+	if err != nil && errors.Is(context.Cause(pctx), errNoProgress) {
+		// The last line is a progress bar, not an answer.
+		err = stallError{fmt.Sprintf("%s stalled: no download progress for %s; the engine last showed: %s", image, pullStall, lastLine(out, errors.New("nothing")))}
+	}
+	return out, err
 }
 
 // pullAnswer reads a failed pull's engine output once, for the repeat,
@@ -1320,16 +1323,21 @@ type tailBuffer struct{ b bytes.Buffer }
 
 const tailMax = 64 << 10
 
+// Write trims only past twice tailMax, so a stream of short writes (a
+// pull's progress lines, ADR 0086) costs no copy of the whole tail each.
 func (t *tailBuffer) Write(p []byte) (int, error) {
 	t.b.Write(p)
-	if t.b.Len() > tailMax {
+	if t.b.Len() > 2*tailMax {
 		keep := t.b.Bytes()[t.b.Len()-tailMax:]
 		t.b = *bytes.NewBuffer(append([]byte(nil), keep...))
 	}
 	return len(p), nil
 }
 
-func (t *tailBuffer) String() string { return t.b.String() }
+func (t *tailBuffer) String() string {
+	b := t.b.Bytes()
+	return string(b[max(0, len(b)-tailMax):])
+}
 
 // Relay settings (ADR 0019, ADR 0021).
 const (

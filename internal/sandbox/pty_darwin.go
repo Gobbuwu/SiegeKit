@@ -13,21 +13,21 @@ func openPeer(ptm *os.File) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	return os.OpenFile(name, os.O_RDWR|syscall.O_NOCTTY, 0) // #nosec G304 -- the kernel's name for this pty's terminal end
+	return openByName(name)
 }
 
 // ptsName grants and unlocks the pty and names its terminal end (macOS:
 // TIOCPTYGRANT, TIOCPTYUNLK, TIOCPTYGNAME, as posix_openpt's grantpt,
 // unlockpt and ptsname do).
 func ptsName(ptm *os.File) (string, error) {
-	if err := ioctl(ptm, syscall.TIOCPTYGRANT, nil); err != nil {
+	if _, err := ioctl(ptm, syscall.TIOCPTYGRANT, 0); err != nil {
 		return "", err
 	}
-	if err := ioctl(ptm, syscall.TIOCPTYUNLK, nil); err != nil {
+	if _, err := ioctl(ptm, syscall.TIOCPTYUNLK, 0); err != nil {
 		return "", err
 	}
 	var b [128]byte
-	if err := ioctl(ptm, syscall.TIOCPTYGNAME, unsafe.Pointer(&b)); err != nil { // #nosec G103 -- the ioctl writes the name here
+	if _, err := ioctl(ptm, syscall.TIOCPTYGNAME, uintptr(unsafe.Pointer(&b))); err != nil { // #nosec G103 -- the ioctl writes the name here
 		return "", err
 	}
 	n := bytes.IndexByte(b[:], 0)

@@ -19,35 +19,40 @@ func openPTY() (ptm, pts *os.File, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	pts, err = openPeer(ptm)
-	if err == nil {
-		// 40 rows, 160 columns: Podman draws no bars in a 0x0 window.
-		ws := [4]uint16{40, 160, 0, 0}
-		err = ioctl(pts, syscall.TIOCSWINSZ, unsafe.Pointer(&ws)) // #nosec G103 -- the window-size ioctl reads this struct
-	}
-	if err != nil {
+	if pts, err = openPeer(ptm); err != nil {
 		ptm.Close()
-		if pts != nil {
-			pts.Close()
-		}
+		return nil, nil, err
+	}
+	// 40 rows, 160 columns: Podman draws no bars in a 0x0 window.
+	ws := [4]uint16{40, 160, 0, 0}
+	if _, err = ioctl(pts, syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&ws))); err != nil { // #nosec G103 -- the window-size ioctl reads this struct
+		ptm.Close()
+		pts.Close()
 		return nil, nil, err
 	}
 	return ptm, pts, nil
 }
 
-func ioctl(f *os.File, req uint, arg unsafe.Pointer) error {
+// openByName opens a pty's terminal end by the name the kernel gave.
+func openByName(name string) (*os.File, error) {
+	return os.OpenFile(name, os.O_RDWR|syscall.O_NOCTTY, 0) // #nosec G304 -- the kernel's name for this pty's terminal end
+}
+
+// ioctl runs an ioctl on f and returns its result.
+func ioctl(f *os.File, req, arg uintptr) (uintptr, error) {
 	c, err := f.SyscallConn()
 	if err != nil {
-		return err
+		return 0, err
 	}
+	var r uintptr
 	var errno syscall.Errno
 	if err := c.Control(func(fd uintptr) {
-		_, _, errno = syscall.Syscall(syscall.SYS_IOCTL, fd, uintptr(req), uintptr(arg))
+		r, _, errno = syscall.Syscall(syscall.SYS_IOCTL, fd, req, arg)
 	}); err != nil {
-		return err
+		return 0, err
 	}
 	if errno != 0 {
-		return errno
+		return 0, errno
 	}
-	return nil
+	return r, nil
 }

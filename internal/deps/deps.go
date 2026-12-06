@@ -405,11 +405,14 @@ func Install(ctx context.Context, eng Engine, ex runner.Executor, deps, chosen [
 				un[m.ID] = notChosen(d)
 			}
 		default:
+			fail := func(why string) {
+				for _, m := range d.users() {
+					un[m.ID] = report.Fail(report.CauseMissingDependency, fmt.Sprintf("could not install %s: %s", d.Name(), why))
+				}
+			}
 			host, _, _ := strings.Cut(d.Image, "/")
 			if first, ok := stalled[host]; ok {
-				for _, m := range d.users() {
-					un[m.ID] = report.Fail(report.CauseMissingDependency, fmt.Sprintf("could not install %s: not downloaded, because the download of %s from %s stalled", d.Name(), first, host))
-				}
+				fail(fmt.Sprintf("not downloaded, because the download of %s from %s stalled", first, host))
 				continue
 			}
 			fmt.Fprintf(out, "Downloading %s...\n", d.Name())
@@ -420,9 +423,7 @@ func Install(ctx context.Context, eng Engine, ex runner.Executor, deps, chosen [
 				if errkind.Of(err) == errkind.ErrTimeout {
 					stalled[host] = d.Name()
 				}
-				for _, m := range d.users() {
-					un[m.ID] = report.Fail(report.CauseMissingDependency, fmt.Sprintf("could not install %s: %v", d.Name(), err))
-				}
+				fail(err.Error())
 				continue
 			}
 			for _, m := range d.users() {
