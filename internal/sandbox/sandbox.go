@@ -931,24 +931,30 @@ var pullWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
 
 // Pull downloads image, a reference pinned by digest. It repeats the whole
 // pull when another attempt can change the answer (ADR 0081): a registry
-// that dropped the connection, timed out or answered 5xx. It never
-// repeats one that cannot (pullFinal) or a pull the person stopped. The
-// digest still decides what is installed: the engine checks it on every
-// attempt.
+// that dropped the connection, timed out or answered 5xx, or a download
+// that stalled (ADR 0086: no progress for pullStall). It never repeats one
+// that cannot (pullFinal) or a pull the person stopped. The digest still
+// decides what is installed: the engine checks it on every attempt.
 func (e *Engine) Pull(ctx context.Context, image string) error {
 	if !reImage.MatchString(image) {
 		return fmt.Errorf("image %q must be pinned by digest", image)
 	}
 	for attempt := 1; ; attempt++ {
-		cmd := e.command(ctx, bounded, "pull", "--quiet", image) // image is checked against reImage above
-		var out tailBuffer
-		cmd.Stdout, cmd.Stderr = io.Discard, &out
-		err := cmd.Run()
+		out, stalled, err := e.pullOnce(ctx, image)
 		if err == nil {
 			return nil
 		}
-		line, final, limit := pullAnswer(image, out.String())
+		line, final, limit := pullAnswer(image, out)
 		msg := lastLine(line, err)
+		if stalled {
+			// The last line is a progress bar, not an answer.
+			shown := "nothing"
+			if line != "" {
+				shown = msg
+			}
+			msg = fmt.Sprintf("%s stalled: no download progress for %s; the engine last showed: %s", image, pullStall, shown)
+			final, limit = false, false
+		}
 		if attempt > 1 {
 			msg += fmt.Sprintf(" (attempt %d of %d)", attempt, len(pullWaits)+1)
 		}
@@ -958,6 +964,9 @@ func (e *Engine) Pull(ctx context.Context, image string) error {
 		if attempt > len(pullWaits) || final {
 			if limit {
 				msg += pullLimitHint(image)
+			}
+			if stalled {
+				return fmt.Errorf("download failed: %s: %w", msg, errkind.ErrTimeout)
 			}
 			return fmt.Errorf("download failed: %s", msg)
 		}
@@ -969,6 +978,60 @@ func (e *Engine) Pull(ctx context.Context, image string) error {
 		case <-t.C:
 		}
 	}
+}
+
+// pullOnce runs one pull on a pseudo-terminal, where both engines print
+// byte progress (ADR 0086), and ends it when no progress shows for
+// pullStall. out is the engine's output without control sequences;
+// stalled says the stall ended it. image is checked against reImage by
+// Pull.
+func (e *Engine) pullOnce(ctx context.Context, image string) (out string, stalled bool, err error) {
+	ptm, pts, err := openPTY()
+	if err != nil {
+		return "", false, fmt.Errorf("open a terminal for the engine's progress: %w", err)
+	}
+	defer ptm.Close()
+	pctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	cmd := e.command(pctx, bounded, "pull", image)
+	cmd.Stdout, cmd.Stderr = pts, pts // Docker's progress is on stdout, Podman's on stderr
+	err = cmd.Start()
+	pts.Close()
+	if err != nil {
+		return "", false, err
+	}
+	p := newProgress()
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		p.readFrom(ptm)
+	}()
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	idle := time.NewTimer(pullStall)
+	defer idle.Stop()
+	for waiting := true; waiting; {
+		select {
+		case err = <-exited:
+			waiting = false
+		case <-p.moved:
+			idle.Reset(pullStall)
+		case <-idle.C:
+			stop(errNoProgress)
+		}
+	}
+	// The engine's last lines may still be in the terminal. A child that
+	// kept the terminal end open must not hold the pull.
+	select {
+	case <-read:
+	case <-time.After(waitDelay):
+		ptm.Close()
+		select {
+		case <-read:
+		case <-time.After(time.Second):
+		}
+	}
+	return p.output(), errors.Is(context.Cause(pctx), errNoProgress), err
 }
 
 // pullAnswer reads a failed pull's engine output once, for the repeat,
@@ -1110,8 +1173,9 @@ var MetaLimit = 30 * time.Second
 const waitDelay = 5 * time.Second
 
 // bounded marks a command whose time is limited by its caller: a tool's
-// run (Spec.Timeout) and a download (the person can stop it; a fixed limit
-// would cut real downloads on a slow link, ADR 0076).
+// run (Spec.Timeout) and a download (ended when it stops making progress,
+// ADR 0086; a fixed limit would cut real downloads on a slow link, ADR
+// 0076).
 const bounded = 0
 
 // errEngineLimit is the cause of a context ended by MetaLimit: the

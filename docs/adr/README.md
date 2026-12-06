@@ -87,6 +87,7 @@ Each significant design decision is recorded as a short ADR before code is writt
 | [0083](0083-advisory-aliases.md) | An advisory is matched by any of its IDs: the scanner's aliases (Trivy `VendorIDs`, validated) let a known answer and the previous-run comparison follow a GHSA that got a CVE (amends 0039) | Accepted |
 | [0084](0084-session-counts.md) | Each URL check counts its requests and failures on its target session: one rule for every row, a new NotSent outcome, every session tallied on every exit (amends 0082, 0076) | Accepted |
 | [0085](0085-outcome-rule-by-type.md) | The outcome rule by type: every request status is an `errkind.Status`, converted where `StatusCode` is read; PR 2 finds decisions by that type (amends 0076) | Accepted |
+| [0086](0086-pull-progress-limit.md) | An image pull runs on a pseudo-terminal and is ended, then repeated within ADR 0081's attempts, after 5 minutes with no new progress line (amends 0081, 0076) | Accepted |
 
 ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 
