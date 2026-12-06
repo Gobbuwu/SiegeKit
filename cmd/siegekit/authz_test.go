@@ -27,14 +27,16 @@ type authzCall struct {
 	rate float64
 }
 
-// useAuthz replaces the access-control check and records its calls.
-func useAuthz(t *testing.T, res authz.Result, err error) *[]authzCall {
+// useAuthz replaces the access-control check with one that comes to res
+// after n requests the target answered, and records its calls.
+func useAuthz(t *testing.T, res authz.Result, n int, err error) *[]authzCall {
 	t.Helper()
 	var calls []authzCall
 	old := authzCheck
 	authzCheck = func(_ context.Context, sess *egress.Session, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
 		cfg := sess.Config()
 		calls = append(calls, authzCall{cfg, reqs, acc.B, acc.C, rate})
+		sendOn(sess, n)
 		return res, err
 	}
 	t.Cleanup(func() { authzCheck = old })
@@ -87,7 +89,7 @@ func TestScanURLAccessControl(t *testing.T) {
 		return r
 	}
 	harFile := writeHAR(t, "http://localhost:3000/rest/basket/1", "http://localhost:3000/main.js", "http://localhost:3000/api/Users")
-	leak := authz.Result{ATried: 3, Requests: 7, BTested: true, Replays: []authz.Replay{{
+	leak := authz.Result{ATried: 3, BTested: true, Replays: []authz.Replay{{
 		Request: authz.Request{Method: "GET", Path: "/rest/basket/1"},
 		A:       authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},
 		B:       authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},
@@ -116,7 +118,7 @@ func TestScanURLAccessControl(t *testing.T) {
 		}
 		f := useActive(t)
 		data := useData(t)
-		calls := useAuthz(t, leak, nil)
+		calls := useAuthz(t, leak, 7, nil)
 		code, out := scan(c.args...)
 		if code != c.code || !strings.Contains(out, c.want) || len(f.specs)+len(*calls) != 0 {
 			t.Errorf("%v: exit %d, %d runs, %d checks\n%s", c.args, code, len(f.specs), len(*calls), out)
@@ -141,7 +143,7 @@ func TestScanURLAccessControl(t *testing.T) {
 	} {
 		useActive(t)
 		useData(t)
-		calls := useAuthz(t, leak, nil)
+		calls := useAuthz(t, leak, 7, nil)
 		args := append(slices.Clone(c.args), "--har", harFile, "--only", "access-control,zap", "http://localhost:3000/")
 		code, out := scanIn(c.tty, c.input, args...)
 		p := readReport().Plugins[0]
@@ -155,7 +157,7 @@ func TestScanURLAccessControl(t *testing.T) {
 	// internal/urlcheck.
 	f := useActive(t)
 	data := useData(t)
-	calls := useAuthz(t, leak, nil)
+	calls := useAuthz(t, leak, 7, nil)
 	code, out := scan("--har", harFile, "--har-user", "alice", "--only", "access-control,zap", "http://localhost:3000/")
 	if code != report.ExitFindings || len(*calls) != 1 || len(f.specs) != 1 || strings.Contains(out, "Type yes") ||
 		!strings.Contains(out, `access-control replays requests with the sessions of accounts A (the HAR file's session) and B (SIEGEKIT_SESSION_B). Type "test accounts"`) {
@@ -171,7 +173,7 @@ func TestScanURLAccessControl(t *testing.T) {
 	f = useActive(t)
 	f.served = nil
 	useData(t)
-	calls = useAuthz(t, authz.Result{ATried: 2, Requests: 4}, nil)
+	calls = useAuthz(t, authz.Result{ATried: 2}, 4, nil)
 	code, out = scan("--har", harFile, "--only", "access-control", "http://localhost:3000/")
 	if code != report.ExitClean || len(*calls) != 1 || (*calls)[0].b != nil || !strings.Contains(out, "OpenAPI spec: no OpenAPI spec was given with --openapi and none was found at") || strings.Contains(out, "tests that need one do not run") {
 		t.Errorf("no B: exit %d\n%s", code, out)
@@ -182,7 +184,7 @@ func TestScanURLAccessControl(t *testing.T) {
 	t.Setenv(authz.SessionEnvC, "Authorization: Bearer C")
 	useActive(t)
 	useData(t)
-	calls = useAuthz(t, authz.Result{ATried: 2, Requests: 8, BTested: true, CTested: true}, nil)
+	calls = useAuthz(t, authz.Result{ATried: 2, BTested: true, CTested: true}, 8, nil)
 	code, out = scan("--har", harFile, "--only", "access-control", "http://localhost:3000/")
 	if code != report.ExitClean || len(*calls) != 1 || (*calls)[0].b.Get("Authorization") != "Bearer B" || (*calls)[0].c.Get("Authorization") != "Bearer C" ||
 		!strings.Contains(out, `with the sessions of accounts A (the HAR file's session), B (SIEGEKIT_SESSION_B) and C (SIEGEKIT_SESSION_C). Type "test accounts"`) {
@@ -190,7 +192,7 @@ func TestScanURLAccessControl(t *testing.T) {
 	}
 	t.Setenv(authz.SessionEnvC, "no colon")
 	f = useActive(t)
-	calls = useAuthz(t, authz.Result{}, nil)
+	calls = useAuthz(t, authz.Result{}, 0, nil)
 	if code, out = scan("--har", harFile, "--only", "access-control", "http://localhost:3000/"); code != exitInvalid || !strings.Contains(out, "SIEGEKIT_SESSION_C must hold") || len(*calls)+len(f.specs) != 0 {
 		t.Errorf("bad C: exit %d\n%s", code, out)
 	}
@@ -200,7 +202,7 @@ func TestScanURLAccessControl(t *testing.T) {
 	// A failed check makes the run incomplete.
 	useActive(t)
 	useData(t)
-	useAuthz(t, authz.Result{}, errors.New("boom"))
+	useAuthz(t, authz.Result{}, 0, errors.New("boom"))
 	if code, _ := scan("--har", harFile, "--only", "access-control", "http://localhost:3000/"); code != report.ExitIncomplete || readReport().Plugins[0].Status() != report.Failed {
 		t.Errorf("failed check: exit %d %+v", code, readReport().Plugins[0])
 	}
@@ -209,7 +211,7 @@ func TestScanURLAccessControl(t *testing.T) {
 	fs := useActive(t)
 	useData(t)
 	fs.served = map[string]string{"/openapi.json": answer503}
-	useAuthz(t, leak, nil)
+	useAuthz(t, leak, 7, nil)
 	if code, out := scan("--har", harFile, "--har-user", "alice", "--only", "access-control", "http://localhost:3000/"); code != report.ExitFindings ||
 		!strings.Contains(readReport().Plugins[0].Input(), "; no routes from an OpenAPI spec: no OpenAPI spec was given with --openapi, none was found, and 1 of the 11 spec paths got no usable answer or were not probed, so one may be served there: /openapi.json") {
 		t.Errorf("exit %d, input %q\n%s", code, readReport().Plugins[0].Input(), out)
@@ -219,7 +221,7 @@ func TestScanURLAccessControl(t *testing.T) {
 	fs = useActive(t)
 	useData(t)
 	fs.served = map[string]string{"/swagger.json": answer503}
-	useAuthz(t, leak, nil)
+	useAuthz(t, leak, 7, nil)
 	if code, out := scan("--har", harFile, "--har-user", "alice", "--profile", "quick", "http://localhost:3000/"); code == report.ExitIncomplete ||
 		!strings.Contains(out, "schemathesis") {
 		t.Errorf("exit %d\n%s", code, out)
@@ -267,7 +269,7 @@ func TestScanURLRecordedRequests(t *testing.T) {
 	} {
 		f := useActive(t)
 		useData(t)
-		calls := useAuthz(t, authz.Result{}, nil)
+		calls := useAuthz(t, authz.Result{}, 0, nil)
 		stdinIsTerminal = func() bool { return c.tty }
 		stdin = strings.NewReader(c.input)
 		var out, errb bytes.Buffer

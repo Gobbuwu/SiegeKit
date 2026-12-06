@@ -67,12 +67,12 @@ func TestURLChecksGolden(t *testing.T) {
 		return append(append(args, "--only", ids), site)
 	}
 	broke := errors.New("connection reset by peer")
-	limited := login.Result{Attempts: 5, Requests: 7, Limited: true, Signal: "429 Too Many Requests", Baseline: 401, Right: "200", URL: "http://localhost:3000/rest/user/login"}
-	open := login.Result{Attempts: 20, Requests: 21, Baseline: 401, Right: "200", URL: "http://localhost:3000/rest/user/login"}
+	limited := login.Result{Attempts: 5, Limited: true, Signal: "429 Too Many Requests", Baseline: 401, Right: "200", URL: "http://localhost:3000/rest/user/login"}
+	open := login.Result{Attempts: 20, Baseline: 401, Right: "200", URL: "http://localhost:3000/rest/user/login"}
 	rateOK := ratelimit.Result{Requests: 20, Baseline: 200}
 	rateLimited := ratelimit.Result{Requests: 6, Limited: true, Signal: "429", Baseline: 200, Limit: 5}
 	pageRes := ratelimit.Result{Requests: 20, Baseline: 200, Accepted: 20}
-	authzRes := authz.Result{ATried: 1, Requests: 3, BTested: true, Replays: []authz.Replay{{
+	authzRes := authz.Result{ATried: 1, BTested: true, Replays: []authz.Replay{{
 		Request: authz.Request{Method: "GET", Path: "/rest/basket/1"},
 		A:       authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},
 		B:       authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},
@@ -82,7 +82,7 @@ func TestURLChecksGolden(t *testing.T) {
 	}}}
 	script := `const s=createClient("` + hostedBackend + `","` + anonJWT() + `");s.from("profiles").select();s.storage.from("avatars").upload("public/"+id+".png",f)`
 	backendFiles := func(g *goldenEnv) {
-		g.f.collected = served.Result{Files: []served.File{{Name: "001-page.html", URL: "http://localhost:3000/", Kind: served.Page}, {Name: "002-main.js", URL: "http://localhost:3000/main.js", Kind: served.Script}}, Requests: 2}
+		g.f.collected = served.Result{Files: []served.File{{Name: "001-page.html", URL: "http://localhost:3000/", Kind: served.Page}, {Name: "002-main.js", URL: "http://localhost:3000/main.js", Kind: served.Script}}}
 		g.f.content = map[string]string{"002-main.js": script}
 	}
 	sessions := map[string]string{authz.SessionEnv: "Authorization: Bearer B", authz.SessionEnvC: "Authorization: Bearer C"}
@@ -94,40 +94,41 @@ func TestURLChecksGolden(t *testing.T) {
 			return only("login-throttle,login-spray", loginArgs...)
 		}},
 		{name: "login-ran-limited-spray-ran", tty: true, input: "yes\n", env: map[string]string{login.PasswordEnv: "right-password"}, set: func(t *testing.T, g *goldenEnv) []string {
-			useLogin(t, limited, nil)
-			useSpray(t, login.Result{Attempts: 20, Requests: 20, Baseline: 401})
+			useLogin(t, limited, 7, nil)
+			useSpray(t, login.Result{Attempts: 20, Baseline: 401}, 20)
 			return only("login-throttle,login-spray", loginArgs...)
 		}},
 		{name: "login-ran-open-spray-skipped", tty: true, input: "yes\n", env: map[string]string{login.PasswordEnv: "right-password"}, set: func(t *testing.T, g *goldenEnv) []string {
-			useLogin(t, open, nil)
-			useSpray(t, login.Result{})
+			useLogin(t, open, 21, nil)
+			useSpray(t, login.Result{}, 0)
 			return only("login-throttle,login-spray", loginArgs...)
 		}},
 		{name: "login-failed", tty: true, input: "yes\n", env: map[string]string{login.PasswordEnv: "right-password"}, set: func(t *testing.T, g *goldenEnv) []string {
-			useLogin(t, login.Result{Requests: 2}, broke)
-			useSpray(t, login.Result{})
+			useLogin(t, login.Result{}, 2, broke)
+			useSpray(t, login.Result{}, 0)
 			return only("login-throttle,login-spray", loginArgs...)
 		}},
 		{name: "login-not-confirmed", tty: true, input: "no\n", env: map[string]string{login.PasswordEnv: "right-password"}, set: func(t *testing.T, g *goldenEnv) []string {
-			useLogin(t, limited, nil)
+			useLogin(t, limited, 7, nil)
 			return only("login-throttle,login-spray", loginArgs...)
 		}},
 		{name: "login-no-terminal", env: map[string]string{login.PasswordEnv: "right-password"}, set: func(t *testing.T, g *goldenEnv) []string {
-			useLogin(t, limited, nil)
+			useLogin(t, limited, 7, nil)
 			return only("login-throttle,login-spray", loginArgs...)
 		}},
 		{name: "login-authorized-host", env: map[string]string{login.PasswordEnv: "right-password"}, set: func(t *testing.T, g *goldenEnv) []string {
-			useLogin(t, limited, nil)
-			useSpray(t, login.Result{Attempts: 20, Requests: 20, Baseline: 401})
+			useLogin(t, limited, 7, nil)
+			useSpray(t, login.Result{Attempts: 20, Baseline: 401}, 20)
 			return only("login-throttle,login-spray", append([]string{"--authorized-host", "localhost"}, loginArgs...)...)
 		}},
 		{name: "spray-blocked-before", tty: true, input: "yes\n", env: map[string]string{login.PasswordEnv: "right-password"}, set: func(t *testing.T, g *goldenEnv) []string {
-			useLogin(t, limited, nil)
-			loginCheck = func(context.Context, *egress.Session, *login.Login, int, string) (login.Result, error) {
+			useLogin(t, limited, 7, nil)
+			loginCheck = func(_ context.Context, sess *egress.Session, _ *login.Login, _ int, _ string) (login.Result, error) {
 				g.h.blocked.Store(true)
+				sendOn(sess, 7)
 				return limited, nil
 			}
-			useSpray(t, login.Result{Attempts: 20, Requests: 20, Baseline: 401})
+			useSpray(t, login.Result{Attempts: 20, Baseline: 401}, 20)
 			return only("login-throttle,login-spray", loginArgs...)
 		}},
 		{name: "login-profile-quick", env: map[string]string{login.PasswordEnv: "right-password"}, set: func(t *testing.T, g *goldenEnv) []string {
@@ -153,9 +154,10 @@ func TestURLChecksGolden(t *testing.T) {
 			return only("rate-limit", rateArgs...)
 		}},
 		{name: "rate-blocked-before", tty: true, input: "yes\n", env: map[string]string{login.PasswordEnv: "right-password"}, set: func(t *testing.T, g *goldenEnv) []string {
-			useLogin(t, open, nil)
-			loginCheck = func(context.Context, *egress.Session, *login.Login, int, string) (login.Result, error) {
+			useLogin(t, open, 21, nil)
+			loginCheck = func(_ context.Context, sess *egress.Session, _ *login.Login, _ int, _ string) (login.Result, error) {
 				g.h.blocked.Store(true)
+				sendOn(sess, 21)
 				return open, nil
 			}
 			useRateLimit(t, rateOK, nil)
@@ -213,8 +215,9 @@ func TestURLChecksGolden(t *testing.T) {
 		}},
 		{name: "served-maps-fetch-failed", set: func(t *testing.T, g *goldenEnv) []string {
 			oldCollect := servedCollect
-			servedCollect = func(context.Context, *egress.Session, float64, string) (served.Result, error) {
-				return served.Result{Requests: 1}, broke
+			servedCollect = func(_ context.Context, sess *egress.Session, _ float64, _ string) (served.Result, error) {
+				sendOn(sess, 1)
+				return served.Result{}, broke
 			}
 			t.Cleanup(func() { servedCollect = oldCollect })
 			return only("served-secrets,public-maps")
@@ -297,31 +300,31 @@ func TestURLChecksGolden(t *testing.T) {
 		// access-control and access-control-write.
 		{name: "authz-no-input", set: func(t *testing.T, g *goldenEnv) []string { return only("access-control,access-control-write") }},
 		{name: "authz-zap-declined", tty: true, input: "test accounts\n", env: sessions, set: func(t *testing.T, g *goldenEnv) []string {
-			useAuthz(t, authzRes, nil)
+			useAuthz(t, authzRes, 3, nil)
 			return only("access-control,zap-active", "--har", writeHAR(t, "http://localhost:3000/rest/basket/1"), "--har-user", "alice", "--source", g.repo)
 		}},
 		{name: "authz-ran", tty: true, input: "yes\ntest accounts\n", env: sessions, set: func(t *testing.T, g *goldenEnv) []string {
-			useAuthz(t, authzRes, nil)
+			useAuthz(t, authzRes, 3, nil)
 			return only("access-control,zap-active", "--har", writeHAR(t, "http://localhost:3000/rest/basket/1"), "--har-user", "alice", "--source", g.repo)
 		}},
 		{name: "authz-no-sessions", tty: true, input: "test accounts\n", set: func(t *testing.T, g *goldenEnv) []string {
-			useAuthz(t, authz.Result{ATried: 1, Requests: 2}, nil)
+			useAuthz(t, authz.Result{ATried: 1}, 2, nil)
 			return only("access-control", "--har", writeHAR(t, "http://localhost:3000/rest/basket/1"))
 		}},
 		{name: "authz-wrong-phrase", tty: true, input: "yes\n", env: sessions, set: func(t *testing.T, g *goldenEnv) []string {
-			useAuthz(t, authzRes, nil)
+			useAuthz(t, authzRes, 3, nil)
 			return only("access-control,zap-active", "--har", writeHAR(t, "http://localhost:3000/rest/basket/1"))
 		}},
 		{name: "authz-no-terminal", env: sessions, set: func(t *testing.T, g *goldenEnv) []string {
-			useAuthz(t, authzRes, nil)
+			useAuthz(t, authzRes, 3, nil)
 			return only("access-control,access-control-write", "--har", writesHAR(t), "--replay-writes")
 		}},
 		{name: "authz-failed", tty: true, input: "test accounts\n", env: sessions, set: func(t *testing.T, g *goldenEnv) []string {
-			useAuthz(t, authz.Result{Requests: 2}, broke)
+			useAuthz(t, authz.Result{}, 2, broke)
 			return only("access-control", "--har", writeHAR(t, "http://localhost:3000/rest/basket/1"))
 		}},
 		{name: "authz-blocked-before", tty: true, input: "test accounts\n", env: sessions, set: func(t *testing.T, g *goldenEnv) []string {
-			useAuthz(t, authzRes, nil)
+			useAuthz(t, authzRes, 3, nil)
 			oldCollect := servedCollect
 			servedCollect = func(ctx context.Context, sess *egress.Session, rate float64, dir string) (served.Result, error) {
 				g.h.blocked.Store(true)
@@ -331,7 +334,7 @@ func TestURLChecksGolden(t *testing.T) {
 			return only("served-secrets,access-control", "--har", writeHAR(t, "http://localhost:3000/rest/basket/1"))
 		}},
 		{name: "authz-blocked-during", tty: true, input: "test accounts\n", env: sessions, set: func(t *testing.T, g *goldenEnv) []string {
-			useAuthz(t, authzRes, nil)
+			useAuthz(t, authzRes, 3, nil)
 			stub := authzCheck
 			authzCheck = func(ctx context.Context, sess *egress.Session, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
 				res, _ := stub(ctx, sess, reqs, acc, rate)
@@ -341,22 +344,22 @@ func TestURLChecksGolden(t *testing.T) {
 			return only("access-control", "--har", writeHAR(t, "http://localhost:3000/rest/basket/1"))
 		}},
 		{name: "write-ran", tty: true, input: "test accounts\nchange test data\n", env: sessions, set: func(t *testing.T, g *goldenEnv) []string {
-			useAuthz(t, authz.Result{ATried: 1, Requests: 2}, nil)
-			useWriteCheck(t, authz.WriteResult{Requests: 6})
+			useAuthz(t, authz.Result{ATried: 1}, 2, nil)
+			useWriteCheck(t, authz.WriteResult{}, 6)
 			return only("access-control,access-control-write", "--har", writesHAR(t), "--replay-writes")
 		}},
 		{name: "write-not-confirmed", tty: true, input: "test accounts\nno\n", env: sessions, set: func(t *testing.T, g *goldenEnv) []string {
-			useAuthz(t, authz.Result{ATried: 1, Requests: 2}, nil)
-			useWriteCheck(t, authz.WriteResult{Requests: 6})
+			useAuthz(t, authz.Result{ATried: 1}, 2, nil)
+			useWriteCheck(t, authz.WriteResult{}, 6)
 			return only("access-control,access-control-write", "--har", writesHAR(t), "--replay-writes")
 		}},
 		{name: "write-no-replay-flag", tty: true, input: "test accounts\n", set: func(t *testing.T, g *goldenEnv) []string {
-			useAuthz(t, authz.Result{ATried: 1, Requests: 2}, nil)
+			useAuthz(t, authz.Result{ATried: 1}, 2, nil)
 			return only("access-control,access-control-write", "--har", writesHAR(t))
 		}},
 		{name: "write-blocked-before", tty: true, input: "test accounts\nchange test data\n", env: sessions, set: func(t *testing.T, g *goldenEnv) []string {
-			useAuthz(t, authz.Result{ATried: 1, Requests: 2}, nil)
-			useWriteCheck(t, authz.WriteResult{Requests: 6})
+			useAuthz(t, authz.Result{ATried: 1}, 2, nil)
+			useWriteCheck(t, authz.WriteResult{}, 6)
 			stub := authzCheck
 			authzCheck = func(ctx context.Context, sess *egress.Session, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
 				g.h.blocked.Store(true)
@@ -371,13 +374,13 @@ func TestURLChecksGolden(t *testing.T) {
 			env: map[string]string{login.PasswordEnv: "right-password", authz.SessionEnv: "Authorization: Bearer B", authz.SessionEnvC: "Authorization: Bearer C"},
 			set: func(t *testing.T, g *goldenEnv) []string {
 				backendFiles(g)
-				useLogin(t, limited, nil)
-				useSpray(t, login.Result{Attempts: 20, Requests: 20, Baseline: 401})
+				useLogin(t, limited, 7, nil)
+				useSpray(t, login.Result{Attempts: 20, Baseline: 401}, 20)
 				useRateLimit(t, rateOK, nil)
 				useBackend(t, backend.Result{Tested: 1, Empty: 1, Requests: 1})
 				useStorage(t)
-				useAuthz(t, authzRes, nil)
-				useWriteCheck(t, authz.WriteResult{Requests: 6})
+				useAuthz(t, authzRes, 3, nil)
+				useWriteCheck(t, authz.WriteResult{}, 6)
 				args := []string{"--backend-url", hostedBackend, "--storage-url", "http://127.0.0.1:54321", "--source", g.repo,
 					"--har", writesHAR(t), "--har-user", "alice", "--replay-writes"}
 				args = append(append(append(args, loginArgs...), rateArgs...), pageArgs[:len(pageArgs)-2]...)

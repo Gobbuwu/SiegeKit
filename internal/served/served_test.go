@@ -119,8 +119,15 @@ var hooks egress.Hooks
 
 // sessFor is a session for the fake target raw.
 func sessFor(t *testing.T, raw string) *egress.Session {
-	return egress.NewSession(cfgFor(t, raw), hooks)
+	last = egress.NewSession(cfgFor(t, raw), hooks)
+	return last
 }
+
+// last is the session sess made last, and answered its requests the
+// target answered: what the check's row counts (plan 03b).
+var last *egress.Session
+
+func answered() int { return last.Tally().Answered() }
 
 func cfgFor(t *testing.T, raw string) egress.Config {
 	t.Helper()
@@ -185,7 +192,7 @@ func TestCollect(t *testing.T) {
 	if urls[3] != "http://app.test:8080/manifest.json" || urls[0] != "http://app.test:8080/app/" {
 		t.Errorf("urls %v", urls)
 	}
-	if r.Requests != 15 || r.OtherOrigin != 2 || r.BadPath != 1 || r.Failed != 3 || r.TooLarge != 1 || r.OverLimit != 0 || r.Probed != 2 || r.NotMap != 1 {
+	if answered() != 15 || r.OtherOrigin != 2 || r.BadPath != 1 || r.Failed != 3 || r.TooLarge != 1 || r.OverLimit != 0 || r.Probed != 2 || r.NotMap != 1 {
 		t.Errorf("result %+v", r)
 	}
 	want := "scanned 10 file(s): 1 page, 4 scripts, 1 style, 1 JSON, 3 source maps; not scanned: 2 on another origin, 1 with a path that does not start with a single /, 3 not answered with 200, 1 larger than 10 MiB; tried <file>.map for 2 file(s) naming no source map, 1 not one"
@@ -212,8 +219,8 @@ func TestCollectLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(*got) != MaxRequests || r.Requests != MaxRequests || len(r.Files) != MaxRequests {
-		t.Errorf("sent %d, result %+v files %d", len(*got), r.Requests, len(r.Files))
+	if len(*got) != MaxRequests || answered() != MaxRequests || len(r.Files) != MaxRequests {
+		t.Errorf("sent %d, result %+v files %d", len(*got), answered(), len(r.Files))
 	}
 	if r.OverLimit == 0 {
 		t.Errorf("OverLimit = 0")
@@ -345,8 +352,8 @@ func TestCollectStopsWhenBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(*got, []string{"/", "/a.js", "/b.js"}) || waits != 2 || res.Requests != 3 {
-		t.Errorf("fetched %v, %d waits, %d requests", *got, waits, res.Requests)
+	if !slices.Equal(*got, []string{"/", "/a.js", "/b.js"}) || waits != 2 || answered() != 3 {
+		t.Errorf("fetched %v, %d waits, %d requests", *got, waits, answered())
 	}
 	for _, f := range res.Files {
 		if f.URL != "http://app.test/" && f.URL != "http://app.test/a.js" {

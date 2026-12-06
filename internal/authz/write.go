@@ -919,7 +919,6 @@ type WriteReplay struct {
 // WriteResult is what WriteCheck did.
 type WriteResult struct {
 	Replays   []WriteReplay
-	Requests  int // requests the target answered
 	Recreated int // objects re-created for A
 	CleanedUp int // of those, deleted again by A after the replay
 	// PlainCreates are writes not sent as B: they create an object that
@@ -991,9 +990,6 @@ func WriteCheck(ctx context.Context, sess *egress.Session, ws []Write, acc Accou
 		a, _, err := sess.Send(ctx, method, p, h, body, MaxAnswer)
 		if ctx.Err() != nil {
 			return Answer{}, ctx.Err()
-		}
-		if a != nil {
-			res.Requests++
 		}
 		if egress.IsBlocked(err) {
 			return Answer{}, err // the replay ends; what it read so far is kept

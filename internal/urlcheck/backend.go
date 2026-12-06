@@ -123,16 +123,15 @@ var backendCheck = &Check{
 			return nil, nil, err
 		}
 		// Fetches made only for this check count as its requests.
-		extra := s.chargeStartPage()
+		f.AddTally(s.chargeStartPage())
 		if col.block != nil {
 			// Its input, the app's scripts, may be the host's page
 			// (ADR 0071): the backend is not contacted.
 			runner.HostBlocked(f, col.block, nil)
-			f.AddRequests(extra)
 			return f, nil, nil
 		}
 		fmt.Fprintf(w, "%s: reading %s.\n", backend.ID, s.Backend)
-		fs := s.runBackend(ctx, col, extra, f)
+		fs := s.runBackend(ctx, col, f)
 		if ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}
@@ -145,13 +144,12 @@ var backendCheck = &Check{
 // (ADR 0037). Nothing is sent to the backend when its host is not on this
 // machine and neither the app's files name it nor the project accepts the
 // key from SIEGEKIT_SUPABASE_KEY (ADR 0061).
-func (s *Scan) runBackend(ctx context.Context, c *collected, extraRequests int, pr *report.Finish) []findings.Finding {
+func (s *Scan) runBackend(ctx context.Context, c *collected, pr *report.Finish) []findings.Finding {
 	failed := func(format string, a ...any) []findings.Finding {
 		pr.Fail("", fmt.Sprintf(format, a...))
 		return nil
 	}
 	p, src, envKey := s.backendPlan, s.Repo, s.SupabaseKey
-	pr.AddRequests(extraRequests)
 	pr.SetInput(s.Backend.String())
 	pr.AddGaps(SourceGaps(src)...)
 	if c.err != nil {
@@ -202,20 +200,16 @@ func (s *Scan) runBackend(ctx context.Context, c *collected, extraRequests int, 
 		input += fmt.Sprintf(", %d from --source", len(fromSource))
 	}
 	pr.SetInput(input + key.input(envKey))
-	sess := newSession(egress.Config{Target: s.Backend.URL, Addrs: p.addrs, VerifyTLS: p.public, Version: s.Version, ReadOnly: true})
+	sess := s.newSession(egress.Config{Target: s.Backend.URL, Addrs: p.addrs, VerifyTLS: p.public, Version: s.Version, ReadOnly: true})
 	// A key the person gave is checked first on a host not on this
 	// machine: there it is what ties a backend the scripts do not name
 	// to the app, and a wrong key would read as every table refused.
 	if key.from == backend.KeyEnv && p.remote {
-		n, o, err := s.KeyCheck(ctx, sess, key.key)
-		pr.AddRequests(n)
-		pr.AddFailure(o)
-		if err != nil {
+		if err := s.KeyCheck(ctx, sess, key.key); err != nil {
 			return failed("%v", err)
 		}
 	}
 	res, err := s.BackendCheck(ctx, sess, s.Backend, kind, key.key, names, over)
-	pr.AddRequests(res.Requests)
 	// Noted before the error is read, so a check that failed because no
 	// name got a usable answer keeps its gaps and failures (fresh review
 	// round 7, PR #102), as public-maps does.
@@ -265,14 +259,13 @@ var storageCheck = &Check{
 		if err != nil {
 			return nil, nil, err
 		}
-		extra := s.chargeStartPage()
+		f.AddTally(s.chargeStartPage())
 		if col.block != nil {
 			// As for backend-live: nothing is written to storage.
 			runner.HostBlocked(f, col.block, nil)
-			f.AddRequests(extra)
 			return f, nil, nil
 		}
-		fs, interrupted := s.runStorage(ctx, f, col, extra, w)
+		fs, interrupted := s.runStorage(ctx, f, col, w)
 		if interrupted || ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}
@@ -287,8 +280,7 @@ var storageCheck = &Check{
 // before the person typed the phrase. It returns interrupted when ctx
 // ended during the writes; the leftovers are printed first. Its facts go
 // to the check finish pr.
-func (s *Scan) runStorage(ctx context.Context, pr *report.Finish, col *collected, extraRequests int, stdout io.Writer) (fs []findings.Finding, interrupted bool) {
-	pr.AddRequests(extraRequests)
+func (s *Scan) runStorage(ctx context.Context, pr *report.Finish, col *collected, stdout io.Writer) (fs []findings.Finding, interrupted bool) {
 	pr.AddGaps(SourceGaps(s.Repo)...)
 	failed := func(format string, a ...any) ([]findings.Finding, bool) {
 		pr.Fail("", fmt.Sprintf(format, a...))
@@ -382,23 +374,17 @@ func (s *Scan) runStorage(ctx context.Context, pr *report.Finish, col *collected
 	if err := audit.Append(s.AuditLog, s.auditEntry(st.URL, host.addrs, verification, confirmed, backend.StorageID)); err != nil {
 		return failed("nothing was uploaded: %v", err)
 	}
-	cfg := egress.Config{Target: st.URL, Addrs: host.addrs, VerifyTLS: host.public, Version: s.Version}
+	sess := s.newSession(egress.Config{Target: st.URL, Addrs: host.addrs, VerifyTLS: host.public, Version: s.Version})
 	// A key the person gave is checked first on a host not on this machine
-	// (ADR 0061), with a read-only configuration: one GET, no upload yet.
+	// (ADR 0061), read-only: one GET, no upload yet, paced and counted
+	// with the uploads.
 	if key.from == backend.KeyEnv && host.remote {
-		ro := cfg
-		ro.ReadOnly = true
-		// storage-write does not count its failed requests yet (ADR 0076
-		// item 4).
-		n, _, err := s.KeyCheck(ctx, newSession(ro), key.key)
-		pr.AddRequests(n)
-		if err != nil {
+		if err := s.KeyCheck(ctx, sess.ReadOnly(), key.key); err != nil {
 			return failed("nothing was uploaded: %v", err)
 		}
 	}
 	fmt.Fprintf(stdout, "%s: uploading %d test file(s) to %s.\n", backend.StorageID, len(locs), st.URL.Origin())
-	res, err := s.StorageWrite(ctx, newSession(cfg), sc.Kind, key.key, locs, left)
-	pr.AddRequests(res.Requests)
+	res, err := s.StorageWrite(ctx, sess, sc.Kind, key.key, locs, left)
 	if lo := res.Leftovers(); len(lo) > 0 {
 		fmt.Fprintf(stdout, "%s: %d test file(s) may still be there; delete them:\n", backend.StorageID, len(lo))
 		for _, l := range lo {

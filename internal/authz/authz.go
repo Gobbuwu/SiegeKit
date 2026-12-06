@@ -444,7 +444,6 @@ type Replay struct {
 // Result is what Check did.
 type Result struct {
 	Replays  []Replay
-	Requests int // requests the target answered
 	ATried   int // requests replayed as A
 	AFailed  int // A's replay did not answer 2xx: B, C and no login not sent
 	BRefused int // B's replay refused with 401 or 403
@@ -486,11 +485,8 @@ func Check(ctx context.Context, sess *egress.Session, reqs []Request, acc Accoun
 		if ctx.Err() != nil {
 			return Answer{}, ctx.Err()
 		}
-		if a != nil {
-			res.Requests++
-			if a.Status == http.StatusTooManyRequests {
-				res.Rate429++
-			}
+		if a != nil && a.Status == http.StatusTooManyRequests {
+			res.Rate429++
 		}
 		if egress.IsBlocked(err) {
 			return Answer{}, err // the replay ends; what it read so far is kept

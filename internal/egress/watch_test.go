@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
@@ -158,6 +159,12 @@ func TestWatchBeginEnd(t *testing.T) {
 	}
 	if u.End(ctx) != b {
 		t.Error("End must keep the block")
+	}
+	// A request after the block is refused before it is sent (plan 03b Q4).
+	bc := cfg
+	bc.Watch = u
+	if _, o, err := NewSession(bc, Hooks{}).Send(ctx, http.MethodGet, "/x", nil, nil, 1<<20); o != errkind.NotSent || !IsBlocked(err) {
+		t.Errorf("after the block: outcome %v, err %v", o, err)
 	}
 	a.mu.Lock()
 	for i := range a.agents {

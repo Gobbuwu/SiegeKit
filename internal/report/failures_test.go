@@ -46,20 +46,22 @@ func TestFailuresAddEveryOutcome(t *testing.T) {
 	}
 }
 
-// AddFailure counts each outcome in its own field, and only the target's
+// AddTally counts each outcome in its own field, and only the target's
 // failures (fresh review round 8: dropping timeouts passed every test).
-func TestAddFailureEveryOutcome(t *testing.T) {
+func TestAddTallyEveryOutcome(t *testing.T) {
 	want := map[errkind.Outcome]Failures{
-		errkind.ServerError: {ServerErrors: 1},
-		errkind.Timeout:     {Timeout: 1},
-		errkind.Refused:     {ConnRefused: 1},
-		errkind.Reset:       {Reset: 1},
-		errkind.NoAnswer:    {Other: 1},
+		errkind.ServerError: {ServerErrors: 2},
+		errkind.Timeout:     {Timeout: 2},
+		errkind.Refused:     {ConnRefused: 2},
+		errkind.Reset:       {Reset: 2},
+		errkind.NoAnswer:    {Other: 2},
 	}
 	for o := errkind.Outcome(0); o < errkind.NumOutcomes; o++ {
 		f := NewFinish("a", "", "", "")
 		f.Ran(0)
-		f.AddFailure(o)
+		var tl errkind.Tally
+		tl[o] = 2
+		f.AddTally(tl)
 		r := f.Done()
 		w, counted := want[o]
 		switch {
@@ -67,6 +69,10 @@ func TestAddFailureEveryOutcome(t *testing.T) {
 			t.Errorf("outcome %d counted: %+v", o, *r.Failures())
 		case counted && (r.Failures() == nil || *r.Failures() != w):
 			t.Errorf("outcome %d: %+v, want %+v", o, r.Failures(), w)
+		}
+		// Requests are the answers, whatever else the request came to.
+		if wr := map[bool]int{true: 2}[o.Answer()]; r.Requests() != wr {
+			t.Errorf("outcome %d: %d requests, want %d", o, r.Requests(), wr)
 		}
 	}
 }

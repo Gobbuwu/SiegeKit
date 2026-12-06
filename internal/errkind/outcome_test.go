@@ -54,7 +54,7 @@ func TestOutcomeOf(t *testing.T) {
 		{Request{Err: context.Canceled}, NoAnswer},
 		{Request{Err: context.Canceled, ToolClosed: true}, ToolGaveUp},
 		// Not sent, or a body the tool stopped sending, is the tool's.
-		{Request{NotSent: true}, ToolGaveUp},
+		{Request{NotSent: true}, NotSent},
 		{Request{Err: fmt.Errorf("read: %w", syscall.ECONNRESET), ToolClosed: true}, Reset},
 		{Request{Err: fmt.Errorf("read: %w", syscall.ECONNRESET), BodyFailed: true}, ToolGaveUp},
 	} {
@@ -72,7 +72,7 @@ func TestOutcomeOf(t *testing.T) {
 	for o := Outcome(0); o < NumOutcomes; o++ {
 		unanswered := o == Timeout || o == Refused || o == Reset || o == NoAnswer
 		if o.Unanswered() != unanswered || o.TargetFailed() != (unanswered || o == ServerError) ||
-			o.Inconclusive() != (o != Answered && o != ToolGaveUp) || o.Answer() != (!unanswered && o != ToolGaveUp) {
+			o.Inconclusive() != (o != Answered && o != ToolGaveUp) || o.Answer() != (!unanswered && o != ToolGaveUp && o != NotSent) {
 			t.Errorf("outcome %d: unanswered %v, target failed %v, inconclusive %v, answer %v", o, o.Unanswered(), o.TargetFailed(), o.Inconclusive(), o.Answer())
 		}
 	}
@@ -119,7 +119,6 @@ func TestOneOutcomeRule(t *testing.T) {
 		"manifest/manifest.go:Validate: c > 125":                            "an exit code's range, not a status",
 		"verify/verify.go:checkWellKnown: resp.StatusCode != http.StatusOK": "the ownership proof must answer 200; anything else fails it",
 		"relay/relay.go:Serve: errors.Is(err, net.ErrClosed)":               "the relay's own listener closing, not a request",
-		"backend/key.go:KeyAccepted: a.Status != http.StatusOK":             "what an answered key check shows, after OutcomeOf",
 		"egress/egress.go:IsBlocked: errors.As(err, &b)":                    "SiegeKit's own stop on a block page (ADR 0071), not how a request ended",
 	}
 
@@ -191,12 +190,14 @@ func TestOneOutcomeRule(t *testing.T) {
 		}
 	}
 	// And what the reach must hold, none of them a sink: what static calls
-	// alone miss (a method net/http calls, a function passed as a value,
-	// the backend's key check; 5 of these 7 fail with static calls only,
-	// measured in fresh review round 8), the transport's facts, and a
-	// sink's caller, RunURL, which fails without the callers step (fresh
-	// review rounds 6 to 8, PR #102).
-	for _, fn := range []string{"egress:RoundTrip", "egress:Read", "egress:facts", "runner:RunTargetOnly", "runner:finish", "backend:KeyAccepted", "runner:RunURL"} {
+	// alone miss (a method net/http calls, a function passed as a value;
+	// 5 of these 7 fail with static calls only, measured in fresh review
+	// round 8), the transport's facts, a sink's caller, RunURL, which fails
+	// without the callers step (fresh review rounds 6 to 8, PR #102), and
+	// the target session's Send, where every own check's request is
+	// decided and tallied (plan 03b: the key check, once in this list,
+	// counts nothing itself).
+	for _, fn := range []string{"egress:RoundTrip", "egress:Read", "egress:facts", "runner:RunTargetOnly", "runner:finish", "egress:Send", "runner:RunURL"} {
 		if sinks[fn] {
 			t.Errorf("%s is a sink: name one that is reached, not one that counts", fn)
 		}
@@ -618,4 +619,19 @@ func isLenCall(e ast.Expr) bool {
 	}
 	id, ok := c.Fun.(*ast.Ident)
 	return ok && id.Name == "len"
+}
+
+// A tally's answered requests are exactly the outcomes Answer counts.
+func TestTallyAnswered(t *testing.T) {
+	var tl Tally
+	want := 0
+	for o := Outcome(0); o < NumOutcomes; o++ {
+		tl[o] = int(o) + 1
+		if o.Answer() {
+			want += int(o) + 1
+		}
+	}
+	if got := tl.Answered(); got != want {
+		t.Errorf("answered %d, want %d", got, want)
+	}
 }

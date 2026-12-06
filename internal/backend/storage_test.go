@@ -366,8 +366,8 @@ func TestWriteStorageFirebase(t *testing.T) {
 			t.Errorf("%s: readable %d, objects %d -> %d", c.name, readable, before, f.count())
 		}
 		// 4 requests per written file, 1 per refused upload.
-		if want := c.written*4 + (2 - c.written); r.Requests != want || len(f.got) != want {
-			t.Errorf("%s: %d requests (%d seen), want %d: %q", c.name, r.Requests, len(f.got), want, f.got)
+		if want := c.written*4 + (2 - c.written); answered() != want || len(f.got) != want {
+			t.Errorf("%s: %d requests (%d seen), want %d: %q", c.name, answered(), len(f.got), want, f.got)
 		}
 		if c.name == "v1" {
 			p := url.PathEscape(locs[1].Path())
@@ -437,7 +437,8 @@ func TestWriteStorageSupabase(t *testing.T) {
 // An interrupt after an accepted upload still deletes the file.
 // storage-write's requests are paced like the backend check's (ADR 0082):
 // every request after the first waits the rest of Interval since the
-// previous one started.
+// previous one started. The key check, sent on the session's read-only
+// view first as urlcheck does, is paced and counted with them (plan 03b).
 func TestWriteStoragePace(t *testing.T) {
 	f := &fakeStorage{kind: FirebaseStorage, objects: map[string]string{}, rules: allow("read", "write", "delete")}
 	srv := httptest.NewServer(f)
@@ -445,12 +446,17 @@ func TestWriteStoragePace(t *testing.T) {
 	s, _ := ParseStorage(srv.URL)
 	locs, _, _ := PlanFiles([]string{"demo.appspot.com"}, nil, []string{"uploads/"})
 	fixed := fixedClock(t, 50*time.Millisecond)
-	r, err := WriteStorage(context.Background(), sess(storageConfig(s)), FirebaseStorage, "", locs, 0)
+	ws := sess(storageConfig(s))
+	// The fake answers the key check 404; only when it was sent matters here.
+	if err := KeyAccepted(context.Background(), ws.ReadOnly(), "sb_publishable_AbC123_xyz-987654"); err == nil || f.got[0] != "GET "+SettingsPath {
+		t.Fatalf("key check %v, requests %q", err, f.got)
+	}
+	r, err := WriteStorage(context.Background(), ws, FirebaseStorage, "", locs, 0)
 	if err != nil || len(r.Outcomes) == 0 {
 		t.Fatalf("%+v %v", r, err)
 	}
-	if len(*fixed) != r.Requests-1 {
-		t.Errorf("%d waits for %d requests", len(*fixed), r.Requests)
+	if len(*fixed) != len(f.got)-1 || answered() != len(f.got) {
+		t.Errorf("%d waits and %d counted for %d requests", len(*fixed), answered(), len(f.got))
 	}
 	for _, w := range *fixed {
 		if w != Interval-50*time.Millisecond {
@@ -511,7 +517,7 @@ func TestWriteStorageFails(t *testing.T) {
 	defer srv.Close()
 	s, _ = ParseStorage(srv.URL)
 	r, err := WriteStorage(context.Background(), sess(storageConfig(s)), FirebaseStorage, "", locs, 0)
-	if err == nil || !strings.Contains(err.Error(), "no answer this check can read") || r.Requests != 1 {
+	if err == nil || !strings.Contains(err.Error(), "no answer this check can read") || answered() != 1 {
 		t.Errorf("%+v %v", r, err)
 	}
 }

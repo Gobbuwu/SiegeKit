@@ -147,8 +147,15 @@ var (
 
 // sess is a session for cfg on send, sleep and now.
 func sess(cfg egress.Config) *egress.Session {
-	return egress.NewSession(cfg, egress.Hooks{Send: send, Sleep: sleep, Now: now})
+	last = egress.NewSession(cfg, egress.Hooks{Send: send, Sleep: sleep, Now: now})
+	return last
 }
+
+// last is the session sess made last, and answered its requests the
+// target answered: what the check's row counts (plan 03b).
+var last *egress.Session
+
+func answered() int { return last.Tally().Answered() }
 
 // fixedClock makes now a clock that moves only by the waits and by each
 // request taking took, and returns the waits.
@@ -177,15 +184,20 @@ func fixedClock(t *testing.T, took time.Duration) *[]time.Duration {
 
 // The backend's requests are paced from the previous request's start (ADR
 // 0082): a request that took 50 ms leaves 150 ms of the 200 ms Interval,
-// and the first does not wait.
+// and the first does not wait. The key check is paced with them, as the
+// first request on the same session (plan 03b).
 func TestCheckPace(t *testing.T) {
 	b, _ := Parse("https://abcdefghijklmnop.supabase.co")
-	useSend(t, map[string]fakeAnswer{})
+	useSend(t, map[string]fakeAnswer{SettingsPath: {200, settingsBody, nil}})
 	waits := fixedClock(t, 50*time.Millisecond)
-	if _, err := Check(context.Background(), sess(config(b)), b, Supabase, "k", []string{"a", "b", "c"}, 0); err != nil {
+	s := sess(config(b))
+	if err := KeyAccepted(context.Background(), s, "sb_publishable_AbC123_xyz-987654"); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(*waits, []time.Duration{150 * time.Millisecond, 150 * time.Millisecond}) {
+	if _, err := Check(context.Background(), s, b, Supabase, "k", []string{"a", "b", "c"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(*waits, []time.Duration{150 * time.Millisecond, 150 * time.Millisecond, 150 * time.Millisecond}) {
 		t.Errorf("waits %v", *waits)
 	}
 }
@@ -351,8 +363,10 @@ func TestCheckNoUsableAnswer(t *testing.T) {
 	if err != nil || r.Tested != 9 || r.Requests != 5 || len(r.Readable) != 1 || r.Errors != 0 || len(r.Failed) != 8 {
 		t.Fatalf("%+v %v", r, err)
 	}
+	// The gaps are Note's; the failures are the session's tally (plan 03b).
 	prf := report.NewFinish("t", "", "", "")
 	r.Note(prf)
+	prf.AddTally(last.Tally())
 	pr := prf.Done()
 	want := report.Failures{ServerErrors: 1, Timeout: 1, Reset: 1, ConnRefused: 1, Other: 1}
 	if pr.Failures() == nil || *pr.Failures() != want {
@@ -531,9 +545,9 @@ func TestInterruptIsNotABackendFailure(t *testing.T) {
 		if !errors.Is(err, context.Canceled) || len(r.Failed) != 0 || r.Requests != 0 {
 			t.Errorf("Check %s: err %v, failed %+v, requests %d", name, err, r.Failed, r.Requests)
 		}
-		n, o, err := KeyAccepted(ctx, sess(config(b)), key)
-		if !errors.Is(err, context.Canceled) || o != errkind.ToolGaveUp || n != 0 {
-			t.Errorf("KeyAccepted %s: %d %v %v", name, n, o, err)
+		err = KeyAccepted(ctx, sess(config(b)), key)
+		if tl := last.Tally(); !errors.Is(err, context.Canceled) || tl[errkind.ToolGaveUp] != 1 || tl.Answered() != 0 {
+			t.Errorf("KeyAccepted %s: %v %v", name, tl, err)
 		}
 		send, sleep = oldSend, oldSleep
 	}

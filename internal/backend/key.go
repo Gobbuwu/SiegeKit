@@ -114,15 +114,18 @@ const SettingsPath = "/auth/v1/settings"
 // Auth's settings: the project's API gateway accepted the key. Holding a key
 // the project accepts, for an app that serves no key, is what ties a
 // backend the app's scripts do not name to the person running SiegeKit
-// (ADR 0061, owner decision D1). It returns the requests answered (0 or 1)
-// and what the request came to, for the check's failure count. An answer
+// (ADR 0061, owner decision D1). The session counts the request (plan 03b)
+// and paces it, so the request after it waits Interval (plan 03b Q5). An answer
 // that shows nothing about the key (none, a 5xx, a 408 or 429, too large
 // or broken off) fails the check as "could not be checked", never as a
 // refused key (fresh review round 7, PR #102).
-func KeyAccepted(ctx context.Context, sess *egress.Session, key string) (int, errkind.Outcome, error) {
+func KeyAccepted(ctx context.Context, sess *egress.Session, key string) error {
 	cfg := sess.Config()
 	if !cfg.ReadOnly {
-		return 0, errkind.ToolGaveUp, errors.New("the key check runs only on a read-only configuration")
+		return errors.New("the key check runs only on a read-only configuration")
+	}
+	if err := sess.Pace(ctx, Interval); err != nil {
+		return err
 	}
 	h := supabaseHeader(key)
 	h.Set("Accept", "application/json")
@@ -132,31 +135,27 @@ func KeyAccepted(ctx context.Context, sess *egress.Session, key string) (int, er
 		status = a.Status
 	}
 	if o == errkind.ToolGaveUp { // an interrupt: SiegeKit's own, not the project's (owner review of PR #102)
-		return 0, o, ctx.Err()
-	}
-	n := 0
-	if o.Answer() {
-		n = 1
+		return ctx.Err()
 	}
 	switch {
 	case o.Unanswered():
-		return n, o, fmt.Errorf("the key in %s could not be checked: %s did not answer: %v", KeyEnv, cfg.Target.Origin(), err)
+		return fmt.Errorf("the key in %s could not be checked: %s did not answer: %v", KeyEnv, cfg.Target.Origin(), err)
 	case o != errkind.Answered:
 		what := fmt.Sprintf("it answered %d", status)
 		if err != nil {
 			what = err.Error()
 		}
-		return n, o, fmt.Errorf("the key in %s could not be checked: GET %s on %s gave no usable answer (%s); nothing else was sent", KeyEnv, SettingsPath, cfg.Target.Origin(), what)
+		return fmt.Errorf("the key in %s could not be checked: GET %s on %s gave no usable answer (%s); nothing else was sent", KeyEnv, SettingsPath, cfg.Target.Origin(), what)
 	case a.Status != http.StatusOK:
-		return n, o, fmt.Errorf("%s refused the key in %s (GET %s answered %d), so it is not this project's key; nothing else was sent", cfg.Target.Origin(), KeyEnv, SettingsPath, a.Status)
+		return fmt.Errorf("%s refused the key in %s (GET %s answered %d), so it is not this project's key; nothing else was sent", cfg.Target.Origin(), KeyEnv, SettingsPath, a.Status)
 	}
 	var s struct {
 		External map[string]json.RawMessage `json:"external"`
 	}
 	if json.Unmarshal(a.Body, &s) != nil || s.External == nil {
-		return n, o, fmt.Errorf("GET %s on %s did not answer with Supabase Auth's settings, so SiegeKit cannot tell the project accepted the key in %s; nothing else was sent", SettingsPath, cfg.Target.Origin(), KeyEnv)
+		return fmt.Errorf("GET %s on %s did not answer with Supabase Auth's settings, so SiegeKit cannot tell the project accepted the key in %s; nothing else was sent", SettingsPath, cfg.Target.Origin(), KeyEnv)
 	}
-	return n, o, nil
+	return nil
 }
 
 // keyReach says, for a finding, which Supabase public key a request used

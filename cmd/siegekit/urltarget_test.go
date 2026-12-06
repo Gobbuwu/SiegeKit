@@ -129,7 +129,7 @@ func useActive(t *testing.T) *fakeActive {
 		}
 		return &runner.ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 3}}, nil
 	}
-	f.collected = served.Result{Files: []served.File{{Name: "001-page.html", URL: "start", Kind: served.Page}}, Requests: 1}
+	f.collected = served.Result{Files: []served.File{{Name: "001-page.html", URL: "start", Kind: served.Page}}}
 	f.leaks = noLeaks
 	useEngine(t, &fakeEngine{run: fakeExec(func(s sandbox.Spec) (*sandbox.Result, error) {
 		es, _ := os.ReadDir(s.TargetDir)
@@ -151,6 +151,7 @@ func useActive(t *testing.T) *fakeActive {
 				return served.Result{}, err
 			}
 		}
+		sendOn(sess, len(f.collected.Files)) // one GET per file
 		return f.collected, nil
 	}
 	t.Cleanup(func() { servedCollect = oldCollect })
@@ -709,8 +710,9 @@ func TestScanURLProfile(t *testing.T) {
 	}
 }
 
-// useLogin replaces the login throttling check and records its calls.
-func useLogin(t *testing.T, res login.Result, err error) *[]egress.Config {
+// useLogin replaces the login throttling check with one that comes to res
+// after n requests the target answered, and records its calls.
+func useLogin(t *testing.T, res login.Result, n int, err error) *[]egress.Config {
 	t.Helper()
 	var calls []egress.Config
 	old := loginCheck
@@ -721,6 +723,7 @@ func useLogin(t *testing.T, res login.Result, err error) *[]egress.Config {
 		if l.User != "tester" || l.Path != "/rest/user/login" || attempts != 20 || right != testPassword {
 			t.Errorf("login check %+v, %d attempts", l, attempts)
 		}
+		sendOn(sess, n)
 		return res, err
 	}
 	t.Cleanup(func() { loginCheck = old })
@@ -770,7 +773,7 @@ func TestScanURLLogin(t *testing.T) {
 	} {
 		f := useActive(t)
 		data := useData(t)
-		calls := useLogin(t, login.Result{}, nil)
+		calls := useLogin(t, login.Result{}, 0, nil)
 		code, out := scan(false, "", c.args...)
 		if code != c.code || !strings.Contains(out, c.want) || len(f.specs)+len(*calls) != 0 {
 			t.Errorf("%v: exit %d, %d runs, %d login checks\n%s", c.args, code, len(f.specs), len(*calls), out)
@@ -785,7 +788,7 @@ func TestScanURLLogin(t *testing.T) {
 	// internal/urlcheck.
 	f := useActive(t)
 	data := useData(t)
-	calls := useLogin(t, login.Result{Attempts: 20, Requests: 8, Baseline: 401, Right: "answered 200"}, nil)
+	calls := useLogin(t, login.Result{Attempts: 20, Baseline: 401, Right: "answered 200"}, 8, nil)
 	code, out := scan(false, "", append(slices.Clone(loginArgs), "--authorized-host", "localhost", "--only", "login-throttle,zap", "http://localhost:3000/")...)
 	if code != report.ExitClean || len(*calls) != 1 || len(f.specs) != 1 {
 		t.Fatalf("exit %d, %d checks, %d runs\n%s", code, len(*calls), len(f.specs), out)
@@ -807,7 +810,7 @@ func TestScanURLLogin(t *testing.T) {
 	// --fail-on medium makes it fail the run.
 	useActive(t)
 	useData(t)
-	useLogin(t, login.Result{Attempts: 20, Baseline: 401}, nil)
+	useLogin(t, login.Result{Attempts: 20, Baseline: 401}, 0, nil)
 	if code, out := scan(false, "", append(slices.Clone(loginArgs), "--authorized-host", "localhost", "--only", "login-throttle", "--fail-on", "medium", "http://localhost:3000/")...); code != report.ExitFindings {
 		t.Errorf("--fail-on medium: exit %d\n%s", code, out)
 	}
@@ -815,7 +818,7 @@ func TestScanURLLogin(t *testing.T) {
 	// A failed check makes the run incomplete.
 	useActive(t)
 	useData(t)
-	useLogin(t, login.Result{}, errors.New("the login URL answered 404 to a POST; check --login-url"))
+	useLogin(t, login.Result{}, 0, errors.New("the login URL answered 404 to a POST; check --login-url"))
 	if code, _ := scan(false, "", append(slices.Clone(loginArgs), "--authorized-host", "localhost", "--only", "login-throttle", "http://localhost:3000/")...); code != report.ExitIncomplete || readReport().Plugins[0].Status() != report.Failed {
 		t.Errorf("failed check: exit %d %+v", code, readReport().Plugins[0])
 	}
@@ -837,7 +840,7 @@ func TestScanURLLogin(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			useActive(t)
 			useData(t)
-			calls := useLogin(t, login.Result{Attempts: 20, Baseline: 401}, nil)
+			calls := useLogin(t, login.Result{Attempts: 20, Baseline: 401}, 0, nil)
 			extra := c.extra
 			if extra == nil {
 				extra = []string{"--only", "login-throttle"}
@@ -857,7 +860,7 @@ func TestScanURLLogin(t *testing.T) {
 	// refused before any request.
 	useActive(t)
 	useData(t)
-	calls = useLogin(t, login.Result{Attempts: 20, Baseline: 401}, nil)
+	calls = useLogin(t, login.Result{Attempts: 20, Baseline: 401}, 0, nil)
 	os.Unsetenv(login.PasswordEnv)
 	code, out = scan(false, "", append(slices.Clone(loginArgs), "--authorized-host", "localhost", "--only", "login-throttle", "http://localhost:3000/")...)
 	if p := readReport().Plugins[0]; len(*calls) != 0 || p.Status() != report.Skipped {
@@ -866,7 +869,7 @@ func TestScanURLLogin(t *testing.T) {
 	for _, pw := range []string{"", "a\nb"} {
 		f := useActive(t)
 		useData(t)
-		calls = useLogin(t, login.Result{}, nil)
+		calls = useLogin(t, login.Result{}, 0, nil)
 		t.Setenv(login.PasswordEnv, pw)
 		code, out = scan(false, "", append(slices.Clone(loginArgs), "--authorized-host", "localhost", "--only", "login-throttle", "http://localhost:3000/")...)
 		if code != exitInvalid || len(*calls)+len(f.specs) != 0 || !strings.Contains(out, "SIEGEKIT_LOGIN_PASSWORD") || strings.Contains(out, "a\nb") {
@@ -883,7 +886,8 @@ func TestScanURLLogin(t *testing.T) {
 	t.Setenv(login.PasswordEnv, testPassword)
 	loginCheck = func(_ context.Context, sess *egress.Session, l *login.Login, attempts int, right string) (login.Result, error) {
 		pages = append(pages, l)
-		return login.Result{Attempts: 20, Requests: 16, Baseline: 303, Redirect: "/error", Right: "answered 303 to /", URL: "http://localhost:3000/login", Form: `multipart/form-data, button "Log in"`}, nil
+		sendOn(sess, 16)
+		return login.Result{Attempts: 20, Baseline: 303, Redirect: "/error", Right: "answered 303 to /", URL: "http://localhost:3000/login", Form: `multipart/form-data, button "Log in"`}, nil
 	}
 	pageArgs := []string{"--login-page", "http://localhost:3000/login", "--login-user", "tester", "--login-body", "email={user}&password={password}", "--login-attempts", "20", "--authorized-host", "localhost", "--only", "login-throttle", "http://localhost:3000/"}
 	code, out = scan(false, "", pageArgs...)

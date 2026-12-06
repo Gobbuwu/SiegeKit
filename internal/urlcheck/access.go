@@ -92,11 +92,10 @@ var authzCheck = &Check{
 		fmt.Fprintf(w, "%s: replaying %d request(s).\n", authz.ID, len(h.Requests))
 		cfg := s.config()
 		cfg.Local, cfg.ReadOnly, cfg.Watch = !s.deployed(), true, u
-		res, err := s.AuthzCheck(ctx, newSession(cfg), h.Requests, authz.Accounts{B: s.SessionB, C: s.SessionC}, s.Limits.Rate)
+		res, err := s.AuthzCheck(ctx, s.newSession(cfg), h.Requests, authz.Accounts{B: s.SessionB, C: s.SessionC}, s.Limits.Rate)
 		if ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}
-		f.AddRequests(res.Requests)
 		var fs []findings.Finding
 		// A block ends the replay early; end reports it and drops what was
 		// read from the block page (ADR 0071).
@@ -170,11 +169,10 @@ var writeCheck = &Check{
 		}
 		fmt.Fprintf(w, "%s: replaying %d write(s).\n", authz.WriteID, len(s.Writes.Writes))
 		cfg := egress.Config{Target: s.Target, Addrs: s.Addrs, Header: s.Header, Version: s.Version, Watch: u}
-		res, err := s.WriteCheck(ctx, newSession(cfg), s.Writes.Writes, authz.Accounts{B: s.SessionB, C: s.SessionC}, s.HARUser, s.Limits.Rate, s.Mode)
+		res, err := s.WriteCheck(ctx, s.newSession(cfg), s.Writes.Writes, authz.Accounts{B: s.SessionB, C: s.SessionC}, s.HARUser, s.Limits.Rate, s.Mode)
 		if ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}
-		f.AddRequests(res.Requests)
 		var fs []findings.Finding
 		if err != nil && !egress.IsBlocked(err) {
 			f.Fail("", err.Error())

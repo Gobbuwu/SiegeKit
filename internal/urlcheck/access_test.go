@@ -26,10 +26,13 @@ type authzCall struct {
 	rate float64
 }
 
-func authzFake(res authz.Result, err error, calls *[]authzCall) func(context.Context, *egress.Session, []authz.Request, authz.Accounts, float64) (authz.Result, error) {
+// authzFake is an access check that comes to res after n requests the
+// target answered, and records its calls.
+func authzFake(res authz.Result, n int, err error, calls *[]authzCall) func(context.Context, *egress.Session, []authz.Request, authz.Accounts, float64) (authz.Result, error) {
 	return func(_ context.Context, sess *egress.Session, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
 		cfg := sess.Config()
 		*calls = append(*calls, authzCall{cfg, reqs, acc.B, acc.C, rate})
+		sendOn(sess, n)
 		return res, err
 	}
 }
@@ -68,7 +71,7 @@ func session(v string) http.Header { return http.Header{"Authorization": {v}} }
 
 func TestAccessControl(t *testing.T) {
 	har := harEntries(t, "http://localhost:3000/rest/basket/1", "http://localhost:3000/main.js", "http://localhost:3000/api/Users")
-	leak := authz.Result{ATried: 3, Requests: 7, BTested: true, Replays: []authz.Replay{{
+	leak := authz.Result{ATried: 3, BTested: true, Replays: []authz.Replay{{
 		Request: authz.Request{Method: "GET", Path: "/rest/basket/1"},
 		A:       authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},
 		B:       authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},
@@ -77,10 +80,10 @@ func TestAccessControl(t *testing.T) {
 		Again:   authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},     // A's read after the control
 	}}}
 	var calls []authzCall
-	scan := func(in Inputs, res authz.Result, err error, spec bool) outcome {
+	scan := func(in Inputs, res authz.Result, n int, err error, spec bool) outcome {
 		t.Helper()
 		calls = nil
-		s := newScan(t, in, Deps{AuthzCheck: authzFake(res, err, &calls)}, authz.ID)
+		s := newScan(t, in, Deps{AuthzCheck: authzFake(res, n, err, &calls)}, authz.ID)
 		if spec {
 			s.Spec = &openapi.Spec{Data: []byte(testSpec), Format: "json", Source: "http://localhost:3000/openapi.json"}
 		}
@@ -91,7 +94,7 @@ func TestAccessControl(t *testing.T) {
 	// routes added, and the leak is a high finding.
 	in := harInputs(t, mustURL(t, site), har)
 	in.HARUser, in.SessionB = "alice", session("Bearer B")
-	o := scan(in, leak, nil, true)
+	o := scan(in, leak, 7, nil, true)
 	if o.err != nil || len(calls) != 1 ||
 		!strings.Contains(o.out, "access-control       siegekit 0.0.0-dev: replay 2 GET and HEAD request(s) from a.har as account A, as account B and with no login") ||
 		!strings.Contains(o.out, "and every GET route of the OpenAPI spec, if one is given or found, filled with IDs from a.har (at most 500, ADR 0052)") {
@@ -113,7 +116,7 @@ func TestAccessControl(t *testing.T) {
 
 	// Without B's session, only no login is tested; the plan says so.
 	// Without a spec, only the HAR is replayed.
-	o = scan(harInputs(t, mustURL(t, site), har), authz.Result{ATried: 2, Requests: 4}, nil, false)
+	o = scan(harInputs(t, mustURL(t, site), har), authz.Result{ATried: 2}, 4, nil, false)
 	if len(calls) != 1 || calls[0].b != nil || len(calls[0].reqs) != 2 || !strings.Contains(o.out, "as account A and with no login (SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C not set: accounts B and C are not tested)") {
 		t.Errorf("no B:\n%s", o.out)
 	}
@@ -124,7 +127,7 @@ func TestAccessControl(t *testing.T) {
 	// Account C (ADR 0051): its session is passed, and the plan names it.
 	in = harInputs(t, mustURL(t, site), har)
 	in.SessionB, in.SessionC = session("Bearer B"), session("Bearer C")
-	o = scan(in, authz.Result{ATried: 2, Requests: 8, BTested: true, CTested: true}, nil, false)
+	o = scan(in, authz.Result{ATried: 2, BTested: true, CTested: true}, 8, nil, false)
 	if len(calls) != 1 || calls[0].b.Get("Authorization") != "Bearer B" || calls[0].c.Get("Authorization") != "Bearer C" ||
 		!strings.Contains(o.out, "from a.har as account A, as account C, as account B and with no login\n") {
 		t.Errorf("C:\n%s", o.out)
@@ -135,17 +138,17 @@ func TestAccessControl(t *testing.T) {
 
 	// A failed check fails; --profile quick runs it; macOS fails it with
 	// nothing sent.
-	if p := scan(harInputs(t, mustURL(t, site), har), authz.Result{}, errors.New("boom"), false).get(t, authz.ID); p.Status() != report.Failed {
+	if p := scan(harInputs(t, mustURL(t, site), har), authz.Result{}, 0, errors.New("boom"), false).get(t, authz.ID); p.Status() != report.Failed {
 		t.Errorf("failed check: %+v", p)
 	}
 	in = harInputs(t, mustURL(t, site), har)
 	in.Profile = "quick"
-	if scan(in, authz.Result{ATried: 2}, nil, false); len(calls) != 1 {
+	if scan(in, authz.Result{ATried: 2}, 0, nil, false); len(calls) != 1 {
 		t.Errorf("quick: %d checks", len(calls))
 	}
 	in = harInputs(t, mustURL(t, site), har)
 	in.HostOS = "darwin"
-	if p := scan(in, leak, nil, false).get(t, authz.ID); len(calls) != 0 || p.Status() != report.Failed {
+	if p := scan(in, leak, 7, nil, false).get(t, authz.ID); len(calls) != 0 || p.Status() != report.Failed {
 		t.Errorf("darwin: %+v", p)
 	}
 
@@ -153,7 +156,7 @@ func TestAccessControl(t *testing.T) {
 	// deployed rate, and with no sweep of the spec's routes (ADR 0052).
 	in = harInputs(t, mustURL(t, "https://shop.example/"), harEntries(t, "https://shop.example/api/me"))
 	in.Mode, in.Limits = target.Deployed, runner.DeployedLimits
-	o = scan(in, authz.Result{ATried: 1}, nil, false)
+	o = scan(in, authz.Result{ATried: 1}, 0, nil, false)
 	if len(calls) != 1 || !calls[0].cfg.VerifyTLS || !calls[0].cfg.ReadOnly || calls[0].rate != 10 || strings.Contains(o.out, "every GET route of the OpenAPI spec") {
 		t.Errorf("deployed: %+v\n%s", calls, o.out)
 	}
@@ -169,7 +172,7 @@ func TestAccessControl(t *testing.T) {
 	}
 	in = harInputs(t, mustURL(t, site), post)
 	in.HAR = filepath.Join(filepath.Dir(in.HAR), "x.har")
-	if p := scan(in, authz.Result{}, nil, false).get(t, authz.ID); len(calls) != 0 || p.Status() != report.Skipped || p.Cause() != report.CauseNoInput ||
+	if p := scan(in, authz.Result{}, 0, nil, false).get(t, authz.ID); len(calls) != 0 || p.Status() != report.Skipped || p.Cause() != report.CauseNoInput ||
 		!strings.Contains(p.Reason(), "x.har has no GET or HEAD request to replay (0 naming an action left out, ADR 0048); its 1 request(s) go to zap-active") {
 		t.Errorf("no GET: %+v", p)
 	}
@@ -184,10 +187,13 @@ type writeCall struct {
 	mode      target.Mode
 }
 
-func writeFake(res authz.WriteResult, calls *[]writeCall) func(context.Context, *egress.Session, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error) {
+// writeFake is a write replay that comes to res after n requests the
+// target answered, and records its calls.
+func writeFake(res authz.WriteResult, n int, calls *[]writeCall) func(context.Context, *egress.Session, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error) {
 	return func(_ context.Context, sess *egress.Session, ws []authz.Write, acc authz.Accounts, loginName string, rate float64, mode target.Mode) (authz.WriteResult, error) {
 		cfg := sess.Config()
 		*calls = append(*calls, writeCall{cfg, ws, acc.B, acc.C, loginName, rate, mode})
+		sendOn(sess, n)
 		return res, nil
 	}
 }
@@ -217,7 +223,7 @@ func writesInputs(t *testing.T) Inputs {
 }
 
 func TestWriteReplay(t *testing.T) {
-	changed := authz.WriteResult{Requests: 9, Recreated: 2, CleanedUp: 1, BTested: true, Replays: []authz.WriteReplay{{
+	changed := authz.WriteResult{Recreated: 2, CleanedUp: 1, BTested: true, Replays: []authz.WriteReplay{{
 		Write: authz.Write{Method: "PUT", Path: "/api/items/7"}, Who: authz.AsB, Sent: "/api/items/8", Recreated: true, Read: true,
 		Before: authz.Answer{Status: 200, Body: []byte(`{"qty":1}`)}, Again: authz.Answer{Status: 200, Body: []byte(`{"qty":1}`)},
 		Answer: authz.Answer{Status: 200}, After: authz.Answer{Status: 200, Body: []byte(`{"qty":2}`)}, Settle: authz.Answer{Status: 200, Body: []byte(`{"qty":2}`)},
@@ -225,7 +231,7 @@ func TestWriteReplay(t *testing.T) {
 	var calls []writeCall
 	newWrites := func(in Inputs) *Scan {
 		calls = nil
-		return newScan(t, in, Deps{WriteCheck: writeFake(changed, &calls)}, authz.WriteID)
+		return newScan(t, in, Deps{WriteCheck: writeFake(changed, 9, &calls)}, authz.WriteID)
 	}
 
 	// Without --replay-writes the check is off and needs nothing, whatever

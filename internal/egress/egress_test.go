@@ -808,9 +808,9 @@ func TestRecordEveryOutcome(t *testing.T) {
 		s := p.stats
 		counted := s.Requests + s.Unreached.Timeout + s.Unreached.Refused + s.Unreached.Reset + s.Unreached.Other
 		switch {
-		case o == errkind.ToolGaveUp:
+		case o == errkind.ToolGaveUp, o == errkind.NotSent:
 			if counted != 0 || p.consecutive != 1 {
-				t.Errorf("tool gave up: counted %+v, streak %d", s, p.consecutive)
+				t.Errorf("tool gave up or not sent: counted %+v, streak %d", s, p.consecutive)
 			}
 		case counted != 1 || (s.ServerErrors == 1) != (o == errkind.ServerError) || (s.Requests == 1) == o.Unanswered():
 			t.Errorf("outcome %d: counted %+v", o, s)

@@ -308,7 +308,6 @@ type StorageResult struct {
 	Kind     StorageKind
 	Outcomes []Outcome
 	LeftOut  int // locations over MaxFiles, not tested
-	Requests int
 }
 
 // Written is the outcomes whose upload was accepted.
@@ -412,9 +411,6 @@ func WriteStorage(ctx context.Context, sess *egress.Session, kind StorageKind, k
 			hh[k] = v
 		}
 		a, _, err := sess.Send(ctx, method, p, hh, body, maxStorageAnswer)
-		if a != nil {
-			r.Requests++
-		}
 		return a, err
 	}
 	for _, l := range locs {

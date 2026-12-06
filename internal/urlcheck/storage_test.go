@@ -34,7 +34,8 @@ func storageFake(calls *[]storageCall, left ...string) func(context.Context, *eg
 	return func(_ context.Context, sess *egress.Session, kind backend.StorageKind, key string, locs []backend.Location, leftOut int) (backend.StorageResult, error) {
 		cfg := sess.Config()
 		*calls = append(*calls, storageCall{cfg, kind, key, locs})
-		r := backend.StorageResult{Kind: kind, LeftOut: leftOut, Requests: 4 * len(locs)}
+		sendOn(sess, 4*len(locs))
+		r := backend.StorageResult{Kind: kind, LeftOut: leftOut}
 		for _, l := range locs {
 			o := backend.Outcome{Location: l, Written: true, Readable: true, Deleted: true, Gone: true}
 			if slices.Contains(left, l.Folder) {
@@ -60,11 +61,17 @@ type keyCall struct {
 	key string
 }
 
-func keyFake(o errkind.Outcome, err error, calls *[]keyCall) func(context.Context, *egress.Session, string) (int, errkind.Outcome, error) {
-	return func(_ context.Context, sess *egress.Session, key string) (int, errkind.Outcome, error) {
+// keyFake is a key check whose one request comes to o.
+func keyFake(o errkind.Outcome, err error, calls *[]keyCall) func(context.Context, *egress.Session, string) error {
+	return func(_ context.Context, sess *egress.Session, key string) error {
 		cfg := sess.Config()
 		*calls = append(*calls, keyCall{cfg, key})
-		return 1, o, err
+		if o == errkind.Answered {
+			sendOn(sess, 1)
+		} else {
+			sendOn(sess, 0, o)
+		}
+		return err
 	}
 }
 
@@ -326,7 +333,9 @@ func TestSupabaseKey(t *testing.T) {
 	for oc := errkind.Outcome(0); oc < errkind.NumOutcomes; oc++ {
 		o := scan(opts{ids: bl, backend: hostedBackend, key: pub, source: true, typedFor: "abcdefghijklmnop.supabase.co", outcome: oc, keyErr: errors.New("the key could not be checked")})
 		wf := report.NewFinish(backend.ID, "", "", "")
-		wf.AddFailure(oc)
+		var tl errkind.Tally
+		tl[oc] = 1
+		wf.AddTally(tl)
 		want := wf.Done()
 		p := o.get(t, backend.ID)
 		if len(keys) != 1 || len(calls) != 0 || p.Status() != report.Failed || (p.Failures() == nil) != (want.Failures() == nil) || p.Failures() != nil && *p.Failures() != *want.Failures() {
