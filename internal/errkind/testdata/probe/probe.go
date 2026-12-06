@@ -335,7 +335,50 @@ func Round3(resp *http.Response, err error, errs []error) {
 	g := slog.Group("g", "status", st) // decides: slog.Group keeps it
 	_ = g
 	var y any = err
-	if t, ok := y.(interface{ Timeout() bool }); ok && t.Timeout() { // decides: an any's error asserted to an interface
+	if t, ok := y.(interface{ Timeout() bool }); ok && t.Timeout() { // decides 2: an any's error asserted to an interface, and its Timeout
 	}
 	_ = len(make([]byte, st)) > 499 // decides: a size from a status
+}
+
+// Round 4: what fresh review 4 of PR #122 found in the allow-list version.
+type aliasAnswer = answer // an alias made the test panic
+
+type kindErr struct {
+	timeout bool
+	kind    string
+}
+
+func (e *kindErr) Error() string { return e.kind }
+
+// Kind is an own error's method that answers text.
+func (e *kindErr) Kind() string { return e.kind }
+
+func timedOut(t interface{ Timeout() bool }) bool { return t.Timeout() } // decides: a Timeout on any value (main's name rule)
+
+func logf(format string, a ...any) { fmt.Printf(format, a...) }
+
+type shown struct{ code errkind.Status }
+
+func (s shown) String() string { return "shown" }
+
+// Round4 holds the forms fresh review 4 found: those fixed are found, the
+// rest are named gaps (ADR 0085), and two false flags are not found.
+func Round4(resp *http.Response, ke *kindErr, byName map[string]errkind.Status, counts map[errkind.Status]int) {
+	st := errkind.Status(resp.StatusCode)
+	if ke != nil && ke.timeout { // decides: an own error's field
+	}
+	_ = ke.Kind() == "timeout"           // decides: an own error's method that answers text
+	_ = slices.Sorted(maps.Keys(counts)) // decides: outside code sorting statuses from an iterator
+	_ = maps.Clone(byName)               // a map of statuses copied decides nothing
+	logf("answered %d", st)              // an own print helper
+	var a aliasAnswer
+	_ = a.note
+	pe := probeErr{late: true}
+	late := pe.Timeout
+	_ = late() // a gap: a method value of an error
+	s := struct{ f func(x, y errkind.Status) int }{cmp.Compare[errkind.Status]}
+	slices.SortFunc([]errkind.Status{st, 404}, s.f) // a gap: a comparator kept in a struct
+	var sh fmt.Stringer = shown{code: st}
+	_ = sh == fmt.Stringer(shown{code: 503}) // a gap: a non-empty interface holding a status
+	_ = uint64(1) << st                      // decides: a shift by a status (outside the reach, a gap)
 }

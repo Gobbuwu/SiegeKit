@@ -124,6 +124,7 @@ func TestOneOutcomeRule(t *testing.T) {
 		"runner/active.go:RunTargetOnly: errors.Is(err, http.ErrServerClosed)":        "the proxy's own server closing, not a request",
 		"runner/active.go:withoutCanceled: err.(interface{ Unwrap() []error })":       "splits a joined error to drop the run's own cancel, not a request",
 		"runner/runner.go:Run: errors.As(err, &na)":                                   "a check that does not apply to the source, not a request",
+		"runner/runner.go:Run: na.Reason":                                             "the not-applicable reason shown in the report, not a request",
 		"runner/runner.go:Run: errors.Is(err, checks.ErrTooManyFiles)":                "the file cap (ADR 0067), not a request",
 		"runner/runner.go:runPlugin: errors.Is(err, checks.ErrTooManyFiles)":          "the file cap (ADR 0067), not a request",
 		"runner/runner.go:repoIgnores: errors.Is(err, checks.ErrTooManyFiles)":        "the file cap (ADR 0067), not a request",
@@ -131,6 +132,7 @@ func TestOneOutcomeRule(t *testing.T) {
 		"checks/checks.go:HasFile: errors.Is(err, errFound)":                          "the file walk's own stop when it finds a match, not a request",
 		"sandbox/sandbox.go:Run: runCtx.Err() == context.DeadlineExceeded":            "a container's own time limit, not a request",
 		"sandbox/sandbox.go:Run: errors.As(runErr, &exitErr)":                         "a container's exit code, not a request",
+		"sandbox/sandbox.go:Run: exitErr.ExitCode":                                    "a container's exit code, not a request",
 		"sandbox/sandbox.go:failure: errors.Is(context.Cause(c.ctx), errEngineLimit)": "the engine command's own time limit (ADR 0076 item 7), not a request",
 		"waiter/waiter.go:ParseStatus: errors.Is(err, io.EOF)":                        "the end of the waiter's status file, not a request",
 	}

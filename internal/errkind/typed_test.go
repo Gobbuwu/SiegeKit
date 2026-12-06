@@ -103,6 +103,11 @@ func isOutcomeOf(f *ssa.Function) bool {
 	return f != nil && pkgPath(f) == errkindPath && f.Name() == "OutcomeOf"
 }
 
+func isAlias(ty *ssa.Type) bool {
+	_, ok := ty.Type().(*types.Alias)
+	return ok
+}
+
 func basic(t types.Type, info types.BasicInfo) bool {
 	b, ok := t.Underlying().(*types.Basic)
 	return ok && b.Info()&info != 0
@@ -145,12 +150,13 @@ func variadic(a ssa.Value) []ssa.Value {
 }
 
 type rule struct {
-	cg     *callgraph.Graph
-	status types.Type // errkind.Status
-	code   *types.Var // net/http Response.StatusCode
-	rw     *types.Interface
-	out    []found
-	inside map[*ssa.Function]bool
+	cg      *callgraph.Graph
+	status  types.Type // errkind.Status
+	code    *types.Var // net/http Response.StatusCode
+	rw      *types.Interface
+	out     []found
+	inside  map[*ssa.Function]bool
+	printer map[*ssa.Function]bool
 }
 
 type found struct {
@@ -168,6 +174,7 @@ type look struct {
 	fields   int  // struct fields: noFields, ownFields (SiegeKit's types and unnamed ones) or allFields
 	typeArgs bool // through a named type's type arguments (atomic.Pointer[Status])
 	anyTop   bool // an empty interface at the top may hold either
+	onlyErr  bool // a Status does not count
 }
 
 const (
@@ -180,7 +187,7 @@ const (
 // what l follows. One walk, so the three uses cannot drift (/simplify of
 // PR #122: a named container of statuses slipped one of three walkers).
 func (r *rule) has(t types.Type, l look, top bool, seen map[types.Type]bool) bool {
-	if r.isStatus(t) || l.err && isErr(t) {
+	if !l.onlyErr && r.isStatus(t) || l.err && isErr(t) {
 		return true
 	}
 	if seen[t] {
@@ -278,7 +285,7 @@ func (r *rule) decidesInside(f *ssa.Function, seen map[*ssa.Function]bool) bool 
 	}
 	seen[f] = true
 	errs := slices.ContainsFunc(f.TypeArgs(), func(t types.Type) bool {
-		return r.has(t, look{err: true, ptr: true, fields: allFields, typeArgs: true}, true, map[types.Type]bool{})
+		return r.has(t, look{err: true, onlyErr: true, ptr: true, fields: allFields, typeArgs: true}, true, map[types.Type]bool{})
 	})
 	held := func(v ssa.Value) bool {
 		return !r.sentinel(v) && (r.hasStatus(v.Type()) || errs && r.holds(v.Type(), true))
@@ -378,7 +385,18 @@ func (r *rule) canHold(v ssa.Value) bool {
 // is named too.
 func (r *rule) use(fn *ssa.Function, v ssa.Value, ref ssa.Instruction) string {
 	switch in := ref.(type) {
-	case *ssa.Phi, *ssa.Store, *ssa.UnOp, *ssa.Field, *ssa.FieldAddr, *ssa.Extract, *ssa.Return, *ssa.Send, *ssa.Select,
+	case *ssa.Field, *ssa.FieldAddr:
+		// An error's fields are its content: one read into a value that
+		// holds no status or error decides (fresh review 4 of PR #122:
+		// ke.timeout). Another field of a struct that holds a status
+		// (an answer's Length) is not the status.
+		// Inside the error's own methods the call is the use (Error() is
+		// its text), and a field written (a literal) is not read.
+		if isErr(v.Type()) && !r.tracked(ref.(ssa.Value)) && !receiver(fn, v) && !written(ref.(ssa.Value)) {
+			return "a field of an error read"
+		}
+		return ""
+	case *ssa.Phi, *ssa.Store, *ssa.UnOp, *ssa.Extract, *ssa.Return, *ssa.Send, *ssa.Select,
 		*ssa.MakeClosure, *ssa.DebugRef, *ssa.ChangeInterface, *ssa.MakeInterface, *ssa.ChangeType, *ssa.Convert,
 		*ssa.MultiConvert, *ssa.Next, *ssa.Range, *ssa.SliceToArrayPointer, *ssa.Panic:
 		return "" // carried on; a conversion or an interface is the boundary's
@@ -482,10 +500,19 @@ func (r *rule) callUse(fn *ssa.Function, v ssa.Value, call ssa.CallInstruction) 
 	if errMethod && (c.IsInvoke() && c.Method.Name() == "Error" || c.StaticCallee() != nil && c.StaticCallee().Name() == "Error") {
 		return "" // its text, a gap (ADR 0085)
 	}
-	if !errMethod && len(cs) > 0 && !slices.ContainsFunc(cs, func(f *ssa.Function) bool { return !own(f) }) {
+	if errMethod {
+		// What an error's method gives back is the error's content unless
+		// it is still a status or an error (Unwrap): a string compared
+		// decides as a bool does (fresh review 4: ke.Kind() == "timeout").
+		if r.answers(call, true) {
+			return "a method that reads an error"
+		}
+		return ""
+	}
+	if len(cs) > 0 && !slices.ContainsFunc(cs, func(f *ssa.Function) bool { return !own(f) || r.prints(f) && !own(f) }) {
 		return "" // handed on to SiegeKit's code
 	}
-	if len(cs) > 0 && !slices.ContainsFunc(cs, func(f *ssa.Function) bool { return !printFn(f) }) {
+	if len(cs) > 0 && !slices.ContainsFunc(cs, func(f *ssa.Function) bool { return !r.prints(f) }) {
 		return ""
 	}
 	if notRun(c) {
@@ -494,15 +521,16 @@ func (r *rule) callUse(fn *ssa.Function, v ssa.Value, call ssa.CallInstruction) 
 	if slices.ContainsFunc(cs, r.decidesIn) {
 		return "a call that reads a status or an error"
 	}
-	if r.answers(call) {
+	if r.answers(call, false) {
 		return "a call that reads a status or an error"
 	}
 	return ""
 }
 
 // answers: a call returns a bool, or a number that is used (a count
-// written, such as fmt.Fprint's, is not an answer).
-func (r *rule) answers(call ssa.CallInstruction) bool {
+// written, such as fmt.Fprint's, is not an answer); with all, anything
+// used that holds no status or error.
+func (r *rule) answers(call ssa.CallInstruction, all bool) bool {
 	res := call.Common().Signature().Results()
 	c, isCall := call.(*ssa.Call)
 	for i := range res.Len() {
@@ -510,7 +538,7 @@ func (r *rule) answers(call ssa.CallInstruction) bool {
 		if basic(t, types.IsBoolean) {
 			return true
 		}
-		if !basic(t, types.IsNumeric) || !isCall {
+		if !isCall || all && r.holds(t, true) || !all && !basic(t, types.IsNumeric) {
 			continue
 		}
 		var refs []ssa.Instruction
@@ -549,6 +577,40 @@ func printFn(f *ssa.Function) bool {
 		}
 	}
 	return false
+}
+
+// prints: printFn, or SiegeKit's own helper whose ...any only reaches a
+// print, handed on whole (urlcheck's failed, runner's fail: fresh review
+// 4 of PR #122).
+func (r *rule) prints(f *ssa.Function) bool {
+	if printFn(f) {
+		return true
+	}
+	if !own(f) || !f.Signature.Variadic() || len(f.Params) == 0 {
+		return false
+	}
+	if d, ok := r.printer[f]; ok {
+		return d
+	}
+	r.printer[f] = false // a cycle prints nothing more
+	p := f.Params[len(f.Params)-1]
+	ok := len(*p.Referrers()) > 0
+	for _, ref := range *p.Referrers() {
+		if _, dbg := ref.(*ssa.DebugRef); dbg {
+			continue
+		}
+		call, isCall := ref.(ssa.CallInstruction)
+		if !isCall || !call.Common().Signature().Variadic() || call.Common().Args[len(call.Common().Args)-1] != p {
+			ok = false
+			break
+		}
+		if cs := r.callees(f, call); len(cs) == 0 || slices.ContainsFunc(cs, func(g *ssa.Function) bool { return !r.prints(g) }) {
+			ok = false
+			break
+		}
+	}
+	r.printer[f] = ok
+	return ok
 }
 
 func (r *rule) callees(caller *ssa.Function, site ssa.CallInstruction) []*ssa.Function {
@@ -732,8 +794,21 @@ func (r *rule) decide(fn *ssa.Function) {
 			if !ok {
 				continue
 			}
-			if slices.ContainsFunc(r.callees(fn, call), isOutcomeOf) {
+			cs := r.callees(fn, call)
+			if slices.ContainsFunc(cs, isOutcomeOf) {
 				r.add(fn, call.Pos(), "OutcomeOf")
+			}
+			// Outside generic code instantiated with a status or an error
+			// decides whatever it is handed (slices.Sorted over
+			// maps.Keys's iterator: fresh review 4).
+			if slices.ContainsFunc(cs, func(f *ssa.Function) bool { return len(f.TypeArgs()) > 0 && r.decidesIn(f) }) {
+				r.add(fn, call.Pos(), "a call that reads a status or an error")
+			}
+			// Main's rule matched these names on any value; a Timeout or
+			// Temporary that answers a bool is a timeout's verdict
+			// whatever its receiver (fresh review 4).
+			if m := methodName(call.Common()); (m == "Timeout" || m == "Temporary") && r.answers(call, false) {
+				r.add(fn, call.Pos(), "a method that reads an error")
 			}
 			for _, a := range call.Common().Args {
 				if f, ok := a.(*ssa.Function); ok && r.decidesIn(f) {
@@ -742,6 +817,48 @@ func (r *rule) decide(fn *ssa.Function) {
 			}
 		}
 	}
+}
+
+// receiver: v is fn's receiver, or the local it is copied into.
+func receiver(fn *ssa.Function, v ssa.Value) bool {
+	if fn.Signature.Recv() == nil || len(fn.Params) == 0 {
+		return false
+	}
+	if v == fn.Params[0] {
+		return true
+	}
+	if a, ok := v.(*ssa.Alloc); ok {
+		for _, ref := range *a.Referrers() {
+			if st, ok := ref.(*ssa.Store); ok && st.Addr == a && st.Val == fn.Params[0] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// written: a field's address only stored to.
+func written(fa ssa.Value) bool {
+	if _, ok := fa.(*ssa.FieldAddr); !ok {
+		return false
+	}
+	for _, ref := range *fa.Referrers() {
+		if st, ok := ref.(*ssa.Store); !ok || st.Addr != fa {
+			return false
+		}
+	}
+	return true
+}
+
+// methodName: the method a call calls, or "".
+func methodName(c *ssa.CallCommon) string {
+	if c.IsInvoke() {
+		return c.Method.Name()
+	}
+	if f := c.StaticCallee(); f != nil && f.Signature.Recv() != nil {
+		return f.Name()
+	}
+	return ""
 }
 
 // refPos: where v is used by ref, or where v is, if ref has no position.
@@ -762,7 +879,7 @@ func refPos(v ssa.Value, ref ssa.Instruction) token.Pos {
 // by its package folder, file, top function and source text.
 func typedDecisions(prog *ssa.Program, all map[*ssa.Function]bool, cg *callgraph.Graph, pkgs []*packages.Package, inScope func(*ssa.Function) bool) []decision {
 	http := prog.ImportedPackage("net/http").Pkg.Scope()
-	r := &rule{cg: cg, inside: map[*ssa.Function]bool{}, status: prog.ImportedPackage(errkindPath).Pkg.Scope().Lookup("Status").Type(), rw: http.Lookup("ResponseWriter").Type().Underlying().(*types.Interface)}
+	r := &rule{cg: cg, inside: map[*ssa.Function]bool{}, printer: map[*ssa.Function]bool{}, status: prog.ImportedPackage(errkindPath).Pkg.Scope().Lookup("Status").Type(), rw: http.Lookup("ResponseWriter").Type().Underlying().(*types.Interface)}
 	code, _, _ := types.LookupFieldOrMethod(http.Lookup("Response").Type(), false, nil, "StatusCode")
 	r.code = code.(*types.Var)
 	// Every method of SiegeKit's types, used or not: AllFunctions leaves
@@ -783,7 +900,8 @@ func typedDecisions(prog *ssa.Program, all map[*ssa.Function]bool, cg *callgraph
 			continue
 		}
 		for _, m := range p.Members {
-			if ty, ok := m.(*ssa.Type); ok && !types.IsInterface(ty.Type()) && ty.Type().(*types.Named).TypeParams() == nil {
+			// An alias is no type of its own (fresh review 4: it panicked).
+			if ty, ok := m.(*ssa.Type); ok && !types.IsInterface(ty.Type()) && !isAlias(ty) && ty.Type().(*types.Named).TypeParams() == nil {
 				for _, sel := range typeutil.IntuitiveMethodSet(ty.Type(), &prog.MethodSets) {
 					addFn(prog.MethodValue(sel))
 				}
@@ -809,7 +927,7 @@ func typedDecisions(prog *ssa.Program, all map[*ssa.Function]bool, cg *callgraph
 					continue
 				}
 				cs := r.callees(f, call)
-				if len(cs) == 0 || slices.ContainsFunc(cs, func(g *ssa.Function) bool { return !printFn(g) }) {
+				if len(cs) == 0 || slices.ContainsFunc(cs, func(g *ssa.Function) bool { return !r.prints(g) }) {
 					continue
 				}
 				for _, e := range variadic(call.Common().Args[len(call.Common().Args)-1]) {
