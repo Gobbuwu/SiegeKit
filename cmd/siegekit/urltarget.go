@@ -63,6 +63,10 @@ var newWatch = egress.NewWatch
 // probe's transport; tests replace it.
 var specSend egress.Sender = egress.SendHeader
 
+// checkSend is the transport of SiegeKit's own checks' sessions; tests
+// replace it.
+var checkSend egress.Sender = egress.SendHeader
+
 // prover checks deployed-mode proof of control; tests replace it.
 var prover interface {
 	Check(ctx context.Context, u *target.URL, addrs []netip.Addr, token string, header http.Header) (string, error)
@@ -682,7 +686,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		Gitleaks: gitleaks,
 	}, urlcheck.Deps{
 		Resolver: resolver, LoginCheck: loginCheck, SprayCheck: sprayCheck, RateLimitCheck: rateLimitCheck, OpenCatcher: openCatcher,
-		Collect: servedCollect, SpecSend: specSend, BackendCheck: backendCheck, KeyCheck: keyCheck, StorageWrite: storageWrite,
+		Collect: servedCollect, SpecSend: specSend, Send: checkSend, BackendCheck: backendCheck, KeyCheck: keyCheck, StorageWrite: storageWrite,
 		AuthzCheck: authzCheck, WriteCheck: writeCheck, ConfirmStorage: o.confirmStorage,
 	}, ownSelected)
 	if id := urls.QuickSkipped(o.only); id != "" {

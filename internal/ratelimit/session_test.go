@@ -60,8 +60,15 @@ func sess(t *testing.T, cfg egress.Config) *egress.Session {
 		defer fakeMu.Unlock()
 		return a, err
 	}
-	return egress.NewSession(cfg, egress.Hooks{Sleep: sleep, Now: now, Send: real})
+	last = egress.NewSession(cfg, egress.Hooks{Sleep: sleep, Now: now, Send: real})
+	return last
 }
+
+// last is the session sess made last, and answered its requests the
+// target answered: what the check's row counts (plan 03b).
+var last *egress.Session
+
+func answered() int { return last.Tally().Answered() }
 
 // tookHeader carries a fake answer's Took to sess, which sets it on the
 // answer and removes the header.

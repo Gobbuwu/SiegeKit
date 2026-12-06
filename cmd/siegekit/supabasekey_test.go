@@ -35,10 +35,15 @@ func useKeyOutcome(t *testing.T, o errkind.Outcome, err error) *[]keyCall {
 	t.Helper()
 	var calls []keyCall
 	old := keyCheck
-	keyCheck = func(_ context.Context, sess *egress.Session, key string) (int, errkind.Outcome, error) {
+	keyCheck = func(_ context.Context, sess *egress.Session, key string) error {
 		cfg := sess.Config()
 		calls = append(calls, keyCall{cfg, key})
-		return 1, o, err
+		if o == errkind.Answered {
+			sendOn(sess, 1)
+		} else {
+			sendOn(sess, 0, o)
+		}
+		return err
 	}
 	t.Cleanup(func() { keyCheck = old })
 	return &calls
@@ -80,7 +85,7 @@ func TestScanURLSupabaseKey(t *testing.T) {
 			t.Setenv(backend.KeyEnv, "unset")
 			os.Unsetenv(backend.KeyEnv)
 		}
-		f.collected = served.Result{Files: []served.File{{Name: "001-page.html", URL: "http://localhost:3000/", Kind: served.Page}, {Name: "002-main.js", URL: "http://localhost:3000/main.js", Kind: served.Script}}, Requests: 2}
+		f.collected = served.Result{Files: []served.File{{Name: "001-page.html", URL: "http://localhost:3000/", Kind: served.Page}, {Name: "002-main.js", URL: "http://localhost:3000/main.js", Kind: served.Script}}}
 		if f.content == nil {
 			f.content = map[string]string{"002-main.js": serverOnly}
 		}

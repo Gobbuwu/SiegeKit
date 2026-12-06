@@ -33,7 +33,7 @@ const loginLocalOnly = "runs only on local targets: deployed targets get only GE
 func (s *Scan) throttleSession() *egress.Session {
 	c := s.config()
 	c.ReadOnly = s.deployed()
-	return newSession(c)
+	return s.newSession(c)
 }
 
 var loginCheck = &Check{
@@ -71,7 +71,6 @@ var loginCheck = &Check{
 		if ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}
-		f.AddRequests(res.Requests)
 		if res.Form != "" {
 			f.SetInput(fmt.Sprintf("the form on %s (POST %s, %s) as %q", lg.URL, res.URL, res.Form, lg.User))
 		}
@@ -131,7 +130,6 @@ var sprayCheck = &Check{
 		if ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}
-		f.AddRequests(res.Requests)
 		if err != nil {
 			f.Fail("", err.Error())
 			return f, nil, nil
@@ -187,7 +185,6 @@ var rateCheck = &Check{
 		if ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}
-		f.AddRequests(res.Requests)
 		if err != nil {
 			f.Fail("", err.Error())
 			return f, nil, nil
@@ -276,7 +273,6 @@ func pageCheck(p ratelimit.Page) *Check {
 			if ctx.Err() != nil {
 				return nil, nil, ErrInterrupted
 			}
-			f.AddRequests(res.Requests + res.Reads)
 			if res.Form != "" {
 				input += ", " + res.Form
 			}

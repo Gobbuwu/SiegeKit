@@ -113,7 +113,7 @@ func (e *Endpoint) ContentType() string {
 
 // Result is what the check saw.
 type Result struct {
-	Requests int    // requests the target answered
+	Requests int    // tries the target answered (page reads apart)
 	Limited  bool   // a limit was seen
 	Signal   string // what showed the limit
 	Baseline int    // the status of the first answer
@@ -136,10 +136,6 @@ type Result struct {
 	To []string
 	// Mail is the count at the mail catcher, nil when none was given.
 	Mail *Mail
-	// Reads counts the GETs of a form's page, of the page's own URL for
-	// the guard and of redirects followed (ADR 0069): requests the report
-	// counts that Requests does not.
-	Reads int
 	// Form says how a page's form was sent, for reports: its action,
 	// encoding and button (ADR 0069).
 	Form string
@@ -286,7 +282,6 @@ func Check(ctx context.Context, sess *egress.Session, e *Endpoint, n int) (Resul
 			}
 			return r, fmt.Errorf("the URL did not answer: %v", err)
 		}
-		r.Reads++
 		page = webform.ShapeOf(g, webform.Redirect(g))
 	}
 	what := "the " + e.Page.What()
@@ -306,7 +301,7 @@ func Check(ctx context.Context, sess *egress.Session, e *Endpoint, n int) (Resul
 				}
 			}
 		}
-		s, err := e.try(ctx, sess, wrong, name, &r)
+		s, err := e.try(ctx, sess, wrong, name)
 		if err != nil || s == nil {
 			if ctx.Err() != nil {
 				return r, ctx.Err()

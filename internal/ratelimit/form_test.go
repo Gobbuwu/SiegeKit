@@ -145,7 +145,7 @@ func TestFormPageUnreached(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, err := Check(context.Background(), sess(t, cfg), e, DefaultRequests)
-	if err != nil || r.Limited || r.Requests != 20 || r.Reads != 1 || r.Reached != "" || a.runs != 0 || len(Findings(e, r, DefaultRequests)) != 0 {
+	if err != nil || r.Limited || r.Requests != 20 || answered() != 21 || r.Reached != "" || a.runs != 0 || len(Findings(e, r, DefaultRequests)) != 0 {
 		t.Fatalf("%+v %v, %d runs", r, err, a.runs)
 	}
 	if s := r.Summary(DefaultRequests); !strings.HasSuffix(s, "; no answer below 400 differed from the page's own answer to a GET in status, redirect or a new cookie, so SiegeKit cannot tell that its requests reached the app's sign-up code: not reported. Give --mail-catcher to count the emails. A form that only a browser can send (a Next.js Server Action, a CSRF token) needs --signup-page") {
@@ -167,7 +167,7 @@ func TestFormPage(t *testing.T) {
 	// The limit shows only in the redirect: the same 303 to another page.
 	a := &signupApp{mode: "redirect", limit: 10}
 	e, r, err := check(a, DefaultRequests)
-	if err != nil || !r.Limited || r.Requests != 11 || a.runs != 11 || r.Reads != 22 || r.Signal != "redirected to /signup?error=too-many-attempts instead of /signup?notice=check-email" ||
+	if err != nil || !r.Limited || r.Requests != 11 || a.runs != 11 || answered() != 33 || r.Signal != "redirected to /signup?error=too-many-attempts instead of /signup?notice=check-email" ||
 		!strings.HasPrefix(r.Form, "sent to http://127.0.0.1:") || !strings.HasSuffix(r.Form, `/signup as multipart/form-data, button "Sign up"`) || len(Findings(e, r, DefaultRequests)) != 0 {
 		t.Fatalf("redirect: %+v %v, %d runs", r, err, a.runs)
 	}
@@ -291,7 +291,7 @@ func TestLocationOnlyOnRedirects(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, err := Check(context.Background(), sess(t, cfg), e, DefaultRequests)
-	if err != nil || r.Limited || r.Requests != 20 || r.Reads != 1 || r.Reached != "an answer (answered 201) differed from the page's own answer to a GET (answered 401)" || len(Findings(e, r, DefaultRequests)) != 1 {
+	if err != nil || r.Limited || r.Requests != 20 || answered() != 21 || r.Reached != "an answer (answered 201) differed from the page's own answer to a GET (answered 401)" || len(Findings(e, r, DefaultRequests)) != 1 {
 		t.Fatalf("%+v %v", r, err)
 	}
 }

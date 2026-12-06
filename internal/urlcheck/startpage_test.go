@@ -14,7 +14,7 @@ import (
 )
 
 // startPage is one served file, the start page, fetched with one request.
-var startPage = served.Result{Files: []served.File{{Name: "001-page.html", URL: "start", Kind: served.Page}}, Requests: 1}
+var startPage = served.Result{Files: []served.File{{Name: "001-page.html", URL: "start", Kind: served.Page}}}
 
 var timeLimit = &sandbox.Result{Status: sandbox.TimedOut, ExitCode: -1, Stop: sandbox.StopTimeLimit, StopReason: "stopped after 600 seconds, its time limit"}
 

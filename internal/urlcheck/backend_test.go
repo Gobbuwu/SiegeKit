@@ -32,6 +32,14 @@ func backendFake(res backend.Result, err error, calls *[]backendCall) func(conte
 		cfg := sess.Config()
 		*calls = append(*calls, backendCall{cfg, kind, key, names})
 		res.Kind = kind
+		n, failed := res.Requests, []errkind.Outcome{}
+		for _, f := range res.Failed {
+			failed = append(failed, f.Outcome)
+			if f.Outcome.Answer() {
+				n--
+			}
+		}
+		sendOn(sess, n, failed...)
 		return res, err
 	}
 }
@@ -44,7 +52,7 @@ func anonJWT() string {
 }
 
 // appFiles is a start page and one script, fetched with two requests.
-var appFiles = served.Result{Files: []served.File{{Name: "001-page.html", URL: "http://localhost:3000/", Kind: served.Page}, {Name: "002-main.js", URL: "http://localhost:3000/main.js", Kind: served.Script}}, Requests: 2}
+var appFiles = served.Result{Files: []served.File{{Name: "001-page.html", URL: "http://localhost:3000/", Kind: served.Page}, {Name: "002-main.js", URL: "http://localhost:3000/main.js", Kind: served.Script}}}
 
 var backendResolver = fakeResolver{"localhost": "127.0.0.1", "abcdefghijklmnop.supabase.co": "104.18.38.10", "metadata.test": "169.254.169.254"}
 

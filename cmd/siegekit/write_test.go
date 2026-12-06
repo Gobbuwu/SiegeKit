@@ -27,14 +27,16 @@ type writeCall struct {
 	mode      target.Mode
 }
 
-// useWriteCheck replaces the write replay and records its calls.
-func useWriteCheck(t *testing.T, res authz.WriteResult) *[]writeCall {
+// useWriteCheck replaces the write replay with one that comes to res
+// after n requests the target answered, and records its calls.
+func useWriteCheck(t *testing.T, res authz.WriteResult, n int) *[]writeCall {
 	t.Helper()
 	var calls []writeCall
 	old := writeCheck
 	writeCheck = func(_ context.Context, sess *egress.Session, ws []authz.Write, acc authz.Accounts, loginName string, rate float64, mode target.Mode) (authz.WriteResult, error) {
 		cfg := sess.Config()
 		calls = append(calls, writeCall{cfg, ws, acc.B, acc.C, loginName, rate, mode})
+		sendOn(sess, n)
 		return res, nil
 	}
 	t.Cleanup(func() { writeCheck = old })
@@ -94,7 +96,7 @@ func TestScanURLWriteReplay(t *testing.T) {
 	}
 	harFile := writesHAR(t)
 	t.Setenv(authz.SessionEnv, "Authorization: Bearer B")
-	changed := authz.WriteResult{Requests: 9, Recreated: 2, CleanedUp: 1, BTested: true, Replays: []authz.WriteReplay{{
+	changed := authz.WriteResult{Recreated: 2, CleanedUp: 1, BTested: true, Replays: []authz.WriteReplay{{
 		Write: authz.Write{Method: "PUT", Path: "/api/items/7"}, Who: authz.AsB, Sent: "/api/items/8", Recreated: true, Read: true,
 		Before: authz.Answer{Status: 200, Body: []byte(`{"qty":1}`)}, Again: authz.Answer{Status: 200, Body: []byte(`{"qty":1}`)},
 		Answer: authz.Answer{Status: 200}, After: authz.Answer{Status: 200, Body: []byte(`{"qty":2}`)}, Settle: authz.Answer{Status: 200, Body: []byte(`{"qty":2}`)},
@@ -109,7 +111,7 @@ func TestScanURLWriteReplay(t *testing.T) {
 		{[]string{"--replay-writes", "--har", harFile, "--deployed", "https://shop.example/"}, "runs only on local targets, not with --deployed"},
 		{[]string{"--replay-writes", t.TempDir()}, "--replay-writes needs --har"},
 	} {
-		calls := useWriteCheck(t, changed)
+		calls := useWriteCheck(t, changed, 9)
 		if code, out := scanIn(true, "", c.args...); code != exitUsage || !strings.Contains(out, c.want) || len(*calls) != 0 {
 			t.Errorf("%v: exit %d\n%s", c.args, code, out)
 		}
@@ -118,7 +120,7 @@ func TestScanURLWriteReplay(t *testing.T) {
 	// Without --replay-writes the check is off, whatever the recording holds.
 	useActive(t)
 	useData(t)
-	calls := useWriteCheck(t, changed)
+	calls := useWriteCheck(t, changed, 9)
 	if code, out := scanIn(true, "test accounts\n", "--har", harFile, "--only", "access-control-write,zap", "http://localhost:3000/"); code != report.ExitClean || len(*calls) != 0 ||
 		strings.Contains(out, "test accounts") {
 		t.Errorf("off: exit %d\n%s", code, out)
@@ -139,8 +141,8 @@ func TestScanURLWriteReplay(t *testing.T) {
 	} {
 		useActive(t)
 		useData(t)
-		calls := useWriteCheck(t, changed)
-		reads := useAuthz(t, authz.Result{ATried: 1, Requests: 3, BTested: true}, nil)
+		calls := useWriteCheck(t, changed, 9)
+		reads := useAuthz(t, authz.Result{ATried: 1, BTested: true}, 3, nil)
 		code, out := scanIn(c.tty, c.input, "--har", harFile, "--replay-writes", "--authorized-host", "localhost", "--only", "access-control,access-control-write,zap", "http://localhost:3000/")
 		p := plugin(authz.WriteID)
 		if len(*calls) != 0 || code != report.ExitClean || p.Status() != report.Skipped || p.Cause() != report.CauseNotConfirmed || !strings.Contains(p.Reason(), c.want) || (len(*reads) == 1) != c.readRan {
@@ -153,8 +155,8 @@ func TestScanURLWriteReplay(t *testing.T) {
 	// internal/urlcheck.
 	useActive(t)
 	data := useData(t)
-	calls = useWriteCheck(t, changed)
-	useAuthz(t, authz.Result{ATried: 1, Requests: 3, BTested: true}, nil)
+	calls = useWriteCheck(t, changed, 9)
+	useAuthz(t, authz.Result{ATried: 1, BTested: true}, 3, nil)
 	code, out := scanIn(true, "test accounts\nchange test data\n", "--har", harFile, "--har-user", "alice", "--replay-writes", "--only", "access-control,access-control-write,zap", "http://localhost:3000/")
 	if code != report.ExitFindings || len(*calls) != 1 ||
 		!strings.Contains(out, "access-control replays requests, and access-control-write replays writes with the sessions of accounts A (the HAR file's session) and B (SIEGEKIT_SESSION_B)") ||
@@ -172,8 +174,8 @@ func TestScanURLWriteReplay(t *testing.T) {
 	t.Setenv(authz.SessionEnvC, "Authorization: Bearer C")
 	useActive(t)
 	useData(t)
-	calls = useWriteCheck(t, changed)
-	useAuthz(t, authz.Result{ATried: 1, Requests: 3, BTested: true}, nil)
+	calls = useWriteCheck(t, changed, 9)
+	useAuthz(t, authz.Result{ATried: 1, BTested: true}, 3, nil)
 	code, out = scanIn(true, "test accounts\nchange test data\n", "--har", harFile, "--replay-writes", "--only", "access-control-write,zap", "http://localhost:3000/")
 	if len(*calls) != 1 || (*calls)[0].c.Get("Authorization") != "Bearer C" || (*calls)[0].b.Get("Authorization") != "Bearer B" ||
 		!strings.Contains(out, "Each is sent as account C, with no login and as account B; where") {
@@ -184,7 +186,7 @@ func TestScanURLWriteReplay(t *testing.T) {
 	// --profile quick leaves it out.
 	useActive(t)
 	useData(t)
-	calls = useWriteCheck(t, changed)
+	calls = useWriteCheck(t, changed, 9)
 	if code, out := scanIn(true, "", "--profile", "quick", "--har", harFile, "--replay-writes", "--only", "access-control-write", "http://localhost:3000/"); code != exitInvalid || !strings.Contains(out, "--only names access-control-write, which --profile quick does not run") || len(*calls) != 0 {
 		t.Errorf("quick: exit %d\n%s", code, out)
 	}

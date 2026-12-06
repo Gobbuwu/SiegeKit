@@ -19,7 +19,7 @@ import (
 
 // basketLeak is access-control's replay of one GET that account B could
 // read.
-var basketLeak = authz.Result{ATried: 1, Requests: 3, BTested: true, Replays: []authz.Replay{{
+var basketLeak = authz.Result{ATried: 1, BTested: true, Replays: []authz.Replay{{
 	Request: authz.Request{Method: "GET", Path: "/rest/basket/1"},
 	A:       authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},
 	B:       authz.Answer{Status: 200, Body: []byte(`{"data":{"id":1}}`)},
@@ -96,7 +96,7 @@ func TestHostBlocked(t *testing.T) {
 	// WholeRun, the block seen after the check (D1): it fails with the stop
 	// and keeps the finding it made before.
 	var ac []authzCall
-	stub := authzFake(basketLeak, nil, &ac)
+	stub := authzFake(basketLeak, 3, nil, &ac)
 	s = newScan(t, basketInputs(t), Deps{AuthzCheck: func(ctx context.Context, sess *egress.Session, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
 		cfg := sess.Config()
 		if cfg.Watch == nil {
@@ -122,7 +122,7 @@ func TestHostBlocked(t *testing.T) {
 		c.Target, c.Addrs = h.url, []netip.Addr{netip.MustParseAddr("127.0.0.1")}
 		for range egress.StreakAnswers {
 			if _, err := egress.SendHeader(ctx, c, http.MethodGet, "/rest/basket/2", nil, nil, 1<<20); egress.IsBlocked(err) {
-				res.Requests += egress.StreakAnswers
+				sendOn(sess, egress.StreakAnswers)
 				return res, err
 			}
 		}
@@ -145,11 +145,11 @@ func TestErrorThenBlock(t *testing.T) {
 	for id, d := range map[string]Deps{
 		authz.ID: {AuthzCheck: func(context.Context, *egress.Session, []authz.Request, authz.Accounts, float64) (authz.Result, error) {
 			h.blocked.Store(true)
-			return authz.Result{Requests: 2}, errors.New(broke)
+			return authz.Result{}, errors.New(broke)
 		}},
 		authz.WriteID: {WriteCheck: func(context.Context, *egress.Session, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error) {
 			h.blocked.Store(true)
-			return authz.WriteResult{Requests: 2}, errors.New(broke)
+			return authz.WriteResult{}, errors.New(broke)
 		}},
 	} {
 		in := basketInputs(t)

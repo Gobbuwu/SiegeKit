@@ -314,10 +314,10 @@ type Answer struct {
 func SendHeader(ctx context.Context, cfg Config, method, path string, header http.Header, body []byte, max int64) (*Answer, error) {
 	// A backstop: the flags' URLs are checked by target.OnOrigin (ADR 0042).
 	if !target.SendablePath(path) {
-		return nil, fmt.Errorf("path %q must start with a single /", path)
+		return nil, notSent{fmt.Errorf("path %q must start with a single /", path)}
 	}
 	if cfg.ReadOnly && method != http.MethodGet && method != http.MethodHead {
-		return nil, fmt.Errorf("%s is not allowed: only GET and HEAD requests may be sent to this target", method)
+		return nil, notSent{fmt.Errorf("%s is not allowed: only GET and HEAD requests may be sent to this target", method)}
 	}
 	tr := newTransport(cfg)
 	defer tr.CloseIdleConnections()
@@ -329,7 +329,7 @@ func SendHeader(ctx context.Context, cfg Config, method, path string, header htt
 	}
 	req, err := http.NewRequestWithContext(ctx, method, cfg.Target.Origin()+path, rd)
 	if err != nil {
-		return nil, err
+		return nil, notSent{err}
 	}
 	for k, vs := range header {
 		if fixedHeader[http.CanonicalHeaderKey(k)] || strings.HasPrefix(http.CanonicalHeaderKey(k), "Proxy-") {
@@ -342,7 +342,7 @@ func SendHeader(ctx context.Context, cfg Config, method, path string, header htt
 	req.Header.Set("User-Agent", "SiegeKit/"+cfg.Version)
 	addExtra(req.Header, cfg.Header)
 	if b := cfg.Watch.Block(); b != nil {
-		return nil, &BlockedError{Block: b}
+		return nil, notSent{&BlockedError{Block: b}}
 	}
 	start := time.Now()
 	resp, err := tr.RoundTrip(req)
@@ -374,6 +374,13 @@ func SendHeader(ctx context.Context, cfg Config, method, path string, header htt
 	}
 	return a, nil
 }
+
+// notSent is an error SendHeader returned before sending anything: the
+// request never reached the target (errkind.NotSent, plan 03b Q4). Its
+// text is the error's own, and it is also errkind.ErrNotSent.
+type notSent struct{ error }
+
+func (e notSent) Unwrap() []error { return []error{e.error, errkind.ErrNotSent} }
 
 // BlockedError is returned by SendHeader once the check's watch saw the host stop
 // serving the app (ADR 0071).
@@ -710,7 +717,7 @@ func (w *switchWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func (p *Proxy) record(o errkind.Outcome, what string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if o == errkind.ToolGaveUp {
+	if o == errkind.ToolGaveUp || o == errkind.NotSent {
 		return
 	}
 	if o.Answer() {

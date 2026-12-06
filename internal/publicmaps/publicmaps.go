@@ -47,9 +47,8 @@ type Found struct {
 
 // Probe is what ProbeSpecs found.
 type Probe struct {
-	Specs    []Found
-	Tried    int // paths tried
-	Requests int // GET requests the target answered
+	Specs []Found
+	Tried int // paths tried
 	// Failed are the paths whose answer does not show that no spec is
 	// served there (PathUnknown, from SpecPathAnswer; error-handling audit
 	// 2026-11-29, ADR 0076).
@@ -106,9 +105,8 @@ func (p Probe) Unknown() []string {
 	return out
 }
 
-// Note adds p's failed requests to the check finish r: each listed as a gap, and those that
-// failed (errkind.Outcome.TargetFailed) counted by kind in its failures, so
-// the row and the headline show them (ADR 0076).
+// Note lists p's failed requests as gaps in the check finish r (ADR 0076);
+// the session counts them (plan 03b).
 func (p Probe) Note(r *report.Finish) {
 	for _, f := range p.Failed {
 		g := report.Gap{Cause: report.GapNoAnswer, Path: f.Path, Detail: fmt.Sprintf("the target answered %d", f.Status)}
@@ -118,7 +116,6 @@ func (p Probe) Note(r *report.Finish) {
 		if f.Outcome == errkind.TooLarge {
 			g.Cause = report.GapTooLarge
 		}
-		r.AddFailure(f.Outcome)
 		r.AddGap(g)
 	}
 }
@@ -134,7 +131,7 @@ func notTried(paths []string) []Failed {
 		out = append(out, Failed{
 			Path:    path,
 			Err:     errors.New("not tried: an earlier spec path timed out, so SiegeKit stopped probing"),
-			Outcome: errkind.OutcomeOf(errkind.Request{NotSent: true}),
+			Outcome: errkind.NotSent,
 			Answer:  PathUnknown,
 		})
 	}
@@ -176,9 +173,6 @@ func ProbeSpecs(ctx context.Context, sess *egress.Session, rate float64) (Probe,
 		blocked := egress.IsBlocked(err)
 		if o == errkind.ToolGaveUp {
 			return p, ctx.Err()
-		}
-		if o.Answer() {
-			p.Requests++
 		}
 		if blocked {
 			return p, nil // the watch reports the block (ADR 0071)

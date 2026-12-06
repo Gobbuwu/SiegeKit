@@ -68,9 +68,13 @@ func TestSessionSend(t *testing.T) {
 	}
 	mu.Unlock()
 
+	// Refused before sending: not sent, with SendHeader's own words.
+	if _, o, err := s.Send(context.Background(), http.MethodGet, "//other/", nil, nil, 10); o != errkind.NotSent || !strings.Contains(err.Error(), "single /") {
+		t.Errorf("bad path: outcome %v, err %v", o, err)
+	}
 	cfg.ReadOnly = true
-	if _, _, err := NewSession(cfg, Hooks{}).Send(context.Background(), http.MethodPost, "/", nil, nil, 10); err == nil || !strings.Contains(err.Error(), "only GET and HEAD") {
-		t.Errorf("POST on a read-only session: %v", err)
+	if _, o, err := NewSession(cfg, Hooks{}).Send(context.Background(), http.MethodPost, "/", nil, nil, 10); o != errkind.NotSent || err == nil || !strings.Contains(err.Error(), "only GET and HEAD") {
+		t.Errorf("POST on a read-only session: outcome %v, err %v", o, err)
 	}
 
 	// A request the check's own context ended is the check's.
@@ -79,23 +83,33 @@ func TestSessionSend(t *testing.T) {
 	if _, o, _ := s.Send(ctx, http.MethodGet, "/", nil, nil, 10); o != errkind.ToolGaveUp {
 		t.Errorf("canceled: outcome %v", o)
 	}
+
+	// Each request is tallied once, by its outcome.
+	var want errkind.Tally
+	for _, o := range []errkind.Outcome{errkind.Answered, errkind.TooLarge, errkind.TryAgain, errkind.ServerError, errkind.NoAnswer, errkind.NotSent, errkind.ToolGaveUp} {
+		want[o]++
+	}
+	if got := s.Tally(); got != want {
+		t.Errorf("tally %v, want %v", got, want)
+	}
 }
 
 // A stop by the host watch is SiegeKit's: the answer that came is decided
-// as itself, and a request never sent is no answer, as public-maps decided
-// before the session (ADR 0076).
+// as itself, and a request the watch stopped before sending is not sent
+// (plan 03b Q4).
 func TestSessionBlocked(t *testing.T) {
 	blk := &BlockedError{Block: &Block{Reason: "test"}}
 	for name, tc := range map[string]struct {
 		a    *Answer
+		err  error
 		want errkind.Outcome
 	}{
-		"answered": {&Answer{Status: 403}, errkind.Answered},
-		"5xx":      {&Answer{Status: 503}, errkind.ServerError},
-		"not sent": {nil, errkind.NoAnswer},
+		"answered": {&Answer{Status: 403}, blk, errkind.Answered},
+		"5xx":      {&Answer{Status: 503}, blk, errkind.ServerError},
+		"not sent": {nil, notSent{blk}, errkind.NotSent},
 	} {
 		s := NewSession(Config{}, Hooks{Send: func(context.Context, Config, string, string, http.Header, []byte, int64) (*Answer, error) {
-			return tc.a, blk
+			return tc.a, tc.err
 		}})
 		if _, o, err := s.Send(context.Background(), http.MethodGet, "/", nil, nil, 10); o != tc.want || !IsBlocked(err) {
 			t.Errorf("%s: outcome %v, err %v", name, o, err)

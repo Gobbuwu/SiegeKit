@@ -38,16 +38,20 @@ func sleep(ctx context.Context, d time.Duration) error {
 // host (a target session, ADR 0082): every request goes through
 // SendHeader, so ReadOnly, the extra headers, the body cap and the host
 // watch of its Config apply; requests are paced on its clock; and each
-// request's outcome is decided once, by errkind.OutcomeOf. What an answer
-// means (a limit, a login wall, a readable table) and which requests a
-// check counts stay with the check: the counting rules differ today, and
-// one rule changes results (step 03b). A session is used by one
-// goroutine at a time.
+// request's outcome is decided once, by errkind.OutcomeOf, and tallied:
+// a check's row counts its sessions' tallies (Tally, plan 03b). What an
+// answer means (a limit, a login wall, a readable table) stays with the
+// check. A session is used by one goroutine at a time.
 type Session struct {
 	cfg   Config
 	hooks Hooks
+	*state
+}
 
-	last time.Time // the previous Pace
+// state is what a session and its ReadOnly view share.
+type state struct {
+	last  time.Time // the previous Pace
+	tally errkind.Tally
 }
 
 // NewSession is a session for cfg's host; a nil hook is the real one.
@@ -61,7 +65,16 @@ func NewSession(cfg Config, hooks Hooks) *Session {
 	if hooks.Send == nil {
 		hooks.Send = SendHeader
 	}
-	return &Session{cfg: cfg, hooks: hooks}
+	return &Session{cfg: cfg, hooks: hooks, state: &state{}}
+}
+
+// ReadOnly is the session with only GET and HEAD allowed: its requests
+// are paced and tallied with s's, for a check that reads the host before
+// it writes (storage-write's key check, plan 03b Q5).
+func (s *Session) ReadOnly() *Session {
+	ro := *s
+	ro.cfg.ReadOnly = true
+	return &ro
 }
 
 // Config is the session's configuration, for what a check reads from it
@@ -93,15 +106,21 @@ func (s *Session) Pace(ctx context.Context, every time.Duration) error {
 // request outcome and SendHeader's error. A request ended because the
 // check's own ctx ended is the check's (errkind.ToolGaveUp). A stop by the
 // host watch (IsBlocked) is SiegeKit's, not how the request ended: an
-// answer that came is decided as itself.
+// answer that came is decided as itself, and a request refused before it
+// was sent (errkind.ErrNotSent) is errkind.NotSent.
 func (s *Session) Send(ctx context.Context, method, path string, header http.Header, body []byte, max int64) (*Answer, errkind.Outcome, error) {
 	a, err := s.hooks.Send(ctx, s.cfg, method, path, header, body, max)
 	facts := errkind.Request{Err: err, ToolClosed: ctx.Err() != nil}
 	if a != nil {
 		facts.Status = a.Status
+		if IsBlocked(err) {
+			facts.Err = nil // the answer came; the watch stopped the check after it
+		}
 	}
-	if IsBlocked(err) {
-		facts.Err = nil
-	}
-	return a, errkind.OutcomeOf(facts), err
+	o := errkind.OutcomeOf(facts)
+	s.tally[o]++
+	return a, o, err
 }
+
+// Tally is what the session's requests came to, by outcome.
+func (s *Session) Tally() errkind.Tally { return s.tally }

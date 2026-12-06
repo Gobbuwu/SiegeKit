@@ -149,8 +149,8 @@ func TestCheckNoLimit(t *testing.T) {
 	// One login with the right password, then exactly the planned number
 	// of logins, each with a new wrong password for the test account, and a
 	// wait before each one after the first.
-	if f.rights != 1 || len(f.bodies) != DefaultAttempts || len(f.waits) != DefaultAttempts || r.Requests != DefaultAttempts+1 {
-		t.Fatalf("%d right and %d wrong logins, %d waits, %d requests", f.rights, len(f.bodies), len(f.waits), r.Requests)
+	if f.rights != 1 || len(f.bodies) != DefaultAttempts || len(f.waits) != DefaultAttempts || answered() != DefaultAttempts+1 {
+		t.Fatalf("%d right and %d wrong logins, %d waits, %d requests", f.rights, len(f.bodies), len(f.waits), answered())
 	}
 	seen := map[string]bool{}
 	for _, b := range f.bodies {
@@ -313,7 +313,7 @@ func TestCheckFails(t *testing.T) {
 	f := fake{rightAnswer: answer(429, "")}
 	f.install(t, func(int) (*egress.Answer, error) { return answer(429, ""), nil })
 	r, err := Check(context.Background(), sess(t, cfg), l, DefaultAttempts, right)
-	if err != nil || !r.Limited || r.Attempts != 0 || r.Requests != 1 || !strings.Contains(r.Signal, "already at the first login") {
+	if err != nil || !r.Limited || r.Attempts != 0 || answered() != 1 || !strings.Contains(r.Signal, "already at the first login") {
 		t.Errorf("%+v %v", r, err)
 	}
 	// The right password got no answer, or a wrong URL: the check fails.

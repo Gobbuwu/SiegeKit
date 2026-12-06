@@ -148,7 +148,7 @@ func TestFormLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, err := Check(context.Background(), sess(t, cfg), l, 5, right)
-	if err != nil || r.Limited || r.Attempts != 5 || r.Requests != 17 || r.Baseline != 303 || r.Redirect != "/error?code=invalid_credentials" ||
+	if err != nil || r.Limited || r.Attempts != 5 || answered() != 17 || r.Baseline != 303 || r.Redirect != "/error?code=invalid_credentials" ||
 		r.Right != "answered 303 to / setting the cookies sb-auth-token" || r.Form != `multipart/form-data, button "Log in"` || r.URL != tu.Origin()+"/login" {
 		t.Fatalf("%+v %v", r, err)
 	}
@@ -315,7 +315,7 @@ func TestFormFlashLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, err := Check(context.Background(), sess(t, cfg), l, 5, right)
-	if err != nil || r.Limited || r.Requests != 2+3*5 || a.follow != 5 || r.Redirect != tu.Origin()+"/session/new" {
+	if err != nil || r.Limited || answered() != 2+3*5 || a.follow != 5 || r.Redirect != tu.Origin()+"/session/new" {
 		t.Fatalf("no limit: %+v %v, %d follows", r, err, a.follow)
 	}
 	a.posts, a.follow, a.limit = 0, 0, 4

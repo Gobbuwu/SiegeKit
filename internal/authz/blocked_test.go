@@ -85,8 +85,8 @@ func TestCheckStopsWhenBlocked(t *testing.T) {
 	if !egress.IsBlocked(err) {
 		t.Fatalf("err %v, want a BlockedError", err)
 	}
-	if sent() != 16 || res.Requests != 16 || len(*waits) != 15 {
-		t.Errorf("sent %d, counted %d, %d waits; want 16, 16, 15", sent(), res.Requests, len(*waits))
+	if sent() != 16 || rowRequests() != 16 || len(*waits) != 15 {
+		t.Errorf("sent %d, counted %d, %d waits; want 16, 16, 15", sent(), rowRequests(), len(*waits))
 	}
 	// Requests 1 to 11 are kept (2 replayed in full, 9 refused to A by the
 	// block page, which F2 then sees); request 12 was cut short.
@@ -115,12 +115,12 @@ func TestWriteCheckStopsWhenBlocked(t *testing.T) {
 		return old(ctx, cfg, method, path, h, body, max)
 	}
 	t.Cleanup(func() { send = old })
-	res, err := WriteCheck(context.Background(), sess(cfg), w.Writes, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, "alice", 10, target.Local)
+	_, err := WriteCheck(context.Background(), sess(cfg), w.Writes, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, "alice", 10, target.Local)
 	if !egress.IsBlocked(err) {
 		t.Fatalf("err %v, want a BlockedError", err)
 	}
-	if calls != 4 || res.Requests != 3 || len(*waits) != 3 {
-		t.Errorf("%d calls, %d requests, %d waits; want 4, 3, 3", calls, res.Requests, len(*waits))
+	if calls != 4 || rowRequests() != 3 || len(*waits) != 3 {
+		t.Errorf("%d calls, %d requests, %d waits; want 4, 3, 3", calls, rowRequests(), len(*waits))
 	}
 }
 

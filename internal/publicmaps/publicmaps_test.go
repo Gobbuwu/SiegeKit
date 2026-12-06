@@ -47,8 +47,15 @@ func probeSpecs(ctx context.Context, get getter, cfg egress.Config, rate float64
 			return &egress.Answer{Status: status, Body: b}, err
 		}
 	}
-	return ProbeSpecs(ctx, egress.NewSession(cfg, h), rate)
+	last = egress.NewSession(cfg, h)
+	return ProbeSpecs(ctx, last, rate)
 }
+
+// last is the session sess made last, and answered its requests the
+// target answered: what the check's row counts (plan 03b).
+var last *egress.Session
+
+func answered() int { return last.Tally().Answered() }
 
 func cfgFor(t *testing.T) egress.Config {
 	t.Helper()
@@ -104,7 +111,7 @@ func TestProbeSpecs(t *testing.T) {
 	if !slices.Equal(*got, Paths()) || len(Paths()) != 11 {
 		t.Errorf("asked for %v", *got)
 	}
-	if p.Tried != 11 || p.Requests != 10 || len(p.Specs) != 3 {
+	if p.Tried != 11 || answered() != 10 || len(p.Specs) != 3 {
 		t.Fatalf("probe %+v", p)
 	}
 	var urls []string
@@ -214,7 +221,7 @@ func TestProbeSpecsStopsWhenBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 3 || waits != 2 || p.Tried != 3 || p.Requests != 3 || len(Paths()) <= 3 {
+	if len(got) != 3 || waits != 2 || p.Tried != 3 || answered() != 3 || len(Paths()) <= 3 {
 		t.Errorf("sent %v, %d waits, %+v", got, waits, p)
 	}
 }
@@ -259,11 +266,13 @@ func TestProbeSpecsFailed(t *testing.T) {
 		{Path: "/v3/api-docs", Status: 200, Err: tooLarge, Outcome: errkind.TooLarge, Answer: PathUnknown}, {Path: "/v2/api-docs", Status: 429, Outcome: errkind.TryAgain, Answer: PathUnknown},
 		{Path: "/api-docs", Status: 401, Answer: PathUnknown}, {Path: "/api/openapi.json", Status: 302, Answer: PathUnknown}, {Path: "/api/swagger.json", Status: 403, Answer: PathUnknown},
 		{Path: openapi.SwaggerUIInitPath, Status: 200, Err: brokeOff, Outcome: errkind.Timeout, Answer: PathUnknown}}
-	if !slices.Equal(p.Failed, want) || p.Requests != 9 {
+	if !slices.Equal(p.Failed, want) || answered() != 9 {
 		t.Fatalf("probe %+v", p)
 	}
+	// The gaps are Note's; the failures are the session's tally (plan 03b).
 	rf := report.NewFinish("t", "", "", "")
 	p.Note(rf)
+	rf.AddTally(last.Tally())
 	r := rf.Done()
 	if f := r.Failures(); f == nil || f.ConnRefused != 1 || f.ServerErrors != 1 || f.Timeout != 1 || f.Requests() != 3 {
 		t.Errorf("failures %+v", r.Failures())
@@ -289,8 +298,9 @@ func TestProbeSpecsFailed(t *testing.T) {
 	}
 }
 
-// Every inconclusive outcome at a spec path is listed as a gap, and only
-// the target's failures are counted (ADR 0076).
+// Every inconclusive outcome at a spec path is listed as a gap (ADR 0076);
+// Note counts no failure, since the session counts every request (plan
+// 03b), so nothing is counted twice.
 func TestNoteEveryOutcome(t *testing.T) {
 	for o := errkind.Outcome(0); o < errkind.NumOutcomes; o++ {
 		if !o.Inconclusive() {
@@ -303,7 +313,7 @@ func TestNoteEveryOutcome(t *testing.T) {
 		if o == errkind.TooLarge {
 			want = report.GapTooLarge
 		}
-		if r.GapCount() != 1 || r.Gaps()[0].Cause != want || (r.Failures().Requests() == 1) != o.TargetFailed() {
+		if r.GapCount() != 1 || r.Gaps()[0].Cause != want || r.Failures() != nil {
 			t.Errorf("outcome %d: gaps %+v, failures %+v", o, r.Gaps(), r.Failures())
 		}
 	}
@@ -352,7 +362,7 @@ func TestProbeSpecsRealRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Specs) != 0 || p.Requests != 0 || !slices.Equal(p.Unknown(), Paths()) {
+	if len(p.Specs) != 0 || answered() != 0 || !slices.Equal(p.Unknown(), Paths()) {
 		t.Fatalf("probe %+v", p)
 	}
 	for _, f := range p.Failed {
@@ -373,7 +383,7 @@ func TestProbeSpecsInterrupt(t *testing.T) {
 			return status, nil, fmt.Errorf("read: %w", context.Canceled)
 		}
 		p, err := probeSpecs(ctx, get, egress.Config{}, 0)
-		if !errors.Is(err, context.Canceled) || len(p.Failed) != 0 || p.Requests != 0 || p.Tried != 1 {
+		if !errors.Is(err, context.Canceled) || len(p.Failed) != 0 || answered() != 0 || p.Tried != 1 {
 			t.Errorf("%s: err %v, probe %+v", name, err, p)
 		}
 	}
@@ -399,7 +409,7 @@ func TestProbeSpecsStopsAfterTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(sent, Paths()[:2]) || p.Tried != 2 || p.Requests != 1 {
+	if !slices.Equal(sent, Paths()[:2]) || p.Tried != 2 || answered() != 1 {
 		t.Fatalf("sent %q, probe %+v", sent, p)
 	}
 	if !slices.Equal(p.Unknown(), Paths()[1:]) || p.Failed[0].Outcome != errkind.Timeout {
@@ -407,6 +417,7 @@ func TestProbeSpecsStopsAfterTimeout(t *testing.T) {
 	}
 	rf := report.NewFinish("t", "", "", "")
 	p.Note(rf)
+	rf.AddTally(last.Tally())
 	r := rf.Done()
 	if f := r.Failures(); f == nil || *f != (report.Failures{Timeout: 1}) || r.GapCount() != len(Paths())-1 {
 		t.Errorf("failures %+v, %d gaps", r.Failures(), r.GapCount())
@@ -436,7 +447,7 @@ func TestProbeSpecsLoginPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{Paths()[0], openapi.SwaggerUIInitPath}
-	if !slices.Equal(p.Unknown(), want) || len(p.Specs) != 0 || p.Requests != len(Paths()) {
+	if !slices.Equal(p.Unknown(), want) || len(p.Specs) != 0 || answered() != len(Paths()) {
 		t.Fatalf("unknown %q, probe %+v", p.Unknown(), p)
 	}
 	rf := report.NewFinish("t", "", "", "")

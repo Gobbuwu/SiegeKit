@@ -196,7 +196,6 @@ func wrongPassword() string {
 // Result is what the check saw.
 type Result struct {
 	Attempts int    // logins with a wrong password answered by the target
-	Requests int    // requests sent, with the right-password login and page reads
 	Limited  bool   // a limit was seen
 	Signal   string // what showed the limit
 	Baseline int    // the status of the first wrong-password answer
@@ -313,17 +312,15 @@ type attempt struct {
 // reads the page, with no cookie, then sends its form with the cookies the
 // page set, as a browser with no JavaScript does (ADR 0062). Each login
 // starts with no cookie, so a limit kept only in a cookie is not counted.
-func (l *Login) try(ctx context.Context, sess *egress.Session, user, password string, wrong bool, r *Result) (*attempt, error) {
+func (l *Login) try(ctx context.Context, sess *egress.Session, user, password string, wrong bool) (*attempt, error) {
 	if !l.Page {
-		r.Requests++
 		a, _, err := sess.Send(ctx, http.MethodPost, l.Path, http.Header{"Content-Type": {l.ContentType()}}, l.renderFor(user, password), MaxAnswer)
 		at := &attempt{a: a}
 		if err == nil && wrong {
-			err = l.follow(ctx, sess, at, l.URL, l.Path, "", r)
+			err = l.follow(ctx, sess, at, l.URL, l.Path, "")
 		}
 		return at, err
 	}
-	r.Requests++
 	pa, _, err := sess.Send(ctx, http.MethodGet, l.Path, http.Header{"Accept": {"text/html,application/xhtml+xml"}}, nil, MaxAnswer)
 	if err != nil {
 		return nil, err
@@ -340,9 +337,8 @@ func (l *Login) try(ctx context.Context, sess *egress.Session, user, password st
 	if c := webform.Cookies(pa.Header, l.target.Host, l.pageURL.Path, at.form.Path, sess.Now()); c != "" {
 		h.Set("Cookie", c)
 	}
-	r.Requests++
 	if at.a, _, err = sess.Send(ctx, http.MethodPost, at.form.Path, h, at.form.Body, MaxAnswer); err == nil && wrong {
-		err = l.follow(ctx, sess, at, at.form.URL, at.form.Path, h.Get("Cookie"), r)
+		err = l.follow(ctx, sess, at, at.form.URL, at.form.Path, h.Get("Cookie"))
 	}
 	return at, err
 }
@@ -354,7 +350,7 @@ func (l *Login) try(ctx context.Context, sess *egress.Session, user, password st
 // wrong password: Rails 8's generated login and Laravel Breeze's (measured,
 // ADR 0062 item 4). A 307 or 308 is not followed: a browser would send the
 // login again.
-func (l *Login) follow(ctx context.Context, sess *egress.Session, at *attempt, from, fromPath, sent string, r *Result) error {
+func (l *Login) follow(ctx context.Context, sess *egress.Session, at *attempt, from, fromPath, sent string) error {
 	path, cookie, ok := webform.Next(l.target, at.a, from, fromPath, sent, sess.Now())
 	if !ok {
 		return nil // not a redirect a browser follows with a GET, or not to the target
@@ -363,7 +359,6 @@ func (l *Login) follow(ctx context.Context, sess *egress.Session, at *attempt, f
 	if cookie != "" {
 		h.Set("Cookie", cookie)
 	}
-	r.Requests++
 	var err error
 	if at.next, _, err = sess.Send(ctx, http.MethodGet, path, h, nil, MaxAnswer); err == nil {
 		at.nextWords = ratelimit.LimitWords(at.next.Body)
@@ -401,7 +396,7 @@ func run(ctx context.Context, sess *egress.Session, l *Login, attempts int, righ
 		if !guard {
 			user, password = next(r.Attempts)
 		}
-		at, err := l.try(ctx, sess, user, password, !guard, &r)
+		at, err := l.try(ctx, sess, user, password, !guard)
 		if err != nil {
 			if first {
 				return r, fmt.Errorf("the login %s did not answer: %w", l.noun(), err)

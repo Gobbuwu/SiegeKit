@@ -22,18 +22,21 @@ type Failures struct {
 
 // Add counts one request by its outcome: a 5xx answer or no answer, by
 // kind. Other outcomes are answers, or the tool's own, and are not counted.
-func (f *Failures) Add(o errkind.Outcome) {
+func (f *Failures) Add(o errkind.Outcome) { f.addN(o, 1) }
+
+// addN counts n requests that came to o, as Add does.
+func (f *Failures) addN(o errkind.Outcome, n int) {
 	switch o {
 	case errkind.ServerError:
-		f.ServerErrors++
+		f.ServerErrors += n
 	case errkind.Timeout:
-		f.Timeout++
+		f.Timeout += n
 	case errkind.Refused:
-		f.ConnRefused++
+		f.ConnRefused += n
 	case errkind.Reset:
-		f.Reset++
+		f.Reset += n
 	case errkind.NoAnswer:
-		f.Other++
+		f.Other += n
 	}
 }
 

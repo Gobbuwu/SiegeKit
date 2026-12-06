@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 	"github.com/Gobbuwu/SiegeKit/internal/publicmaps"
@@ -24,6 +25,7 @@ import (
 type collected struct {
 	work, files string
 	res         served.Result
+	tally       errkind.Tally // the fetch's requests
 	err         error
 	// block is set when the host stopped serving the app while the files
 	// were fetched (ADR 0071): every check that reads them is stopped.
@@ -51,15 +53,15 @@ func (s *Scan) startPage(ctx context.Context) (*collected, error) {
 	return s.col, nil
 }
 
-// chargeStartPage returns the start-page fetch's requests the first time a
-// check that ran asks, and 0 after: the fetches count once, as requests of
-// the first check in run order that used them.
-func (s *Scan) chargeStartPage() int {
+// chargeStartPage returns the start-page fetch's tally the first time a
+// check that ran asks, and none after: the fetches count once, in the row
+// of the first check in run order that used them.
+func (s *Scan) chargeStartPage() errkind.Tally {
 	if s.charged {
-		return 0
+		return errkind.Tally{}
 	}
 	s.charged = true
-	return s.col.res.Requests
+	return s.col.tally
 }
 
 // collect fetches the served files into a private directory. cfg allows
@@ -78,7 +80,9 @@ func (s *Scan) collect(ctx context.Context, cfg egress.Config) *collected {
 	if c.err = os.Chmod(c.files, 0o755); c.err != nil { // #nosec G302 -- read by the tool's user; the parent is private
 		return c
 	}
-	c.res, c.err = s.Collect(ctx, newSession(cfg), s.Limits.Rate, c.files)
+	sess := s.sharedSession(cfg)
+	c.res, c.err = s.Collect(ctx, sess, s.Limits.Rate, c.files)
+	c.tally = sess.Tally()
 	return c
 }
 
@@ -143,7 +147,7 @@ const servedTool = "gitleaks"
 func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, start string, c *collected, filesRoot, version string, f *report.Finish) (*report.Finish, []findings.Finding) {
 	input := "the start page " + start + " and the files it links"
 	f.SetInput(input)
-	f.AddRequests(c.res.Requests)
+	f.AddTally(c.tally)
 	if c.err != nil {
 		if !egress.IsBlocked(c.err) || c.block == nil {
 			// A block is the caller's fact, added once by HostBlocked
@@ -168,7 +172,7 @@ func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, s
 	out.Rename(served.ID, served.Family)
 	out.SetInput(input)
 	out.SetResult(c.res.Summary())
-	out.AddRequests(c.res.Requests)
+	out.AddTally(c.tally)
 	fs := served.Findings(run.Findings, c.res)
 	out.Keep(len(fs))
 	return out, fs
@@ -193,9 +197,9 @@ var mapsCheck = &Check{
 			return nil, nil, ErrInterrupted
 		}
 		f.SetInput(fmt.Sprintf("%d spec path(s) on %s, and the source maps of the files the start page %s links", len(publicmaps.Paths()), s.Target.Origin(), s.Target))
-		f.AddRequests(p.Requests)
+		f.AddTally(s.probeTally)
 		p.Note(f)
-		f.AddRequests(s.chargeStartPage())
+		f.AddTally(s.chargeStartPage())
 		var fs []findings.Finding
 		switch {
 		case s.probeBlock != nil:
@@ -226,11 +230,13 @@ func (s *Scan) ProbeSpecs(ctx context.Context) func() (publicmaps.Probe, error) 
 			if s.probeBlock = w.Block(); s.probeBlock == nil {
 				cfg := s.config()
 				cfg.ReadOnly, cfg.Watch = true, w
-				p, err = publicmaps.ProbeSpecs(ctx, egress.NewSession(cfg, egress.Hooks{Send: s.SpecSend}), s.Limits.Rate)
+				sess := egress.NewSession(cfg, egress.Hooks{Send: s.SpecSend})
+				p, err = publicmaps.ProbeSpecs(ctx, sess, s.Limits.Rate)
+				s.probeTally = sess.Tally()
 				s.probeBlock = w.End(ctx)
 			}
 			if s.probeBlock != nil {
-				p, err = publicmaps.Probe{Requests: p.Requests}, &egress.BlockedError{Block: s.probeBlock}
+				p, err = publicmaps.Probe{}, &egress.BlockedError{Block: s.probeBlock}
 			}
 			s.probe, s.probeErr = &p, err
 		}

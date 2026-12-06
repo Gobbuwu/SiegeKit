@@ -480,8 +480,8 @@ func TestWriteCheck(t *testing.T) {
 			t.Errorf("A's %s: %v %v, want %d", p, ans, err, want)
 		}
 	}
-	if len(*waits) != res.Requests-1 {
-		t.Errorf("%d waits for %d requests", len(*waits), res.Requests)
+	if len(*waits) != rowRequests()-1 {
+		t.Errorf("%d waits for %d requests", len(*waits), rowRequests())
 	}
 	// The fixed clock never moves, so each wait is the whole interval at
 	// 10 a second (ADR 0082: the session's one pacing rule).

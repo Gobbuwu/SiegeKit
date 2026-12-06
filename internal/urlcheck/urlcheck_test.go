@@ -1,8 +1,14 @@
 package urlcheck
 
 import (
+	"context"
+	"io"
 	"slices"
 	"testing"
+
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
+	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 )
 
 // TestOrders pins the two visible orders (plan 02, Q15): the run order,
@@ -62,5 +68,47 @@ func TestDeclarations(t *testing.T) {
 	want := []string{"login-throttle", "login-spray", "rate-limit", "reset-limit", "signup-limit", "code-limit", "storage-write", "access-control-write"}
 	if got := QuickLeavesOut(); !slices.Equal(got, want) {
 		t.Errorf("quick leaves out %v, want %v", got, want)
+	}
+}
+
+// Every request of every session a check made with newSession counts in
+// its row whichever way the check ended: 5xx and unanswered requests as
+// failures by kind, a request never sent or one the tool gave up on not at
+// all (plan 03b). An interrupt returns no rows.
+func TestRunCountsSessions(t *testing.T) {
+	fail := []errkind.Outcome{errkind.ServerError, errkind.Timeout, errkind.Refused, errkind.Reset, errkind.NoAnswer, errkind.NotSent, errkind.ToolGaveUp}
+	for _, c := range []struct {
+		name string
+		end  func(f *report.Finish) (*report.Finish, error)
+	}{
+		{"ran", func(f *report.Finish) (*report.Finish, error) { return f, nil }},
+		{"failed", func(f *report.Finish) (*report.Finish, error) { f.Fail("", "stopped"); return f, nil }},
+		{"interrupted", func(*report.Finish) (*report.Finish, error) { return nil, ErrInterrupted }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			old := checkList
+			t.Cleanup(func() { checkList = old })
+			checkList = []*Check{{ID: "count", run: func(_ context.Context, s *Scan, f *report.Finish, _ io.Writer) (*report.Finish, []findings.Finding, error) {
+				sendOn(s.newSession(s.config()), 2, fail...)
+				sendOn(s.newSession(s.config()), 1, errkind.ServerError)
+				f, err := c.end(f)
+				return f, nil, err
+			}}}
+			s := newScan(t, Inputs{}, Deps{}, "count")
+			rs, _, err := s.Run(t.Context(), io.Discard)
+			if c.name == "interrupted" {
+				if err != ErrInterrupted || rs != nil {
+					t.Fatalf("results %v, %v", rs, err)
+				}
+				return
+			}
+			if err != nil || len(rs) != 1 {
+				t.Fatalf("results %v, %v", rs, err)
+			}
+			want := report.Failures{ServerErrors: 2, Timeout: 1, ConnRefused: 1, Reset: 1, Other: 1}
+			if p := rs[0]; p.Requests() != 5 || p.Failures() == nil || *p.Failures() != want {
+				t.Errorf("requests %d, failures %+v", p.Requests(), p.Failures())
+			}
+		})
 	}
 }

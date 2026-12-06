@@ -41,12 +41,13 @@ func TestAuthzOutsiderFindsPlantedIssues(t *testing.T) {
 		t.Fatalf("%+v %v", h, err)
 	}
 	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
-	res, err := authz.Check(context.Background(), egress.NewSession(cfg, egress.Hooks{}), h.Requests, acc, 100)
+	sess := egress.NewSession(cfg, egress.Hooks{})
+	res, err := authz.Check(context.Background(), sess, h.Requests, acc, 100)
 	// 32, A's /api/my/orders again (issue #95), and the control of
 	// /api/orders/7, /api/teams/3 and /api/teams/3/deleted, the paths with
 	// an ID whose answers match A's (ADR 0074 card 9), each with A read
 	// again after it (fresh review round 1 of PR #105).
-	if err != nil || res.Requests != 39 || !res.CWorks() {
+	if err != nil || sess.Tally().Answered() != 39 || !res.CWorks() {
 		t.Fatalf("%+v %v", res, err)
 	}
 	checkPlanted(t, srv.URL, authz.Findings(srv.URL, res, "alice@shop.test"), vulnAppOutsiderIssues[authz.ID])

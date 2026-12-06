@@ -117,7 +117,7 @@ func TestCheckWithC(t *testing.T) {
 	// the control of the 3 project paths, whose answers match A's for B
 	// or C (an ID that does not exist, ADR 0074 card 9).
 	res, err := Check(context.Background(), sess(cfg), h.Requests, Accounts{B: sessB, C: sessC}, 10)
-	if err != nil || !res.CTested || !res.CWorks() || res.Requests != 23 {
+	if err != nil || !res.CTested || !res.CWorks() || rowRequests() != 23 {
 		t.Fatalf("%+v %v", res, err)
 	}
 	// Each control read is followed by A's second read of the same request
@@ -194,7 +194,7 @@ func TestCheckOnlyC(t *testing.T) {
 	// name A got both times differs from C's, so it is not reported. And
 	// the control of /api/projects/5/deleted, the one answer C shares.
 	res, err := Check(context.Background(), sess(cfg), h.Requests, Accounts{C: sessC}, 10)
-	if err != nil || res.BTested || res.Requests != 15 {
+	if err != nil || res.BTested || rowRequests() != 15 {
 		t.Fatalf("%+v %v", res, err)
 	}
 	fs := Findings(srv.URL, res, "alice")

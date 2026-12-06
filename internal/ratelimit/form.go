@@ -89,9 +89,9 @@ type shot struct {
 // {new}. With a page flag it first reads the page, with no cookie, then
 // sends its form with the cookies the page set and the target's Origin,
 // as a browser with no JavaScript does. A reset's or sign-up's redirect
-// is followed once. r counts the page reads and redirects followed. An
-// answer longer than MaxAnswer still counts, as before.
-func (e *Endpoint) try(ctx context.Context, sess *egress.Session, wrong, name string, r *Result) (*shot, error) {
+// is followed once. An answer longer than MaxAnswer is still a usable
+// try (usable).
+func (e *Endpoint) try(ctx context.Context, sess *egress.Session, wrong, name string) (*shot, error) {
 	s := &shot{}
 	method, path, h, body, from, sent := e.Method, e.Path, http.Header{}, e.bodyFor(wrong, name), e.URL, ""
 	if ct := e.ContentType(); ct != "" {
@@ -102,7 +102,6 @@ func (e *Endpoint) try(ctx context.Context, sess *egress.Session, wrong, name st
 		if err != nil {
 			return nil, err
 		}
-		r.Reads++
 		s.page, s.words = pa, LimitWords(pa.Body)
 		if pa.Status != http.StatusOK {
 			return s, nil
@@ -135,7 +134,6 @@ func (e *Endpoint) try(ctx context.Context, sess *egress.Session, wrong, name st
 	if s.next, o, err = sess.Send(ctx, http.MethodGet, next, nh, nil, MaxAnswer); !usable(s.next, o, err) {
 		return nil, err
 	}
-	r.Reads++
 	s.nextWords = LimitWords(s.next.Body)
 	return s, nil
 }

@@ -25,8 +25,9 @@ var pageArgs = []string{
 	"--only", "reset-limit,signup-limit,code-limit",
 }
 
-// useSpray replaces the spraying check and counts its calls.
-func useSpray(t *testing.T, res login.Result) *int {
+// useSpray replaces the spraying check with one that comes to res after
+// requests the target answered, and counts its calls.
+func useSpray(t *testing.T, res login.Result, requests int) *int {
 	t.Helper()
 	n := 0
 	old := sprayCheck
@@ -36,6 +37,7 @@ func useSpray(t *testing.T, res login.Result) *int {
 		if cfg.ReadOnly || l.Path != "/rest/user/login" || attempts != 20 {
 			t.Errorf("spray %+v %+v %d", cfg, l, attempts)
 		}
+		sendOn(sess, requests)
 		return res, nil
 	}
 	t.Cleanup(func() { sprayCheck = old })
@@ -169,7 +171,7 @@ func TestScanURLPages(t *testing.T) {
 	// Pages given as their forms (ADR 0069).
 	useActive(t)
 	useData(t)
-	calls = useRateLimit(t, ratelimit.Result{Requests: 11, Reads: 22, Accepted: 11, Limited: true, Signal: "redirected to /signup?error=too-many-attempts instead of /signup?notice=check-email",
+	calls = useRateLimit(t, ratelimit.Result{Requests: 11, Accepted: 11, Limited: true, Signal: "redirected to /signup?error=too-many-attempts instead of /signup?notice=check-email",
 		Form: `sent to http://localhost:3000/signup as multipart/form-data, button "Sign up"`}, nil)
 	code, out = scan(true, "yes\n", "--signup-page", "http://localhost:3000/signup", "--signup-body", "email={new}@example.com&password=p",
 		"--reset-page", "http://localhost:3000/forgot", "--reset-body", "email=tester@shop.test", "--only", "reset-limit,signup-limit", "http://localhost:3000/")

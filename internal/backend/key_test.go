@@ -109,13 +109,13 @@ func TestKeyAccepted(t *testing.T) {
 		{"broke off", pub, fakeAnswer{200, `{"exter`, fmt.Errorf("read: %w", syscall.ECONNRESET)}, 0, errkind.Reset, "could not be checked"},
 	} {
 		got := useSend(t, map[string]fakeAnswer{SettingsPath: c.answer})
-		n, o, err := KeyAccepted(context.Background(), sess(config(b)), c.key)
-		if n != c.requests || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
+		err := KeyAccepted(context.Background(), sess(config(b)), c.key)
+		if n := answered(); n != c.requests || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
 			t.Errorf("%s: %d, %v", c.name, n, err)
 		}
-		// The outcome is the request's, for the check's failure count.
-		if o != c.outcome {
-			t.Errorf("%s: outcome %v, want %v", c.name, o, c.outcome)
+		// The session tallies the request's outcome, for the check's row.
+		if tl := last.Tally(); tl[c.outcome] != 1 {
+			t.Errorf("%s: tally %v, want one %v", c.name, tl, c.outcome)
 		}
 		auth := ""
 		if strings.HasPrefix(c.key, "eyJ") {
@@ -130,7 +130,7 @@ func TestKeyAccepted(t *testing.T) {
 	}
 	cfg := config(b)
 	cfg.ReadOnly = false
-	if _, _, err := KeyAccepted(context.Background(), sess(cfg), pub); err == nil {
+	if err := KeyAccepted(context.Background(), sess(cfg), pub); err == nil {
 		t.Error("a configuration that allows writes was used")
 	}
 }
@@ -155,11 +155,11 @@ func TestKeyAcceptedOverHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, _, err := KeyAccepted(context.Background(), sess(config(b)), key); n != 1 || err != nil {
-		t.Errorf("accepted: %d %v", n, err)
+	if err := KeyAccepted(context.Background(), sess(config(b)), key); answered() != 1 || err != nil {
+		t.Errorf("accepted: %d %v", answered(), err)
 	}
-	if n, _, err := KeyAccepted(context.Background(), sess(config(b)), "sb_publishable_OtherProject_1"); n != 1 || err == nil {
-		t.Errorf("refused: %d %v", n, err)
+	if err := KeyAccepted(context.Background(), sess(config(b)), "sb_publishable_OtherProject_1"); answered() != 1 || err == nil {
+		t.Errorf("refused: %d %v", answered(), err)
 	}
 	if want := []string{"GET /auth/v1/settings", "GET /auth/v1/settings"}; !slices.Equal(got, want) {
 		t.Errorf("requests %q", got)

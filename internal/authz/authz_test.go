@@ -261,7 +261,7 @@ func TestCheck(t *testing.T) {
 	// A's word by word (Replay.Again, issue #95); and the control of
 	// /rest/basket/1 (an ID swapped for one that does not exist), the one
 	// path with an ID whose answers are compared (ADR 0074 card 9).
-	if res.ATried != 11 || res.AFailed != 1 || res.Requests != 34 || len(*seen) != 34 || res.BRefused != 0 || !res.BTested {
+	if res.ATried != 11 || res.AFailed != 1 || rowRequests() != 34 || len(*seen) != 34 || res.BRefused != 0 || !res.BTested {
 		t.Errorf("%+v", res)
 	}
 	if !slices.Contains(*seen, "GET /rest/basket/987654321 alice@x.test kept") {

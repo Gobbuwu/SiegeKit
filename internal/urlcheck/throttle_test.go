@@ -26,6 +26,7 @@ func rateLimit(res ratelimit.Result, err error, calls *[]rateCall) func(context.
 	return func(_ context.Context, sess *egress.Session, e *ratelimit.Endpoint, n int) (ratelimit.Result, error) {
 		cfg := sess.Config()
 		*calls = append(*calls, rateCall{cfg, e, n})
+		sendOn(sess, res.Requests)
 		return res, err
 	}
 }
@@ -189,8 +190,12 @@ func TestPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls = nil
-	o = run(t, newScan(t, Inputs{Pages: map[ratelimit.Page]*ratelimit.Endpoint{ratelimit.SignUp: signup, ratelimit.Reset: reset}}, Deps{RateLimitCheck: rateLimit(ratelimit.Result{Requests: 11, Reads: 22, Accepted: 11, Limited: true,
-		Signal: "redirected to /signup?error=too-many-attempts instead of /signup?notice=check-email", Form: `sent to http://localhost:3000/signup as multipart/form-data, button "Sign up"`}, nil, &calls)}, "reset-limit", "signup-limit"))
+	forms := rateLimit(ratelimit.Result{Requests: 11, Accepted: 11, Limited: true,
+		Signal: "redirected to /signup?error=too-many-attempts instead of /signup?notice=check-email", Form: `sent to http://localhost:3000/signup as multipart/form-data, button "Sign up"`}, nil, &calls)
+	o = run(t, newScan(t, Inputs{Pages: map[ratelimit.Page]*ratelimit.Endpoint{ratelimit.SignUp: signup, ratelimit.Reset: reset}}, Deps{RateLimitCheck: func(ctx context.Context, sess *egress.Session, e *ratelimit.Endpoint, n int) (ratelimit.Result, error) {
+		sendOn(sess, 22) // the form page reads and the redirects followed
+		return forms(ctx, sess, e, n)
+	}}, "reset-limit", "signup-limit"))
 	if len(calls) != 2 || !calls[0].e.Form || calls[0].e.From != "--reset-page" || calls[1].e.From != "--signup-page" ||
 		!strings.Contains(o.out, "signup-limit         siegekit 0.0.0-dev: up to 20 requests POST of the form on http://localhost:3000/signup (from --signup-page), each with a new user name") {
 		t.Fatalf("pages: %d checks\n%s", len(calls), o.out)
@@ -303,17 +308,18 @@ func TestLogin(t *testing.T) {
 	// A local run: POST allowed, and a login without a limit is a medium
 	// finding.
 	var cfgs []egress.Config
-	check := func(res login.Result, err error) func(context.Context, *egress.Session, *login.Login, int, string) (login.Result, error) {
+	check := func(res login.Result, n int, err error) func(context.Context, *egress.Session, *login.Login, int, string) (login.Result, error) {
 		return func(_ context.Context, sess *egress.Session, l *login.Login, attempts int, right string) (login.Result, error) {
 			cfg := sess.Config()
 			cfgs = append(cfgs, cfg)
 			if l.User != "tester" || l.Path != "/rest/user/login" || attempts != 20 || right != "right-password" {
 				t.Errorf("login check %+v, %d attempts", l, attempts)
 			}
+			sendOn(sess, n)
 			return res, err
 		}
 	}
-	o := run(t, newScan(t, loginInputs(t), Deps{LoginCheck: check(login.Result{Attempts: 20, Requests: 8, Baseline: 401, Right: "answered 200"}, nil)}, login.ID))
+	o := run(t, newScan(t, loginInputs(t), Deps{LoginCheck: check(login.Result{Attempts: 20, Baseline: 401, Right: "answered 200"}, 8, nil)}, login.ID))
 	if o.err != nil || len(cfgs) != 1 || cfgs[0].ReadOnly ||
 		!strings.Contains(o.out, `login-throttle       siegekit 0.0.0-dev: 1 login for "tester" with its password from SIEGEKIT_LOGIN_PASSWORD, then 20 with a random wrong password, POST http://localhost:3000/rest/user/login, one per second; the account may be locked`) {
 		t.Fatalf("%v, %d checks\n%s", o.err, len(cfgs), o.out)
@@ -327,11 +333,11 @@ func TestLogin(t *testing.T) {
 	}
 
 	// A limit seen is a result, not a finding; a failed check fails.
-	o = run(t, newScan(t, loginInputs(t), Deps{LoginCheck: check(login.Result{Attempts: 4, Limited: true, Signal: "answered 429", Baseline: 401}, nil)}, login.ID))
+	o = run(t, newScan(t, loginInputs(t), Deps{LoginCheck: check(login.Result{Attempts: 4, Limited: true, Signal: "answered 429", Baseline: 401}, 0, nil)}, login.ID))
 	if p := o.get(t, login.ID); p.Status() != report.Ran || p.Findings() != 0 || p.Result() != "limited after 4 of 20 attempts: answered 429" {
 		t.Errorf("limited: %+v", p)
 	}
-	o = run(t, newScan(t, loginInputs(t), Deps{LoginCheck: check(login.Result{}, errors.New("the login URL answered 404 to a POST; check --login-url"))}, login.ID))
+	o = run(t, newScan(t, loginInputs(t), Deps{LoginCheck: check(login.Result{}, 0, errors.New("the login URL answered 404 to a POST; check --login-url"))}, login.ID))
 	if p := o.get(t, login.ID); p.Status() != report.Failed {
 		t.Errorf("failed check: %+v", p)
 	}
@@ -355,7 +361,7 @@ func TestLogin(t *testing.T) {
 		cfgs = nil
 		in := loginInputs(t)
 		c.in(&in)
-		o := run(t, newScan(t, in, Deps{LoginCheck: check(login.Result{}, nil)}, login.ID))
+		o := run(t, newScan(t, in, Deps{LoginCheck: check(login.Result{}, 0, nil)}, login.ID))
 		if p := o.get(t, login.ID); len(cfgs) != 0 || p.Status() != report.Skipped || p.Cause() != c.cause || p.Requests() != 0 || !strings.Contains(p.Reason(), c.want) {
 			t.Errorf("%s: %d checks %+v", c.name, len(cfgs), p)
 		}
@@ -368,8 +374,9 @@ func TestLogin(t *testing.T) {
 	}
 	in := loginInputs(t)
 	in.Login = l
-	o = run(t, newScan(t, in, Deps{LoginCheck: func(context.Context, *egress.Session, *login.Login, int, string) (login.Result, error) {
-		return login.Result{Attempts: 20, Requests: 16, Baseline: 303, Redirect: "/error", Right: "answered 303 to /", URL: "http://localhost:3000/login", Form: `multipart/form-data, button "Log in"`}, nil
+	o = run(t, newScan(t, in, Deps{LoginCheck: func(_ context.Context, sess *egress.Session, _ *login.Login, _ int, _ string) (login.Result, error) {
+		sendOn(sess, 16)
+		return login.Result{Attempts: 20, Baseline: 303, Redirect: "/error", Right: "answered 303 to /", URL: "http://localhost:3000/login", Form: `multipart/form-data, button "Log in"`}, nil
 	}}, login.ID))
 	if p := o.get(t, login.ID); p.Requests() != 16 ||
 		p.Input() != `the form on http://localhost:3000/login (POST http://localhost:3000/login, multipart/form-data, button "Log in") as "tester"` ||

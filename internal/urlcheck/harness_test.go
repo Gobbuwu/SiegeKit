@@ -3,6 +3,7 @@ package urlcheck
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -12,7 +13,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/Gobbuwu/SiegeKit/internal/authz"
@@ -121,6 +124,9 @@ func newScan(t *testing.T, in Inputs, d Deps, ids ...string) *Scan {
 			return &egress.Answer{Status: 404, Body: []byte("not found")}, nil
 		}
 	}
+	if d.Send == nil {
+		d.Send = fakeSend
+	}
 	if d.BackendCheck == nil {
 		d.BackendCheck = func(context.Context, *egress.Session, *backend.Backend, backend.Kind, string, []string, int) (backend.Result, error) {
 			unexpected("BackendCheck")
@@ -128,9 +134,9 @@ func newScan(t *testing.T, in Inputs, d Deps, ids ...string) *Scan {
 		}
 	}
 	if d.KeyCheck == nil {
-		d.KeyCheck = func(context.Context, *egress.Session, string) (int, errkind.Outcome, error) {
+		d.KeyCheck = func(context.Context, *egress.Session, string) error {
 			unexpected("KeyCheck")
-			return 0, 0, nil
+			return nil
 		}
 	}
 	if d.StorageWrite == nil {
@@ -158,6 +164,71 @@ func newScan(t *testing.T, in Inputs, d Deps, ids ...string) *Scan {
 		}
 	}
 	return New(in, d, func(id string) bool { return slices.Contains(ids, id) })
+}
+
+// failPath is a path whose request fakeSend makes come to o.
+func failPath(o errkind.Outcome) string { return "/fail/" + strconv.Itoa(int(o)) }
+
+// fakeSend is the checks' session transport in these tests: a failPath
+// comes to its outcome, and any other request is answered 200.
+func fakeSend(_ context.Context, _ egress.Config, _, path string, _ http.Header, _ []byte, _ int64) (*egress.Answer, error) {
+	n, err := strconv.Atoi(strings.TrimPrefix(path, "/fail/"))
+	if err != nil {
+		return &egress.Answer{Status: 200}, nil
+	}
+	switch errkind.Outcome(n) {
+	case errkind.ServerError:
+		return &egress.Answer{Status: 502}, nil
+	case errkind.TryAgain:
+		return &egress.Answer{Status: 429}, nil
+	case errkind.TooLarge:
+		return &egress.Answer{Status: 200}, fmt.Errorf("%w 1 bytes", egress.ErrTooLarge)
+	case errkind.Timeout:
+		return nil, fmt.Errorf("dial: %w", context.DeadlineExceeded)
+	case errkind.Refused:
+		return nil, fmt.Errorf("dial: %w", syscall.ECONNREFUSED)
+	case errkind.Reset:
+		return nil, fmt.Errorf("read: %w", syscall.ECONNRESET)
+	case errkind.ToolGaveUp:
+		return nil, context.Canceled
+	case errkind.NotSent:
+		return nil, fmt.Errorf("refused: %w", errkind.ErrNotSent)
+	}
+	return nil, io.ErrUnexpectedEOF // errkind.NoAnswer
+}
+
+// sendOn stands in for a check's requests on sess: n the target answers,
+// then one coming to each of fail.
+func sendOn(sess *egress.Session, n int, fail ...errkind.Outcome) {
+	for range n {
+		sess.Send(context.Background(), http.MethodGet, "/", nil, nil, 1) // #nosec G104 -- counted by the session
+	}
+	for _, o := range fail {
+		ctx, cancel := context.WithCancel(context.Background())
+		if o == errkind.ToolGaveUp {
+			cancel()
+		}
+		sess.Send(ctx, http.MethodGet, failPath(o), nil, nil, 1) // #nosec G104 -- counted by the session
+		cancel()
+	}
+}
+
+// The fake transport comes to each outcome it is asked for, so a test that
+// counts a check's failures through it counts the outcome it names.
+func TestFakeSend(t *testing.T) {
+	for o := errkind.Outcome(0); o < errkind.NumOutcomes; o++ {
+		sess := egress.NewSession(egress.Config{}, egress.Hooks{Send: fakeSend})
+		if o == errkind.Answered {
+			sendOn(sess, 1)
+		} else {
+			sendOn(sess, 0, o)
+		}
+		var want errkind.Tally
+		want[o] = 1
+		if got := sess.Tally(); got != want {
+			t.Errorf("outcome %d: tally %v", o, got)
+		}
+	}
 }
 
 // outcome is what a scan returned.
@@ -289,6 +360,7 @@ func collect(res served.Result, bodies map[string]string, calls *[]egress.Config
 				return served.Result{}, err
 			}
 		}
+		sendOn(sess, len(res.Files)) // one GET per file
 		return res, nil
 	}
 }

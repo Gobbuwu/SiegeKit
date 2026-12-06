@@ -152,11 +152,14 @@ func (f *Finish) AddGaps(gs ...Gap) {
 	}
 }
 
-// AddFailure counts one request by its outcome when it failed (a 5xx
-// answer or no answer, ADR 0076).
-func (f *Finish) AddFailure(o errkind.Outcome) {
-	if o.TargetFailed() {
-		f.f.Failures.Add(o)
+// AddTally counts a target session's requests (plan 03b): those the
+// target answered as requests, and those it failed (a 5xx answer or no
+// answer, ADR 0076) as failures by kind. Others (refused before sending,
+// or ended by SiegeKit) are neither.
+func (f *Finish) AddTally(t errkind.Tally) {
+	f.AddRequests(t.Answered())
+	for o, n := range t {
+		f.f.Failures.addN(errkind.Outcome(o), n)
 	}
 }
 

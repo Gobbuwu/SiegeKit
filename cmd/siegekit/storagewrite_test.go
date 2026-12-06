@@ -34,7 +34,8 @@ func useStorage(t *testing.T, left ...string) *[]storageCall {
 	storageWrite = func(_ context.Context, sess *egress.Session, kind backend.StorageKind, key string, locs []backend.Location, leftOut int) (backend.StorageResult, error) {
 		cfg := sess.Config()
 		calls = append(calls, storageCall{cfg, kind, key, locs, leftOut})
-		r := backend.StorageResult{Kind: kind, LeftOut: leftOut, Requests: 4 * len(locs)}
+		sendOn(sess, 4*len(locs))
+		r := backend.StorageResult{Kind: kind, LeftOut: leftOut}
 		for _, l := range locs {
 			o := backend.Outcome{Location: l, Written: true, Readable: true, Deleted: true, Gone: true}
 			if slices.Contains(left, l.Folder) {
@@ -63,7 +64,7 @@ func TestScanURLStorage(t *testing.T) {
 		stdinIsTerminal = func() bool { return tty }
 		stdin = strings.NewReader(input)
 		t.Cleanup(func() { stdinIsTerminal = func() bool { return false } })
-		f.collected = served.Result{Files: []served.File{{Name: "001-page.html", URL: "http://localhost:3000/", Kind: served.Page}, {Name: "002-main.js", URL: "http://localhost:3000/main.js", Kind: served.Script}}, Requests: 2}
+		f.collected = served.Result{Files: []served.File{{Name: "001-page.html", URL: "http://localhost:3000/", Kind: served.Page}, {Name: "002-main.js", URL: "http://localhost:3000/main.js", Kind: served.Script}}}
 		if f.content == nil {
 			f.content = map[string]string{"002-main.js": supabaseScript}
 		}

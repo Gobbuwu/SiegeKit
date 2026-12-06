@@ -37,6 +37,7 @@ func useBackend(t *testing.T, res backend.Result) *[]backendCall {
 		cfg := sess.Config()
 		calls = append(calls, backendCall{cfg, kind, key, names})
 		res.Kind = kind
+		sendOn(sess, res.Requests)
 		return res, nil
 	}
 	t.Cleanup(func() { backendCheck = old })
@@ -70,7 +71,7 @@ func TestScanURLBackend(t *testing.T) {
 		stdinIsTerminal = func() bool { return tty }
 		stdin = strings.NewReader(input)
 		t.Cleanup(func() { stdinIsTerminal = func() bool { return false } })
-		f.collected = served.Result{Files: []served.File{{Name: "001-page.html", URL: "http://localhost:3000/", Kind: served.Page}, {Name: "002-main.js", URL: "http://localhost:3000/main.js", Kind: served.Script}}, Requests: 2}
+		f.collected = served.Result{Files: []served.File{{Name: "001-page.html", URL: "http://localhost:3000/", Kind: served.Page}, {Name: "002-main.js", URL: "http://localhost:3000/main.js", Kind: served.Script}}}
 		if f.content == nil {
 			f.content = map[string]string{"002-main.js": script}
 		}
@@ -176,7 +177,7 @@ func TestScanURLBackend(t *testing.T) {
 	useData(t)
 	f.served = map[string]string{}
 	useBackend(t, backend.Result{Tested: 2, Requests: 2})
-	useAuthz(t, authz.Result{Requests: 1}, nil)
+	useAuthz(t, authz.Result{}, 1, nil)
 	t.Setenv(authz.SessionEnv, "Authorization: Bearer B")
 	code, out = scan(true, "abcdefghijklmnop.supabase.co\ntest accounts\n", f, "--backend-url", hostedBackend, "--source", repo, "--authorized-host", "localhost",
 		"--har", writeHAR(t, "http://localhost:3000/rest/basket/1"), "--only", "backend-live,schemathesis,access-control", "http://localhost:3000/")

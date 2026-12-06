@@ -68,7 +68,6 @@ type File struct {
 // Result is what Collect fetched and left out.
 type Result struct {
 	Files       []File
-	Requests    int // GET requests the target answered, redirects included
 	OtherOrigin int // links to another origin, not fetched (ADR 0005)
 	BadPath     int // links whose path does not start with a single /, not fetched (ADR 0042)
 	Failed      int // answered with a status other than 200, did not answer, or redirected elsewhere
@@ -289,9 +288,6 @@ func (c *collector) get(u *url.URL) (*egress.Answer, *url.URL, error) {
 		}
 		c.sent++
 		a, _, err := c.sess.Send(c.ctx, http.MethodGet, requestPath(u), nil, nil, MaxFileSize)
-		if a != nil {
-			c.res.Requests++
-		}
 		if err != nil {
 			return a, u, err
 		}

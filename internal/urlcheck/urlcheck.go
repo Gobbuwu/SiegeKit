@@ -231,9 +231,12 @@ type Deps struct {
 	OpenCatcher    func(context.Context, target.Resolver, *target.URL, string) (*mailcatcher.Catcher, error)
 	Collect        func(context.Context, *egress.Session, float64, string) (served.Result, error)
 	// SpecSend is the spec probe's transport (nil: egress.SendHeader).
-	SpecSend     egress.Sender
+	SpecSend egress.Sender
+	// Send is the transport of the checks' own sessions and the start
+	// page's (nil: egress.SendHeader).
+	Send         egress.Sender
 	BackendCheck func(context.Context, *egress.Session, *backend.Backend, backend.Kind, string, []string, int) (backend.Result, error)
-	KeyCheck     func(context.Context, *egress.Session, string) (int, errkind.Outcome, error)
+	KeyCheck     func(context.Context, *egress.Session, string) error
 	StorageWrite func(context.Context, *egress.Session, backend.StorageKind, string, []backend.Location, int) (backend.StorageResult, error)
 	AuthzCheck   func(context.Context, *egress.Session, []authz.Request, authz.Accounts, float64) (authz.Result, error)
 	WriteCheck   func(context.Context, *egress.Session, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error)
@@ -282,12 +285,15 @@ type Scan struct {
 	probe      *publicmaps.Probe
 	probeErr   error
 	probeBlock *egress.Block
+	probeTally errkind.Tally
 	files      map[string][]byte
 	filesErr   error
 	filesRead  bool
-	// cur is the running check, and used the watch variant it used.
-	cur  *Check
-	used Watch
+	// cur is the running check, used the watch variant it used, and
+	// sessions the target sessions it made (newSession).
+	cur      *Check
+	used     Watch
+	sessions []*egress.Session
 }
 
 // New returns a scan of the checks selected names.
@@ -419,10 +425,15 @@ func (s *Scan) Run(ctx context.Context, w io.Writer) ([]report.PluginResult, []f
 		if u, ok := s.unavailable[c.ID]; ok {
 			f.Unavailable(u)
 		} else {
-			s.cur, s.used = c, 0
+			s.cur, s.used, s.sessions = c, 0, nil
 			var err error
 			if f, fs, err = c.run(ctx, s, f, w); err != nil {
 				return nil, nil, err
+			}
+			// Every request of the check's own sessions counts in its row,
+			// whichever way it ended (plan 03b).
+			for _, sess := range s.sessions {
+				f.AddTally(sess.Tally())
 			}
 			if s.used != 0 && s.used != c.Watch {
 				// Each check's declared variant is how the run watches it
@@ -447,8 +458,19 @@ func byID(id string) *Check {
 	panic("urlcheck: no check " + id) // the lists above name only declared checks (TestOrders)
 }
 
-// newSession is a target session (ADR 0082) for cfg, on the real clock.
-func newSession(cfg egress.Config) *egress.Session { return egress.NewSession(cfg, egress.Hooks{}) }
+// newSession is a target session (ADR 0082) for cfg, on the real clock,
+// whose requests count in the running check's row.
+func (s *Scan) newSession(cfg egress.Config) *egress.Session {
+	sess := s.sharedSession(cfg)
+	s.sessions = append(s.sessions, sess)
+	return sess
+}
+
+// sharedSession is a target session for an input that several checks
+// read; its caller decides which row counts it.
+func (s *Scan) sharedSession(cfg egress.Config) *egress.Session {
+	return egress.NewSession(cfg, egress.Hooks{Send: s.Send})
+}
 
 // config is the egress configuration for a request to the target.
 func (s *Scan) config() egress.Config {
