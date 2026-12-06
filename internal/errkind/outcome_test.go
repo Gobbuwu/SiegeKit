@@ -191,12 +191,13 @@ func TestOneOutcomeRule(t *testing.T) {
 	}
 	// And what the reach must hold, none of them a sink: what static calls
 	// alone miss (a method net/http calls, a function passed as a value;
-	// 5 of these 7 fail with static calls only, measured in fresh review
-	// round 8), the transport's facts, a sink's caller, RunURL, which fails
-	// without the callers step (fresh review rounds 6 to 8, PR #102), and
-	// the target session's Send, where every own check's request is
-	// decided and tallied (plan 03b: the key check, once in this list,
-	// counts nothing itself).
+	// with the backend's key check, which stood in Send's place, 5 of the
+	// 7 failed with static calls only, measured in fresh review round 8),
+	// the transport's facts, a sink's caller, RunURL, which fails without
+	// the callers step (fresh review rounds 6 to 8, PR #102), and the
+	// target session's Send, where every own check's request is decided
+	// and tallied: the key check counts nothing itself since plan 03b, so
+	// it left the reach, and a decision seeded in Send fails this test.
 	for _, fn := range []string{"egress:RoundTrip", "egress:Read", "egress:facts", "runner:RunTargetOnly", "runner:finish", "egress:Send", "runner:RunURL"} {
 		if sinks[fn] {
 			t.Errorf("%s is a sink: name one that is reached, not one that counts", fn)

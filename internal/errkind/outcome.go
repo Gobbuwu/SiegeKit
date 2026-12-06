@@ -42,11 +42,11 @@ const (
 	NoAnswer
 	// ToolGaveUp is a request its caller stopped (the tool closed its
 	// connection or stopped sending the body, SiegeKit ended the run, or
-	// the request was interrupted): not the target's failure. Only SiegeKit's own clock decides that a
-	// target did not answer in time (the proxy's own timeouts, ADR 0076
-	// "Who ended a request"): a caller's give-up is never the target's,
-	// since its clock may include SiegeKit's own queue and its reasons
-	// cannot be seen.
+	// the request was interrupted): not the target's failure. Only
+	// SiegeKit's own clock decides that a target did not answer in time
+	// (the proxy's own timeouts, ADR 0076 "Who ended a request"): a
+	// caller's give-up is never the target's, since its clock may include
+	// SiegeKit's own queue and its reasons cannot be seen.
 	ToolGaveUp
 	// NotSent is a request that never reached the target's transport:
 	// SiegeKit refused it first (the proxy refused the tool's request, or
