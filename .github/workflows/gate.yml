@@ -227,6 +227,7 @@ jobs:
         engine: [podman, docker]
         # GitHub's ARM Linux runner too (ADR 0060, owner 2026-11-23).
         os: [ubuntu-latest, ubuntu-24.04-arm]
+        bin: [branch, main] # TEMPORARY (plan 03b)
     env:
       SIEGEKIT_ENGINE: ${{ matrix.engine }}
       EXPECT_ENGINE: ${{ matrix.engine == 'podman' && 'podman rootless' || 'docker rootful' }}
@@ -241,6 +242,14 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
+      - name: Main's code (TEMPORARY, plan 03b)
+        # Removed before merge: the "main" leg builds main's code with this
+        # branch's gate scripts.
+        if: ${{ matrix.bin == 'main' }}
+        run: |
+          git fetch -q --depth=1 origin main
+          git checkout FETCH_HEAD -- cmd internal go.mod go.sum
+          git log -1 --format='main at %H' FETCH_HEAD
       - name: Build
         # Static, because the relay runs this binary in Alpine (ADR 0021).
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
@@ -395,6 +404,12 @@ jobs:
       - name: Juice Shop log
         if: failure()
         run: docker logs juice-shop 2>&1 | tail -50
+      - name: Rows (TEMPORARY, plan 03b)
+        if: ${{ !cancelled() }}
+        run: |
+          echo "ROWS-BEGIN ${{ matrix.bin }}"
+          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, failures}]}' {}
+          echo "ROWS-END"
 
   headers:
     # ADR 0070 (issue #87): the same scan as the web job, with Juice Shop
@@ -412,6 +427,7 @@ jobs:
       matrix:
         engine: [podman, docker]
         os: [ubuntu-latest, ubuntu-24.04-arm]
+        bin: [branch, main] # TEMPORARY (plan 03b)
     env:
       SIEGEKIT_ENGINE: ${{ matrix.engine }}
       EXPECT_ENGINE: ${{ matrix.engine == 'podman' && 'podman rootless' || 'docker rootful' }}
@@ -426,6 +442,14 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
+      - name: Main's code (TEMPORARY, plan 03b)
+        # Removed before merge: the "main" leg builds main's code with this
+        # branch's gate scripts.
+        if: ${{ matrix.bin == 'main' }}
+        run: |
+          git fetch -q --depth=1 origin main
+          git checkout FETCH_HEAD -- cmd internal go.mod go.sum
+          git log -1 --format='main at %H' FETCH_HEAD
       - name: Build
         run: |
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
@@ -554,6 +578,12 @@ jobs:
         run: |
           docker logs juice-shop 2>&1 | tail -50
           tail -n 20 "$RUNNER_TEMP/login-gate.out" "$RUNNER_TEMP/gate-requests.log"
+      - name: Rows (TEMPORARY, plan 03b)
+        if: ${{ !cancelled() }}
+        run: |
+          echo "ROWS-BEGIN ${{ matrix.bin }}"
+          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, failures}]}' {}
+          echo "ROWS-END"
 
   block:
     # ADR 0071 (issue #86): Juice Shop behind a stand-in for a host that
@@ -588,6 +618,7 @@ jobs:
       matrix:
         engine: [podman, docker]
         os: [ubuntu-latest, ubuntu-24.04-arm]
+        bin: [branch, main] # TEMPORARY (plan 03b)
     env:
       SIEGEKIT_ENGINE: ${{ matrix.engine }}
       EXPECT_ENGINE: ${{ matrix.engine == 'podman' && 'podman rootless' || 'docker rootful' }}
@@ -602,6 +633,14 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
+      - name: Main's code (TEMPORARY, plan 03b)
+        # Removed before merge: the "main" leg builds main's code with this
+        # branch's gate scripts.
+        if: ${{ matrix.bin == 'main' }}
+        run: |
+          git fetch -q --depth=1 origin main
+          git checkout FETCH_HEAD -- cmd internal go.mod go.sum
+          git log -1 --format='main at %H' FETCH_HEAD
       - name: Build
         run: |
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
@@ -764,6 +803,12 @@ jobs:
         run: |
           docker logs juice-shop 2>&1 | tail -50
           tail -n 20 "$RUNNER_TEMP"/*.out "$RUNNER_TEMP"/*.log || true
+      - name: Rows (TEMPORARY, plan 03b)
+        if: ${{ !cancelled() }}
+        run: |
+          echo "ROWS-BEGIN ${{ matrix.bin }}"
+          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, failures}]}' {}
+          echo "ROWS-END"
 
   writes:
     # ADR 0054: access-control-write (ADR 0049) on real apps, from a real
@@ -783,6 +828,7 @@ jobs:
         engine: [podman, docker]
         # GitHub's ARM Linux runner too (ADR 0060, owner 2026-11-23).
         os: [ubuntu-latest, ubuntu-24.04-arm]
+        bin: [branch, main] # TEMPORARY (plan 03b)
     env:
       APP_ENGINE: ${{ matrix.engine }}
     steps:
@@ -796,6 +842,14 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
+      - name: Main's code (TEMPORARY, plan 03b)
+        # Removed before merge: the "main" leg builds main's code with this
+        # branch's gate scripts.
+        if: ${{ matrix.bin == 'main' }}
+        run: |
+          git fetch -q --depth=1 origin main
+          git checkout FETCH_HEAD -- cmd internal go.mod go.sum
+          git log -1 --format='main at %H' FETCH_HEAD
       - name: Build
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
       - name: Recorder
@@ -864,6 +918,9 @@ jobs:
               node .github/gate/record-gitea.js "$BASE" "$pw" "$RUNNER_TEMP/a.har" "$RUNNER_TEMP/session-b" "$RUNNER_TEMP/session-c"
               echo "HAR_USER=alice" >> "$GITHUB_ENV" ;;
           esac
+      - name: Log start (TEMPORARY, plan 03b)
+        if: ${{ matrix.app == 'gitea' }}
+        run: echo $(( $($APP_ENGINE logs app 2>&1 | wc -l) + 1 )) > "$RUNNER_TEMP/logstart"
       - name: Scan
         # Only access-control-write. It asks a person to type that the
         # accounts are test accounts and then "change test data" (ADR 0049
@@ -922,6 +979,18 @@ jobs:
       - name: App log
         if: failure()
         run: $APP_ENGINE logs app 2>&1 | tail -50
+      - name: Rows (TEMPORARY, plan 03b)
+        if: ${{ !cancelled() }}
+        run: |
+          echo "ROWS-BEGIN ${{ matrix.bin }}"
+          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, failures}]}' {}
+          echo "ROWS-END"
+      - name: Gitea requests (TEMPORARY, plan 03b)
+        if: ${{ !cancelled() && matrix.app == 'gitea' }}
+        run: |
+          echo "GITEA-BEGIN ${{ matrix.bin }}"
+          $APP_ENGINE logs app 2>&1 | tail -n +"$(cat "$RUNNER_TEMP/logstart")" | grep -E 'router: completed' | sed -E 's/^.*router: completed //; s/ for [^,]*,/,/; s/ in [0-9.]+[a-zµ]+$//'
+          echo "GITEA-END"
 
   nextjs:
     # Issues #95 and #96: access-control and access-control-write on the
@@ -938,6 +1007,7 @@ jobs:
       matrix:
         engine: [podman, docker]
         os: [ubuntu-latest, ubuntu-24.04-arm]
+        bin: [branch, main] # TEMPORARY (plan 03b)
     env:
       APP_ENGINE: ${{ matrix.engine }}
     steps:
@@ -950,6 +1020,14 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
+      - name: Main's code (TEMPORARY, plan 03b)
+        # Removed before merge: the "main" leg builds main's code with this
+        # branch's gate scripts.
+        if: ${{ matrix.bin == 'main' }}
+        run: |
+          git fetch -q --depth=1 origin main
+          git checkout FETCH_HEAD -- cmd internal go.mod go.sum
+          git log -1 --format='main at %H' FETCH_HEAD
       - name: Build
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
       - name: App dependencies
@@ -968,6 +1046,12 @@ jobs:
       - name: Logs
         if: failure()
         run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/logins" REPO="$GITHUB_WORKSPACE" .github/gate/logins/gate.sh logs
+      - name: Rows (TEMPORARY, plan 03b)
+        if: ${{ !cancelled() }}
+        run: |
+          echo "ROWS-BEGIN ${{ matrix.bin }}"
+          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, failures}]}' {}
+          echo "ROWS-END"
 
   mail:
     # ADR 0056: reset-limit and signup-limit count the emails the app sends
@@ -985,6 +1069,7 @@ jobs:
         engine: [podman, docker]
         # GitHub's ARM Linux runner too (ADR 0060, owner 2026-11-23).
         os: [ubuntu-latest, ubuntu-24.04-arm]
+        bin: [branch, main] # TEMPORARY (plan 03b)
     env:
       APP_ENGINE: ${{ matrix.engine }}
     steps:
@@ -998,6 +1083,14 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
+      - name: Main's code (TEMPORARY, plan 03b)
+        # Removed before merge: the "main" leg builds main's code with this
+        # branch's gate scripts.
+        if: ${{ matrix.bin == 'main' }}
+        run: |
+          git fetch -q --depth=1 origin main
+          git checkout FETCH_HEAD -- cmd internal go.mod go.sum
+          git log -1 --format='main at %H' FETCH_HEAD
       - name: Build
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
       - name: Start Mailpit and Gitea
@@ -1095,6 +1188,12 @@ jobs:
         run: |
           $APP_ENGINE logs app 2>&1 | tail -50
           $APP_ENGINE logs mailpit 2>&1 | tail -20
+      - name: Rows (TEMPORARY, plan 03b)
+        if: ${{ !cancelled() }}
+        run: |
+          echo "ROWS-BEGIN ${{ matrix.bin }}"
+          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, failures}]}' {}
+          echo "ROWS-END"
 
   pages:
     # ADR 0057: reset-limit, signup-limit and code-limit (ADR 0055) on Juice
@@ -1113,6 +1212,7 @@ jobs:
         engine: [podman, docker]
         # GitHub's ARM Linux runner too (ADR 0060, owner 2026-11-23).
         os: [ubuntu-latest, ubuntu-24.04-arm]
+        bin: [branch, main] # TEMPORARY (plan 03b)
     env:
       APP_ENGINE: ${{ matrix.engine }}
       BASE: http://127.0.0.1:3000
@@ -1127,6 +1227,14 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
+      - name: Main's code (TEMPORARY, plan 03b)
+        # Removed before merge: the "main" leg builds main's code with this
+        # branch's gate scripts.
+        if: ${{ matrix.bin == 'main' }}
+        run: |
+          git fetch -q --depth=1 origin main
+          git checkout FETCH_HEAD -- cmd internal go.mod go.sum
+          git log -1 --format='main at %H' FETCH_HEAD
       - name: Build
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
       - name: Recorder
@@ -1205,6 +1313,12 @@ jobs:
       - name: App log
         if: failure()
         run: $APP_ENGINE logs app 2>&1 | tail -50
+      - name: Rows (TEMPORARY, plan 03b)
+        if: ${{ !cancelled() }}
+        run: |
+          echo "ROWS-BEGIN ${{ matrix.bin }}"
+          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, failures}]}' {}
+          echo "ROWS-END"
 
   storage:
     # ADR 0059: the storage write test (ADR 0058) against the Firebase
@@ -1225,6 +1339,7 @@ jobs:
         engine: [podman, docker]
         # GitHub's ARM Linux runner too (ADR 0060, owner 2026-11-23).
         os: [ubuntu-latest, ubuntu-24.04-arm]
+        bin: [branch, main] # TEMPORARY (plan 03b)
     env:
       BACKEND: ${{ matrix.backend }}
       APP_ENGINE: ${{ matrix.engine }}
@@ -1239,6 +1354,14 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
+      - name: Main's code (TEMPORARY, plan 03b)
+        # Removed before merge: the "main" leg builds main's code with this
+        # branch's gate scripts.
+        if: ${{ matrix.bin == 'main' }}
+        run: |
+          git fetch -q --depth=1 origin main
+          git checkout FETCH_HEAD -- cmd internal go.mod go.sum
+          git log -1 --format='main at %H' FETCH_HEAD
       - name: Build
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
       - name: Emulator and app tools
@@ -1255,6 +1378,12 @@ jobs:
       - name: Storage log
         if: failure()
         run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/storage" REPO="$GITHUB_WORKSPACE" .github/gate/storage/gate.sh logs
+      - name: Rows (TEMPORARY, plan 03b)
+        if: ${{ !cancelled() }}
+        run: |
+          echo "ROWS-BEGIN ${{ matrix.bin }}"
+          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, failures}]}' {}
+          echo "ROWS-END"
 
   logins:
     # ADR 0062: login-throttle and login-spray on a Next.js 16 app whose
@@ -1273,6 +1402,7 @@ jobs:
       matrix:
         engine: [podman, docker]
         os: [ubuntu-latest, ubuntu-24.04-arm]
+        bin: [branch, main] # TEMPORARY (plan 03b)
     env:
       APP_ENGINE: ${{ matrix.engine }}
     steps:
@@ -1285,6 +1415,14 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
+      - name: Main's code (TEMPORARY, plan 03b)
+        # Removed before merge: the "main" leg builds main's code with this
+        # branch's gate scripts.
+        if: ${{ matrix.bin == 'main' }}
+        run: |
+          git fetch -q --depth=1 origin main
+          git checkout FETCH_HEAD -- cmd internal go.mod go.sum
+          git log -1 --format='main at %H' FETCH_HEAD
       - name: Build
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
       - name: App dependencies
@@ -1298,3 +1436,9 @@ jobs:
       - name: Logs
         if: failure()
         run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/logins" REPO="$GITHUB_WORKSPACE" .github/gate/logins/gate.sh logs
+      - name: Rows (TEMPORARY, plan 03b)
+        if: ${{ !cancelled() }}
+        run: |
+          echo "ROWS-BEGIN ${{ matrix.bin }}"
+          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, failures}]}' {}
+          echo "ROWS-END"
