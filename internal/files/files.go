@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 )
 
@@ -197,7 +198,7 @@ func request(ctx context.Context, rt http.RoundTripper, u *url.URL, a manifest.A
 		return nil, nil, ctx.Err() == nil, fmt.Errorf("download %s: get from %s: %w", a.Ref, u.Host, err)
 	}
 	defer resp.Body.Close()
-	switch resp.StatusCode {
+	switch st := errkind.Status(resp.StatusCode); st {
 	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
 		loc := resp.Header.Get("Location")
 		if loc == "" {
@@ -210,7 +211,7 @@ func request(ctx context.Context, rt http.RoundTripper, u *url.URL, a manifest.A
 		return next, nil, false, nil
 	case http.StatusOK:
 	default:
-		again := resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusNotFound
+		again := st != http.StatusForbidden && st != http.StatusNotFound
 		return nil, nil, again, fmt.Errorf("download %s: %s from %s", a.Ref, resp.Status, u.Host)
 	}
 	body, err = io.ReadAll(io.LimitReader(resp.Body, a.Size+1))

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 )
 
 // Severity is SiegeKit's single severity scale.
@@ -101,7 +103,7 @@ type Finding struct {
 
 // Answer is the status and body length of an answer behind a finding.
 type Answer struct {
-	Status int
+	Status errkind.Status
 	Length int64
 }
 

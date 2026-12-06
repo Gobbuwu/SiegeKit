@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
@@ -134,7 +135,7 @@ func testLogin(t *testing.T) (*Login, egress.Config) {
 	return l, egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
 }
 
-func answer(status int, body string) *egress.Answer {
+func answer(status errkind.Status, body string) *egress.Answer {
 	return &egress.Answer{Status: status, Body: []byte(body), Took: 5 * time.Millisecond}
 }
 

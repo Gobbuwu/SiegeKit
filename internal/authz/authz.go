@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
@@ -415,7 +416,7 @@ func ParseSessionFrom(env, s string) (http.Header, error) {
 
 // Answer is what one replay got back.
 type Answer struct {
-	Status int
+	Status errkind.Status
 	Body   []byte
 	Err    string // the target did not answer, or the answer was too large
 }

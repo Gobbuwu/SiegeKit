@@ -107,7 +107,7 @@ func (c *Client) get(ctx context.Context, host, name, digest string, token *stri
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode == http.StatusUnauthorized && *token == "" {
+	if errkind.Status(resp.StatusCode) == http.StatusUnauthorized && *token == "" {
 		challenge := resp.Header.Get("WWW-Authenticate")
 		resp.Body.Close() // #nosec G104 -- the body is discarded before retrying
 		if *token, err = c.fetchToken(ctx, challenge); err != nil {
@@ -118,7 +118,7 @@ func (c *Client) get(ctx context.Context, host, name, digest string, token *stri
 		}
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if errkind.Status(resp.StatusCode) != http.StatusOK {
 		return nil, fmt.Errorf("registry answered %s", resp.Status)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxManifestSize+1))
@@ -202,7 +202,7 @@ func (c *Client) fetchToken(ctx context.Context, challenge string) (string, erro
 		return "", err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if errkind.Status(resp.StatusCode) != http.StatusOK {
 		return "", fmt.Errorf("token service answered %s", resp.Status)
 	}
 	var t struct {

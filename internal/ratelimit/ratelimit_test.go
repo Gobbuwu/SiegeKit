@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
@@ -63,7 +64,7 @@ func TestParse(t *testing.T) {
 
 func TestSignal(t *testing.T) {
 	for _, c := range []struct {
-		status int
+		status errkind.Status
 		h      http.Header
 		want   string
 	}{
@@ -132,7 +133,7 @@ func testEndpoint(t *testing.T, body string) (*Endpoint, egress.Config) {
 	return e, egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
 }
 
-func answer(status int, h http.Header) *egress.Answer {
+func answer(status errkind.Status, h http.Header) *egress.Answer {
 	return &egress.Answer{Status: status, Header: h, Body: []byte("ok"), Took: 5 * time.Millisecond}
 }
 
@@ -408,7 +409,7 @@ func TestCheckLoginWall(t *testing.T) {
 	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
 	for _, c := range []struct {
 		name, url, body string
-		status          int
+		status          errkind.Status
 		loc, want       string // want "" means the run goes on: no limit seen
 	}{
 		{"307 to login", "/w/3f1e2d4c-aaaa-bbbb-cccc-0123456789ab", "workspace_id=x&email=a%40example.test", 307, "/login?next=%2Fw%2F3f1e2d4c-aaaa-bbbb-cccc-0123456789ab", "redirected to a login page (/login?next=%2Fw%*)"},

@@ -23,7 +23,7 @@ import (
 )
 
 // getter is a fake target: one GET's status and body, as the spec probe reads it (status 0: no answer).
-type getter func(ctx context.Context, cfg egress.Config, path string, max int64) (int, []byte, error)
+type getter func(ctx context.Context, cfg egress.Config, path string, max int64) (errkind.Status, []byte, error)
 
 // sleep and now, when set, are the probe session's clock.
 var (
@@ -72,7 +72,7 @@ func useSite(t *testing.T, s map[string][]byte) (getter, *[]string) {
 	t.Helper()
 	var got []string
 	oldSleep, oldNow := sleep, now
-	get := func(_ context.Context, _ egress.Config, path string, max int64) (int, []byte, error) {
+	get := func(_ context.Context, _ egress.Config, path string, max int64) (errkind.Status, []byte, error) {
 		if max != openapi.MaxSize {
 			t.Errorf("max %d", max)
 		}
@@ -210,7 +210,7 @@ func TestProbeSpecsStopsWhenBlocked(t *testing.T) {
 	sleep = func(context.Context, time.Duration) error { waits++; return nil }
 	t.Cleanup(func() { sleep = oldSleep })
 	var got []string
-	get := func(_ context.Context, _ egress.Config, path string, _ int64) (int, []byte, error) {
+	get := func(_ context.Context, _ egress.Config, path string, _ int64) (errkind.Status, []byte, error) {
 		got = append(got, path)
 		if len(got) == 3 {
 			return 403, nil, &egress.BlockedError{Block: &egress.Block{Reason: "test block"}}
@@ -232,7 +232,7 @@ func TestProbeSpecsFailed(t *testing.T) {
 	refused := fmt.Errorf("the target did not answer: %w", errkind.ErrRefused)
 	tooLarge := fmt.Errorf("%w %d bytes", egress.ErrTooLarge, openapi.MaxSize)
 	brokeOff := fmt.Errorf("read the answer: %w", errkind.ErrTimeout)
-	get := func(_ context.Context, _ egress.Config, path string, _ int64) (int, []byte, error) {
+	get := func(_ context.Context, _ egress.Config, path string, _ int64) (errkind.Status, []byte, error) {
 		switch path {
 		case "/openapi.json":
 			return 0, nil, refused
@@ -328,7 +328,7 @@ func TestSpecPathAnswer(t *testing.T) {
 		}
 	}
 	seen := map[PathAnswer]bool{}
-	for status, want := range map[int]PathAnswer{200: PathRead, 404: PathNone, 410: PathNone, 400: PathUnknown, 405: PathUnknown, 401: PathUnknown, 403: PathUnknown, 301: PathUnknown, 302: PathUnknown, 307: PathUnknown, 204: PathUnknown} {
+	for status, want := range map[errkind.Status]PathAnswer{200: PathRead, 404: PathNone, 410: PathNone, 400: PathUnknown, 405: PathUnknown, 401: PathUnknown, 403: PathUnknown, 301: PathUnknown, 302: PathUnknown, 307: PathUnknown, 204: PathUnknown} {
 		if got := SpecPathAnswer(errkind.Answered, status); got != want {
 			t.Errorf("%d: %d, want %d", status, got, want)
 		}
@@ -376,9 +376,9 @@ func TestProbeSpecsRealRefused(t *testing.T) {
 // probe stops with the interrupt and lists no failed path for it (owner
 // review of PR #102: a cancel read as "no answer" was listed as a gap).
 func TestProbeSpecsInterrupt(t *testing.T) {
-	for name, status := range map[string]int{"before the head": 0, "mid-body": 200} {
+	for name, status := range map[string]errkind.Status{"before the head": 0, "mid-body": 200} {
 		ctx, cancel := context.WithCancel(context.Background())
-		get := func(context.Context, egress.Config, string, int64) (int, []byte, error) {
+		get := func(context.Context, egress.Config, string, int64) (errkind.Status, []byte, error) {
 			cancel()
 			return status, nil, fmt.Errorf("read: %w", context.Canceled)
 		}
@@ -395,7 +395,7 @@ func TestProbeSpecsInterrupt(t *testing.T) {
 func TestProbeSpecsStopsAfterTimeout(t *testing.T) {
 	timedOut := fmt.Errorf("the target did not answer: %w", errkind.ErrTimeout)
 	var sent []string
-	get := func(_ context.Context, _ egress.Config, path string, _ int64) (int, []byte, error) {
+	get := func(_ context.Context, _ egress.Config, path string, _ int64) (errkind.Status, []byte, error) {
 		sent = append(sent, path)
 		if path == Paths()[1] {
 			return 0, nil, timedOut
@@ -433,7 +433,7 @@ func TestProbeSpecsStopsAfterTimeout(t *testing.T) {
 func TestProbeSpecsLoginPage(t *testing.T) {
 	login := []byte(`<html><body><form method=post action=/login><input name=user><input type="Password" name=pw><button>Log in</button></form></body></html>`)
 	spa := []byte(`<html><body><app-root></app-root><script src=main.js></script></body></html>`)
-	get := func(_ context.Context, _ egress.Config, path string, _ int64) (int, []byte, error) {
+	get := func(_ context.Context, _ egress.Config, path string, _ int64) (errkind.Status, []byte, error) {
 		if path == Paths()[0] || path == openapi.SwaggerUIInitPath {
 			return 200, login, nil
 		}
@@ -461,7 +461,7 @@ func TestProbeSpecsLoginPage(t *testing.T) {
 // A spec whose text holds a login form as an example is still a spec.
 func TestProbeSpecsSpecWithLoginExample(t *testing.T) {
 	spec := []byte(`{"openapi":"3.0.0","info":{"title":"t","version":"1","description":"<form><input type=password></form>"},"paths":{"/a":{"get":{"responses":{"200":{"description":"ok"}}}}}}`)
-	get := func(_ context.Context, _ egress.Config, path string, _ int64) (int, []byte, error) {
+	get := func(_ context.Context, _ egress.Config, path string, _ int64) (errkind.Status, []byte, error) {
 		if path == Paths()[0] {
 			return 200, spec, nil
 		}

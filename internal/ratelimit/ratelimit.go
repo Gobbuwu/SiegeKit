@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/mailcatcher"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
@@ -113,10 +114,10 @@ func (e *Endpoint) ContentType() string {
 
 // Result is what the check saw.
 type Result struct {
-	Requests int    // tries the target answered (page reads apart)
-	Limited  bool   // a limit was seen
-	Signal   string // what showed the limit
-	Baseline int    // the status of the first answer
+	Requests int            // tries the target answered (page reads apart)
+	Limited  bool           // a limit was seen
+	Signal   string         // what showed the limit
+	Baseline errkind.Status // the status of the first answer
 	// Changed counts answers whose status differs from the first one's.
 	// Such a run is not reported as "not limited": a changed status may
 	// be a limit that shows no 429, 503 or header (ADR 0055 item 7).
@@ -482,7 +483,7 @@ func NewWord(now, base []string) string {
 // 429 or 503 answer, a Retry-After header, or a header named RateLimit,
 // RateLimit-* or X-RateLimit-* (the IETF draft's names and the common older
 // ones, such as express-rate-limit's).
-func Signal(status int, h http.Header) string {
+func Signal(status errkind.Status, h http.Header) string {
 	switch status {
 	case http.StatusTooManyRequests, http.StatusServiceUnavailable:
 		return fmt.Sprintf("answered %d", status)

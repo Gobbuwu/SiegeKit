@@ -25,6 +25,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/coderoutes"
 	"github.com/Gobbuwu/SiegeKit/internal/deps"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/login"
 	"github.com/Gobbuwu/SiegeKit/internal/mailcatcher"
@@ -600,7 +601,7 @@ func findSpec(ctx context.Context, cfg egress.Config, src specSource, deployed b
 		if err != nil {
 			return nil, err
 		}
-		var status int // a replaced Sender may give no answer and no error
+		var status errkind.Status // a replaced Sender may give no answer and no error
 		var b []byte
 		if a != nil {
 			status, b = a.Status, a.Body

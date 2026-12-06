@@ -130,7 +130,7 @@ func KeyAccepted(ctx context.Context, sess *egress.Session, key string) error {
 	h := supabaseHeader(key)
 	h.Set("Accept", "application/json")
 	a, o, err := sess.Send(ctx, http.MethodGet, SettingsPath, h, nil, MaxAnswer)
-	var status int
+	var status errkind.Status
 	if a != nil {
 		status = a.Status
 	}

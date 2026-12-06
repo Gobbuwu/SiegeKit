@@ -101,7 +101,7 @@ func fakeTarget(t *testing.T, cfg egress.Config, fake egress.Sender) func(contex
 		if a.Took > 0 {
 			w.Header().Set(tookHeader, a.Took.String())
 		}
-		w.WriteHeader(a.Status)
+		w.WriteHeader(int(a.Status))
 		if err != nil {
 			io.WriteString(w, strings.Repeat("x", MaxAnswer+1))
 			return

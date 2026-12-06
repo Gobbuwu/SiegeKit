@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/htmltag"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
@@ -572,7 +573,7 @@ func Next(t *target.URL, a *egress.Answer, from, fromPath, sent string, now time
 // not compared: two answers to the same ignored form differ byte for byte
 // (measured on Next.js 16).
 type Shape struct {
-	Status   int
+	Status   errkind.Status
 	Location string // the redirect with random values left out (Strip)
 	Cookies  string // the names of the cookies set, sorted, joined by ","
 }
