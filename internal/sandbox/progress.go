@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"errors"
 	"hash/maphash"
+	"io"
 	"os"
 	"regexp"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -39,9 +41,16 @@ var (
 // lineMax bounds a line kept while waiting for its end.
 const lineMax = 4 << 10
 
-// seenMax bounds the lines remembered (by hash, 8 bytes each); past it
-// they are forgotten, which can only make a stall look like progress once.
+// seenMax bounds the lines remembered (by hash); past it they are
+// forgotten, which can only make a stall look like progress once.
 const seenMax = 100_000
+
+// seenFor is how long a line counts as seen: one shown again after that is
+// progress. Podman redraws its bars every 0.15 s or so, so a stalled bar
+// is never unseen that long; a layer that starts again from 0 (a registry
+// that ignored a resumed download's Range, fresh review of PR #124)
+// repeats lines last shown longer ago, and its bytes count again.
+const seenFor = 10 * time.Second
 
 var seenSeed = maphash.MakeSeed()
 
@@ -53,23 +62,32 @@ var seenSeed = maphash.MakeSeed()
 type progress struct {
 	mu      sync.Mutex
 	partial []byte
-	seen    map[uint64]struct{}
+	seen    map[uint64]time.Time // when each line was last shown
+	now     func() time.Time
 	tail    tailBuffer
 	moved   chan struct{}
+	readErr error // a read error other than the output's end
 }
 
 func newProgress() *progress {
-	return &progress{seen: map[uint64]struct{}{}, moved: make(chan struct{}, 1)}
+	return &progress{seen: map[uint64]time.Time{}, now: time.Now, moved: make(chan struct{}, 1)}
 }
 
 // readFrom reads f until it fails: EIO on Linux once every copy of the
-// terminal end is closed, or the caller's Close.
+// terminal end is closed, EOF on macOS, or the caller's Close. Any other
+// error is kept for the stall message: the engine then blocks on a full
+// terminal and the pull ends as stalled.
 func (p *progress) readFrom(f *os.File) {
 	b := make([]byte, 32<<10)
 	for {
 		n, err := f.Read(b)
 		p.write(b[:n])
 		if err != nil {
+			p.mu.Lock()
+			if !errors.Is(err, io.EOF) && !errors.Is(err, syscall.EIO) && !errors.Is(err, os.ErrClosed) {
+				p.readErr = err
+			}
+			p.mu.Unlock()
 			p.end()
 			return
 		}
@@ -115,8 +133,8 @@ func (p *progress) line(b []byte) {
 	if len(text) == 0 {
 		return
 	}
-	p.tail.Write(text)
-	p.tail.Write([]byte{'\n'})
+	_, _ = p.tail.Write(text)
+	_, _ = p.tail.Write([]byte{'\n'})
 	moved := text
 	if bytes.Contains(moved, []byte("B/s")) {
 		moved = bytes.TrimSpace(moving.ReplaceAll(moved, nil))
@@ -125,22 +143,24 @@ func (p *progress) line(b []byte) {
 		return
 	}
 	key := maphash.Bytes(seenSeed, moved)
-	if _, ok := p.seen[key]; ok {
-		return
-	}
-	if len(p.seen) >= seenMax {
+	now := p.now()
+	last, ok := p.seen[key]
+	if !ok && len(p.seen) >= seenMax {
 		clear(p.seen)
 	}
-	p.seen[key] = struct{}{}
+	p.seen[key] = now
+	if ok && now.Sub(last) < seenFor {
+		return
+	}
 	select {
 	case p.moved <- struct{}{}:
 	default:
 	}
 }
 
-// output is the text read so far.
-func (p *progress) output() string {
+// output is the text read so far, and a read error other than its end.
+func (p *progress) output() (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.tail.String()
+	return p.tail.String(), p.readErr
 }

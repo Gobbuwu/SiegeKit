@@ -20,14 +20,14 @@ func openPTY() (ptm, pts *os.File, err error) {
 		return nil, nil, err
 	}
 	if pts, err = openPeer(ptm); err != nil {
-		ptm.Close()
+		_ = ptm.Close()
 		return nil, nil, err
 	}
 	// 40 rows, 160 columns: Podman draws no bars in a 0x0 window.
 	ws := [4]uint16{40, 160, 0, 0}
 	if _, err = ioctl(pts, syscall.TIOCSWINSZ, uintptr(unsafe.Pointer(&ws))); err != nil { // #nosec G103 -- the window-size ioctl reads this struct
-		ptm.Close()
-		pts.Close()
+		_ = ptm.Close()
+		_ = pts.Close()
 		return nil, nil, err
 	}
 	return ptm, pts, nil

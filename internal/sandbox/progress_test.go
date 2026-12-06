@@ -49,9 +49,18 @@ func TestOpenPTY(t *testing.T) {
 		ptm.Close()
 		<-done
 	}
-	if out := strings.TrimSpace(p.output()); err != nil || out != "40 160" {
+	if out := strings.TrimSpace(text(p)); err != nil || out != "40 160" {
 		t.Errorf("err %v, output %q, want a terminal of 40 rows and 160 columns", err, out)
 	}
+}
+
+// text is the output a progress kept, failing on a read error.
+func text(p *progress) string {
+	out, err := p.output()
+	if err != nil {
+		panic(err)
+	}
+	return out
 }
 
 // moves feeds chunks to a new progress and returns how many of them
@@ -103,6 +112,77 @@ func TestProgressRule(t *testing.T) {
 	}
 }
 
+// TestProgressSeenFor: a line shown again after seenFor is progress (a
+// layer that starts again from 0, fresh review of PR #124: Docker resumed
+// with a Range the registry ignored); one redrawn sooner is not.
+func TestProgressSeenFor(t *testing.T) {
+	p := newProgress()
+	clock := time.Unix(0, 0)
+	p.now = func() time.Time { return clock }
+	moved := func(line string) bool {
+		p.write([]byte(line + "\r\n"))
+		select {
+		case <-p.moved:
+			return true
+		default:
+			return false
+		}
+	}
+	bar := "Copying blob x [==>  ] 3.0MiB / 30.0MiB | 1.0 MiB/s"
+	if !moved(bar) {
+		t.Fatal("first line not progress")
+	}
+	// Redrawn every 0.15 s for a minute: a stall, never progress.
+	for range 400 {
+		clock = clock.Add(150 * time.Millisecond)
+		if moved(bar) {
+			t.Fatalf("a redraw after %s counted as progress", clock.Sub(time.Unix(0, 0)))
+		}
+	}
+	// Not shown for longer than seenFor, then shown again: progress.
+	clock = clock.Add(seenFor + time.Second)
+	if !moved(bar) {
+		t.Error("a line shown again after seenFor did not count")
+	}
+}
+
+// TestProgressReadError: a read error other than the output's end is kept;
+// the end of the output (EIO on Linux, EOF on macOS) is not an error.
+func TestProgressReadError(t *testing.T) {
+	ptm, pts, err := openPTY()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pts.Close()
+	p := newProgress()
+	p.readFrom(ptm)
+	ptm.Close()
+	if _, err := p.output(); err != nil {
+		t.Errorf("the end of the output kept as an error: %v", err)
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	r.Close()
+	p = newProgress()
+	p.readFrom(r) // reading a closed file: os.ErrClosed, the pull's own Close
+	if _, err := p.output(); err != nil {
+		t.Errorf("the pull's own Close kept as an error: %v", err)
+	}
+	f, err := os.Open(t.TempDir()) // reading a directory fails otherwise
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	p = newProgress()
+	p.readFrom(f)
+	if _, err := p.output(); err == nil {
+		t.Error("a real read error was dropped")
+	}
+}
+
 // TestProgressOutput: the text kept for the error line has no control
 // sequences, so an engine (or a registry's message in its error) cannot
 // write escape sequences to the person's terminal, and the last line is
@@ -110,7 +190,7 @@ func TestProgressRule(t *testing.T) {
 func TestProgressOutput(t *testing.T) {
 	_, p := moves("\x1b]0;title\x07\x1b[2K\rblob x [==>  ] 1MiB / 2MiB\r\n",
 		"\x1b[31mError: initializing source docker://h/x/y: reading manifest in h/x/y: manifest unknown\x1b[0m\r\n")
-	out := p.output()
+	out := text(p)
 	if strings.ContainsRune(out, 0x1b) || strings.Contains(out, "title") {
 		t.Errorf("control sequences kept: %q", out)
 	}
@@ -120,14 +200,14 @@ func TestProgressOutput(t *testing.T) {
 	}
 	// A line with no end is still read, and an endless one is bounded.
 	_, p = moves(strings.Repeat("a", lineMax+10))
-	if p.output() == "" || len(p.partial) != 0 {
+	if text(p) == "" || len(p.partial) != 0 {
 		t.Errorf("an endless line was not taken: %d bytes waiting", len(p.partial))
 	}
 	p = newProgress()
 	p.write([]byte("no line end"))
 	p.end()
-	if strings.TrimSpace(p.output()) != "no line end" {
-		t.Errorf("last line lost: %q", p.output())
+	if strings.TrimSpace(text(p)) != "no line end" {
+		t.Errorf("last line lost: %q", text(p))
 	}
 }
 
@@ -221,10 +301,13 @@ func TestPullChildHoldsTerminal(t *testing.T) {
 // download that keeps moving is never ended, and a stalled one is ended
 // and repeated. It shows that the engine prints progress on the terminal
 // SiegeKit gives it (rootless Podman and rootful Docker, amd64 and arm64
-// in CI). A rootless Docker daemon cannot reach the host's 127.0.0.1, so
-// there both pulls fail to connect.
+// in CI). It is skipped on rootless Docker, whose daemon cannot reach the
+// host's 127.0.0.1.
 func TestPullStallRealEngine(t *testing.T) {
 	e := engine(t)
+	if info, err := e.Describe(context.Background()); err == nil && info.Rootless && info.Engine == "docker" {
+		t.Skip("a rootless Docker daemon cannot reach the host's 127.0.0.1, where the test registry listens")
+	}
 	reg := newSlowRegistry(t)
 	conf := filepath.Join(t.TempDir(), "registries.conf")
 	if err := os.WriteFile(conf, []byte("[[registry]]\nlocation = \""+reg.host+"\"\ninsecure = true\n"), 0o600); err != nil {

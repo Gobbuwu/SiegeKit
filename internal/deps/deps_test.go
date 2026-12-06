@@ -304,8 +304,8 @@ func (e *stallFirst) Pull(_ context.Context, image string) error {
 	return errors.New("registry unreachable")
 }
 
-// TestInstallStopsAfterStall: once a download from a registry stalled on
-// every attempt, that registry's other images are not tried and say why;
+// TestInstallStopsAfterStall: once a download's last attempt from a
+// registry stalled, that registry's other images are not tried and say why;
 // another failure does not stop the rest (ADR 0086).
 func TestInstallStopsAfterStall(t *testing.T) {
 	LookPath = func(string) (string, error) { return "", errors.New("none") }

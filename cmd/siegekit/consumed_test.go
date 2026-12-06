@@ -19,12 +19,11 @@ import (
 // allowed lists the blocks that drop an error on purpose ("file:func:var").
 func TestRunErrorsConsumed(t *testing.T) {
 	allowed := map[string]string{
-		"scan.go:scan:err":         "os.Stat only tells a path from a URL",
-		"data.go:dataFor:err":      "a missing or unreadable stamp is said as \"data age unknown\"",
-		"deps.go:Ask:err":          "the end of the person's input ends the question",
-		"egress.go:tunnel:err":     "the tool's own connection failed: nothing was sent to the target",
-		"egress.go:forward:err":    "the tool's request ended while waiting for the rate limit: nothing was sent",
-		"progress.go:readFrom:err": "a read error ends the pull's terminal output (EIO once the engine's side is closed, or the pull's Close); the pull's answer is the engine's exit",
+		"scan.go:scan:err":      "os.Stat only tells a path from a URL",
+		"data.go:dataFor:err":   "a missing or unreadable stamp is said as \"data age unknown\"",
+		"deps.go:Ask:err":       "the end of the person's input ends the question",
+		"egress.go:tunnel:err":  "the tool's own connection failed: nothing was sent to the target",
+		"egress.go:forward:err": "the tool's request ended while waiting for the rate limit: nothing was sent",
 	}
 	// Calls on the run's path whose error must be used (qualified names
 	// for package functions, method names for the engine's own).

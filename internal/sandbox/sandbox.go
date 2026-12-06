@@ -1003,8 +1003,12 @@ func (e *Engine) pullOnce(ctx context.Context, image string) (out string, err er
 	defer stop(nil)
 	cmd := e.command(pctx, bounded, "pull", image)
 	cmd.Stdout, cmd.Stderr = pts, pts // Docker's progress is on stdout, Podman's on stderr
+	// A session of its own: the engine has no controlling terminal, so it
+	// cannot open the person's through /dev/tty, and the terminal's Ctrl+C
+	// reaches SiegeKit, which ends the pull.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	err = cmd.Start()
-	pts.Close()
+	_ = pts.Close()
 	if err != nil {
 		return "", err
 	}
@@ -1038,16 +1042,20 @@ func (e *Engine) pullOnce(ctx context.Context, image string) (out string, err er
 	select {
 	case <-read:
 	case <-time.After(waitDelay):
-		ptm.Close()
+		_ = ptm.Close()
 		select {
 		case <-read:
 		case <-time.After(time.Second):
 		}
 	}
-	out = p.output()
+	out, readErr := p.output()
 	if err != nil && errors.Is(context.Cause(pctx), errNoProgress) {
 		// The last line is a progress bar, not an answer.
-		err = stallError{fmt.Sprintf("%s stalled: no download progress for %s; the engine last showed: %s", image, pullStall, lastLine(out, errors.New("nothing")))}
+		msg := fmt.Sprintf("%s stalled: no download progress for %s; the engine last showed: %s", image, pullStall, lastLine(out, errors.New("nothing")))
+		if readErr != nil {
+			msg += "; reading the engine's output failed: " + lastLine("", readErr)
+		}
+		err = stallError{msg}
 	}
 	return out, err
 }
