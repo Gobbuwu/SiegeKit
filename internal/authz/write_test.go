@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
@@ -475,7 +476,7 @@ func TestWriteCheck(t *testing.T) {
 		t.Errorf("recreated %d, cleaned up %d", res.Recreated, res.CleanedUp)
 	}
 	a := http.Header{"Authorization": {"Bearer A"}}
-	for p, want := range map[string]int{"/api/cards/7": 200, "/api/cards/8": 404, "/api/cards/9": 404, "/api/items/8": 404, "/api/items/9": 404, "/api/items/10": 404, "/api/items/11": 404} {
+	for p, want := range map[string]errkind.Status{"/api/cards/7": 200, "/api/cards/8": 404, "/api/cards/9": 404, "/api/items/8": 404, "/api/items/9": 404, "/api/items/10": 404, "/api/items/11": 404} {
 		if ans, err := egress.SendHeader(context.Background(), cfg, "GET", p, a, nil, 1<<10); err != nil || ans.Status != want {
 			t.Errorf("A's %s: %v %v, want %d", p, ans, err, want)
 		}

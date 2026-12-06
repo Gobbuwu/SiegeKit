@@ -132,7 +132,7 @@ func TestNames(t *testing.T) {
 }
 
 type fakeAnswer struct {
-	status int
+	status errkind.Status
 	body   string
 	err    error
 }

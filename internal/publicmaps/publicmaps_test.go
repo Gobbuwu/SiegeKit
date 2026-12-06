@@ -44,7 +44,7 @@ func probeSpecs(ctx context.Context, get getter, cfg egress.Config, rate float64
 			if status == 0 {
 				return nil, err
 			}
-			return &egress.Answer{Status: status, Body: b}, err
+			return &egress.Answer{Status: errkind.Status(status), Body: b}, err
 		}
 	}
 	last = egress.NewSession(cfg, h)
@@ -328,7 +328,7 @@ func TestSpecPathAnswer(t *testing.T) {
 		}
 	}
 	seen := map[PathAnswer]bool{}
-	for status, want := range map[int]PathAnswer{200: PathRead, 404: PathNone, 410: PathNone, 400: PathUnknown, 405: PathUnknown, 401: PathUnknown, 403: PathUnknown, 301: PathUnknown, 302: PathUnknown, 307: PathUnknown, 204: PathUnknown} {
+	for status, want := range map[errkind.Status]PathAnswer{200: PathRead, 404: PathNone, 410: PathNone, 400: PathUnknown, 405: PathUnknown, 401: PathUnknown, 403: PathUnknown, 301: PathUnknown, 302: PathUnknown, 307: PathUnknown, 204: PathUnknown} {
 		if got := SpecPathAnswer(errkind.Answered, status); got != want {
 			t.Errorf("%d: %d, want %d", status, got, want)
 		}

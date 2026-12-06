@@ -677,7 +677,7 @@ func TestConnectionLimit(t *testing.T) {
 }
 
 // get1 sends one GET as the spec fetch does.
-func get1(cfg Config, path string, max int64) (int, []byte, error) {
+func get1(cfg Config, path string, max int64) (errkind.Status, []byte, error) {
 	a, err := SendHeader(context.Background(), cfg, http.MethodGet, path, nil, nil, max)
 	if a == nil {
 		return 0, nil, err

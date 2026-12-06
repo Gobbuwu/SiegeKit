@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/ratelimit"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
@@ -195,14 +196,14 @@ func wrongPassword() string {
 
 // Result is what the check saw.
 type Result struct {
-	Attempts int    // logins with a wrong password answered by the target
-	Limited  bool   // a limit was seen
-	Signal   string // what showed the limit
-	Baseline int    // the status of the first wrong-password answer
-	Redirect string // the first wrong-password answer's redirect, "" for none
-	Right    string // how the right-password login was answered, "" if none was sent
-	URL      string // where the logins were posted
-	Form     string // the page's form, as sent: "multipart/form-data, button \"Log in\""
+	Attempts int            // logins with a wrong password answered by the target
+	Limited  bool           // a limit was seen
+	Signal   string         // what showed the limit
+	Baseline errkind.Status // the status of the first wrong-password answer
+	Redirect string         // the first wrong-password answer's redirect, "" for none
+	Right    string         // how the right-password login was answered, "" if none was sent
+	URL      string         // where the logins were posted
+	Form     string         // the page's form, as sent: "multipart/form-data, button \"Log in\""
 	// limit is the answer that showed the limit, and normal the baseline's
 	// (Spray reads them, ADR 0062).
 	limit, normal *answerKind
@@ -211,7 +212,7 @@ type Result struct {
 // answerKind is what tells a limited answer from a normal one without a
 // fixed sign: the status, the redirect and the limit words in the body.
 type answerKind struct {
-	status   int
+	status   errkind.Status
 	location string
 	words    string
 	next     string // the limit words of the page the answer redirected to

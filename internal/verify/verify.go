@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
@@ -189,7 +190,7 @@ func (c *Checker) checkWellKnown(ctx context.Context, u *target.URL, addrs []net
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if errkind.Status(resp.StatusCode) != http.StatusOK {
 		return fmt.Errorf("answered %s (redirects are not followed)", resp.Status)
 	}
 	sc := bufio.NewScanner(io.LimitReader(resp.Body, MaxBody))

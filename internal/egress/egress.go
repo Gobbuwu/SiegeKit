@@ -294,7 +294,7 @@ var ErrTooLarge = errkind.ErrTooLarge
 
 // Answer is the target's answer to one request sent by SendHeader.
 type Answer struct {
-	Status int
+	Status errkind.Status
 	Header http.Header
 	Body   []byte
 	// Took is the time from sending the request to reading the whole body.
@@ -350,7 +350,7 @@ func SendHeader(ctx context.Context, cfg Config, method, path string, header htt
 		return nil, fmt.Errorf("the target did not answer: %w", errkind.Wrap(err))
 	}
 	defer resp.Body.Close()
-	a := &Answer{Status: resp.StatusCode, Header: resp.Header}
+	a := &Answer{Status: errkind.Status(resp.StatusCode), Header: resp.Header}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
 	a.Took = time.Since(start)
 	shape := Shape{Status: a.Status, Type: mediaType(a.Header), Len: int64(len(b))}
@@ -630,10 +630,10 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 		Transport: way,
 		ModifyResponse: func(resp *http.Response) error {
 			// An upgraded connection has no answer to measure.
-			if p.cfg.Watch != nil && resp.StatusCode != http.StatusSwitchingProtocols {
+			if p.cfg.Watch != nil && errkind.Status(resp.StatusCode) != http.StatusSwitchingProtocols {
 				// The answer's shape is known once its body was copied to
 				// the tool.
-				shape := Shape{Status: resp.StatusCode, Type: mediaType(resp.Header)}
+				shape := Shape{Status: errkind.Status(resp.StatusCode), Type: mediaType(resp.Header)}
 				resp.Body = &countingBody{ReadCloser: resp.Body, done: func(n int64, complete bool) {
 					shape.Len = n
 					if !complete || n > maxShapeBody {
@@ -1001,7 +1001,7 @@ func (t *tried) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	t.answer = resp
-	if resp.StatusCode == http.StatusSwitchingProtocols {
+	if errkind.Status(resp.StatusCode) == http.StatusSwitchingProtocols {
 		return resp, nil // the body is the connection: the proxy needs it as it is
 	}
 	t.body = &targetBody{ReadCloser: resp.Body, tool: t.tool}
@@ -1019,14 +1019,14 @@ func (t *tried) facts(sw *switchWriter) (errkind.Request, string) {
 		return errkind.Request{Err: t.err}, "the tool gave up before the target answered"
 	case t.answer == nil:
 		return errkind.Request{Err: t.err}, "the target could not be reached: " + t.err.Error()
-	case t.answer.StatusCode == http.StatusSwitchingProtocols && !sw.switched && sw.err == nil:
+	case errkind.Status(t.answer.StatusCode) == http.StatusSwitchingProtocols && !sw.switched && sw.err == nil:
 		err := errors.New("the target's switch to another protocol could not be used")
-		return errkind.Request{Status: t.answer.StatusCode, Err: err}, err.Error()
+		return errkind.Request{Status: errkind.Status(t.answer.StatusCode), Err: err}, err.Error()
 	}
 	if err := t.body.failure(); err != nil {
-		return errkind.Request{Status: t.answer.StatusCode, Err: err}, "the target's answer broke off: " + err.Error()
+		return errkind.Request{Status: errkind.Status(t.answer.StatusCode), Err: err}, "the target's answer broke off: " + err.Error()
 	}
-	return errkind.Request{Status: t.answer.StatusCode}, "the target answered " + t.answer.Status
+	return errkind.Request{Status: errkind.Status(t.answer.StatusCode)}, "the target answered " + t.answer.Status
 }
 
 // failed reports whether reading the body from the tool failed.
