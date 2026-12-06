@@ -130,6 +130,7 @@ func TestOneOutcomeRule(t *testing.T) {
 		"sandbox/sandbox.go:Run: runCtx.Err() == context.DeadlineExceeded":            "a container's own time limit, not a request",
 		"sandbox/sandbox.go:Run: errors.As(runErr, &exitErr)":                         "a container's exit code, not a request",
 		"sandbox/sandbox.go:failure: errors.Is(context.Cause(c.ctx), errEngineLimit)": "the engine command's own time limit (ADR 0076 item 7), not a request",
+		"sandbox/sandbox.go:lastLine: len(l) > 300":                                   "cuts an engine error's last line to 300 bytes for the report, not a request",
 		"waiter/waiter.go:ParseStatus: errors.Is(err, io.EOF)":                        "the end of the waiter's status file, not a request",
 	}
 

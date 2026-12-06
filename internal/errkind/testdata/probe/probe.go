@@ -8,6 +8,7 @@ package probe
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,6 +39,8 @@ type answer struct {
 }
 
 type code errkind.Status
+
+type wire struct{ Code errkind.Status }
 
 // Status decides by a status, however it is held.
 func Status(resp *http.Response) {
@@ -99,6 +103,20 @@ func Status(resp *http.Response) {
 		return s == 503 // decides
 	})
 	_ = []string{"a"}[status] // decides: an index by a status
+	// Forms /code-review found in the typed rule's first version.
+	ip := (*int)(&status) // decides: a pointer conversion out of Status
+	_ = *ip > 499
+	_ = reflect.ValueOf(&status).Elem().Int() // decides: a pointer to a status in an interface
+	_ = slices.Max(codes)                     // decides: outside code orders statuses
+	slices.Sort(codes)                        // decides
+	distinct := map[errkind.Status]bool{}
+	distinct[status] = true // decides: a set of statuses
+	_ = len(distinct) > 1
+	_ = codes[:status] // decides: a slice bound by a status
+	raw, _ := json.Marshal(wire{status})
+	var pl struct{ Code int }
+	_ = json.Unmarshal(raw, &pl)
+	_ = pl.Code == 503 // decides: a status's text decoded back
 	// Not decisions: a status shown, logged, kept or counted, and an
 	// outcome compared once OutcomeOf decided it.
 	_ = fmt.Sprintf("answered %d", status)
@@ -144,6 +162,18 @@ func (w Writer) WriteHeader(code int) { // decides: a status net/http hands to W
 	w.ResponseWriter.WriteHeader(code)
 }
 
+// half implements ResponseWriter only as a pointer; net/http still calls
+// its WriteHeader.
+type half struct{}
+
+func (*half) Header() http.Header         { return nil }
+func (*half) Write(b []byte) (int, error) { return len(b), nil }
+
+// WriteHeader has a value receiver.
+func (half) WriteHeader(code int) { // decides
+	_ = code >= 500
+}
+
 // Passer hands the code on and converts it: not a failure.
 type Passer struct{ http.ResponseWriter }
 
@@ -153,9 +183,12 @@ func (w Passer) WriteHeader(code int) {
 	_ = busy(errkind.Status(code))
 }
 
-type probeErr struct{}
+type probeErr struct{ late bool }
 
 func (probeErr) Error() string { return "busy" }
+
+// Timeout is an own error type's method.
+func (e probeErr) Timeout() bool { return e.late }
 
 // Errors decides by an error, however it is matched.
 func Errors(err error) {
@@ -177,7 +210,9 @@ func Errors(err error) {
 	if errors.As(err, &ne) { // decides
 		_ = ne.Timeout() // decides: a net.Error's method
 	}
-	var pe probeErr
+	pe := probeErr{late: err != nil}
+	_ = pe.Timeout()                                   // decides: an own error type's method
+	_ = len(err.Error()) == 3                          // decides: the length of an error's text
 	_ = strings.Contains(pe.Error(), "busy")           // decides: an own error's text
 	_ = errors.Is(errkind.Of(err), errkind.ErrTimeout) // decides
 	_ = os.IsTimeout(err)                              // decides
