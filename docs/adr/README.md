@@ -85,6 +85,7 @@ Each significant design decision is recorded as a short ADR before code is writt
 | [0081](0081-image-pull-retry.md) | A container image pull is retried when another attempt can change the answer: up to 4 attempts (waits 1, 2, 4 s), never on not found, refused, a pull limit, a full disk or a cancel; same digest every attempt; the gate pulls its own images through `.github/gate/pull.sh` (amends 0016) | Accepted |
 | [0082](0082-target-session.md) | SiegeKit's own URL checks send through a target session (`egress.Session`): `SendHeader`, one pacing rule, an injected clock and one place that decides each request's outcome; limit, login-wall and size judgements and request counting stay with each check (plan 03a) | Accepted |
 | [0083](0083-advisory-aliases.md) | An advisory is matched by any of its IDs: the scanner's aliases (Trivy `VendorIDs`, validated) let a known answer and the previous-run comparison follow a GHSA that got a CVE (amends 0039) | Accepted |
+| [0084](0084-session-counts.md) | Each URL check counts its requests and failures on its target session: one rule for every row, a new NotSent outcome, every session tallied on every exit (amends 0082, 0076) | Accepted |
 
 ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 
