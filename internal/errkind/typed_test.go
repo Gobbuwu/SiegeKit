@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -164,6 +165,10 @@ func (r *rule) holds(t types.Type, ptr bool, seen map[types.Type]bool) bool {
 		}
 	}
 	switch u := t.Underlying().(type) {
+	case *types.Interface:
+		// An any may hold either; one inside a container or a struct is
+		// decoded data (a ZAP plan's jobs), not followed.
+		return u.Empty() && len(seen) == 1
 	case *types.Pointer:
 		return ptr && r.holds(u.Elem(), ptr, seen)
 	case *types.Slice:
@@ -193,7 +198,7 @@ func (r *rule) reads(v ssa.Value, ptr bool) bool {
 	switch w := v.(type) {
 	case *ssa.Const, *ssa.Function, *ssa.Builtin:
 		return false
-	case *ssa.MakeInterface:
+	case *ssa.MakeInterface: // an any made from a value holds what it holds
 		return r.reads(w.X, ptr)
 	case *ssa.ChangeInterface:
 		return r.reads(w.X, ptr)
@@ -262,14 +267,12 @@ func (r *rule) isText(v ssa.Value, seen map[ssa.Value]bool) bool {
 		}
 		return slices.ContainsFunc(args, func(a ssa.Value) bool { return r.textArg(a, seen) })
 	case *ssa.UnOp:
-		if fa, ok := v.X.(*ssa.FieldAddr); ok && v.Op == token.MUL && r.fieldOf(fa.X, fa.Field) == r.text {
-			return true
-		}
-		if al, ok := v.X.(*ssa.Alloc); ok && v.Op == token.MUL {
-			for _, ref := range *al.Referrers() {
-				if st, ok := ref.(*ssa.Store); ok && st.Addr == al && r.isText(st.Val, seen) {
-					return true
-				}
+		if v.Op == token.MUL {
+			if fa, ok := v.X.(*ssa.FieldAddr); ok && r.fieldOf(fa.X, fa.Field) == r.text {
+				return true
+			}
+			if al := root(v.X); al != nil && r.writesText(al, seen) {
+				return true
 			}
 		}
 		return r.isText(v.X, seen)
@@ -281,6 +284,55 @@ func (r *rule) isText(v ssa.Value, seen map[ssa.Value]bool) bool {
 		return r.isText(v.X, seen) || r.isText(v.Y, seen)
 	case *ssa.Convert, *ssa.ChangeType, *ssa.Slice, *ssa.Index, *ssa.Lookup, *ssa.Extract, *ssa.MakeInterface, *ssa.ChangeInterface:
 		return r.isText(*v.(ssa.Instruction).Operands(nil)[0], seen)
+	}
+	return false
+}
+
+// root: the local variable an address is in, or nil.
+func root(a ssa.Value) *ssa.Alloc {
+	for {
+		switch x := a.(type) {
+		case *ssa.Alloc:
+			return x
+		case *ssa.FieldAddr:
+			a = x.X
+		case *ssa.IndexAddr:
+			a = x.X
+		default:
+			return nil
+		}
+	}
+}
+
+// writesText: its function writes a text into a local variable, any part
+// of it, or hands its address to an outside call that reads a text
+// (fmt.Sscan).
+func (r *rule) writesText(al *ssa.Alloc, seen map[ssa.Value]bool) bool {
+	for _, b := range al.Parent().Blocks {
+		for _, ins := range b.Instrs {
+			switch in := ins.(type) {
+			case *ssa.Store:
+				if root(in.Addr) == al && r.isText(in.Val, seen) {
+					return true
+				}
+			case ssa.CallInstruction:
+				if !r.outside(al.Parent(), in) {
+					continue
+				}
+				var args []ssa.Value
+				for _, a := range in.Common().Args {
+					args = append(append(args, a), variadic(a)...)
+				}
+				for i, a := range args {
+					if mi, ok := a.(*ssa.MakeInterface); ok {
+						args[i] = mi.X
+					}
+				}
+				if slices.ContainsFunc(args, func(a ssa.Value) bool { return root(a) == al }) && slices.ContainsFunc(in.Common().Args, func(a ssa.Value) bool { return r.textArg(a, seen) }) {
+					return true
+				}
+			}
+		}
 	}
 	return false
 }
@@ -433,7 +485,12 @@ func (r *rule) decide(fn *ssa.Function, ins ssa.Instruction) {
 	case *ssa.BinOp:
 		switch in.Op {
 		case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
-			if !isNil(in.X) && !isNil(in.Y) && (r.reads(in.X, false) || r.reads(in.Y, false)) {
+			// Interfaces are equal only with the same dynamic type, so
+			// both sides must be able to hold a status or an error.
+			// A text in an any is matched against any value.
+			x, y := r.reads(in.X, false), r.reads(in.Y, false)
+			iface := types.IsInterface(in.X.Type())
+			if !isNil(in.X) && !isNil(in.Y) && (!iface && (x || y) || iface && (x && y || r.isText(in.X, map[ssa.Value]bool{}) || r.isText(in.Y, map[ssa.Value]bool{}))) {
 				r.add(fn, in.Pos(), "a comparison", false)
 			}
 		default:
@@ -454,7 +511,7 @@ func (r *rule) decide(fn *ssa.Function, ins ssa.Instruction) {
 			r.add(fn, in.Pos(), "an index by a status", false)
 		}
 	case *ssa.TypeAssert:
-		if r.isStatus(in.AssertedType) || isErr(in.X.Type()) {
+		if r.isStatus(in.AssertedType) || isErr(in.AssertedType) || isErr(in.X.Type()) {
 			r.add(fn, in.Pos(), "a type assertion to a status or on an error", false)
 		}
 	case ssa.CallInstruction:
@@ -496,6 +553,34 @@ func typedDecisions(prog *ssa.Program, all map[*ssa.Function]bool, cg *callgraph
 			r.code = f
 		case "Status":
 			r.text = f
+		}
+	}
+	// Every method of SiegeKit's types, used or not: AllFunctions leaves
+	// out a method no code reaches, and a WriteHeader net/http calls may
+	// be one (injection of PR #122's WriteHeader form).
+	all = maps.Clone(all)
+	var addFn func(*ssa.Function)
+	addFn = func(f *ssa.Function) {
+		if f != nil && !all[f] {
+			all[f] = true
+			for _, a := range f.AnonFuncs {
+				addFn(a)
+			}
+		}
+	}
+	for _, p := range prog.AllPackages() {
+		if !strings.HasPrefix(p.Pkg.Path(), ownPath) {
+			continue
+		}
+		for _, m := range p.Members {
+			if ty, ok := m.(*ssa.Type); ok && !types.IsInterface(ty.Type()) && ty.Type().(*types.Named).TypeParams() == nil {
+				for _, t := range []types.Type{ty.Type(), types.NewPointer(ty.Type())} {
+					ms := prog.MethodSets.MethodSet(t)
+					for i := range ms.Len() {
+						addFn(prog.MethodValue(ms.At(i)))
+					}
+				}
+			}
 		}
 	}
 	var fns []*ssa.Function

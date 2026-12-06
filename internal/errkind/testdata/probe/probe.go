@@ -110,6 +110,8 @@ func Status(resp *http.Response) {
 	_ = errkind.OutcomeOf(errkind.Request{Status: status}) // decides: a second OutcomeOf
 }
 
+func sameAny(a, b any) bool { return a == b } // decides
+
 func busy(s errkind.Status) bool { return s == 503 } // decides: a parameter
 
 func later(a answer) bool { return a.code >= 500 } // decides: a struct field
@@ -183,7 +185,11 @@ func Errors(err error) {
 	_ = strings.Contains(fmt.Sprint(err), "reset")     // decides
 	_ = strings.Contains(fmt.Sprint(pe), "busy")       // decides: a concrete error's text
 	var x any = err
-	_ = x == any(io.EOF) // decides: an error in an any
+	_ = x == any(io.EOF)     // decides: an error in an any
+	_ = sameAny(err, io.EOF) // an error in an any, compared in sameAny
+	switch x.(type) {
+	case *net.OpError: // decides: an any's error type
+	}
 	// Not decisions: whether there is an error, errors that say how a run
 	// or a file read ended (ADR 0085), and an error shown.
 	_ = err != nil
@@ -241,4 +247,10 @@ func Drift(resp *http.Response, err error) {
 	_ = x == "503"                       // decides: a status's text in an any
 	n, _ := strconv.Atoi(fmt.Sprint(st)) // decides: a number from a status's text
 	_ = n == 503                         // decides
+	var m int
+	_, _ = fmt.Sscan(fmt.Sprint(st), &m)
+	_ = m == 503 // decides: a number scanned from a status's text
+	var a answer
+	a.note = err.Error()
+	_ = a.note == "EOF" // decides: an error's text in a local struct
 }
