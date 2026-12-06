@@ -86,6 +86,7 @@ Each significant design decision is recorded as a short ADR before code is writt
 | [0082](0082-target-session.md) | SiegeKit's own URL checks send through a target session (`egress.Session`): `SendHeader`, one pacing rule, an injected clock and one place that decides each request's outcome; limit, login-wall and size judgements and request counting stay with each check (plan 03a) | Accepted |
 | [0083](0083-advisory-aliases.md) | An advisory is matched by any of its IDs: the scanner's aliases (Trivy `VendorIDs`, validated) let a known answer and the previous-run comparison follow a GHSA that got a CVE (amends 0039) | Accepted |
 | [0084](0084-session-counts.md) | Each URL check counts its requests and failures on its target session: one rule for every row, a new NotSent outcome, every session tallied on every exit (amends 0082, 0076) | Accepted |
+| [0085](0085-outcome-rule-data-flow.md) | The outcome rule finds decisions by data flow, not by how they are written: a status followed from `Response.StatusCode`, every inspection of an error, a probe package of every known form (amends 0076) | Accepted |
 
 ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 

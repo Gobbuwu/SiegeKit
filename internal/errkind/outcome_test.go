@@ -5,15 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"go/constant"
 	"go/parser"
 	"go/token"
-	"go/types"
 	"maps"
 	"os"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -82,101 +79,88 @@ func TestOutcomeOf(t *testing.T) {
 // counted into decides a request outcome itself instead of calling
 // OutcomeOf (fresh reviews of PR #102 found the same answer judged
 // differently in three places, and decisions in files a list of files left
-// out): a status compared with a number from 100 to 599, an
-// http.Status name or status/100; a switch case on those; an error kind
-// read with errors.Is or errors.As on errkind's or syscall's errors, with
-// errkind.Of, or with a Timeout method. allowed lists the decisions that
-// are the one place for their own rule.
+// out). It finds a decision by data flow, not by how it is written
+// (flowDecisions, ADR 0085). allowed lists the decisions that are the one
+// place for their own rule, or that read a status or an error for something
+// other than how a request ended.
 func TestOneOutcomeRule(t *testing.T) {
 	// The rule reads what feeds the counts, wherever it is (option c, PR
 	// #102: round 5 found decisions in files a list left out): every
 	// function that writes a failure count, a gap, the proxy's stop or the
 	// spec result, and every function those can call (feedsCounts).
 	// allowed lists, by "dir/file.go:func: decision", the decisions in that
-	// reach that are the one place for their own rule, or that read a
-	// status for something else, such as what an answer shows once
-	// OutcomeOf decided it was answered.
+	// reach that are allowed.
 	allowed := map[string]string{
-		"publicmaps/publicmaps.go:SpecPathAnswer: status == 200":            "what an answer at a spec path shows (ADR 0076 item 5)",
-		"publicmaps/publicmaps.go:SpecPathAnswer: status == 404":            "what an answer at a spec path shows (ADR 0076 item 5)",
-		"publicmaps/publicmaps.go:SpecPathAnswer: status == 410":            "what an answer at a spec path shows (ADR 0076 item 5)",
-		"siegekit/urltarget.go:findSpec: status != 200":                     "a spec URL the person named must answer 200; anything else fails, as on main",
-		"ffuf/ffuf.go:ToFindings: res.Status < 100":                         "a tool's own report, read for findings",
-		"ffuf/ffuf.go:ToFindings: res.Status > 599":                         "a tool's own report, read for findings",
-		"runner/gitleaks.go:readRepoConfig: errors.Is(err, syscall.ELOOP)":  "a file that is a link, not a request",
-		"egress/watch.go:Matches: b.Page.Status != 0":                       "the host-block watch compares an answer with the block page (ADR 0071), not an outcome",
-		"sandbox/sandbox.go:Run: res.ExitCode >= 125":                       "container exit codes, not statuses",
-		"sandbox/sandbox.go:Run: res.ExitCode <= 127":                       "container exit codes, not statuses",
-		"sandbox/sandbox.go:Run: res.ExitCode == 137":                       "container exit codes, not statuses",
-		"waiter/waiter.go:ParseStatus: st.Exit > 255":                       "an exit code's range, not a status",
-		"authz/write.go:answerIDs: status < 200":                            "IDs are read only from a 2xx answer in the HAR file the person recorded, not a request SiegeKit sent",
-		"authz/write.go:answerIDs: status >= 300":                           "IDs are read only from a 2xx answer in the HAR file the person recorded, not a request SiegeKit sent",
-		"backend/backend.go:Check: status == http.StatusOK":                 "a too-large 200 holds data (what an answer shows, after OutcomeOf)",
-		"backend/backend.go:Check: a.Status == http.StatusOK":               "what an answered request for a name shows, after OutcomeOf",
-		"backend/backend.go:Check: a.Status == http.StatusUnauthorized":     "what an answered request for a name shows, after OutcomeOf",
-		"backend/backend.go:Check: a.Status == http.StatusForbidden":        "what an answered request for a name shows, after OutcomeOf",
-		"backend/backend.go:Check: a.Status == http.StatusNotFound":         "what an answered request for a name shows, after OutcomeOf",
-		"manifest/manifest.go:Validate: c > 125":                            "an exit code's range, not a status",
-		"verify/verify.go:checkWellKnown: resp.StatusCode != http.StatusOK": "the ownership proof must answer 200; anything else fails it",
-		"relay/relay.go:Serve: errors.Is(err, net.ErrClosed)":               "the relay's own listener closing, not a request",
-		"egress/egress.go:IsBlocked: errors.As(err, &b)":                    "SiegeKit's own stop on a block page (ADR 0071), not how a request ended",
+		"publicmaps/publicmaps.go:SpecPathAnswer: status == 200":                       "what an answer at a spec path shows (ADR 0076 item 5)",
+		"publicmaps/publicmaps.go:SpecPathAnswer: status == 404":                       "what an answer at a spec path shows (ADR 0076 item 5)",
+		"publicmaps/publicmaps.go:SpecPathAnswer: status == 410":                       "what an answer at a spec path shows (ADR 0076 item 5)",
+		"siegekit/urltarget.go:findSpec: status != 200":                                "a spec URL the person named must answer 200; anything else fails, as on main",
+		"backend/backend.go:Check: status == http.StatusOK":                            "a too-large 200 holds data (what an answer shows, after OutcomeOf)",
+		"backend/backend.go:Check: a.Status == http.StatusOK":                          "what an answered request for a name shows, after OutcomeOf",
+		"backend/backend.go:Check: a.Status == http.StatusUnauthorized":                "what an answered request for a name shows, after OutcomeOf",
+		"backend/backend.go:Check: a.Status == http.StatusForbidden":                   "what an answered request for a name shows, after OutcomeOf",
+		"backend/backend.go:Check: a.Status == http.StatusNotFound":                    "what an answered request for a name shows, after OutcomeOf",
+		"verify/verify.go:checkWellKnown: resp.StatusCode != http.StatusOK":            "the ownership proof must answer 200; anything else fails it",
+		"ratelimit/form.go:differs: a.Status != page.Status":                           "an answer's shape against the form page's own (guard G1, ADR 0069), not how a request ended",
+		"egress/watch.go:Like: a.Status != b.Status":                                   "the host-block watch compares an answer's shape with the block page (ADR 0071), not an outcome",
+		"egress/watch.go:Matches: b.Page.Status != 0":                                  "the host-block watch compares an answer with the block page (ADR 0071), not an outcome",
+		"egress/watch.go:Matches: status == b.Page.Status":                             "the host-block watch compares an answer with the block page (ADR 0071), not an outcome",
+		"egress/watch.go:Begin: s.Status != w.base.Status":                             "the host-block watch compares the start page with its baseline (ADR 0071), not an outcome",
+		"egress/watch.go:End: page.Status != base.Status":                              "the host-block watch compares the start page with its baseline (ADR 0071), not an outcome",
+		"egress/watch.go:Read: err == io.EOF":                                          "the watch's count of a body read to its end (ADR 0071), not an outcome",
+		"egress/egress.go:IsBlocked: errors.As(err, &b)":                               "SiegeKit's own stop on a block page (ADR 0071), not how a request ended",
+		"egress/egress.go:forward: resp.StatusCode != http.StatusSwitchingProtocols":   "a protocol switch has no answer to judge; whether ReverseProxy switched decides it (ADR 0076 item 11)",
+		"egress/egress.go:RoundTrip: resp.StatusCode == http.StatusSwitchingProtocols": "a protocol switch has no answer to judge; whether ReverseProxy switched decides it (ADR 0076 item 11)",
+		"egress/egress.go:facts: t.answer.StatusCode == http.StatusSwitchingProtocols": "a protocol switch has no answer to judge; whether ReverseProxy switched decides it (ADR 0076 item 11)",
+		"egress/egress.go:Read: err != io.EOF":                                         "the tool's body ended, which is no failed read: a fact OutcomeOf decides on (ADR 0076 item 11)",
+		"egress/egress.go:Read: errors.Is(err, http.ErrBodyReadAfterClose)":            "a read after the transport closed the tool's body is not the tool giving up: a fact (ADR 0076 item 11)",
+		"egress/egress.go:Read: err != io.EOF #2":                                      "the target's body ended, which is no failed read: a fact OutcomeOf decides on (ADR 0076 item 11)",
+		"egress/egress.go:Read: errors.Is(err, http.ErrBodyReadAfterClose) #2":         "a read after the proxy closed the target's body is not the target's failure: a fact (ADR 0076 item 11)",
+		"relay/relay.go:Serve: errors.Is(err, net.ErrClosed)":                          "the relay's own listener closing, not a request",
+		"runner/active.go:RunTargetOnly: errors.Is(err, http.ErrServerClosed)":         "the proxy's own server closing, not a request",
+		"runner/active.go:withoutCanceled: err.(interface{ Unwrap() []error })":        "splits a joined error to drop the run's own cancel, not a request",
+		"runner/runner.go:Run: errors.As(err, &na)":                                    "a check that does not apply to the source, not a request",
+		"runner/runner.go:Run: errors.Is(err, checks.ErrTooManyFiles)":                 "the file cap (ADR 0067), not a request",
+		"runner/runner.go:runPlugin: errors.Is(err, checks.ErrTooManyFiles)":           "the file cap (ADR 0067), not a request",
+		"runner/runner.go:repoIgnores: errors.Is(err, checks.ErrTooManyFiles)":         "the file cap (ADR 0067), not a request",
+		"runner/gitleaks.go:readRepoConfig: errors.Is(err, syscall.ELOOP)":             "a file that is a link, not a request",
+		"checks/checks.go:HasFile: errors.Is(err, errFound)":                           "the file walk's own stop when it finds a match, not a request",
+		"sandbox/sandbox.go:Run: runCtx.Err() == context.DeadlineExceeded":             "a container's own time limit, not a request",
+		"sandbox/sandbox.go:Run: errors.As(runErr, &exitErr)":                          "a container's exit code, not a request",
+		"sandbox/sandbox.go:failure: errors.Is(context.Cause(c.ctx), errEngineLimit)":  "the engine command's own time limit (ADR 0076 item 7), not a request",
+		"waiter/waiter.go:ParseStatus: errors.Is(err, io.EOF)":                         "the end of the waiter's status file, not a request",
 	}
 
 	root := filepath.Join("..", "..")
 	sinks, files := countSinks(t, root)
-	scope, pkgs := feedsCounts(t, root, sinks)
-	typed := typedDecisions(pkgs)
-	used := map[string]bool{}
-	checked := 0
-	for _, f := range files {
-		src, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		checked++
-		dir := filepath.Base(filepath.Dir(f))
-		abs, err := filepath.Abs(f)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ds := outcomeDecisions(t, filepath.Base(f), src)
-		seen := map[string]bool{}
-		for _, d := range ds {
-			seen[d.pos[strings.Index(d.pos, ":"):]] = true
-		}
-		for _, d := range typed[abs] {
-			if !seen[d.pos[strings.Index(d.pos, ":"):]] {
-				ds = append(ds, d)
-			}
-		}
-		occurs := map[string]int{}
-		for _, d := range ds {
-			fn := d.fn
-			if fn == "(top level)" {
-				// A function literal in a package variable: the call
-				// graph names it after the package's init (round 7).
-				fn = "init"
-			}
-			if !scope[dir+":"+fn] {
-				continue
-			}
-			// A decision is allowed, not its function, and each time it
-			// is written: a second one in the same function, the same
-			// text included, is checked (fresh review rounds 6 and 7, PR
-			// #102: R2-1 could come back inside findSpec).
-			k := dir + "/" + filepath.Base(f) + ":" + d.fn + ": " + d.text
-			if occurs[k]++; occurs[k] > 1 {
-				k += fmt.Sprintf(" #%d", occurs[k])
-			}
-			if allowed[k] != "" {
-				used[k] = true
-				continue
-			}
-			t.Errorf("%s: %s decides a request outcome; use errkind.OutcomeOf", f, d)
-		}
+	if len(files) < 80 {
+		t.Fatalf("read %d files", len(files))
 	}
-	if checked < 80 {
-		t.Fatalf("checked %d files", checked)
+	pkgs, prog, cg := loadProgram(t, root)
+	scope := feedsCounts(cg, sinks)
+	const probe = "github.com/Gobbuwu/SiegeKit/internal/errkind/testdata/probe"
+	ds := flowDecisions(prog, cg, pkgs, func(f *ssa.Function) bool { return scope[funcKey(f)] || pkgPath(f) == probe })
+	used := map[string]bool{}
+	occurs := map[string]int{}
+	probeLines := map[int][]string{}
+	for _, d := range ds {
+		if d.dir == "probe" {
+			probeLines[d.line] = append(probeLines[d.line], d.String())
+			continue
+		}
+		// A decision is allowed, not its function, and each time it is
+		// written: a second one in the same function, the same text
+		// included, is checked (fresh review rounds 6 and 7, PR #102:
+		// R2-1 could come back inside findSpec).
+		k := d.dir + "/" + d.file + ":" + d.fn + ": " + d.text
+		if occurs[k]++; occurs[k] > 1 {
+			k += fmt.Sprintf(" #%d", occurs[k])
+		}
+		if allowed[k] != "" {
+			used[k] = true
+			continue
+		}
+		t.Errorf("%s decides a request outcome; use errkind.OutcomeOf (allow key %q)", d, k)
 	}
 	for k := range allowed {
 		if !used[k] {
@@ -206,27 +190,19 @@ func TestOneOutcomeRule(t *testing.T) {
 			t.Errorf("%s is not in the rule's reach", fn)
 		}
 	}
-	// The rule finds what it is for, and not comments or strings.
-	probe := `package x
-func f(s int, e error, ne interface{ Timeout() bool }) bool {
-	_ = errkind.Of(e)
-	_ = errors.Is(e, errkind.ErrTimeout)
-	_ = errors.Is(e, syscall.ECONNRESET)
-	_ = ne.Timeout()
-	switch s {
-	case 503:
+	// The rule finds what it is for, and nothing else: in the probe, the
+	// lines marked "// decides" and no others.
+	src, err := os.ReadFile(filepath.Join("testdata", "probe", "probe.go"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	_ = errkind.OutcomeOf(errkind.Request{Status: s})
-	_ = errkind.OutcomeOf(errkind.Request{Err: e})
-	_ = status != 0 || r.StatusCode == 0 || n != 0
-	_ = errors.Is(e, context.DeadlineExceeded) || os.IsTimeout(e)
-	return s >= 500 || s == http.StatusTooManyRequests || s >= http.StatusInternalServerError || s/100 == 5 || s == 503 || len(v) > 100 || s != http.StatusSwitchingProtocols
-}
-// 429 and >= 500 in a comment
-var v = "408 or 500"
-`
-	if d := outcomeDecisions(t, "x.go", []byte(probe)); len(d) != 15 {
-		t.Errorf("found %d: %v, want 15", len(d), d)
+	for i, l := range strings.Split(string(src), "\n") {
+		want := strings.Contains(l, "// decides")
+		if got := probeLines[i+1]; want && got == nil {
+			t.Errorf("probe.go:%d decides but is not found: %s", i+1, strings.TrimSpace(l))
+		} else if !want && got != nil {
+			t.Errorf("probe.go:%d is found but does not decide: %v", i+1, got)
+		}
 	}
 	// The proxy records each request from one place (forward's deferred
 	// decision), so no hook can count it a second time.
@@ -248,133 +224,13 @@ var v = "408 or 500"
 
 // decision is one outcome decision: where, what kind, the function it is
 // in and its source text.
-type decision struct{ pos, what, fn, text string }
+type decision struct {
+	pos, what, dir, file, fn, text string
+	line                           int
+}
 
 func (d decision) String() string {
 	return fmt.Sprintf("%s: %s in %s (%s)", d.pos, d.what, d.fn, d.text)
-}
-
-// outcomeDecisions lists the outcome decisions in Go source, by how they
-// are written; typedDecisions adds those only types show.
-func outcomeDecisions(t *testing.T, name string, src []byte) []decision {
-	t.Helper()
-	fs := token.NewFileSet()
-	file, err := parser.ParseFile(fs, name, src, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	isStatus := func(e ast.Expr) bool {
-		switch e := e.(type) {
-		case *ast.BasicLit:
-			n, err := strconv.Atoi(e.Value)
-			return e.Kind == token.INT && err == nil && n >= 100 && n <= 599
-		case *ast.SelectorExpr:
-			x, ok := e.X.(*ast.Ident)
-			// A protocol upgrade is not an outcome: it has no answer to judge.
-			return ok && x.Name == "http" && strings.HasPrefix(e.Sel.Name, "Status") && e.Sel.Name != "StatusSwitchingProtocols"
-		case *ast.BinaryExpr:
-			l, ok := e.Y.(*ast.BasicLit)
-			return e.Op == token.QUO && ok && l.Value == "100"
-		}
-		return false
-	}
-	// A status read by its name, such as status != 0 (fresh review round
-	// 4, PR #102: that counted an answer that broke off as answered).
-	isStatusName := func(e ast.Expr) bool {
-		var n string
-		switch e := e.(type) {
-		case *ast.Ident:
-			n = e.Name
-		case *ast.SelectorExpr:
-			n = e.Sel.Name
-		}
-		n = strings.ToLower(n)
-		return n == "status" || n == "statuscode"
-	}
-	isInt := func(e ast.Expr) bool {
-		l, ok := e.(*ast.BasicLit)
-		return ok && l.Kind == token.INT
-	}
-	isKind := func(e ast.Expr) bool {
-		s, ok := e.(*ast.SelectorExpr)
-		if !ok {
-			return false
-		}
-		x, ok := s.X.(*ast.Ident)
-		if !ok {
-			return false
-		}
-		switch x.Name {
-		case "errkind":
-			return strings.HasPrefix(s.Sel.Name, "Err")
-		case "syscall", "net":
-			return true
-		case "context", "os":
-			// A deadline; a cancel is how a run ends, not a request.
-			return strings.HasSuffix(s.Sel.Name, "DeadlineExceeded")
-		}
-		return false
-	}
-	isLen := func(e ast.Expr) bool { // a length, such as len(host) > 100
-		c, ok := e.(*ast.CallExpr)
-		if !ok {
-			return false
-		}
-		id, ok := c.Fun.(*ast.Ident)
-		return ok && id.Name == "len"
-	}
-	var out []decision
-	for _, d := range file.Decls {
-		fn := "(top level)"
-		if fd, ok := d.(*ast.FuncDecl); ok {
-			fn = fd.Name.Name
-		}
-		decisions := 0
-		ast.Inspect(d, func(n ast.Node) bool {
-			add := func(what string) {
-				out = append(out, decision{fs.Position(n.Pos()).String(), what, fn, string(src[fs.Position(n.Pos()).Offset:fs.Position(n.End()).Offset])})
-			}
-			switch n := n.(type) {
-			case *ast.BinaryExpr:
-				switch n.Op {
-				case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
-					if (isStatus(n.X) || isStatus(n.Y)) && !isLen(n.X) && !isLen(n.Y) ||
-						isStatusName(n.X) && isInt(n.Y) || isStatusName(n.Y) && isInt(n.X) {
-						add("a status comparison")
-					}
-				}
-			case *ast.CaseClause:
-				for _, e := range n.List {
-					if isStatus(e) {
-						add("a status case")
-					}
-				}
-			case *ast.CallExpr:
-				switch f := n.Fun.(type) {
-				case *ast.SelectorExpr:
-					x, _ := f.X.(*ast.Ident)
-					switch {
-					case x != nil && x.Name == "errkind" && f.Sel.Name == "Of":
-						add("errkind.Of")
-					case x != nil && x.Name == "errors" && (f.Sel.Name == "Is" || f.Sel.Name == "As") && len(n.Args) == 2 && isKind(n.Args[1]):
-						add("an error kind")
-					case x != nil && x.Name == "os" && f.Sel.Name == "IsTimeout":
-						add("an error kind")
-					case f.Sel.Name == "Timeout" && len(n.Args) == 0:
-						add("a Timeout method")
-					case x != nil && x.Name == "errkind" && f.Sel.Name == "OutcomeOf":
-						// One request is decided once: a second call in
-						// one function decides it again (round 4).
-						if decisions++; decisions > 1 {
-							add("a second errkind.OutcomeOf")
-						}
-					}
-				}
-			}
-			return true
-		})
-	}
-	return out
 }
 
 // countSinks returns, as "pkg:func", every function under root's cmd and
@@ -434,17 +290,16 @@ func countSinks(t *testing.T, root string) (map[string]bool, []string) {
 	return sinks, files
 }
 
-// feedsCounts returns, as "pkg:func", the sinks and every function they
-// call, by a typed call graph of the whole program, the standard library
-// too (VTA, golang.org/x/tools): a call through an interface or a function
-// value is followed to the functions it can reach, so a method net/http
-// calls (a body's Read) or a function passed as a value (RunTargetOnly) is
-// in the reach (fresh review round 6, PR #102: a reach by name missed
-// both). A closure counts as the function it is written in.
-func feedsCounts(t *testing.T, root string, sinks map[string]bool) (map[string]bool, []*packages.Package) {
+// loadProgram builds the SSA of cmd, internal and the rule's probe, the
+// standard library too, and its typed call graph (VTA, golang.org/x/tools):
+// a call through an interface or a function value is followed to the
+// functions it can reach, so a method net/http calls (a body's Read) or a
+// function passed as a value (RunTargetOnly) is in the reach (fresh review
+// round 6, PR #102: a reach by name missed both).
+func loadProgram(t *testing.T, root string) ([]*packages.Package, *ssa.Program, *callgraph.Graph) {
 	t.Helper()
 	cfg := &packages.Config{Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports | packages.NeedDeps | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo | packages.NeedTypesSizes, Dir: root}
-	pkgs, err := packages.Load(cfg, "./cmd/...", "./internal/...")
+	pkgs, err := packages.Load(cfg, "./cmd/...", "./internal/...", "./internal/errkind/testdata/probe")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -453,35 +308,38 @@ func feedsCounts(t *testing.T, root string, sinks map[string]bool) (map[string]b
 	}
 	prog, _ := ssautil.AllPackages(pkgs, ssa.InstantiateGenerics)
 	prog.Build()
-	cg := vta.CallGraph(ssautil.AllFunctions(prog), cha.CallGraph(prog))
-	key := func(f *ssa.Function) string {
-		for f.Parent() != nil {
-			f = f.Parent()
-		}
-		if o := f.Origin(); o != nil {
-			f = o
-		}
-		if f.Pkg == nil || !strings.HasPrefix(f.Pkg.Pkg.Path(), "github.com/Gobbuwu/SiegeKit/") {
-			return ""
-		}
-		n := f.Name()
-		if i := strings.IndexAny(n, "$["); i >= 0 {
-			n = n[:i]
-		}
-		return path.Base(f.Pkg.Pkg.Path()) + ":" + n
+	return pkgs, prog, vta.CallGraph(ssautil.AllFunctions(prog), cha.CallGraph(prog))
+}
+
+// funcKey names a SiegeKit function as "pkg:func", a closure by the
+// function it is written in; anything else is "".
+func funcKey(f *ssa.Function) string {
+	f = top(f)
+	if f.Pkg == nil || !strings.HasPrefix(f.Pkg.Pkg.Path(), ownPath) {
+		return ""
 	}
+	n := f.Name()
+	if i := strings.IndexAny(n, "$["); i >= 0 {
+		n = n[:i]
+	}
+	return path.Base(f.Pkg.Pkg.Path()) + ":" + n
+}
+
+// feedsCounts returns, as "pkg:func", the sinks and every function they
+// call by the typed call graph, and the sinks' direct callers.
+func feedsCounts(cg *callgraph.Graph, sinks map[string]bool) map[string]bool {
 	in := maps.Clone(sinks)
 	seen := map[*callgraph.Node]bool{}
 	var stack []*callgraph.Node
 	for f, n := range cg.Nodes {
-		if f != nil && sinks[key(f)] {
+		if f != nil && sinks[funcKey(f)] {
 			stack = append(stack, n)
 			// A sink's direct callers decide what reaches it, such as
 			// which names a check notes (fresh review round 7, PR #102).
 			// Their other callees are not followed: that takes in the
 			// own checks ADR 0076 item 4 lists as not counting yet.
 			for _, e := range n.In {
-				if k := key(e.Caller.Func); k != "" {
+				if k := funcKey(e.Caller.Func); k != "" {
 					in[k] = true
 				}
 			}
@@ -494,132 +352,14 @@ func feedsCounts(t *testing.T, root string, sinks map[string]bool) (map[string]b
 			continue
 		}
 		seen[n] = true
-		if k := key(n.Func); k != "" {
+		if k := funcKey(n.Func); k != "" {
 			in[k] = true
 		}
 		for _, e := range n.Out {
 			stack = append(stack, e.Callee)
 		}
 	}
-	return in, pkgs
-}
-
-// typedDecisions lists, by file, the outcome decisions only types show
-// (fresh review round 7, PR #102): a constant from 100 to 599 however it is
-// named, in a comparison, a case or a list of ints; and errors.Is or
-// errors.As whose target is an error, or an error type, of a package whose
-// errors say how a request ended.
-func typedDecisions(pkgs []*packages.Package) map[string][]decision {
-	errPkgs := map[string]bool{"io": true, "net": true, "os": true, "syscall": true, "context": true, "net/http": false,
-		"github.com/Gobbuwu/SiegeKit/internal/errkind": true, "github.com/Gobbuwu/SiegeKit/internal/egress": true}
-	notOutcome := map[string]bool{"context.Canceled": true, "os.ErrNotExist": true, "os.ErrExist": true, "os.ErrPermission": true, "io.EOF": true}
-	out := map[string][]decision{}
-	for _, pkg := range pkgs {
-		info := pkg.TypesInfo
-		status := func(e ast.Expr) bool {
-			tv, ok := info.Types[e]
-			if !ok || tv.Value == nil || tv.Value.Kind() != constant.Int {
-				return false
-			}
-			// A byte or rune, such as '{', is a character, not a status.
-			if b, ok := tv.Type.Underlying().(*types.Basic); ok && (b.Kind() == types.Uint8 || b.Kind() == types.Int32 || b.Kind() == types.UntypedRune) {
-				return false
-			}
-			n, ok := constant.Int64Val(tv.Value)
-			// A protocol upgrade is not an outcome: it has no answer to
-			// judge (as outcomeDecisions).
-			return ok && n >= 100 && n <= 599 && n != 101
-		}
-		fromErrPkg := func(o types.Object) bool {
-			return o != nil && o.Pkg() != nil && errPkgs[o.Pkg().Path()] && !notOutcome[o.Pkg().Name()+"."+o.Name()]
-		}
-		for _, file := range pkg.Syntax {
-			src, err := os.ReadFile(pkg.Fset.Position(file.Pos()).Filename)
-			if err != nil {
-				continue
-			}
-			for _, d := range file.Decls {
-				fn := "(top level)"
-				if fd, ok := d.(*ast.FuncDecl); ok {
-					fn = fd.Name.Name
-				}
-				ast.Inspect(d, func(n ast.Node) bool {
-					add := func(at ast.Node, what string) {
-						p := pkg.Fset.Position(at.Pos())
-						out[p.Filename] = append(out[p.Filename], decision{fmt.Sprintf("%s:%d:%d", filepath.Base(p.Filename), p.Line, p.Column), what, fn, string(src[p.Offset:pkg.Fset.Position(at.End()).Offset])})
-					}
-					switch n := n.(type) {
-					case *ast.BinaryExpr:
-						switch n.Op {
-						case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
-							if (status(n.X) || status(n.Y)) && !isLenCall(n.X) && !isLenCall(n.Y) {
-								add(n, "a status comparison")
-							}
-						}
-					case *ast.CaseClause:
-						for _, e := range n.List {
-							if status(e) {
-								add(e, "a status case")
-							}
-						}
-					case *ast.CompositeLit:
-						for _, e := range n.Elts {
-							if status(e) {
-								add(n, "a list of statuses")
-								break
-							}
-						}
-					case *ast.CallExpr:
-						f, ok := n.Fun.(*ast.SelectorExpr)
-						if !ok || len(n.Args) != 2 {
-							break
-						}
-						if x, ok := f.X.(*ast.Ident); !ok || x.Name != "errors" {
-							break
-						}
-						switch f.Sel.Name {
-						case "Is":
-							var o types.Object
-							switch a := n.Args[1].(type) {
-							case *ast.Ident:
-								o = info.Uses[a]
-							case *ast.SelectorExpr:
-								o = info.Uses[a.Sel]
-							}
-							if fromErrPkg(o) {
-								add(n, "an error kind")
-							}
-						case "As":
-							if u, ok := n.Args[1].(*ast.UnaryExpr); ok && u.Op == token.AND {
-								t := info.TypeOf(u.X)
-								for {
-									p, ok := t.(*types.Pointer)
-									if !ok {
-										break
-									}
-									t = p.Elem()
-								}
-								if nt, ok := t.(*types.Named); ok && fromErrPkg(nt.Obj()) {
-									add(n, "an error type")
-								}
-							}
-						}
-					}
-					return true
-				})
-			}
-		}
-	}
-	return out
-}
-
-func isLenCall(e ast.Expr) bool {
-	c, ok := e.(*ast.CallExpr)
-	if !ok {
-		return false
-	}
-	id, ok := c.Fun.(*ast.Ident)
-	return ok && id.Name == "len"
+	return in
 }
 
 // A tally's answered requests are exactly the outcomes Answer counts.
