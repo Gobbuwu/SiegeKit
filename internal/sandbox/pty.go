@@ -19,10 +19,7 @@ func openPTY() (ptm, pts *os.File, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	name, err := ptsName(ptm)
-	if err == nil {
-		pts, err = os.OpenFile(name, os.O_RDWR|syscall.O_NOCTTY, 0) // #nosec G304 -- the kernel's name for this pty's terminal end
-	}
+	pts, err = openPeer(ptm)
 	if err == nil {
 		// 40 rows, 160 columns: Podman draws no bars in a 0x0 window.
 		ws := [4]uint16{40, 160, 0, 0}

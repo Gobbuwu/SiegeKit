@@ -88,8 +88,9 @@ func TestProgressRule(t *testing.T) {
 		{"docker redraw of the same bytes", []string{docker("67.11MB"), docker("67.11MB")}, 1},
 		{"podman bytes move", []string{podman("28.6MiB", "3.7 MiB/s"), podman("29.1MiB", "3.7 MiB/s")}, 2},
 		{"podman stalled redraw, speed decays", []string{podman("28.6MiB", "3.7 MiB/s"), podman("28.6MiB", "3.7 MiB/s"), podman("28.6MiB", "1.2 MiB/s"), podman("28.6MiB", "0 B/s")}, 1},
-		{"timer ticks", []string{"\x1b[2K\r25f1d6b1951a: Extracting 1 s\r", "\x1b[2K\r25f1d6b1951a: Extracting 2 s\r", "\x1b[2K\r25f1d6b1951a: Extracting 12 s\r"}, 1},
-		{"eta ticks", []string{"blob x 1.0MiB / 9.0MiB 1m2s\n", "blob x 1.0MiB / 9.0MiB 1m1s\n", "blob x 1.0MiB / 9.0MiB 59s\n"}, 1},
+		// Docker 29's extraction with the containerd store shows only a
+		// timer while it writes the layer: progress, not a stall.
+		{"extraction timer ticks", []string{"\x1b[2K\r25f1d6b1951a: Extracting 1 s\r", "\x1b[2K\r25f1d6b1951a: Extracting 2 s\r", "\x1b[2K\r25f1d6b1951a: Extracting 12 s\r"}, 3},
 		{"new state", []string{"e19ca0ab7d07: Pulling fs layer\n", "e19ca0ab7d07: Download complete\n", "e19ca0ab7d07: Pull complete\n"}, 3},
 		{"line split across reads", []string{"e19ca0ab7d07: Down", "loading 1MB/2MB\r", "e19ca0ab7d07: Downloading 1MB/2MB\r"}, 1},
 		{"blank and control-only lines", []string{"\r\n\x1b[2K\r\n   \n"}, 0},
@@ -235,7 +236,9 @@ func TestPullChildHoldsTerminal(t *testing.T) {
 // downloads are slow or stall, on the engine CI runs (ADR 0086): a slow
 // download that keeps moving is never ended, and a stalled one is ended
 // and repeated. It shows that the engine prints progress on the terminal
-// SiegeKit gives it (rootless Podman, Docker, amd64 and arm64 in CI).
+// SiegeKit gives it (rootless Podman and rootful Docker, amd64 and arm64
+// in CI). A rootless Docker daemon cannot reach the host's 127.0.0.1, so
+// there both pulls fail to connect.
 func TestPullStallRealEngine(t *testing.T) {
 	e := engine(t)
 	reg := newSlowRegistry(t)

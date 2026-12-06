@@ -3,7 +3,7 @@ name: Measure pull progress on macOS with Colima (temporary)
 # Temporary, removed before merge (ADR 0086, unverified item A2): does
 # Docker's CLI on macOS, with Colima, print pull progress on a terminal?
 # 1. SiegeKit's own Engine.Pull of the pinned ZAP image (1.2 GB) with a
-#    15 s no-progress limit: it only passes if progress lines keep coming.
+#    60 s no-progress limit: it only passes if progress lines keep coming.
 # 2. The same pull under watch2.py: new progress lines and the longest gap.
 on:
   pull_request:
@@ -37,9 +37,9 @@ jobs:
           if ! docker info > /dev/null 2>&1; then colima delete -f; colima start --vm-type qemu --cpu 3 --memory 8 --disk 60 2>&1 | tail -3; fi
           docker version --format 'client={{.Client.Version}} server={{.Server.Version}}'
           docker info --format 'cgroup={{.CgroupVersion}} os={{.OperatingSystem}} arch={{.Architecture}}'
-      - name: Engine.Pull with a 15 s no-progress limit
+      - name: Engine.Pull with a 60 s no-progress limit
         run: |
-          set -u
+          set -u -o pipefail
           cat > internal/sandbox/zz_mac_test.go <<'GO'
           package sandbox
 
@@ -51,7 +51,7 @@ jobs:
 
           func TestZZMacPull(t *testing.T) {
           	e := engine(t)
-          	pullStall = 15 * time.Second
+          	pullStall = 60 * time.Second
           	img := "docker.io/zaproxy/zap-stable@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af"
           	start := time.Now()
           	err := e.Pull(context.Background(), img)

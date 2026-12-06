@@ -7,6 +7,15 @@ import (
 	"unsafe"
 )
 
+// openPeer opens the pty's terminal end by its name.
+func openPeer(ptm *os.File) (*os.File, error) {
+	name, err := ptsName(ptm)
+	if err != nil {
+		return nil, err
+	}
+	return os.OpenFile(name, os.O_RDWR|syscall.O_NOCTTY, 0) // #nosec G304 -- the kernel's name for this pty's terminal end
+}
+
 // ptsName grants and unlocks the pty and names its terminal end (macOS:
 // TIOCPTYGRANT, TIOCPTYUNLK, TIOCPTYGNAME, as posix_openpt's grantpt,
 // unlockpt and ptsname do).

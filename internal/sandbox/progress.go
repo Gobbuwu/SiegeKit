@@ -24,9 +24,10 @@ var (
 	// clears), OSC (titles, ended by BEL or ST) or a two-byte escape.
 	escape = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b[@-Z\\-_]`)
 	// moving is text that changes while no byte arrives: a speed
-	// ("3.8 MiB/s", frozen or decaying in a stall) or a timer ("Extracting
-	// 3 s", an ETA such as "1m2s").
-	moving = regexp.MustCompile(`\d+(?:\.\d+)?\s*[kKMGT]?i?B/s|(?:\d+(?:\.\d+)?\s?(?:ms|h|m|s))+\b`)
+	// ("3.8 MiB/s", frozen or decaying in a stall). A timer is kept:
+	// Docker's "Extracting 3 s" ticks while it writes a layer to disk,
+	// which is progress, and neither engine showed one in a stall.
+	moving = regexp.MustCompile(`\d+(?:\.\d+)?\s*[kKMGT]?i?B/s`)
 )
 
 // lineMax bounds a line kept while waiting for its end.
@@ -39,7 +40,7 @@ const seenMax = 100_000
 var seenSeed = maphash.MakeSeed()
 
 // progress reads a pull's terminal output (ADR 0086). Progress is a line,
-// with its control sequences, speeds and timers taken out, that was not
+// with its control sequences and speeds taken out, that was not
 // seen before: Docker writes nothing while a download stalls, and Podman
 // redraws the same bars. tail keeps the lines without control sequences,
 // for the engine's error line (ADR 0081).

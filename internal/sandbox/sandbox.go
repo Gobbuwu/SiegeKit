@@ -1027,7 +1027,12 @@ func (e *Engine) pullOnce(ctx context.Context, image string) (out string, stalle
 		case <-p.moved:
 			idle.Reset(pullStall)
 		case <-idle.C:
-			stop(errNoProgress)
+			select {
+			case err = <-exited: // it ended on its own: its answer stands
+				waiting = false
+			default:
+				stop(errNoProgress)
+			}
 		}
 	}
 	// The engine's last lines may still be in the terminal. A child that
@@ -1041,7 +1046,7 @@ func (e *Engine) pullOnce(ctx context.Context, image string) (out string, stalle
 		case <-time.After(time.Second):
 		}
 	}
-	return p.output(), errors.Is(context.Cause(pctx), errNoProgress), err
+	return p.output(), err != nil && errors.Is(context.Cause(pctx), errNoProgress), err
 }
 
 // pullAnswer reads a failed pull's engine output once, for the repeat,

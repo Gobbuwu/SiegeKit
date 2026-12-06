@@ -387,8 +387,8 @@ func Install(ctx context.Context, eng Engine, ex runner.Executor, deps, chosen [
 	}
 	un := map[string]report.Unavailable{}
 	hasImage := map[string]bool{}
-	// stalled names, per registry, the image whose download stalled on
-	// every attempt (ADR 0086): the registry's other images are not tried,
+	// stalled names, per registry, the image whose last download attempt
+	// stalled (ADR 0086): the registry's other images are not tried,
 	// so a stalled registry costs one image's attempts, not every image's.
 	stalled := map[string]string{}
 	for _, d := range deps {
