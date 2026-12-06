@@ -104,7 +104,7 @@ func start(t *testing.T, u *upstream, scheme, host string, edit func(*Config)) (
 	return p, c, fmt.Sprintf("%s://%s:%d", scheme, host, u.port())
 }
 
-func get(t *testing.T, c *http.Client, rawURL string, edit func(*http.Request)) (int, string, error) {
+func get(t *testing.T, c *http.Client, rawURL string, edit func(*http.Request)) (errkind.Status, string, error) {
 	t.Helper()
 	req, _ := http.NewRequest(http.MethodGet, rawURL, nil)
 	req.Header.Set("User-Agent", "tool/1.0")
@@ -117,7 +117,7 @@ func get(t *testing.T, c *http.Client, rawURL string, edit func(*http.Request)) 
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, string(b), nil
+	return errkind.Status(resp.StatusCode), string(b), nil
 }
 
 func TestHTTPTarget(t *testing.T) {
@@ -1001,7 +1001,7 @@ func upgrade(t *testing.T, c *http.Client, origin string) {
 	if err != nil {
 		return
 	}
-	if rw, ok := resp.Body.(io.ReadWriteCloser); ok && resp.StatusCode == http.StatusSwitchingProtocols {
+	if rw, ok := resp.Body.(io.ReadWriteCloser); ok && errkind.Status(resp.StatusCode) == http.StatusSwitchingProtocols {
 		fmt.Fprint(rw, "ping")
 		io.ReadFull(rw, make([]byte, 4))
 	}
