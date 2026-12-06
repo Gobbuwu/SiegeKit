@@ -355,6 +355,20 @@ func (r *rule) outside(fn *ssa.Function, site ssa.CallInstruction) bool {
 	return len(cs) == 0 || slices.ContainsFunc(cs, func(f *ssa.Function) bool { return !own(f) && !isOutcomeOf(f) })
 }
 
+// printing: a call into fmt, log or log/slog, which makes text of its
+// ...any arguments and keeps none (code review: slices.Insert takes ...any
+// too, and keeps it).
+func (r *rule) printing(fn *ssa.Function, site ssa.CallInstruction) bool {
+	cs := r.callees(fn, site)
+	return len(cs) > 0 && !slices.ContainsFunc(cs, func(f *ssa.Function) bool {
+		switch pkgPath(f) {
+		case "fmt", "log", "log/slog":
+			return false
+		}
+		return true
+	})
+}
+
 // errorText: c is an Error() method call, any error type's.
 func errorText(c *ssa.CallCommon) bool {
 	if c.IsInvoke() {
@@ -755,7 +769,7 @@ func typedDecisions(prog *ssa.Program, all map[*ssa.Function]bool, cg *callgraph
 		}
 	}
 	var fns []*ssa.Function
-	toText := map[ssa.Value]bool{} // a Status as an outside call's ...any argument
+	toText := map[ssa.Value]bool{} // a Status as a printing call's ...any argument
 	for f := range all {
 		if !own(f) || f.Blocks == nil {
 			continue
@@ -768,7 +782,7 @@ func typedDecisions(prog *ssa.Program, all map[*ssa.Function]bool, cg *callgraph
 		}
 		for _, b := range f.Blocks {
 			for _, ins := range b.Instrs {
-				if call, ok := ins.(ssa.CallInstruction); ok && call.Common().Signature().Variadic() && r.outside(f, call) {
+				if call, ok := ins.(ssa.CallInstruction); ok && call.Common().Signature().Variadic() && r.printing(f, call) {
 					for _, e := range variadic(call.Common().Args[len(call.Common().Args)-1]) {
 						toText[e] = true
 					}
@@ -839,7 +853,7 @@ func typedDecisions(prog *ssa.Program, all map[*ssa.Function]bool, cg *callgraph
 							n = e
 						}
 					}
-				case *ast.BinaryExpr, *ast.CallExpr, *ast.IndexExpr, *ast.TypeAssertExpr, *ast.SelectorExpr, *ast.Field:
+				case *ast.BinaryExpr, *ast.CallExpr, *ast.IndexExpr, *ast.SliceExpr, *ast.TypeAssertExpr, *ast.SelectorExpr, *ast.Field, *ast.KeyValueExpr, *ast.CompositeLit, *ast.UnaryExpr, *ast.StarExpr:
 				default:
 					continue
 				}

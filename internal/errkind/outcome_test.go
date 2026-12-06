@@ -215,6 +215,9 @@ func TestOneOutcomeRule(t *testing.T) {
 			t.Errorf("probe.go:%d is found %d times, want %d: %s %v", i+1, len(got), want, strings.TrimSpace(l), got)
 		}
 	}
+	if got := probeLines[0]; got != nil {
+		t.Errorf("found in the probe with no position: %v", got)
+	}
 	// The proxy records each request from one place (forward's deferred
 	// decision), so no hook can count it a second time.
 	var records int
