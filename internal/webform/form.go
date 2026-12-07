@@ -94,7 +94,7 @@ func Read(b []byte) *Page {
 		case endTag(lower, i, "select"):
 			sel = nil
 		}
-		name, attrs, end := htmltag.Read(b, lower, i, maxValue)
+		name, attrs, _, end := htmltag.Read(b, lower, i, maxValue)
 		i = end
 		switch name {
 		case "base":

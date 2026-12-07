@@ -8,6 +8,7 @@ package htmltag
 import (
 	"bytes"
 	"html"
+	"slices"
 )
 
 // Read reads the tag that starts at page[i] ('<'). lower is page with ASCII
@@ -15,17 +16,18 @@ import (
 // name in lower case ("" for an end tag, a doctype or a stray '<'), its
 // attributes (names in lower case, the first of each kept, values decoded
 // and not trimmed; an attribute with no value is ""), and the index after
-// the tag. A value longer than maxValue bytes is left out.
-func Read(page, lower []byte, i, maxValue int) (string, map[string]string, int) {
+// the tag. A value longer than maxValue bytes is left out, and its
+// attribute's name is in long, so a caller can count what it did not read.
+func Read(page, lower []byte, i, maxValue int) (name string, attrs map[string]string, long []string, end int) {
 	n := i + 1
 	for n < len(page) && isNameByte(page[n]) {
 		n++
 	}
 	if n == i+1 {
-		return "", nil, i + 1
+		return "", nil, nil, i + 1
 	}
-	name := string(lower[i+1 : n])
-	attrs := map[string]string{}
+	name = string(lower[i+1 : n])
+	attrs = map[string]string{}
 	p := n
 	for p < len(page) {
 		for p < len(page) && (IsSpace(page[p]) || page[p] == '/') {
@@ -35,7 +37,7 @@ func Read(page, lower []byte, i, maxValue int) (string, map[string]string, int) 
 			break
 		}
 		if page[p] == '>' {
-			return name, attrs, p + 1
+			return name, attrs, long, p + 1
 		}
 		s := p
 		for p < len(page) && !IsSpace(page[p]) && page[p] != '=' && page[p] != '>' && page[p] != '/' {
@@ -72,11 +74,17 @@ func Read(page, lower []byte, i, maxValue int) (string, map[string]string, int) 
 				val = string(page[s:p])
 			}
 		}
-		if _, ok := attrs[an]; !ok && len(val) <= maxValue {
-			attrs[an] = html.UnescapeString(val)
+		// The first of each name is kept, as a browser does, even when it
+		// is too long to read: a later one is never used in its place.
+		if _, ok := attrs[an]; !ok && !slices.Contains(long, an) {
+			if len(val) <= maxValue {
+				attrs[an] = html.UnescapeString(val)
+			} else {
+				long = append(long, an)
+			}
 		}
 	}
-	return name, attrs, min(p, len(page))
+	return name, attrs, long, min(p, len(page))
 }
 
 // IsSpace reports whether c is HTML white space.

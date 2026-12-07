@@ -3,9 +3,11 @@ package urlcheck
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/Gobbuwu/SiegeKit/internal/backend"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/ratelimit"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
@@ -117,5 +119,35 @@ func TestPublicMapsFailedPath(t *testing.T) {
 	r := report.Run{Plugins: []report.PluginResult{p}}
 	if h := r.Headline(); !strings.Contains(h, "1 request(s) in 1 check(s) got a server error (5xx) from the target or its backend.") || strings.Contains(h, "got no answer") {
 		t.Errorf("headline %q", h)
+	}
+}
+
+// TestStartPageCapsAreGaps: a file the start-page fetch left out for one
+// of its caps is a gap of every check that reads the fetched files, since
+// each could have found something in it (ADR 0087).
+func TestStartPageCapsAreGaps(t *testing.T) {
+	gaps := []report.Gap{
+		{Cause: report.GapOverLimit, Path: "/late.js", Detail: "not fetched: over the 200-request limit"},
+		{Cause: report.GapTooLarge, Path: "/big.js", Detail: "an answer over 10 MiB, not scanned"},
+	}
+	res := appFiles
+	res.Gaps = gaps
+	local := map[string]string{"002-main.js": `createClient("http://localhost:54321","` + anonJWT() + `");x.from("todos");supabase.storage.from("avatars")`}
+	var calls []backendCall
+	s := newScan(t, backendInputs(t, "http://127.0.0.1:54321"), Deps{Resolver: backendResolver, Collect: collect(res, local, nil), BackendCheck: backendFake(backend.Result{Tested: 1, Requests: 1, Empty: 1}, nil, &calls)}, backend.ID, served.ID, "public-maps")
+	gitleaks(t, s, noLeaks)
+	o := run(t, s)
+	for _, id := range []string{served.ID, "public-maps", backend.ID} {
+		if p := o.get(t, id); p.Status() != report.Ran || !slices.Equal(p.Gaps(), gaps) || p.Completeness() != report.WithGaps {
+			t.Errorf("%s: %+v gaps %+v\n%s", id, p, p.Gaps(), o.out)
+		}
+	}
+
+	var scalls []storageCall
+	var asks []StorageAsk
+	s = newScan(t, storageInputs(t, "http://localhost:54321"), Deps{Resolver: storageResolver, Collect: collect(res, local, nil), StorageWrite: storageFake(&scalls), ConfirmStorage: confirmAs("typed phrase", "", "", &asks)}, backend.StorageID)
+	o = run(t, s)
+	if p := o.get(t, backend.StorageID); len(scalls) != 1 || !slices.Equal(p.Gaps(), gaps) {
+		t.Errorf("storage: %d calls, %+v gaps %+v\n%s", len(scalls), p, p.Gaps(), o.out)
 	}
 }

@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"net/url"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
@@ -118,7 +120,7 @@ type GapCause string
 
 // Gap causes.
 const (
-	GapTooLarge  GapCause = "too-large"  // a file over the size a check reads
+	GapTooLarge  GapCause = "too-large"  // a file, answer or link over the size a check reads
 	GapTooDeep   GapCause = "too-deep"   // a folder deeper than a check descends
 	GapNotParsed GapCause = "not-parsed" // the tool could not parse the file
 	GapOverLimit GapCause = "over-limit" // more items than the check takes
@@ -132,6 +134,23 @@ type Gap struct {
 	Path   string `json:"path"`
 	Detail string `json:"detail,omitempty"`
 }
+
+// URLGapPath is the path of a request for a gap's Path: the part before
+// any query or fragment, so no token in a query reaches a report (ADR
+// 0087). p is a request path as SiegeKit sends it, starting with "/".
+func URLGapPath(p string) string {
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		p = p[:i]
+	}
+	if p == "" {
+		return "/"
+	}
+	return p
+}
+
+// URLPath is URLGapPath for u: its escaped path alone, with no scheme,
+// host, user, query or fragment.
+func URLPath(u *url.URL) string { return URLGapPath(u.EscapedPath()) }
 
 // MaxGaps is how many gaps a check lists; GapCount counts the rest.
 const MaxGaps = 200

@@ -152,6 +152,8 @@ func (s *Scan) runBackend(ctx context.Context, c *collected, pr *report.Finish) 
 	p, src, envKey := s.backendPlan, s.Repo, s.SupabaseKey
 	pr.SetInput(s.Backend.String())
 	pr.AddGaps(SourceGaps(src)...)
+	// A script not fetched may name a table or path (ADR 0087).
+	pr.AddGaps(c.res.Gaps...)
 	if c.err != nil {
 		return failed("the app's start page and scripts could not be fetched: %v", c.err)
 	}
@@ -282,6 +284,8 @@ var storageCheck = &Check{
 // to the check finish pr.
 func (s *Scan) runStorage(ctx context.Context, pr *report.Finish, col *collected, stdout io.Writer) (fs []findings.Finding, interrupted bool) {
 	pr.AddGaps(SourceGaps(s.Repo)...)
+	// A script not fetched may name a bucket or folder (ADR 0087).
+	pr.AddGaps(col.res.Gaps...)
 	failed := func(format string, a ...any) ([]findings.Finding, bool) {
 		pr.Fail("", fmt.Sprintf(format, a...))
 		return nil, false
