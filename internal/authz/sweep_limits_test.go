@@ -224,15 +224,18 @@ func TestHarvestOrderAndTimes(t *testing.T) {
 func strconvQuote(s string) string { b, _ := json.Marshal(s); return string(b) }
 
 // TestSweepOverLimitIsGap: each filled route past MaxSweep is a gap of
-// access-control's, by its path with no query (ADR 0087).
+// access-control's, by the spec's path template with no query, so no
+// filled value reaches the report (ADR 0087).
 func TestSweepOverLimitIsGap(t *testing.T) {
-	h := &HAR{Requests: []Request{{Method: "GET", Path: "/api/x", Header: http.Header{"Cookie": {"s=A"}}}}, FromSweep: MaxSweep}
-	h.AddSweepRoutes([]SpecRoute{{Path: "/a"}, {Path: "/b"}}, "")
+	h := &HAR{Requests: []Request{{Method: "GET", Path: "/api/x", Header: http.Header{"Cookie": {"s=A"}}}}, FromSweep: MaxSweep, ids: newIDSet()}
+	h.ids.add("id", "s3ss10nT0ken99") // a value harvested from A's recording
+	h.AddSweepRoutes([]SpecRoute{{Path: "/a"}, {Path: "/b"}, {Path: "/u/{id}", Params: []SpecParam{{Name: "id", In: "path", Required: true}}}}, "")
 	want := []report.Gap{
 		{Cause: report.GapOverLimit, Path: "/a", Detail: "a swept route, not replayed: over the route sweep's 500-request limit"},
 		{Cause: report.GapOverLimit, Path: "/b", Detail: "a swept route, not replayed: over the route sweep's 500-request limit"},
+		{Cause: report.GapOverLimit, Path: "/u/{id}", Detail: "a swept route, not replayed: over the route sweep's 500-request limit"},
 	}
-	if h.SweepOverLimit != 2 || !slices.Equal(h.Gaps, want) {
+	if h.SweepOverLimit != 3 || !slices.Equal(h.Gaps, want) {
 		t.Errorf("over %d, gaps %+v", h.SweepOverLimit, h.Gaps)
 	}
 }
