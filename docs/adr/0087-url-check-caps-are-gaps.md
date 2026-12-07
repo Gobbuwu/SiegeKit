@@ -3,7 +3,7 @@
 - Status: Accepted (coordinator, full control of 2026-12-01; build plan `url-caps/build-plan.md` approved 2026-12-07 06:00Z with the recommended answers Q1 to Q8)
 - Date: 2026-12-07
 - Amends: [0067](0067-checks-finish-or-say-so.md) (build PR 1's note "the caps of SiegeKit's URL checks get their own PR"; decision 8, "every cap in SiegeKit's own checks, typed"), [0032](0032-served-secrets.md) (served files), [0035](0035-access-control-replay.md) and [0052](0052-route-sweep.md) (replay and sweep caps), [0037](0037-backend-live-check.md) (names), [0047](0047-recorded-requests-to-zap.md) (recorded requests), [0049](0049-write-replay.md) item 6 (write caps), [0053](0053-routes-from-server-code.md) (server code), [0055](0055-rate-limit-pages.md) (answers over 2 MiB), [0058](0058-storage-write-test.md) (locations)
-- Related: plan-01-02-03.md item 01b (served-secrets' over-limit count, `coderoutes.Truncated`, `TooDeep`)
+- Related: threat model T9 (gap paths); plan-01-02-03.md item 01b (served-secrets' over-limit count, `coderoutes.Truncated`, `TooDeep`)
 - Serves: DoD 1.7 (every check flags any gap on every run, including output caps)
 
 ## Context
