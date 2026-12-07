@@ -48,4 +48,4 @@ Unit tests (development sandbox, linux/amd64, Go 1.27.4, 2026-12-07): `TestLinks
 
 ## Unverified
 
-- rate-limit's form mode on a form page over 2 MiB: from reading `ratelimit/form.go` (`try` returns the page GET's error), the check fails with "did not answer" in its reason, as on main. Not tested; its wording is queued in M2.
+- rate-limit's form mode on a form page over 2 MiB: from reading `ratelimit/form.go` (`try` returns the page GET's error), the check fails with "did not answer" in its reason, as on main. Not tested; its wording is queued in M2. Accepted by the coordinator by name, 2026-12-07 07:22Z.
