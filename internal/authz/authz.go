@@ -132,8 +132,7 @@ type HAR struct {
 	// DELETE requests to the target's origin, bodies included and static
 	// files left out, for ZAP's attack scan (ADR 0047). This check
 	// replays only their GET and HEAD requests.
-	Recorded          []RecordedRequest
-	RecordedOverLimit int // past MaxRecorded
+	Recorded []RecordedRequest
 	// Gaps names each request access-control left out for a cap: over
 	// MaxRequests, or swept over MaxSweep; RecordedGaps each recorded
 	// request zap-active did not get, over MaxRecorded. Paths carry no
@@ -144,7 +143,7 @@ type HAR struct {
 // leftOut names the request to p as a gap of access-control's, for the
 // cap detail names.
 func (h *HAR) leftOut(p, detail string) {
-	h.Gaps = append(h.Gaps, report.Gap{Cause: report.GapOverLimit, Path: report.URLGapPath(p), Detail: detail})
+	h.Gaps = append(h.Gaps, report.URLGap(report.GapOverLimit, p, detail))
 }
 
 // MaxRecorded is how many recorded requests go to ZAP (ADR 0047).
@@ -249,7 +248,7 @@ func ParseHAR(data []byte, t *target.URL) (*HAR, error) {
 		if u.RawQuery != "" {
 			p += "?" + u.RawQuery
 		}
-		h.addRecorded(method, t.Origin()+p, r.Headers, r.PostData, seenRec)
+		h.addRecorded(method, t.Origin(), p, r.Headers, r.PostData, seenRec)
 		if method != http.MethodGet && method != http.MethodHead {
 			h.OtherMethod++
 			continue
@@ -305,8 +304,9 @@ func replayHeaders(in []harHeader) http.Header {
 // addRecorded keeps a request for ZAP's attack scan (ADR 0047): its
 // method, URL (origin, path and query), the headers a replay may send and
 // the body with its type. seen drops duplicates of the same method, URL and
-// body; at most MaxRecorded are kept.
-func (h *HAR) addRecorded(method, u string, headers []harHeader, pd *harPostData, seen map[string]bool) {
+// body; at most MaxRecorded are kept. p is the URL's path and query.
+func (h *HAR) addRecorded(method, origin, p string, headers []harHeader, pd *harPostData, seen map[string]bool) {
+	u := origin + p
 	var body, mime string
 	if pd != nil {
 		body, mime = pd.Text, pd.MimeType
@@ -317,12 +317,7 @@ func (h *HAR) addRecorded(method, u string, headers []harHeader, pd *harPostData
 	}
 	seen[key] = true
 	if len(h.Recorded) == MaxRecorded {
-		h.RecordedOverLimit++
-		pathOnly := "/"
-		if pu, err := url.Parse(u); err == nil {
-			pathOnly = report.URLPath(pu)
-		}
-		h.RecordedGaps = append(h.RecordedGaps, report.Gap{Cause: report.GapOverLimit, Path: pathOnly, Detail: fmt.Sprintf("%s not sent to ZAP: over the %d-request limit on recorded requests", method, MaxRecorded)})
+		h.RecordedGaps = append(h.RecordedGaps, report.URLGap(report.GapOverLimit, p, fmt.Sprintf("%s not sent to ZAP: over the %d-request limit on recorded requests", method, MaxRecorded)))
 		return
 	}
 	hd := replayHeaders(headers)
@@ -483,11 +478,7 @@ func (r Result) Gaps() []report.Gap { return tooLargeGaps(r.TooLarge) }
 
 // tooLargeGaps names each path in paths as an answer over MaxAnswer.
 func tooLargeGaps(paths []string) []report.Gap {
-	out := make([]report.Gap, 0, len(paths))
-	for _, p := range paths {
-		out = append(out, report.Gap{Cause: report.GapTooLarge, Path: p, Detail: "an answer over 2 MiB, not read, so not compared"})
-	}
-	return out
+	return report.GapsAt(report.GapTooLarge, fmt.Sprintf("an answer over %d MiB, not read, so not compared", MaxAnswer>>20), paths...)
 }
 
 // Check replays the requests one at a time, at most rate per second. acc

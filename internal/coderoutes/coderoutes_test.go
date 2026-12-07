@@ -595,7 +595,7 @@ func TestWalkRule(t *testing.T) {
 	if r.TooDeep != 1 {
 		t.Errorf("too deep %d, want 1", r.TooDeep)
 	}
-	if want := []report.Gap{{Cause: report.GapTooDeep, Path: deep + "d", Detail: "a folder deeper than 40 levels, not read for routes"}}; !slices.Equal(r.Gaps, want) {
+	if want := []report.Gap{{Cause: report.GapTooDeep, Path: deep + "d/", Detail: "a folder deeper than 40 levels, not read for routes"}}; !slices.Equal(r.Gaps, want) {
 		t.Errorf("gaps %+v", r.Gaps)
 	}
 	// The checks' walker reads the same files.

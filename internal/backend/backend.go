@@ -285,7 +285,7 @@ func Names(lists ...[]string) (names, left []string) {
 func LeftOutGaps(kind Kind, left []string) []report.Gap {
 	out := make([]report.Gap, 0, len(left))
 	for _, n := range left {
-		out = append(out, report.Gap{Cause: report.GapOverLimit, Path: report.URLGapPath(RequestPath(kind, n, "")), Detail: fmt.Sprintf("not tested: over the %d-name limit", MaxNames)})
+		out = append(out, report.URLGap(report.GapOverLimit, RequestPath(kind, n, ""), fmt.Sprintf("not tested: over the %d-name limit", MaxNames)))
 	}
 	return out
 }

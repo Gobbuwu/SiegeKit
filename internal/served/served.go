@@ -15,7 +15,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -215,10 +214,11 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 			return c.res, ctx.Err()
 		case errors.Is(err, errLimit):
 			c.res.OverLimit += len(queue) - i
+			over := fmt.Sprintf("over the %d-request limit", MaxRequests)
 			for _, left := range queue[i:] {
-				what := "not fetched: over the " + strconv.Itoa(MaxRequests) + "-request limit"
+				what := "not fetched: " + over
 				if left.probe {
-					what = "a guessed source map, not tried: over the " + strconv.Itoa(MaxRequests) + "-request limit"
+					what = "a guessed source map, not tried: " + over
 				}
 				c.gap(report.GapOverLimit, left.u, what)
 			}
@@ -229,7 +229,7 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 			return c.res, nil
 		case o == errkind.TooLarge:
 			c.res.TooLarge++
-			c.gap(report.GapTooLarge, u, "an answer over 10 MiB, not scanned")
+			c.gap(report.GapTooLarge, u, fmt.Sprintf("an answer over %d MiB, not scanned", MaxFileSize>>20))
 			continue
 		case it.probe && (o != errkind.Answered || a.Status != http.StatusOK || !IsSourceMap(a.Body)):
 			// Most sites answer a missing file with an error or their

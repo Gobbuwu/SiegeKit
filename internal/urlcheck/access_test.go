@@ -310,7 +310,7 @@ func TestWriteReplay(t *testing.T) {
 // tries over their limits (ADR 0087).
 func TestAccessCapsAreGaps(t *testing.T) {
 	left := report.Gap{Cause: report.GapOverLimit, Path: "/api/x/100", Detail: "GET not replayed: over the 100-request limit"}
-	code := report.Gap{Cause: report.GapTooDeep, Path: "deep/d", Detail: "a folder deeper than 40 levels, not read for routes"}
+	code := report.Gap{Cause: report.GapTooDeep, Path: "deep/d/", Detail: "a folder deeper than 40 levels, not read for routes"}
 	big := report.Gap{Cause: report.GapTooLarge, Path: "/big", Detail: "an answer over 2 MiB, not read, so not compared"}
 	in := harInputs(t, mustURL(t, site), harEntries(t, "http://localhost:3000/rest/basket/1"))
 	in.HARUser, in.SessionB = "alice", session("Bearer B")

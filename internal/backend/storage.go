@@ -326,11 +326,7 @@ type StorageResult struct {
 
 // Gaps names each location where an answer was too large to read (ADR 0087).
 func (r StorageResult) Gaps() []report.Gap {
-	out := make([]report.Gap, 0, len(r.TooLarge))
-	for _, p := range r.TooLarge {
-		out = append(out, report.Gap{Cause: report.GapTooLarge, Path: p, Detail: fmt.Sprintf("an answer over %d KiB, not read", maxStorageAnswer>>10)})
-	}
-	return out
+	return report.GapsAt(report.GapTooLarge, fmt.Sprintf("an answer over %d KiB, not read", maxStorageAnswer>>10), r.TooLarge...)
 }
 
 // Written is the outcomes whose upload was accepted.

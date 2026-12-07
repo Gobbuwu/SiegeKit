@@ -563,8 +563,8 @@ func TestParseHARRecorded(t *testing.T) {
 	}
 	data, _ = json.Marshal(many)
 	h, err = ParseHAR(data, tu)
-	if err != nil || len(h.Recorded) != MaxRecorded || h.RecordedOverLimit != 3 {
-		t.Fatalf("limit: %d %d %v", len(h.Recorded), h.RecordedOverLimit, err)
+	if err != nil || len(h.Recorded) != MaxRecorded || len(h.RecordedGaps) != 3 {
+		t.Fatalf("limit: %d %d %v", len(h.Recorded), len(h.RecordedGaps), err)
 	}
 	// zap-active's: each by its path, with no origin or query (ADR 0087).
 	if len(h.RecordedGaps) != 3 || h.RecordedGaps[0] != (report.Gap{Cause: report.GapOverLimit, Path: "/x/100", Detail: "POST not sent to ZAP: over the 100-request limit on recorded requests"}) || len(h.Gaps) != 0 {

@@ -156,17 +156,15 @@ type Result struct {
 // Gaps names each request an answer to was too large to read, so a limit
 // message in its text was not seen (ADR 0087).
 func (r Result) Gaps() []report.Gap {
-	out := make([]report.Gap, 0, len(r.TooLarge))
-	for _, p := range r.TooLarge {
-		out = append(out, report.Gap{Cause: report.GapTooLarge, Path: p, Detail: "an answer over 2 MiB: its status was read, not its text, so a limit message in it was not seen"})
-	}
-	return out
+	return report.GapsAt(report.GapTooLarge, fmt.Sprintf("an answer over %d MiB: its status was read, not its text, so a limit message in it was not seen", MaxAnswer>>20), r.TooLarge...)
 }
 
-// tooLarge adds p's path to r.TooLarge, once.
-func (r *Result) tooLarge(p string) {
-	if p = report.URLGapPath(p); !slices.Contains(r.TooLarge, p) {
-		r.TooLarge = append(r.TooLarge, p)
+// tooLarge adds each path of ps to r.TooLarge, once.
+func (r *Result) tooLarge(ps ...string) {
+	for _, p := range ps {
+		if p = report.URLGapPath(p); !slices.Contains(r.TooLarge, p) {
+			r.TooLarge = append(r.TooLarge, p)
+		}
 	}
 }
 
@@ -329,9 +327,7 @@ func Check(ctx context.Context, sess *egress.Session, e *Endpoint, n int) (Resul
 		}
 		s, err := e.try(ctx, sess, wrong, name)
 		if s != nil {
-			for _, p := range s.tooLarge {
-				r.tooLarge(p)
-			}
+			r.tooLarge(s.tooLarge...)
 		}
 		if err != nil || s == nil {
 			if ctx.Err() != nil {

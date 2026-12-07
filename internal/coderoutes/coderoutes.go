@@ -115,7 +115,7 @@ func FromPath(root string) (Result, error) {
 	var jsRes jsResult
 	jsCount, total := 0, int64(0)
 	gap := func(cause report.GapCause, path, detail string) {
-		rel := filepath.Base(path)
+		rel := filepath.Base(path) // --source is one file
 		if st.IsDir() {
 			if r, err := filepath.Rel(root, path); err == nil {
 				rel = r
@@ -132,7 +132,7 @@ func FromPath(root string) (Result, error) {
 		switch {
 		case size > MaxFileSize:
 			res.TooBig++
-			gap(report.GapTooLarge, path, "a source file over 64 MiB, not read for routes")
+			gap(report.GapTooLarge, path, fmt.Sprintf("a source file over %d MiB, not read for routes", MaxFileSize>>20))
 			return nil
 		case len(goFiles)+jsCount >= MaxFiles:
 			res.TooBig++
@@ -140,7 +140,7 @@ func FromPath(root string) (Result, error) {
 			return nil
 		case total+size > MaxTotalSize:
 			res.TooBig++
-			gap(report.GapOverLimit, path, "not read for routes: over the 512 MiB limit on all files")
+			gap(report.GapOverLimit, path, fmt.Sprintf("not read for routes: over the %d MiB limit on all files", MaxTotalSize>>20))
 			return nil
 		}
 		// A file it cannot read is an error, as one it cannot list or stat
@@ -183,7 +183,8 @@ func FromPath(root string) (Result, error) {
 				}
 				if strings.Count(rel, string(filepath.Separator)) >= checks.MaxDepth {
 					res.TooDeep++
-					gap(report.GapTooDeep, path, fmt.Sprintf("a folder deeper than %d levels, not read for routes", checks.MaxDepth))
+					// Named as the file checks name a folder (checks.gaps).
+					res.Gaps = append(res.Gaps, report.Gap{Cause: report.GapTooDeep, Path: filepath.ToSlash(rel) + "/", Detail: fmt.Sprintf("a folder deeper than %d levels, not read for routes", checks.MaxDepth)})
 					return filepath.SkipDir
 				}
 				return nil

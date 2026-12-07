@@ -421,7 +421,7 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 		seen[key] = true
 		if len(kept) == MaxWrites {
 			w.OverLimit++
-			w.Gaps = append(w.Gaps, report.Gap{Cause: report.GapOverLimit, Path: report.URLGapPath(p), Detail: fmt.Sprintf("%s not replayed: over the %d-write limit", method, MaxWrites)})
+			w.Gaps = append(w.Gaps, report.URLGap(report.GapOverLimit, p, fmt.Sprintf("%s not replayed: over the %d-write limit", method, MaxWrites)))
 			continue
 		}
 		kept = append(kept, pending{index: i, w: wr})
@@ -438,7 +438,7 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 	w.Writes = append(w.Writes, tries...)
 	w.TriesOverLimit = len(left)
 	for _, l := range left {
-		w.Gaps = append(w.Gaps, report.Gap{Cause: report.GapOverLimit, Path: report.URLGapPath(l.Path), Detail: fmt.Sprintf("%s on account A's object, not tried: over the %d-try limit", l.Method, MaxTries)})
+		w.Gaps = append(w.Gaps, report.URLGap(report.GapOverLimit, l.Path, fmt.Sprintf("%s on account A's object, not tried: over the %d-try limit", l.Method, MaxTries)))
 	}
 	return w, nil
 }

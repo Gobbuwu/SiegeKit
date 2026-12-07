@@ -160,6 +160,20 @@ func URLGapPath(p string) string {
 // host, user, query or fragment.
 func URLPath(u *url.URL) string { return URLGapPath(u.EscapedPath()) }
 
+// URLGap is a gap at the request path p, as URLGapPath names it.
+func URLGap(cause GapCause, p, detail string) Gap {
+	return Gap{Cause: cause, Path: URLGapPath(p), Detail: detail}
+}
+
+// GapsAt is a gap at each of paths, all with cause and detail.
+func GapsAt(cause GapCause, detail string, paths ...string) []Gap {
+	out := make([]Gap, 0, len(paths))
+	for _, p := range paths {
+		out = append(out, Gap{Cause: cause, Path: p, Detail: detail})
+	}
+	return out
+}
+
 // MaxGaps is how many gaps a check lists; GapCount counts the rest.
 const MaxGaps = 200
 
