@@ -146,6 +146,10 @@ func TestOpen(t *testing.T) {
 		"html":  func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "<html>") },
 		"json":  func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{"Version":"1.0"}`) },
 		"login": func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "auth", http.StatusUnauthorized) },
+		// An answer over maxAnswer is not read: it fails (ADR 0087).
+		"too large": func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, `{"Version":"v1.27.11","Messages":0,"x":"`+strings.Repeat("a", maxAnswer)+`"}`)
+		},
 	} {
 		srv := httptest.NewServer(h)
 		u, _ := Parse(srv.URL + "/")

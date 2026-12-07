@@ -35,7 +35,7 @@ ADR 0067 made a file or rule a check could not read a named gap (`gaps` in `repo
 6. **rate-limit keeps its "no limit" finding when an answer's text was not read (Q8)**: the status and redirect signals were read; the gap stands next to the finding.
 7. **The served files' fetch decides each answer by its outcome** (`errkind.OutcomeOf` through the session), as ADR 0076 asks of a function that writes gaps. Its status reads after the outcome, the start page's 200 and its own request cap are on the outcome rule's allow list with reasons. The other checks' too-large gaps (access-control, the write replay, storage-write, rate-limit) are decided by `o == errkind.TooLarge` from `egress.Session.Send` and reach the finish through `AddGaps`, so the outcome rule does not reach those checks' functions: building the gaps there instead brings 64 status reads into its reach that judge what an answer shows, not how it ended (measured 2026-12-07), which is ADR 0077's reason for `AddGaps`.
 
-Not changed: login-limit and spray fail the check on an answer over 2 MiB, with the size in the reason (tested); the mail catcher fails the check the same way; rate-limit's form mode fails when its form page is over 2 MiB, as on main, since the form cannot be built from it (pre-existing, the reason's wording is queued in M2); access-control lists no server-code gaps when the code read failed, since no routes from it were used; the result text keeps every count it had, and served-secrets' gains "N linked with a reference over 2048 characters".
+Not changed: login-limit and spray fail the check on an answer over 2 MiB, with the size in the reason (tested); the mail catcher fails the check on an answer over its 4 MiB (`TestOpen` "too large"); rate-limit's form mode fails when its form page is over 2 MiB, since the form cannot be built from it (pre-existing; see Unverified); access-control lists no server-code gaps when the code read failed, since no routes from it were used; the result text keeps every count it had, and served-secrets' gains "N linked with a reference over 2048 characters".
 
 ## Evidence
 
@@ -49,3 +49,4 @@ Unit tests (development sandbox, linux/amd64, Go 1.27.4, 2026-12-07): `TestLinks
 ## Unverified
 
 - Which gate apps hit a cap: measured by the gate's rows in the PR.
+- rate-limit's form mode on a form page over 2 MiB: from reading `ratelimit/form.go` (`try` returns the page GET's error), the check fails with "did not answer" in its reason, as on main. Not tested; its wording is queued in M2.
