@@ -102,8 +102,9 @@ func objectBody(b []byte) []byte {
 // same shape of path, and DELETE tries come last. Measured on Juice Shop
 // (2026-11-21): B deleting A's feedback and a product changed with no
 // login, neither in the recording; on Gitea's web UI every try answered
-// 405 (ADR 0049 item 2c).
-func triesFor(ws []Write, reads []recordedRead, creates []recordedCreate) ([]Write, int) {
+// 405 (ADR 0049 item 2c). left holds the tries over MaxTries, method and
+// path only.
+func triesFor(ws []Write, reads []recordedRead, creates []recordedCreate) (tries, left []Write) {
 	done := map[string]bool{}
 	for _, w := range ws {
 		done[w.Method+" "+shapeOf(w.Path)] = true
@@ -139,7 +140,6 @@ func triesFor(ws []Write, reads []recordedRead, creates []recordedCreate) ([]Wri
 		add(object{path: r.path, header: r.header, body: objectBody(r.body)})
 	}
 	var first, last []Write
-	over := 0
 	for _, o := range objs {
 		for _, m := range []string{http.MethodPut, http.MethodPatch, http.MethodDelete} {
 			key := m + " " + shapeOf(o.path)
@@ -148,7 +148,7 @@ func triesFor(ws []Write, reads []recordedRead, creates []recordedCreate) ([]Wri
 			}
 			done[key] = true
 			if len(first)+len(last) == MaxTries {
-				over++
+				left = append(left, Write{Method: m, Path: o.path})
 				continue
 			}
 			h := o.header.Clone()
@@ -165,7 +165,7 @@ func triesFor(ws []Write, reads []recordedRead, creates []recordedCreate) ([]Wri
 			}
 		}
 	}
-	return append(first, last...), over
+	return append(first, last...), left
 }
 
 // plainJSONObject reports whether b is a JSON object (not GraphQL).

@@ -872,6 +872,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	ids, needs = needing(urlcheck.TestAccounts)
 	recordedPlanned := slices.Contains(planned, zapActive) && o.harRequests != nil && len(o.harRequests.Recorded) > 0
 	var recordedRequests []authz.RecordedRequest
+	var recordedGaps []report.Gap
 	if len(ids) > 0 || recordedPlanned {
 		accounts := "account A (the HAR file's session)"
 		if len(ids) > 0 {
@@ -904,7 +905,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		}
 		switch {
 		case reason == "" && recordedPlanned:
-			recordedRequests = o.harRequests.Recorded
+			recordedRequests, recordedGaps = o.harRequests.Recorded, o.harRequests.RecordedGaps
 		case reason != "" && recordedPlanned:
 			fmt.Fprintf(stdout, "  %-20s runs without the recorded requests - %s\n", zapActive, reason)
 		}
@@ -1018,7 +1019,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	run, err := runner.RunURL(ctx, active, selected, runner.URLOptions{
 		Version: version, Target: u, Addrs: addrs, Deployed: o.deployed, Limits: limits, Unavailable: unavailable,
 		FilesRoot: rootsIn(dir).Files, OpenAPI: spec, NoOpenAPI: noSpec, Environment: env,
-		Recorded: recordedRequests, RecordedFrom: filepath.Base(o.har), Header: o.extraHeaders, Watch: watch, OpenAPIGaps: specGaps,
+		Recorded: recordedRequests, RecordedGaps: recordedGaps, RecordedFrom: filepath.Base(o.har), Header: o.extraHeaders, Watch: watch, OpenAPIGaps: specGaps,
 	})
 	if errors.Is(err, context.Canceled) {
 		return fail(urlcheck.ErrInterrupted)

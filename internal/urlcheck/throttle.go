@@ -185,6 +185,7 @@ var rateCheck = &Check{
 		if ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}
+		f.AddGaps(res.Gaps()...)
 		if err != nil {
 			f.Fail("", err.Error())
 			return f, nil, nil
@@ -280,6 +281,7 @@ func pageCheck(p ratelimit.Page) *Check {
 				input += "; emails counted at " + s.catcher.String()
 			}
 			f.SetInput(input)
+			f.AddGaps(res.Gaps()...)
 			if err != nil {
 				f.Fail("", err.Error()+pageMade(p, res))
 				return f, nil, nil

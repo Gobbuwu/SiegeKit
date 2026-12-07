@@ -74,6 +74,9 @@ type URLOptions struct {
 	// plugins with run.recordedRequests (ADR 0047); RecordedFrom names the file.
 	Recorded     []authz.RecordedRequest
 	RecordedFrom string
+	// RecordedGaps names the recorded requests over authz.MaxRecorded,
+	// not sent to the plugins that take them (ADR 0087).
+	RecordedGaps []report.Gap
 	// Header is added to every request the plugins send to the target, by
 	// the host-side proxy, so it never enters a tool container (ADR 0070).
 	Header http.Header
@@ -208,6 +211,7 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		}
 		fileMounts = append(fileMounts, sandbox.FileMount{Host: dir, Mount: RecordedMount})
 		f.SetInput(fmt.Sprintf("%d recorded request(s) from %s", len(opt.Recorded), opt.RecordedFrom))
+		f.AddGaps(opt.RecordedGaps...)
 	}
 	cpus := min(m.Resources.CPUs, runtime.NumCPU())
 	u := opt.Target.String()

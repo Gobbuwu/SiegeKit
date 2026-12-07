@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -382,5 +383,17 @@ func TestLogin(t *testing.T) {
 		p.Input() != `the form on http://localhost:3000/login (POST http://localhost:3000/login, multipart/form-data, button "Log in") as "tester"` ||
 		!strings.Contains(o.out, "then 20 with a random wrong password, the form on http://localhost:3000/login, one per second") {
 		t.Errorf("login page: %+v\n%s", p, o.out)
+	}
+}
+
+// TestRateLimitTooLargeIsGap: rate-limit lists the answers whose text it
+// could not read (ADR 0087).
+func TestRateLimitTooLargeIsGap(t *testing.T) {
+	var calls []rateCall
+	s := newScan(t, rateInputs(t), Deps{RateLimitCheck: rateLimit(ratelimit.Result{Requests: 20, Baseline: 200, TooLarge: []string{"/search"}}, nil, &calls)}, ratelimit.ID)
+	o := run(t, s)
+	want := []report.Gap{{Cause: report.GapTooLarge, Path: "/search", Detail: "an answer over 2 MiB: its status was read, not its text, so a limit message in it was not seen"}}
+	if p := o.get(t, ratelimit.ID); len(calls) != 1 || !slices.Equal(p.Gaps(), want) {
+		t.Errorf("gaps %+v\n%s", p.Gaps(), o.out)
 	}
 }

@@ -14,6 +14,7 @@ package coderoutes
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/Gobbuwu/SiegeKit/internal/authz"
 	"github.com/Gobbuwu/SiegeKit/internal/checks"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/testpath"
 )
 
@@ -50,6 +52,11 @@ type Result struct {
 	// Truncated is set when the Go walk stopped at its limit: routes
 	// after it were not found.
 	Truncated bool
+	// Gaps names each file and folder counted in TooBig, Unparsed and
+	// TooDeep, by its slash-separated path under the root, and the Go walk
+	// cut short (Truncated, path "."), for the checks that read the routes
+	// (ADR 0087).
+	Gaps []report.Gap
 	// Unresolved counts GET route registrations whose path the code
 	// builds in a way the extractor cannot follow; they are not returned.
 	Unresolved int
@@ -107,14 +114,33 @@ func FromPath(root string) (Result, error) {
 	var goFiles []srcFile
 	var jsRes jsResult
 	jsCount, total := 0, int64(0)
+	gap := func(cause report.GapCause, path, detail string) {
+		rel := filepath.Base(path)
+		if st.IsDir() {
+			if r, err := filepath.Rel(root, path); err == nil {
+				rel = r
+			}
+		}
+		res.Gaps = append(res.Gaps, report.Gap{Cause: cause, Path: filepath.ToSlash(rel), Detail: detail})
+	}
 	add := func(path string, size int64) error {
 		name := filepath.Base(path)
 		js := isJS(name)
 		if !strings.HasSuffix(name, ".go") && !js || skipFile(name) {
 			return nil
 		}
-		if size > MaxFileSize || len(goFiles)+jsCount >= MaxFiles || total+size > MaxTotalSize {
+		switch {
+		case size > MaxFileSize:
 			res.TooBig++
+			gap(report.GapTooLarge, path, "a source file over 64 MiB, not read for routes")
+			return nil
+		case len(goFiles)+jsCount >= MaxFiles:
+			res.TooBig++
+			gap(report.GapOverLimit, path, "not read for routes: over the 50,000-file limit")
+			return nil
+		case total+size > MaxTotalSize:
+			res.TooBig++
+			gap(report.GapOverLimit, path, "not read for routes: over the 512 MiB limit on all files")
 			return nil
 		}
 		// A file it cannot read is an error, as one it cannot list or stat
@@ -157,6 +183,7 @@ func FromPath(root string) (Result, error) {
 				}
 				if strings.Count(rel, string(filepath.Separator)) >= checks.MaxDepth {
 					res.TooDeep++
+					gap(report.GapTooDeep, path, fmt.Sprintf("a folder deeper than %d levels, not read for routes", checks.MaxDepth))
 					return filepath.SkipDir
 				}
 				return nil
@@ -184,9 +211,14 @@ func FromPath(root string) (Result, error) {
 	var all []found
 	if len(goFiles) > 0 {
 		g := goRoutes(goFiles, root)
-		res.Unparsed += g.unparsed
+		res.Unparsed += len(g.unparsed)
+		for _, p := range g.unparsed {
+			gap(report.GapNotParsed, p, "a Go file that did not parse, not read for routes")
+		}
 		res.Unresolved += g.unresolved
-		res.Truncated = g.truncated
+		if res.Truncated = g.truncated; res.Truncated {
+			res.Gaps = append(res.Gaps, report.Gap{Cause: report.GapOverLimit, Path: ".", Detail: "the Go code was too large to follow to the end, so routes may be missing"})
+		}
 		all = append(all, g.routes...)
 	}
 	res.Unresolved += jsRes.unresolved

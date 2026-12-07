@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 )
 
 // A 429 says nothing about access: it is counted, the route is not
@@ -220,3 +222,17 @@ func TestHarvestOrderAndTimes(t *testing.T) {
 }
 
 func strconvQuote(s string) string { b, _ := json.Marshal(s); return string(b) }
+
+// TestSweepOverLimitIsGap: each filled route past MaxSweep is a gap of
+// access-control's, by its path with no query (ADR 0087).
+func TestSweepOverLimitIsGap(t *testing.T) {
+	h := &HAR{Requests: []Request{{Method: "GET", Path: "/api/x", Header: http.Header{"Cookie": {"s=A"}}}}, FromSweep: MaxSweep}
+	h.AddSweepRoutes([]SpecRoute{{Path: "/a"}, {Path: "/b"}}, "")
+	want := []report.Gap{
+		{Cause: report.GapOverLimit, Path: "/a", Detail: "a swept route, not replayed: over the route sweep's 500-request limit"},
+		{Cause: report.GapOverLimit, Path: "/b", Detail: "a swept route, not replayed: over the route sweep's 500-request limit"},
+	}
+	if h.SweepOverLimit != 2 || !slices.Equal(h.Gaps, want) {
+		t.Errorf("over %d, gaps %+v", h.SweepOverLimit, h.Gaps)
+	}
+}

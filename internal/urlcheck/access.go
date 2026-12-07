@@ -79,6 +79,12 @@ var authzCheck = &Check{
 		input += s.accountsInput()
 		f.SetInput(input)
 		f.AddGaps(s.SpecGaps...)
+		// What the caps left out (ADR 0087): requests over the replay's
+		// and the sweep's limits, and the server code not read.
+		f.AddGaps(h.Gaps...)
+		if s.Code != nil {
+			f.AddGaps(s.Code.Gaps...)
+		}
 		if s.probeBlock != nil {
 			// The spec's routes could not be read (ADR 0071).
 			runner.HostBlocked(f, s.probeBlock, nil)
@@ -96,6 +102,7 @@ var authzCheck = &Check{
 		if ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}
+		f.AddGaps(res.Gaps()...)
 		var fs []findings.Finding
 		// A block ends the replay early; end reports it and drops what was
 		// read from the block page (ADR 0071).
@@ -162,6 +169,7 @@ var writeCheck = &Check{
 	run: func(ctx context.Context, s *Scan, f *report.Finish, w io.Writer) (*report.Finish, []findings.Finding, error) {
 		recorded, tried := s.Writes.Recorded()
 		f.SetInput(fmt.Sprintf("%s, %d write(s) recorded as account A, %d tried on A's objects", filepath.Base(s.HAR), recorded, tried) + s.accountsInput())
+		f.AddGaps(s.Writes.Gaps...)
 		u := s.begin(ctx)
 		if b := u.Block(); b != nil {
 			runner.HostBlocked(f, b, nil)
@@ -173,6 +181,7 @@ var writeCheck = &Check{
 		if ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}
+		f.AddGaps(res.Gaps()...)
 		var fs []findings.Finding
 		if err != nil && !egress.IsBlocked(err) {
 			f.Fail("", err.Error())

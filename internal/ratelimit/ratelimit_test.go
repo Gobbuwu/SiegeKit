@@ -2,10 +2,12 @@ package ratelimit
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
@@ -473,5 +476,27 @@ func TestCheckLoginWallPages(t *testing.T) {
 		if r, err := Check(context.Background(), sess(t, cfg), e, DefaultRequests); err != nil || r.Requests != DefaultRequests || r.Baseline != 302 {
 			t.Errorf("%s: %+v %v", p, r, err)
 		}
+	}
+}
+
+// TestCheckTooLargeIsGap: an answer over MaxAnswer still counts by its
+// status, and its path is a gap once, since its text was not read for a
+// limit message (ADR 0087).
+func TestCheckTooLargeIsGap(t *testing.T) {
+	e, cfg := testEndpoint(t, "")
+	var f fake
+	f.install(t, e, func(i int) (*egress.Answer, error) {
+		if i%2 == 0 {
+			return answer(200, nil), fmt.Errorf("%w %d bytes", egress.ErrTooLarge, MaxAnswer)
+		}
+		return answer(200, nil), nil
+	})
+	r, err := Check(context.Background(), sess(t, cfg), e, 4)
+	if err != nil || r.Requests != 4 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	want := []report.Gap{{Cause: report.GapTooLarge, Path: "/search", Detail: "an answer over 2 MiB: its status was read, not its text, so a limit message in it was not seen"}}
+	if !slices.Equal(r.Gaps(), want) {
+		t.Errorf("gaps %+v", r.Gaps())
 	}
 }

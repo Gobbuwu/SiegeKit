@@ -3,6 +3,7 @@ package authz
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/url"
@@ -331,6 +332,7 @@ func (h *HAR) AddSweepRoutes(routes []SpecRoute, base string) {
 			}
 			if h.FromSweep >= MaxSweep {
 				h.SweepOverLimit++
+				h.leftOut(full, fmt.Sprintf("a swept route, not replayed: over the route sweep's %d-request limit", MaxSweep))
 				continue
 			}
 			h.Requests = append(h.Requests, Request{Method: http.MethodGet, Path: full, Header: session.Clone()})
