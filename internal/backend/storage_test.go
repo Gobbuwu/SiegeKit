@@ -504,7 +504,8 @@ func TestWriteStorageInterrupted(t *testing.T) {
 }
 
 // TestWriteStorageTooLarge: an answer over the size the check reads is a
-// gap at its request's path, with no query (ADR 0087).
+// gap named by its location, once, as a Firebase request names its object
+// only in the query (ADR 0087).
 func TestWriteStorageTooLarge(t *testing.T) {
 	noSleep(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -517,13 +518,9 @@ func TestWriteStorageTooLarge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r.TooLarge) == 0 || r.TooLarge[0] != "/v0/b/demo.appspot.com/o" {
-		t.Fatalf("too large %q", r.TooLarge)
-	}
-	for _, g := range r.Gaps() {
-		if g.Cause != report.GapTooLarge || strings.ContainsAny(g.Path, "?#") || g.Detail != "an answer over 64 KiB, not read" {
-			t.Errorf("gap %+v", g)
-		}
+	want := []report.Gap{{Cause: report.GapTooLarge, Path: "demo.appspot.com/uploads/", Detail: "an answer over 64 KiB, not read"}}
+	if got := r.Gaps(); !slices.Equal(got, want) {
+		t.Fatalf("gaps %+v, want %+v", got, want)
 	}
 }
 

@@ -82,7 +82,7 @@ var authzCheck = &Check{
 		// What the caps left out (ADR 0087): requests over the replay's
 		// and the sweep's limits, and the server code not read.
 		f.AddGaps(h.Gaps...)
-		if s.Code != nil {
+		if s.Code != nil && s.CodeErr == nil {
 			f.AddGaps(s.Code.Gaps...)
 		}
 		if s.probeBlock != nil {

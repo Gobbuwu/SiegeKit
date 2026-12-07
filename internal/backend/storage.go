@@ -319,12 +319,12 @@ type StorageResult struct {
 	Kind     StorageKind
 	Outcomes []Outcome
 	LeftOut  int // locations over MaxFiles, not tested
-	// TooLarge holds the path, with no query, of each request whose
-	// answer was over maxStorageAnswer, so not read (ADR 0087).
+	// TooLarge holds each location, as bucket/folder, where an answer
+	// was over maxStorageAnswer, so not read (ADR 0087).
 	TooLarge []string
 }
 
-// Gaps names each request whose answer was too large to read (ADR 0087).
+// Gaps names each location where an answer was too large to read (ADR 0087).
 func (r StorageResult) Gaps() []report.Gap {
 	out := make([]report.Gap, 0, len(r.TooLarge))
 	for _, p := range r.TooLarge {
@@ -422,6 +422,7 @@ func WriteStorage(ctx context.Context, sess *egress.Session, kind StorageKind, k
 	if len(locs) == 0 {
 		return r, errors.New("no bucket name was found in the app's scripts")
 	}
+	big := false // an answer at the location being tested was too large
 	do := func(ctx context.Context, method, p string, h http.Header, body []byte) (*egress.Answer, error) {
 		if err := sess.Pace(ctx, Interval); err != nil {
 			return nil, err
@@ -434,17 +435,21 @@ func WriteStorage(ctx context.Context, sess *egress.Session, kind StorageKind, k
 			hh[k] = v
 		}
 		a, o, err := sess.Send(ctx, method, p, hh, body, maxStorageAnswer)
-		if o == errkind.TooLarge {
-			r.TooLarge = append(r.TooLarge, report.URLGapPath(p))
-		}
+		big = big || o == errkind.TooLarge
 		return a, err
 	}
 	for _, l := range locs {
 		if ctx.Err() != nil {
 			return r, ctx.Err()
 		}
+		big = false
 		o := testLocation(ctx, do, kind, l)
 		r.Outcomes = append(r.Outcomes, o)
+		if big {
+			// A Firebase request names its object in the query: the
+			// location names it.
+			r.TooLarge = append(r.TooLarge, l.Bucket+"/"+l.Folder)
+		}
 	}
 	answered := 0
 	for _, o := range r.Outcomes {

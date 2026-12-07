@@ -133,19 +133,23 @@ func (f *Finish) Refused(n int, to []string) {
 	f.f.Refused, f.f.RefusedTo = n, slices.Clone(to)
 }
 
-// AddGap records g, listing it while fewer than MaxGaps are listed.
+// AddGap records g, listing it while fewer than MaxGaps are listed and
+// no gap the same is: items whose names are the same (requests that differ
+// only in their query, ADR 0087) are counted each and listed once.
 func (f *Finish) AddGap(g Gap) {
 	f.f.GapCount++
-	if len(f.f.Gaps) < MaxGaps {
+	if len(f.f.Gaps) < MaxGaps && !slices.Contains(f.f.Gaps, g) {
 		f.f.Gaps = append(f.f.Gaps, g)
 	}
 }
 
-// AddGaps records gaps found before the check sent a request, such as
-// what --source could not show (ADR 0077 item 6). Its callers are in the
-// outcome rule's reach as a gap sink's direct callers, but what they call
-// is not followed: gaps that come from a request go through AddGap where
-// the request's outcome is decided.
+// AddGaps records gaps a check found apart from this finish: what
+// --source could not show (ADR 0077 item 6), what a cap left out, and
+// answers a check's session decided were too large (errkind.TooLarge from
+// egress.Session.Send, ADR 0087). Its callers are in the outcome rule's
+// reach as a gap sink's direct callers, but what they call is not
+// followed: a gap from a request's failure goes through AddGap where the
+// request's outcome is decided.
 func (f *Finish) AddGaps(gs ...Gap) {
 	for _, g := range gs {
 		f.AddGap(g)
@@ -516,7 +520,7 @@ func (p PluginResult) GapNote() string {
 	}
 	s := fmt.Sprintf("%d not checked: %s", p.s.GapCount, strings.Join(names, ", "))
 	if p.s.GapCount > len(names) {
-		s += fmt.Sprintf(" and %d more (all listed in report.json, up to %d)", p.s.GapCount-len(names), MaxGaps)
+		s += fmt.Sprintf(" and %d more (report.json lists up to %d, each once)", p.s.GapCount-len(names), MaxGaps)
 	}
 	return s
 }

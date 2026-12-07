@@ -321,6 +321,14 @@ func TestAccessCapsAreGaps(t *testing.T) {
 	if p := o.get(t, authz.ID); len(calls) != 1 || !slices.Equal(p.Gaps(), []report.Gap{left, code, big}) {
 		t.Errorf("access-control gaps %+v\n%s", p.Gaps(), o.out)
 	}
+	// Server code that failed to read gave no routes: its partial gaps
+	// would say the rest was read, so they are not listed.
+	in.CodeErr = errors.New("unreadable")
+	calls = nil
+	o = run(t, newScan(t, in, Deps{AuthzCheck: authzFake(authz.Result{ATried: 1, BTested: true}, 1, nil, &calls)}, authz.ID))
+	if p := o.get(t, authz.ID); !slices.Equal(p.Gaps(), []report.Gap{left}) {
+		t.Errorf("code error gaps %+v", p.Gaps())
+	}
 
 	over := report.Gap{Cause: report.GapOverLimit, Path: "/api/items/9", Detail: "DELETE not replayed: over the 50-write limit"}
 	win := writesInputs(t)

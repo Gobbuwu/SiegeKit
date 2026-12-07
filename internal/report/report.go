@@ -136,11 +136,19 @@ type Gap struct {
 }
 
 // URLGapPath is the path of a request for a gap's Path: the part before
-// any query or fragment, so no token in a query reaches a report (ADR
-// 0087). p is a request path as SiegeKit sends it, starting with "/".
+// any query or fragment, with each segment's parameters (";jsessionid=…")
+// dropped, so no token in a query or a path parameter reaches a report
+// (ADR 0087). p is a request path as SiegeKit sends it, starting with "/".
 func URLGapPath(p string) string {
 	if i := strings.IndexAny(p, "?#"); i >= 0 {
 		p = p[:i]
+	}
+	if strings.Contains(p, ";") {
+		segs := strings.Split(p, "/")
+		for i, s := range segs {
+			segs[i], _, _ = strings.Cut(s, ";")
+		}
+		p = strings.Join(segs, "/")
 	}
 	if p == "" {
 		return "/"

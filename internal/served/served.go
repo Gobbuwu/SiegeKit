@@ -179,7 +179,9 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 	var queue []item
 	add := func(base *url.URL, ref string, kind Kind, probe bool) {
 		if len(ref) > maxRef {
-			c.tooLong(base)
+			if !probe {
+				c.longRef(base, ref[:maxRef])
+			}
 			return
 		}
 		u, ok := c.resolve(base, ref)
@@ -197,8 +199,8 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 	}
 	c.seen[requestPath(page)] = true
 	links, long := Links(a.Body)
-	for range long {
-		c.tooLong(page)
+	for _, l := range long {
+		c.longRef(page, l.Ref)
 	}
 	for _, l := range links {
 		add(page, l.Ref, l.Kind, false)
@@ -251,7 +253,8 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 			if ref == "" {
 				var long bool
 				if ref, long = SourceMapRef(a.Body); long {
-					c.tooLong(u)
+					c.longRef(u, ref)
+					ref = ""
 				}
 			}
 			if ref != "" {
@@ -296,10 +299,19 @@ func (c *collector) gap(cause report.GapCause, u *url.URL, detail string) {
 	c.res.Gaps = append(c.res.Gaps, report.Gap{Cause: cause, Path: report.URLPath(u), Detail: detail})
 }
 
-// tooLong counts a link in the file at u that is too long to follow.
-func (c *collector) tooLong(u *url.URL) {
-	c.res.TooLong++
-	c.gap(report.GapTooLarge, u, fmt.Sprintf("links a file with a reference over %d characters, not followed", maxRef))
+// longRef counts a reference in the file at base that is too long to
+// follow, of which head is the first maxRef bytes, when it would have been
+// followed: its scheme and host come first, so head decides that as
+// resolve does. A data: reference or one to another origin is left out by
+// design (ADR 0005), long or short, and is no gap (ADR 0087).
+func (c *collector) longRef(base *url.URL, head string) {
+	if k := strings.LastIndexByte(head, '%'); k >= 0 && k > len(head)-3 {
+		head = head[:k] // an escape cut short would not parse
+	}
+	if _, ok := c.resolve(base, head); ok {
+		c.res.TooLong++
+		c.gap(report.GapTooLarge, base, fmt.Sprintf("links a file with a reference over %d characters, not followed", maxRef))
+	}
 }
 
 func (c *collector) sameOrigin(u *url.URL) bool {

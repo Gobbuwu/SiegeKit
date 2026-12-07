@@ -8,7 +8,6 @@ package htmltag
 import (
 	"bytes"
 	"html"
-	"slices"
 )
 
 // Read reads the tag that starts at page[i] ('<'). lower is page with ASCII
@@ -16,9 +15,10 @@ import (
 // name in lower case ("" for an end tag, a doctype or a stray '<'), its
 // attributes (names in lower case, the first of each kept, values decoded
 // and not trimmed; an attribute with no value is ""), and the index after
-// the tag. A value longer than maxValue bytes is left out, and its
-// attribute's name is in long, so a caller can count what it did not read.
-func Read(page, lower []byte, i, maxValue int) (name string, attrs map[string]string, long []string, end int) {
+// the tag. A value longer than maxValue bytes is left out of attrs; long
+// holds its first maxValue bytes, decoded, by its attribute's name, so a
+// caller can tell what it did not read.
+func Read(page, lower []byte, i, maxValue int) (name string, attrs, long map[string]string, end int) {
 	n := i + 1
 	for n < len(page) && isNameByte(page[n]) {
 		n++
@@ -76,11 +76,15 @@ func Read(page, lower []byte, i, maxValue int) (name string, attrs map[string]st
 		}
 		// The first of each name is kept, as a browser does, even when it
 		// is too long to read: a later one is never used in its place.
-		if _, ok := attrs[an]; !ok && !slices.Contains(long, an) {
+		_, read := attrs[an]
+		if _, cut := long[an]; !read && !cut {
 			if len(val) <= maxValue {
 				attrs[an] = html.UnescapeString(val)
 			} else {
-				long = append(long, an)
+				if long == nil {
+					long = map[string]string{}
+				}
+				long[an] = html.UnescapeString(val[:maxValue])
 			}
 		}
 	}

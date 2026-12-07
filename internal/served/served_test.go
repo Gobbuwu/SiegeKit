@@ -30,8 +30,8 @@ func TestLinks(t *testing.T) {
 <script src=""></script><script src = "  /spaced.js  " defer></script>
 </head><body><img src="/img.png"></body></html>`
 	got, long := Links([]byte(page))
-	if long != 0 {
-		t.Errorf("long = %d", long)
+	if len(long) != 0 {
+		t.Errorf("long = %v", long)
 	}
 	want := []Link{
 		{Style, "/a.css"}, {Script, "/m.js"}, {JSON, "/manifest.json"}, {Script, "/p.js"},
@@ -47,18 +47,18 @@ func TestLinks(t *testing.T) {
 	if got, _ := Links([]byte("<script src=/a.js>")); !slices.Equal(got, []Link{{Script, "/a.js"}}) {
 		t.Errorf("unclosed script: %v", got)
 	}
-	// A reference over maxRef is counted, not followed (ADR 0087); one
-	// at maxRef is followed. A too-long first src is the one a browser
-	// uses, so a second src is not taken in its place.
+	// A reference over maxRef is returned cut to maxRef, not followed
+	// (ADR 0087); one at maxRef is followed. A too-long first src is the
+	// one a browser uses, so a second src is not taken in its place.
 	at, over := "/"+strings.Repeat("a", maxRef-1), "/"+strings.Repeat("b", maxRef)
 	got, long = Links([]byte(`<script src="` + over + `" src="/second.js"></script><link rel=stylesheet href=` + over + `><script src="` + at + `"></script><link rel=icon href="` + over + `"><img src="` + over + `">`))
-	if !slices.Equal(got, []Link{{Script, at}}) || long != 2 {
-		t.Errorf("long links: %d %v", long, got)
+	if cut := over[:maxRef]; !slices.Equal(got, []Link{{Script, at}}) || !slices.Equal(long, []Link{{Script, cut}, {Style, cut}}) {
+		t.Errorf("long links: %v %v", long, got)
 	}
 }
 
 func TestSourceMapRef(t *testing.T) {
-	if ref, long := SourceMapRef([]byte("//# sourceMappingURL=" + strings.Repeat("m", maxRef+1))); ref != "" || !long {
+	if ref, long := SourceMapRef([]byte("//# sourceMappingURL=" + strings.Repeat("m", maxRef+1))); ref != strings.Repeat("m", maxRef) || !long {
 		t.Errorf("long ref: %q %v", ref, long)
 	}
 	for in, want := range map[string]string{
@@ -82,8 +82,10 @@ func FuzzLinks(f *testing.F) {
 	f.Add([]byte("//# sourceMappingURL=a.map"))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		links, long := Links(b)
-		if long < 0 {
-			t.Fatalf("long %d", long)
+		for _, l := range long {
+			if len(l.Ref) != maxRef {
+				t.Fatalf("long link %d bytes", len(l.Ref))
+			}
 		}
 		for _, l := range links {
 			if l.Ref == "" || len(l.Ref) > maxRef || !slices.Contains([]Kind{Script, Style, JSON}, l.Kind) {
@@ -261,16 +263,21 @@ func TestCollectLimit(t *testing.T) {
 	}
 }
 
-// TestCollectLongRefs: every reference too long to follow is counted and
-// named at the file that holds it (ADR 0087): a script's and a style's
-// link in the page, a sourceMappingURL comment and a SourceMap header.
+// TestCollectLongRefs: every reference too long to follow that would have
+// been followed is counted and named at the file that holds it (ADR 0087):
+// a script's and a style's link in the page, a sourceMappingURL comment
+// and a SourceMap header. A long data: map, or a long link to another
+// origin, is left out by design, as a short one is: no gap.
 func TestCollectLongRefs(t *testing.T) {
 	long := "/" + strings.Repeat("x", maxRef)
+	other := "https://cdn.test/" + strings.Repeat("y", maxRef)
+	inline := "data:application/json;base64," + strings.Repeat("e30", maxRef)
 	css := page("a{}")
 	css.Header.Set("SourceMap", long)
 	useSite(t, site{
-		"/":              page(`<script src="` + long + `"></script><link rel=stylesheet href="` + long + `"><script src="/a.js?t=secret"></script><link rel=stylesheet href=/s.css>`),
+		"/":              page(`<script src="` + long + `"></script><link rel=stylesheet href="` + long + `"><script src="/a.js?t=secret"></script><link rel=stylesheet href=/s.css><script src="` + other + `"></script><script src="/b.js"></script>`),
 		"/a.js?t=secret": page("x();\n//# sourceMappingURL=" + long),
+		"/b.js":          page("y();\n//# sourceMappingURL=" + inline),
 		"/s.css":         css,
 	})
 	r, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 0, t.TempDir())

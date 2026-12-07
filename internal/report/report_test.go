@@ -237,3 +237,27 @@ func TestGapsAndRequireComplete(t *testing.T) {
 		}
 	}
 }
+
+// TestURLGapPath: a gap's path holds no query, fragment or path parameter,
+// where a session ID can be (ADR 0087), and the same gap is listed once
+// but counted each time.
+func TestURLGapPath(t *testing.T) {
+	for in, want := range map[string]string{
+		"/app/orders;jsessionid=A1B2C3D4?t=1#x": "/app/orders",
+		"/a;v=1/b;x/c":                          "/a/b/c",
+		"/search?q=secret":                      "/search",
+		"?q=1":                                  "/",
+		"/plain":                                "/plain",
+	} {
+		if got := URLGapPath(in); got != want {
+			t.Errorf("URLGapPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+	f := NewFinish("a", "", "", "")
+	f.Ran(0)
+	g := Gap{Cause: GapOverLimit, Path: URLGapPath("/x?id=1"), Detail: "d"}
+	f.AddGaps(g, Gap{Cause: GapOverLimit, Path: URLGapPath("/x?id=2"), Detail: "d"})
+	if p := f.Done(); p.GapCount() != 2 || !slices.Equal(p.Gaps(), []Gap{g}) {
+		t.Errorf("count %d gaps %+v", p.GapCount(), p.Gaps())
+	}
+}
