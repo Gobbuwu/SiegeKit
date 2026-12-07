@@ -395,12 +395,6 @@ jobs:
       - name: Juice Shop log
         if: failure()
         run: docker logs juice-shop 2>&1 | tail -50
-      - name: Rows (TEMPORARY, URL caps)
-        if: ${{ !cancelled() }}
-        run: |
-          echo "ROWS-BEGIN"
-          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, findings, completeness, gapCount, gaps}]}' {}
-          echo "ROWS-END"
 
   headers:
     # ADR 0070 (issue #87): the same scan as the web job, with Juice Shop
@@ -560,12 +554,6 @@ jobs:
         run: |
           docker logs juice-shop 2>&1 | tail -50
           tail -n 20 "$RUNNER_TEMP/login-gate.out" "$RUNNER_TEMP/gate-requests.log"
-      - name: Rows (TEMPORARY, URL caps)
-        if: ${{ !cancelled() }}
-        run: |
-          echo "ROWS-BEGIN"
-          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, findings, completeness, gapCount, gaps}]}' {}
-          echo "ROWS-END"
 
   block:
     # ADR 0071 (issue #86): Juice Shop behind a stand-in for a host that
@@ -776,12 +764,6 @@ jobs:
         run: |
           docker logs juice-shop 2>&1 | tail -50
           tail -n 20 "$RUNNER_TEMP"/*.out "$RUNNER_TEMP"/*.log || true
-      - name: Rows (TEMPORARY, URL caps)
-        if: ${{ !cancelled() }}
-        run: |
-          echo "ROWS-BEGIN"
-          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, findings, completeness, gapCount, gaps}]}' {}
-          echo "ROWS-END"
 
   writes:
     # ADR 0054: access-control-write (ADR 0049) on real apps, from a real
@@ -940,12 +922,6 @@ jobs:
       - name: App log
         if: failure()
         run: $APP_ENGINE logs app 2>&1 | tail -50
-      - name: Rows (TEMPORARY, URL caps)
-        if: ${{ !cancelled() }}
-        run: |
-          echo "ROWS-BEGIN"
-          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, findings, completeness, gapCount, gaps}]}' {}
-          echo "ROWS-END"
 
   nextjs:
     # Issues #95 and #96: access-control and access-control-write on the
@@ -992,12 +968,6 @@ jobs:
       - name: Logs
         if: failure()
         run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/logins" REPO="$GITHUB_WORKSPACE" .github/gate/logins/gate.sh logs
-      - name: Rows (TEMPORARY, URL caps)
-        if: ${{ !cancelled() }}
-        run: |
-          echo "ROWS-BEGIN"
-          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, findings, completeness, gapCount, gaps}]}' {}
-          echo "ROWS-END"
 
   mail:
     # ADR 0056: reset-limit and signup-limit count the emails the app sends
@@ -1125,12 +1095,6 @@ jobs:
         run: |
           $APP_ENGINE logs app 2>&1 | tail -50
           $APP_ENGINE logs mailpit 2>&1 | tail -20
-      - name: Rows (TEMPORARY, URL caps)
-        if: ${{ !cancelled() }}
-        run: |
-          echo "ROWS-BEGIN"
-          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, findings, completeness, gapCount, gaps}]}' {}
-          echo "ROWS-END"
 
   pages:
     # ADR 0057: reset-limit, signup-limit and code-limit (ADR 0055) on Juice
@@ -1241,12 +1205,6 @@ jobs:
       - name: App log
         if: failure()
         run: $APP_ENGINE logs app 2>&1 | tail -50
-      - name: Rows (TEMPORARY, URL caps)
-        if: ${{ !cancelled() }}
-        run: |
-          echo "ROWS-BEGIN"
-          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, findings, completeness, gapCount, gaps}]}' {}
-          echo "ROWS-END"
 
   storage:
     # ADR 0059: the storage write test (ADR 0058) against the Firebase
@@ -1297,12 +1255,6 @@ jobs:
       - name: Storage log
         if: failure()
         run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/storage" REPO="$GITHUB_WORKSPACE" .github/gate/storage/gate.sh logs
-      - name: Rows (TEMPORARY, URL caps)
-        if: ${{ !cancelled() }}
-        run: |
-          echo "ROWS-BEGIN"
-          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, findings, completeness, gapCount, gaps}]}' {}
-          echo "ROWS-END"
 
   logins:
     # ADR 0062: login-throttle and login-spray on a Next.js 16 app whose
@@ -1346,9 +1298,3 @@ jobs:
       - name: Logs
         if: failure()
         run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/logins" REPO="$GITHUB_WORKSPACE" .github/gate/logins/gate.sh logs
-      - name: Rows (TEMPORARY, URL caps)
-        if: ${{ !cancelled() }}
-        run: |
-          echo "ROWS-BEGIN"
-          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, findings, completeness, gapCount, gaps}]}' {}
-          echo "ROWS-END"
