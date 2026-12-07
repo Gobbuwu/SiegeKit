@@ -23,7 +23,9 @@ import (
 	"strings"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
@@ -253,7 +255,7 @@ var reBucket = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,221}$`)
 // then the folders the scripts upload to in a named bucket (pairs), then
 // each other folder in each bucket. It returns them and how many were
 // left out.
-func PlanFiles(buckets []string, pairs []Location, folders []string) ([]Location, int, error) {
+func PlanFiles(buckets []string, pairs []Location, folders []string) (locs, left []Location, err error) {
 	var all []Location
 	seen := map[Location]bool{}
 	add := func(l Location) {
@@ -276,18 +278,27 @@ func PlanFiles(buckets []string, pairs []Location, folders []string) ([]Location
 			add(Location{Bucket: b, Folder: f})
 		}
 	}
-	left := 0
 	if len(all) > MaxFiles {
-		left, all = len(all)-MaxFiles, all[:MaxFiles]
+		left, all = all[MaxFiles:], all[:MaxFiles]
 	}
 	for i := range all {
 		n, err := randomName()
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, err
 		}
 		all[i].Name = n
 	}
 	return all, left, nil
+}
+
+// LeftOutLocationGaps names each location PlanFiles left out as a gap (ADR 0087),
+// by its bucket and folder: no file was uploaded there.
+func LeftOutLocationGaps(left []Location) []report.Gap {
+	out := make([]report.Gap, 0, len(left))
+	for _, l := range left {
+		out = append(out, report.Gap{Cause: report.GapOverLimit, Path: l.Bucket + "/" + l.Folder, Detail: fmt.Sprintf("not tested: over the %d-file limit", MaxFiles)})
+	}
+	return out
 }
 
 // Outcome is what happened at one location.
@@ -308,6 +319,18 @@ type StorageResult struct {
 	Kind     StorageKind
 	Outcomes []Outcome
 	LeftOut  int // locations over MaxFiles, not tested
+	// TooLarge holds the path, with no query, of each request whose
+	// answer was over maxStorageAnswer, so not read (ADR 0087).
+	TooLarge []string
+}
+
+// Gaps names each request whose answer was too large to read (ADR 0087).
+func (r StorageResult) Gaps() []report.Gap {
+	out := make([]report.Gap, 0, len(r.TooLarge))
+	for _, p := range r.TooLarge {
+		out = append(out, report.Gap{Cause: report.GapTooLarge, Path: p, Detail: fmt.Sprintf("an answer over %d KiB, not read", maxStorageAnswer>>10)})
+	}
+	return out
 }
 
 // Written is the outcomes whose upload was accepted.
@@ -410,7 +433,10 @@ func WriteStorage(ctx context.Context, sess *egress.Session, kind StorageKind, k
 		for k, v := range h {
 			hh[k] = v
 		}
-		a, _, err := sess.Send(ctx, method, p, hh, body, maxStorageAnswer)
+		a, o, err := sess.Send(ctx, method, p, hh, body, maxStorageAnswer)
+		if o == errkind.TooLarge {
+			r.TooLarge = append(r.TooLarge, report.URLGapPath(p))
+		}
 		return a, err
 	}
 	for _, l := range locs {

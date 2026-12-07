@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -207,5 +208,26 @@ func TestBackendLive(t *testing.T) {
 	}
 	if g := p.Gaps()[0]; g.Cause != report.GapTooLarge || g.Path != "supabase/migrations/big.sql" || !strings.HasPrefix(g.Detail, "in --source") {
 		t.Errorf("gap %+v", g)
+	}
+}
+
+// TestBackendNamesOverLimit: each name over backend.MaxNames is a gap of
+// backend-live's (ADR 0087), and only MaxNames are sent.
+func TestBackendNamesOverLimit(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`createClient("http://localhost:54321","` + anonJWT() + `");supabase;`)
+	for i := range backend.MaxNames + 2 {
+		fmt.Fprintf(&b, `x.from("t%03d");`, i)
+	}
+	var calls []backendCall
+	s := newScan(t, backendInputs(t, "http://127.0.0.1:54321"), Deps{Resolver: backendResolver, Collect: collect(appFiles, map[string]string{"002-main.js": b.String()}, nil), BackendCheck: backendFake(backend.Result{Tested: 1, Requests: 1, Empty: 1}, nil, &calls)}, backend.ID)
+	o := run(t, s)
+	p := o.get(t, backend.ID)
+	want := []report.Gap{
+		{Cause: report.GapOverLimit, Path: "/rest/v1/t200", Detail: "not tested: over the 200-name limit"},
+		{Cause: report.GapOverLimit, Path: "/rest/v1/t201", Detail: "not tested: over the 200-name limit"},
+	}
+	if len(calls) != 1 || len(calls[0].names) != backend.MaxNames || !slices.Equal(p.Gaps(), want) {
+		t.Errorf("%d calls, gaps %+v\n%s", len(calls), p.Gaps(), o.out)
 	}
 }

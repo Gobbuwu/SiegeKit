@@ -145,9 +145,16 @@ func TestStartPageCapsAreGaps(t *testing.T) {
 
 	var scalls []storageCall
 	var asks []StorageAsk
-	s = newScan(t, storageInputs(t, "http://localhost:54321"), Deps{Resolver: storageResolver, Collect: collect(res, local, nil), StorageWrite: storageFake(&scalls), ConfirmStorage: confirmAs("typed phrase", "", "", &asks)}, backend.StorageID)
+	fake := storageFake(&scalls)
+	write := func(ctx context.Context, sess *egress.Session, kind backend.StorageKind, key string, locs []backend.Location, left int) (backend.StorageResult, error) {
+		r, err := fake(ctx, sess, kind, key, locs, left)
+		r.TooLarge = []string{"/storage/v1/object/avatars"}
+		return r, err
+	}
+	s = newScan(t, storageInputs(t, "http://localhost:54321"), Deps{Resolver: storageResolver, Collect: collect(res, local, nil), StorageWrite: write, ConfirmStorage: confirmAs("typed phrase", "", "", &asks)}, backend.StorageID)
 	o = run(t, s)
-	if p := o.get(t, backend.StorageID); len(scalls) != 1 || !slices.Equal(p.Gaps(), gaps) {
+	want := append(slices.Clone(gaps), report.Gap{Cause: report.GapTooLarge, Path: "/storage/v1/object/avatars", Detail: "an answer over 64 KiB, not read"})
+	if p := o.get(t, backend.StorageID); len(scalls) != 1 || !slices.Equal(p.Gaps(), want) {
 		t.Errorf("storage: %d calls, %+v gaps %+v\n%s", len(scalls), p, p.Gaps(), o.out)
 	}
 }
