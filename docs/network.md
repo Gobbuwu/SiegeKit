@@ -70,6 +70,8 @@ docker login        # or: podman login docker.io
       - https://mirror.gcr.io
   ```
 
+A download that stops making progress (no new progress from the engine for 5 minutes) is ended and tried again, up to 4 times in all; a slow download that keeps moving is never ended (ADR 0086). If downloads keep stalling, check your network or proxy, or use a mirror as above.
+
 Images on `ghcr.io` (gosec, bandit) have no public mirror that SiegeKit knows of; a limit there has not been seen. Podman can use a mirror you run yourself for `ghcr.io` in the same way (`prefix` and `location` set to `ghcr.io`, the mirror's address under `[[registry.mirror]]`), if the mirror holds the images with their digests unchanged (measured with a local registry and ghcr.io blocked, rootless Podman 5.7.0 and 4.9.3).
 
 ## Go modules for gosec

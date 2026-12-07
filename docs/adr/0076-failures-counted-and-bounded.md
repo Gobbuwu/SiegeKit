@@ -3,7 +3,7 @@
 - Status: Accepted (coordinator, delegated decisions 2026-11-29; owner /review-critical required before merge: egress proxy, sandbox)
 - Date: 2026-11-29
 - Amends: [0005](0005-target-authorization.md) item 3 (what the proxy's stop counts), [0016](0016-dependency-consent.md) (the size lookup has a time limit), [0067](0067-checks-finish-or-say-so.md) (failed requests are named like gaps)
-- Amended by: [0084](0084-session-counts.md) (a request refused before it was sent is its own outcome), [0085](0085-outcome-rule-by-type.md) (item 9: request statuses are `errkind.Status`)
+- Amended by: [0084](0084-session-counts.md) (a request refused before it was sent is its own outcome), [0085](0085-outcome-rule-by-type.md) (item 9: request statuses are `errkind.Status`), [0086](0086-pull-progress-limit.md) (a pull is ended when it stops making progress)
 - Related: ADR [0018](0018-egress-proxy.md), [0021](0021-built-in-relay.md), [0046](0046-public-api-maps.md), [0071](0071-host-block-detector.md), [0075](0075-redact-when-reading.md); threat model T13, T21
 
 ## Context

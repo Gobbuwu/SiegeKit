@@ -3,6 +3,7 @@
 - Status: Accepted (coordinator, full control of 2026-12-01; plan approved 2026-12-02 06:27Z with conditions: match engine words case-insensitively, cover both engines' real wording, one fresh reviewer because the gate changes)
 - Date: 2026-12-02
 - Amends: [0016](0016-dependency-consent.md) (how an agreed image is downloaded)
+- Amended by: [0086](0086-pull-progress-limit.md) (item 3: a pull with no progress for 5 minutes is ended and repeated)
 - Related: [0079](0079-download-retry.md) (the same rule for pinned files), [0066](0066-go-module-download.md) 7A (the pull-limit hint), threat model T10
 
 ## Context
