@@ -206,16 +206,16 @@ func TestURLChecksGolden(t *testing.T) {
 		{name: "served-maps-ran", set: func(t *testing.T, g *goldenEnv) []string { return only("served-secrets,public-maps") }},
 		{name: "served-maps-blocked-during-fetch", set: func(t *testing.T, g *goldenEnv) []string {
 			oldCollect := servedCollect
-			servedCollect = func(ctx context.Context, sess *egress.Session, rate float64, dir string) (served.Result, error) {
+			servedCollect = func(ctx context.Context, sess *egress.Session, rate float64, dir string, named []string) (served.Result, error) {
 				g.h.blocked.Store(true)
-				return oldCollect(ctx, sess, rate, dir)
+				return oldCollect(ctx, sess, rate, dir, named)
 			}
 			t.Cleanup(func() { servedCollect = oldCollect })
 			return only("served-secrets,public-maps")
 		}},
 		{name: "served-maps-fetch-failed", set: func(t *testing.T, g *goldenEnv) []string {
 			oldCollect := servedCollect
-			servedCollect = func(_ context.Context, sess *egress.Session, _ float64, _ string) (served.Result, error) {
+			servedCollect = func(_ context.Context, sess *egress.Session, _ float64, _ string, _ []string) (served.Result, error) {
 				sendOn(sess, 1)
 				return served.Result{}, broke
 			}
@@ -259,9 +259,9 @@ func TestURLChecksGolden(t *testing.T) {
 			backendFiles(g)
 			useBackend(t, backend.Result{})
 			oldCollect := servedCollect
-			servedCollect = func(ctx context.Context, sess *egress.Session, rate float64, dir string) (served.Result, error) {
+			servedCollect = func(ctx context.Context, sess *egress.Session, rate float64, dir string, named []string) (served.Result, error) {
 				g.h.blocked.Store(true)
-				return oldCollect(ctx, sess, rate, dir)
+				return oldCollect(ctx, sess, rate, dir, named)
 			}
 			t.Cleanup(func() { servedCollect = oldCollect })
 			return only("backend-live,storage-write", "--backend-url", "http://127.0.0.1:54321", "--storage-url", "http://127.0.0.1:54321")
@@ -326,9 +326,9 @@ func TestURLChecksGolden(t *testing.T) {
 		{name: "authz-blocked-before", tty: true, input: "test accounts\n", env: sessions, set: func(t *testing.T, g *goldenEnv) []string {
 			useAuthz(t, authzRes, 3, nil)
 			oldCollect := servedCollect
-			servedCollect = func(ctx context.Context, sess *egress.Session, rate float64, dir string) (served.Result, error) {
+			servedCollect = func(ctx context.Context, sess *egress.Session, rate float64, dir string, named []string) (served.Result, error) {
 				g.h.blocked.Store(true)
-				return oldCollect(ctx, sess, rate, dir)
+				return oldCollect(ctx, sess, rate, dir, named)
 			}
 			t.Cleanup(func() { servedCollect = oldCollect })
 			return only("served-secrets,access-control", "--har", writeHAR(t, "http://localhost:3000/rest/basket/1"))

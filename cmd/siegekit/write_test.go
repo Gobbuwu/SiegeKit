@@ -121,7 +121,7 @@ func TestScanURLWriteReplay(t *testing.T) {
 	useActive(t)
 	useData(t)
 	calls := useWriteCheck(t, changed, 9)
-	if code, out := scanIn(true, "test accounts\n", "--har", harFile, "--only", "access-control-write,zap", "http://localhost:3000/"); code != report.ExitClean || len(*calls) != 0 ||
+	if code, out := scanIn(true, "yes\ntest accounts\n", "--har", harFile, "--only", "access-control-write,zap", "http://localhost:3000/"); code != report.ExitClean || len(*calls) != 0 ||
 		strings.Contains(out, "test accounts") {
 		t.Errorf("off: exit %d\n%s", code, out)
 	}
@@ -157,7 +157,7 @@ func TestScanURLWriteReplay(t *testing.T) {
 	data := useData(t)
 	calls = useWriteCheck(t, changed, 9)
 	useAuthz(t, authz.Result{ATried: 1, BTested: true}, 3, nil)
-	code, out := scanIn(true, "test accounts\nchange test data\n", "--har", harFile, "--har-user", "alice", "--replay-writes", "--only", "access-control,access-control-write,zap", "http://localhost:3000/")
+	code, out := scanIn(true, "yes\ntest accounts\nchange test data\n", "--har", harFile, "--har-user", "alice", "--replay-writes", "--only", "access-control,access-control-write,zap", "http://localhost:3000/")
 	if code != report.ExitFindings || len(*calls) != 1 ||
 		!strings.Contains(out, "access-control replays requests, and access-control-write replays writes with the sessions of accounts A (the HAR file's session) and B (SIEGEKIT_SESSION_B)") ||
 		!strings.Contains(out, "access-control-write will send these 4 request(s) to http://localhost:3000/:\n  POST /api/items/\n  PUT /api/items/7\n  PATCH /api/items/7 (not in the recording)\n  DELETE /api/items/7 (not in the recording)\n") ||
@@ -176,7 +176,7 @@ func TestScanURLWriteReplay(t *testing.T) {
 	useData(t)
 	calls = useWriteCheck(t, changed, 9)
 	useAuthz(t, authz.Result{ATried: 1, BTested: true}, 3, nil)
-	code, out = scanIn(true, "test accounts\nchange test data\n", "--har", harFile, "--replay-writes", "--only", "access-control-write,zap", "http://localhost:3000/")
+	code, out = scanIn(true, "yes\ntest accounts\nchange test data\n", "--har", harFile, "--replay-writes", "--only", "access-control-write,zap", "http://localhost:3000/")
 	if len(*calls) != 1 || (*calls)[0].c.Get("Authorization") != "Bearer C" || (*calls)[0].b.Get("Authorization") != "Bearer B" ||
 		!strings.Contains(out, "Each is sent as account C, with no login and as account B; where") {
 		t.Errorf("C: exit %d, %d calls\n%s", code, len(*calls), out)

@@ -27,8 +27,9 @@ const maxExtraHeaders = 8 << 10
 // without "Name: value", a header name that is not a valid token, an empty
 // or short value or one with control characters, a name given twice, and
 // the headers SiegeKit or the transport own (Host, User-Agent, the
-// connection, transfer and proxy headers, and Content-Type, which each
-// request sets for its own body). Session headers are refused by
+// connection, transfer and proxy headers, Content-Type, which each request
+// sets for its own body, and Origin, which form posts set and the Origin
+// test of ADR 0088 sets to another site's). Session headers are refused by
 // the caller, which knows them (authz.IsSessionHeader).
 func ParseExtraHeaders(s string) (http.Header, error) {
 	if len(s) > maxExtraHeaders {
@@ -55,7 +56,7 @@ func ParseExtraHeaders(s string) (http.Header, error) {
 			return nil, fmt.Errorf("%s line %d: the value of %s is shorter than %d characters; every value is hidden in the reports as a secret, and a shorter one would hide ordinary text", ExtraHeadersEnv, n, http.CanonicalHeaderKey(name), MinExtraValue)
 		}
 		k := http.CanonicalHeaderKey(name)
-		if fixedHeader[k] || k == "Content-Type" || strings.HasPrefix(k, "Proxy-") {
+		if fixedHeader[k] || k == "Content-Type" || k == "Origin" || strings.HasPrefix(k, "Proxy-") {
 			return nil, fmt.Errorf("%s cannot set %s: SiegeKit, each request or the connection sets it", ExtraHeadersEnv, k)
 		}
 		if h[k] != nil {

@@ -46,6 +46,7 @@ type control struct {
 type form struct {
 	attrs    map[string]string
 	controls []*control
+	tag      string // the start tag as written in the page
 }
 
 // Page is what Read found.
@@ -94,6 +95,7 @@ func Read(b []byte) *Page {
 		case endTag(lower, i, "select"):
 			sel = nil
 		}
+		start := i
 		name, attrs, _, end := htmltag.Read(b, lower, i, maxValue)
 		i = end
 		switch name {
@@ -103,7 +105,7 @@ func Read(b []byte) *Page {
 			}
 		case "form":
 			if open < 0 {
-				pg.forms = append(pg.forms, &form{attrs: attrs})
+				pg.forms = append(pg.forms, &form{attrs: attrs, tag: string(b[start:end])})
 				open = len(pg.forms) - 1
 				if id, ok := attrs["id"]; ok {
 					if _, seen := ids[id]; !seen {
@@ -246,6 +248,10 @@ func textUntilTag(b []byte, i int) string {
 // "email={user}".
 type Field struct{ Name, Value string }
 
+// HTMLAccept is the Accept header of a browser's request for a page or a
+// form's answer.
+const HTMLAccept = "text/html,application/xhtml+xml"
+
 // Submission is the request a page's form makes.
 type Submission struct {
 	Path        string // path and query on the target's origin
@@ -253,7 +259,13 @@ type Submission struct {
 	ContentType string
 	Body        []byte
 	Button      string // the submit button's label, for reports
+	key         string // see Key
 }
+
+// Key names what the submission sends apart from how it is encoded (a
+// multipart body's boundary is random): two submissions with the same key
+// send the same entries to the same path in the same encoding.
+func (f *Submission) Key() string { return f.key }
 
 // Describe says how the form was sent, for reports.
 func (f *Submission) Describe() string {
@@ -288,6 +300,33 @@ func (pg *Page) Build(pageURL *url.URL, t *target.URL, tmpl []Field, fill *strin
 	if f == nil {
 		return nil, fmt.Errorf("%w: the page has no form with the fields %s (%s)", ErrNoForm, names(tmpl), pg.describe())
 	}
+	return pg.build(f, pageURL, t, tmpl, fill)
+}
+
+// BuildTag fills in, as Build does with no template, every form whose
+// start tag is tag as the page writes it, such as the evidence a scanner
+// quotes for a form (ADR 0088). Forms with equal start tags are all
+// built, in page order; a form nested in another is not one (Read).
+func (pg *Page) BuildTag(pageURL *url.URL, t *target.URL, tag string) ([]*Submission, error) {
+	var out []*Submission
+	for _, f := range pg.forms {
+		if f.tag != tag {
+			continue
+		}
+		s, err := pg.build(f, pageURL, t, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%w: the page has no form with the start tag %q (%s)", ErrNoForm, tag, pg.describe())
+	}
+	return out, nil
+}
+
+// build fills in the form f; see Build.
+func (pg *Page) build(f *form, pageURL *url.URL, t *target.URL, tmpl []Field, fill *strings.Replacer) (*Submission, error) {
 	var submit *control
 	for _, c := range f.controls {
 		if c.isSubmit() {
@@ -408,14 +447,16 @@ func (pg *Page) Build(pageURL *url.URL, t *target.URL, tmpl []Field, fill *strin
 			entries = append(entries, Field{c.name, c.value})
 		}
 	}
+	v := make([]string, len(entries))
+	for i, e := range entries {
+		v[i] = url.QueryEscape(e.Name) + "=" + url.QueryEscape(e.Value)
+	}
+	urlencoded := strings.Join(v, "&")
+	fl.key = fl.Path + "\x00" + ct + "\x00" + urlencoded
 	if ct == "multipart/form-data" {
 		fl.Body, fl.ContentType = multipartBody(entries)
 	} else {
-		v := make([]string, len(entries))
-		for i, e := range entries {
-			v[i] = url.QueryEscape(e.Name) + "=" + url.QueryEscape(e.Value)
-		}
-		fl.Body = []byte(strings.Join(v, "&"))
+		fl.Body = []byte(urlencoded)
 	}
 	return fl, nil
 }

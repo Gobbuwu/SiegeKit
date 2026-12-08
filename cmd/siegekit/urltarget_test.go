@@ -139,7 +139,7 @@ func useActive(t *testing.T) *fakeActive {
 		return &sandbox.Result{Status: sandbox.Completed}, os.WriteFile(filepath.Join(s.OutDir, "gitleaks.sarif"), []byte(f.leaks), 0o644)
 	})}, nil)
 	oldCollect := servedCollect
-	servedCollect = func(_ context.Context, sess *egress.Session, _ float64, dir string) (served.Result, error) {
+	servedCollect = func(_ context.Context, sess *egress.Session, _ float64, dir string, _ []string) (served.Result, error) {
 		cfg := sess.Config()
 		f.servedCfg = append(f.servedCfg, cfg)
 		for _, file := range f.collected.Files {

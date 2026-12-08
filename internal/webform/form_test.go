@@ -1,6 +1,7 @@
 package webform
 
 import (
+	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -235,6 +236,49 @@ func TestPagePassword(t *testing.T) {
 	} {
 		if got := Read([]byte(c.page)).Password(); got != c.want {
 			t.Errorf("%s: %v, want %v", c.page, got, c.want)
+		}
+	}
+}
+
+// TestBuildTag builds the form a scanner names by its start tag (ADR 0088):
+// ZAP 2.17.0 quotes the tag as the page writes it (measured 2026-12-08).
+func TestBuildTag(t *testing.T) {
+	tu := mustTarget(t, "http://127.0.0.1:3100/")
+	pu, _ := url.Parse("http://127.0.0.1:3100/p")
+	page := `<form method="post" action="/plain"><input name="email" value="x"><button>Send</button></form>` +
+		`<form id="two" method="POST" action="/other"><input type="text" name="q"><input type="submit"></form>` +
+		`<form method="post" action="/plain"><input name="again"></form>` +
+		`<form action="/search"><input name=q></form>` +
+		`<form method="post" action="/outer"><form method="post" action="/nested"></form>`
+	pg := Read([]byte(page))
+	for _, c := range []struct {
+		tag  string
+		want []string // path and entries of each submission
+		err  string
+	}{
+		{`<form method="post" action="/plain">`, []string{"/plain email=x", "/plain again="}, ""},
+		{`<form id="two" method="POST" action="/other">`, []string{"/other q="}, ""},
+		{`<form id="two" method="post" action="/other">`, nil, "no form with the start tag"},
+		{`<form action="/search">`, nil, "sent with GET"},
+		{`<form method="post" action="/nested">`, nil, "no form with the start tag"},
+		{`<form method="post" action="/outer">`, []string{"/outer ="}, ""}, // an empty body
+	} {
+		subs, err := pg.BuildTag(pu, tu, c.tag)
+		if c.err != "" {
+			if err == nil || !strings.Contains(err.Error(), c.err) || !errors.Is(err, ErrNoForm) {
+				t.Errorf("%s: %v, want %q", c.tag, err, c.err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", c.tag, err)
+		}
+		var got []string
+		for _, s := range subs {
+			got = append(got, s.Path+" "+strings.Join(entries(t, s), "&"))
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.tag, got, c.want)
 		}
 	}
 }

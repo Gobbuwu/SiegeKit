@@ -229,7 +229,7 @@ type Deps struct {
 	SprayCheck     func(context.Context, *egress.Session, *login.Login, int, login.Result) (login.Result, error)
 	RateLimitCheck func(context.Context, *egress.Session, *ratelimit.Endpoint, int) (ratelimit.Result, error)
 	OpenCatcher    func(context.Context, target.Resolver, *target.URL, string) (*mailcatcher.Catcher, error)
-	Collect        func(context.Context, *egress.Session, float64, string) (served.Result, error)
+	Collect        func(context.Context, *egress.Session, float64, string, []string) (served.Result, error)
 	// SpecSend is the spec probe's transport (nil: egress.SendHeader).
 	SpecSend egress.Sender
 	// Send is the transport of the checks' own sessions and the start

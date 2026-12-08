@@ -18,7 +18,8 @@ const maxRef = 2048
 
 // Links returns the scripts, styles and JSON files that an HTML page links:
 // <script src>, and <link href> with rel stylesheet, modulepreload,
-// manifest, or preload and prefetch with as script, style or fetch. It
+// manifest, or preload and prefetch with as script, style or fetch; and
+// the pages it links, <a href> and <area href>, as Page (ADR 0088). It
 // reads the page as a browser's tokenizer would, closely enough for links:
 // comments and the content of <script> and <style> are skipped, and
 // attribute values may be quoted or not. It never fails; text it cannot
@@ -60,6 +61,12 @@ func Links(page []byte) (out, long []Link) {
 				return out, long
 			}
 			i += k
+		case "a", "area":
+			if ref := attrs["href"]; ref != "" {
+				out = append(out, Link{Page, ref})
+			} else if head, ok := cut["href"]; ok {
+				long = append(long, Link{Page, head})
+			}
 		case "link":
 			if k := linkKind(attrs["rel"], attrs["as"]); k != "" {
 				if ref := attrs["href"]; ref != "" {

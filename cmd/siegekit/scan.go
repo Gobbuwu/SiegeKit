@@ -535,7 +535,10 @@ func finish(run *report.Run, reportDir string, noSave bool, name string, thresho
 	}
 	fmt.Fprintln(stdout)
 	for _, p := range run.Plugins {
-		line := fmt.Sprintf("  %-20s %-10s %d finding(s)", p.ID, p.Status(), p.Findings())
+		line := fmt.Sprintf("  %-20s %-10s %d finding(s)", p.ID, p.Status(), run.FoundBy(p.ID))
+		if n := run.MergedNote(p); n != "" {
+			line += " (" + n + ")"
+		}
 		if p.Reason() != "" {
 			line += " - " + p.Reason()
 		}
