@@ -117,17 +117,31 @@ func TestFirebasePath(t *testing.T) {
 }
 
 func TestNames(t *testing.T) {
-	n, over := Names([]string{"b", "a"}, []string{"a", "c"})
-	if !slices.Equal(n, []string{"a", "b", "c"}) || over != 0 {
-		t.Errorf("%v %d", n, over)
+	n, left := Names([]string{"b", "a"}, []string{"a", "c"})
+	if !slices.Equal(n, []string{"a", "b", "c"}) || left != nil {
+		t.Errorf("%v %v", n, left)
 	}
 	var many []string
 	for i := range MaxNames + 5 {
 		many = append(many, strings.Repeat("t", 1+i%3)+string(rune('a'+i%26))+string(rune('a'+i/26)))
 	}
-	n, over = Names(many)
-	if len(n) != MaxNames || over != 5 {
-		t.Errorf("%d %d", len(n), over)
+	n, left = Names(many)
+	if len(n) != MaxNames || len(left) != 5 || slices.Contains(n, left[0]) {
+		t.Errorf("%d %v", len(n), left)
+	}
+	// Each name left out is a gap at its GET's path, with no query (ADR
+	// 0087), for either kind.
+	for kind, want := range map[Kind][]report.Gap{
+		Supabase: {{Cause: report.GapOverLimit, Path: "/rest/v1/my%20table", Detail: "not tested: over the 200-name limit"}},
+		Firebase: {{Cause: report.GapOverLimit, Path: "/users/my%20table.json", Detail: "not tested: over the 200-name limit"}},
+	} {
+		name := "my table"
+		if kind == Firebase {
+			name = "users/my table"
+		}
+		if g := LeftOutGaps(kind, []string{name}); !slices.Equal(g, want) {
+			t.Errorf("%s: %+v", kind, g)
+		}
 	}
 }
 

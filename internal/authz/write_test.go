@@ -20,6 +20,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
@@ -304,6 +305,10 @@ func TestParseWritesLimit(t *testing.T) {
 	w, err := ParseWrites(writeHAR(t, es), tu)
 	if err != nil || len(w.Writes) != MaxWrites || w.OverLimit != 3 {
 		t.Fatalf("%d writes, %d over, %v", len(w.Writes), w.OverLimit, err)
+	}
+	// Each write left out is a gap, by its path (ADR 0087).
+	if len(w.Gaps) != 3 || w.Gaps[0] != (report.Gap{Cause: report.GapOverLimit, Path: "/api/items/50", Detail: "DELETE not replayed: over the 50-write limit"}) {
+		t.Errorf("gaps %+v", w.Gaps)
 	}
 }
 
@@ -2233,6 +2238,34 @@ func TestUndeterminedText(t *testing.T) {
 		}
 		if c.name == "blocked" && strings.Contains(fs[0].Message, "Server Action") {
 			t.Errorf("blocked PUT named a Server Action: %s", fs[0].Message)
+		}
+	}
+}
+
+// TestTriesOverLimitAreGaps: each try past MaxTries is a gap, by method
+// and path (ADR 0087).
+func TestTriesOverLimitAreGaps(t *testing.T) {
+	var reads []recordedRead
+	for i := range MaxTries + 2 {
+		reads = append(reads, recordedRead{index: i, path: fmt.Sprintf("/api/kind%c%c/1", 'a'+i/26, 'a'+i%26), header: http.Header{"Authorization": {"Bearer A"}}})
+	}
+	tries, left := triesFor(nil, reads, nil)
+	if len(tries) != MaxTries || len(left) != 2 || left[0].Method != http.MethodDelete || left[0].Path != "/api/kindby/1" {
+		t.Fatalf("%d tries, left %+v", len(tries), left)
+	}
+	// Through ParseWrites: the reads come from the recording.
+	tu := mustTarget(t, "http://localhost:3000/")
+	es := []writeEntry{{method: "POST", url: "http://localhost:3000/api/notes", status: 201, mime: "application/json", body: `{"a":1}`}}
+	for i := range MaxTries + 2 {
+		es = append(es, writeEntry{method: "GET", url: fmt.Sprintf("http://localhost:3000/api/kind%c%c/1?token=secret", 'a'+i/26, 'a'+i%26), status: 200, answer: `{"id":1}`})
+	}
+	w, err := ParseWrites(writeHAR(t, es), tu)
+	if err != nil || w.TriesOverLimit == 0 || len(w.Gaps) != w.TriesOverLimit {
+		t.Fatalf("over %d, gaps %+v, %v", w.TriesOverLimit, w.Gaps, err)
+	}
+	for _, g := range w.Gaps {
+		if g.Cause != report.GapOverLimit || strings.ContainsAny(g.Path, "?#") || !strings.HasSuffix(g.Detail, "on account A's object, not tried: over the 50-try limit") {
+			t.Errorf("gap %+v", g)
 		}
 	}
 }

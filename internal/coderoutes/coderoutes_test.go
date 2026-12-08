@@ -7,12 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/Gobbuwu/SiegeKit/internal/authz"
 	"github.com/Gobbuwu/SiegeKit/internal/checks"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 )
 
 // tree writes files under a temporary directory and returns it.
@@ -460,6 +462,13 @@ func TestLimitsAndErrors(t *testing.T) {
 	if r.Unparsed != 1 || r.TooBig != 1 || r.Files != 2 {
 		t.Errorf("unparsed %d, too big %d, files %d", r.Unparsed, r.TooBig, r.Files)
 	}
+	// Each is named for the checks that read the routes (ADR 0087).
+	if want := []report.Gap{
+		{Cause: report.GapTooLarge, Path: "big.js", Detail: "a source file over 64 MiB, not read for routes"},
+		{Cause: report.GapNotParsed, Path: "a.go", Detail: "a Go file that did not parse, not read for routes"},
+	}; !slices.Equal(r.Gaps, want) {
+		t.Errorf("gaps %+v", r.Gaps)
+	}
 	eq(t, paths(r.Routes), []string{"/ok"})
 	// One file works too.
 	r = mustFrom(t, filepath.Join(dir, "b.js"))
@@ -481,6 +490,22 @@ func TestGoRecursionEnds(t *testing.T) {
 	b.WriteString("func f30(r chi.Router) { r.Get(\"/leaf\", nil) }\n")
 	r := mustFrom(t, tree(t, map[string]string{"go.mod": "module m\n", "main.go": b.String()}))
 	eq(t, paths(r.Routes), []string{"/a", "/b", "/leaf"})
+	if r.Truncated || r.Gaps != nil {
+		t.Errorf("truncated %v, gaps %+v", r.Truncated, r.Gaps)
+	}
+}
+
+// TestGoWalkCutIsGap: a Go walk cut at its statement budget is a gap,
+// since routes after it were not found (ADR 0087).
+func TestGoWalkCutIsGap(t *testing.T) {
+	old := maxWalk
+	maxWalk = 3
+	t.Cleanup(func() { maxWalk = old })
+	src := "package main\n\nimport \"github.com/go-chi/chi/v5\"\n\nfunc main() { r := chi.NewRouter(); r.Get(\"/a\", nil); r.Get(\"/b\", nil); r.Get(\"/c\", nil); r.Get(\"/d\", nil) }\n"
+	r := mustFrom(t, tree(t, map[string]string{"go.mod": "module m\n", "main.go": src}))
+	if want := []report.Gap{{Cause: report.GapOverLimit, Path: ".", Detail: "the Go code was too large to follow to the end, so routes may be missing"}}; !r.Truncated || !slices.Equal(r.Gaps, want) {
+		t.Errorf("truncated %v, routes %v, gaps %+v", r.Truncated, paths(r.Routes), r.Gaps)
+	}
 }
 
 func itoa(i int) string {
@@ -569,6 +594,9 @@ func TestWalkRule(t *testing.T) {
 	eq(t, paths(r.Routes), []string{"/deepest-read", "/ok", "/ok2"})
 	if r.TooDeep != 1 {
 		t.Errorf("too deep %d, want 1", r.TooDeep)
+	}
+	if want := []report.Gap{{Cause: report.GapTooDeep, Path: deep + "d/", Detail: "a folder deeper than 40 levels, not read for routes"}}; !slices.Equal(r.Gaps, want) {
+		t.Errorf("gaps %+v", r.Gaps)
 	}
 	// The checks' walker reads the same files.
 	for name, want := range map[string]bool{"last.js": true, "skip.js": false, "a.js": false, "b.js": false, "c.js": false, "d.js": false, "e.js": false} {

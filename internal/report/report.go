@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"net/url"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
@@ -118,7 +120,7 @@ type GapCause string
 
 // Gap causes.
 const (
-	GapTooLarge  GapCause = "too-large"  // a file over the size a check reads
+	GapTooLarge  GapCause = "too-large"  // a file, answer or link over the size a check reads
 	GapTooDeep   GapCause = "too-deep"   // a folder deeper than a check descends
 	GapNotParsed GapCause = "not-parsed" // the tool could not parse the file
 	GapOverLimit GapCause = "over-limit" // more items than the check takes
@@ -131,6 +133,45 @@ type Gap struct {
 	// Path is a slash-separated path in the target, or a URL path.
 	Path   string `json:"path"`
 	Detail string `json:"detail,omitempty"`
+}
+
+// URLGapPath is the path of a request for a gap's Path: the part before
+// any query or fragment, with each segment's parameters (";jsessionid=…")
+// dropped, so no token in a query or a path parameter reaches a report
+// (ADR 0087). p is a request path as SiegeKit sends it, starting with "/".
+func URLGapPath(p string) string {
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		p = p[:i]
+	}
+	if strings.Contains(p, ";") {
+		segs := strings.Split(p, "/")
+		for i, s := range segs {
+			segs[i], _, _ = strings.Cut(s, ";")
+		}
+		p = strings.Join(segs, "/")
+	}
+	if p == "" {
+		return "/"
+	}
+	return p
+}
+
+// URLPath is URLGapPath for u: its escaped path alone, with no scheme,
+// host, user, query or fragment.
+func URLPath(u *url.URL) string { return URLGapPath(u.EscapedPath()) }
+
+// URLGap is a gap at the request path p, as URLGapPath names it.
+func URLGap(cause GapCause, p, detail string) Gap {
+	return Gap{Cause: cause, Path: URLGapPath(p), Detail: detail}
+}
+
+// GapsAt is a gap at each of paths, all with cause and detail.
+func GapsAt(cause GapCause, detail string, paths ...string) []Gap {
+	out := make([]Gap, 0, len(paths))
+	for _, p := range paths {
+		out = append(out, Gap{Cause: cause, Path: p, Detail: detail})
+	}
+	return out
 }
 
 // MaxGaps is how many gaps a check lists; GapCount counts the rest.

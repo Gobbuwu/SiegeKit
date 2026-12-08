@@ -265,8 +265,8 @@ func sortedKeys(m map[string]bool) []string {
 
 // Names joins the names from the scripts and from the repository, sorted
 // and without duplicates, and caps them at MaxNames. It returns the names
-// and how many were left out.
-func Names(lists ...[]string) ([]string, int) {
+// and those left out.
+func Names(lists ...[]string) (names, left []string) {
 	set := map[string]bool{}
 	for _, l := range lists {
 		for _, n := range l {
@@ -275,9 +275,19 @@ func Names(lists ...[]string) ([]string, int) {
 	}
 	all := sortedKeys(set)
 	if len(all) > MaxNames {
-		return all[:MaxNames], len(all) - MaxNames
+		return all[:MaxNames], all[MaxNames:]
 	}
-	return all, 0
+	return all, nil
+}
+
+// LeftOutGaps names each name Names left out as a gap (ADR 0087), at the
+// path its GET would have had, with no query.
+func LeftOutGaps(kind Kind, left []string) []report.Gap {
+	out := make([]report.Gap, 0, len(left))
+	for _, n := range left {
+		out = append(out, report.URLGap(report.GapOverLimit, RequestPath(kind, n, ""), fmt.Sprintf("not tested: over the %d-name limit", MaxNames)))
+	}
+	return out
 }
 
 // Readable is a table or path that answered with data.

@@ -22,6 +22,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/mailcatcher"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 	"github.com/Gobbuwu/SiegeKit/internal/webform"
 )
@@ -144,8 +145,27 @@ type Result struct {
 	// app's own code: one differed from the page's own answer to a GET
 	// (ADR 0069, guard G1). An email at the mail catcher shows it too.
 	Reached string
+	// TooLarge holds the path, with no query, of each request an answer
+	// to was over MaxAnswer: its status was read, its text was not
+	// (ADR 0087).
+	TooLarge []string
 	// page is the kind of page checked, "" for --rate-limit-url.
 	page Page
+}
+
+// Gaps names each request an answer to was too large to read, so a limit
+// message in its text was not seen (ADR 0087).
+func (r Result) Gaps() []report.Gap {
+	return report.GapsAt(report.GapTooLarge, fmt.Sprintf("an answer over %d MiB: its status was read, not its text, so a limit message in it was not seen", MaxAnswer>>20), r.TooLarge...)
+}
+
+// tooLarge adds each path of ps to r.TooLarge, once.
+func (r *Result) tooLarge(ps ...string) {
+	for _, p := range ps {
+		if p = report.URLGapPath(p); !slices.Contains(r.TooLarge, p) {
+			r.TooLarge = append(r.TooLarge, p)
+		}
+	}
 }
 
 // guarded reports whether r is a reset's or sign-up's, whose "no limit"
@@ -277,6 +297,9 @@ func Check(ctx context.Context, sess *egress.Session, e *Endpoint, n int) (Resul
 	var baseLoc string
 	if r.guarded() && !e.Form {
 		g, o, err := sess.Send(ctx, http.MethodGet, e.Path, http.Header{"Accept": {htmlAccept}}, nil, MaxAnswer)
+		if o == errkind.TooLarge {
+			r.tooLarge(e.Path)
+		}
 		if !usable(g, o, err) {
 			if ctx.Err() != nil {
 				return r, ctx.Err()
@@ -303,6 +326,9 @@ func Check(ctx context.Context, sess *egress.Session, e *Endpoint, n int) (Resul
 			}
 		}
 		s, err := e.try(ctx, sess, wrong, name)
+		if s != nil {
+			r.tooLarge(s.tooLarge...)
+		}
 		if err != nil || s == nil {
 			if ctx.Err() != nil {
 				return r, ctx.Err()

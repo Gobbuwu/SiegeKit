@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Gobbuwu/SiegeKit/internal/authz"
+	"github.com/Gobbuwu/SiegeKit/internal/coderoutes"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/openapi"
@@ -299,5 +301,42 @@ func TestWriteReplay(t *testing.T) {
 	in.ReplayWrites, in.Profile = true, "quick"
 	if p := run(t, newWrites(in)).get(t, authz.WriteID); len(calls) != 0 || p.Cause() != report.CauseProfile {
 		t.Errorf("quick: %+v", p)
+	}
+}
+
+// TestAccessCapsAreGaps: what access-control's and the write replay's
+// caps left out is a gap of each: requests over the replay's and sweep's
+// limits, server code not read, answers too large to read, and writes or
+// tries over their limits (ADR 0087).
+func TestAccessCapsAreGaps(t *testing.T) {
+	left := report.Gap{Cause: report.GapOverLimit, Path: "/api/x/100", Detail: "GET not replayed: over the 100-request limit"}
+	code := report.Gap{Cause: report.GapTooDeep, Path: "deep/d/", Detail: "a folder deeper than 40 levels, not read for routes"}
+	big := report.Gap{Cause: report.GapTooLarge, Path: "/big", Detail: "an answer over 2 MiB, not read, so not compared"}
+	in := harInputs(t, mustURL(t, site), harEntries(t, "http://localhost:3000/rest/basket/1"))
+	in.HARUser, in.SessionB = "alice", session("Bearer B")
+	in.HARRequests.Gaps = []report.Gap{left}
+	in.Code = &coderoutes.Result{Gaps: []report.Gap{code}}
+	var calls []authzCall
+	o := run(t, newScan(t, in, Deps{AuthzCheck: authzFake(authz.Result{ATried: 1, BTested: true, TooLarge: []string{"/big"}}, 1, nil, &calls)}, authz.ID))
+	if p := o.get(t, authz.ID); len(calls) != 1 || !slices.Equal(p.Gaps(), []report.Gap{left, code, big}) {
+		t.Errorf("access-control gaps %+v\n%s", p.Gaps(), o.out)
+	}
+	// Server code that failed to read gave no routes: its partial gaps
+	// would say the rest was read, so they are not listed.
+	in.CodeErr = errors.New("unreadable")
+	calls = nil
+	o = run(t, newScan(t, in, Deps{AuthzCheck: authzFake(authz.Result{ATried: 1, BTested: true}, 1, nil, &calls)}, authz.ID))
+	if p := o.get(t, authz.ID); !slices.Equal(p.Gaps(), []report.Gap{left}) {
+		t.Errorf("code error gaps %+v", p.Gaps())
+	}
+
+	over := report.Gap{Cause: report.GapOverLimit, Path: "/api/items/9", Detail: "DELETE not replayed: over the 50-write limit"}
+	win := writesInputs(t)
+	win.ReplayWrites, win.HARUser = true, "alice"
+	win.Writes.Gaps = []report.Gap{over}
+	var wcalls []writeCall
+	o = run(t, newScan(t, win, Deps{WriteCheck: writeFake(authz.WriteResult{BTested: true, TooLarge: []string{"/big"}}, 1, &wcalls)}, authz.WriteID))
+	if p := o.get(t, authz.WriteID); len(wcalls) != 1 || !slices.Equal(p.Gaps(), []report.Gap{over, big}) {
+		t.Errorf("write gaps %+v\n%s", p.Gaps(), o.out)
 	}
 }

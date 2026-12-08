@@ -276,6 +276,9 @@ func TestRecordedRequests(t *testing.T) {
 	}
 	opt := urlOpts(t)
 	opt.RecordedFrom = "a.har"
+	// Recorded requests over the cap are zap-active's gaps (ADR 0087).
+	over := report.Gap{Cause: report.GapOverLimit, Path: "/api/more", Detail: "POST not sent to ZAP: over the 100-request limit on recorded requests"}
+	opt.RecordedGaps = []report.Gap{over}
 	// A body ZAP's ISO-8859-1 import would change, and a GET without one
 	// (ADR 0065).
 	const name = `{"name":"é€😀"}`
@@ -383,7 +386,8 @@ func TestRecordedRequests(t *testing.T) {
 	if withImport != 1 || without != 1 {
 		t.Errorf("runs %v", slices.Collect(maps.Keys(got)))
 	}
-	if p := r.Plugins[1]; p.ID != "zap-active" || p.Input() != "3 recorded request(s) from a.har" || r.Plugins[0].Input() != "" {
+	if p := r.Plugins[1]; p.ID != "zap-active" || p.Input() != "3 recorded request(s) from a.har" || r.Plugins[0].Input() != "" ||
+		!slices.Equal(p.Gaps(), []report.Gap{over}) || len(r.Plugins[0].Gaps()) != 0 {
 		t.Errorf("plugins %+v", r.Plugins)
 	}
 

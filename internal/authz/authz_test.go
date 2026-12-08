@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
@@ -99,10 +101,20 @@ func TestParseHAR(t *testing.T) {
 
 	var many []entry
 	for i := range MaxRequests + 5 {
-		many = append(many, entry{"GET", fmt.Sprintf("http://localhost:3000/api/x/%d", i)})
+		many = append(many, entry{"GET", fmt.Sprintf("http://localhost:3000/api/x/%d?token=secret%d#f", i, i)})
 	}
-	if h, err := ParseHAR(har(t, many, nil), tu); err != nil || len(h.Requests) != MaxRequests || h.OverLimit != 5 {
+	h, err = ParseHAR(har(t, many, nil), tu)
+	if err != nil || len(h.Requests) != MaxRequests || h.OverLimit != 5 {
 		t.Errorf("limit: %d requests, %+v %v", len(h.Requests), h.OverLimit, err)
+	}
+	// Each request left out is a gap, by its path with no query (ADR 0087).
+	if h == nil || len(h.Gaps) != 5 || h.Gaps[0] != (report.Gap{Cause: report.GapOverLimit, Path: "/api/x/100", Detail: "GET not replayed: over the 100-request limit"}) {
+		t.Fatalf("gaps %+v", h.Gaps)
+	}
+	for _, g := range h.Gaps {
+		if strings.ContainsAny(g.Path, "?#") || strings.Contains(g.Path, "secret") {
+			t.Errorf("gap path %q", g.Path)
+		}
 	}
 }
 
@@ -440,8 +452,11 @@ func TestSpecRoutes(t *testing.T) {
 	for i := range MaxRequests {
 		full.Requests = append(full.Requests, Request{Method: "GET", Path: fmt.Sprintf("/%d", i), Header: http.Header{"Authorization": {"x"}}})
 	}
-	if full.AddSpecRoutes([]string{"/a", "/b"}, ""); len(full.Requests) != MaxRequests || full.OverLimit != 2 {
+	if full.AddSpecRoutes([]string{"/a", "/b?q=1"}, ""); len(full.Requests) != MaxRequests || full.OverLimit != 2 {
 		t.Errorf("limit: %d %d", len(full.Requests), full.OverLimit)
+	}
+	if len(full.Gaps) != 2 || full.Gaps[1] != (report.Gap{Cause: report.GapOverLimit, Path: "/b", Detail: "a route from the OpenAPI spec, not replayed: over the 100-request limit"}) {
+		t.Errorf("gaps %+v", full.Gaps)
 	}
 }
 
@@ -547,8 +562,13 @@ func TestParseHARRecorded(t *testing.T) {
 		many.Log.Entries = append(many.Log.Entries, e("POST", fmt.Sprintf("http://localhost:3000/x/%d", i), "text/xml", "<a/>"))
 	}
 	data, _ = json.Marshal(many)
-	if h, err := ParseHAR(data, tu); err != nil || len(h.Recorded) != MaxRecorded || h.RecordedOverLimit != 3 {
-		t.Errorf("limit: %d %d %v", len(h.Recorded), h.RecordedOverLimit, err)
+	h, err = ParseHAR(data, tu)
+	if err != nil || len(h.Recorded) != MaxRecorded || len(h.RecordedGaps) != 3 {
+		t.Fatalf("limit: %d %d %v", len(h.Recorded), len(h.RecordedGaps), err)
+	}
+	// zap-active's: each by its path, with no origin or query (ADR 0087).
+	if len(h.RecordedGaps) != 3 || h.RecordedGaps[0] != (report.Gap{Cause: report.GapOverLimit, Path: "/x/100", Detail: "POST not sent to ZAP: over the 100-request limit on recorded requests"}) || len(h.Gaps) != 0 {
+		t.Errorf("gaps %+v %+v", h.RecordedGaps, h.Gaps)
 	}
 }
 
@@ -661,5 +681,40 @@ func TestCheckShuffledRows(t *testing.T) {
 		if want := []string{"/nonce"}; !slices.Equal(got, want) {
 			t.Errorf("%s: read by B: %q, want %q", kind, got, want)
 		}
+	}
+}
+
+// TestTooLargeAnswersAreGaps: an answer over MaxAnswer is a gap of the
+// replay that read it, once per path and with no query (ADR 0087).
+func TestTooLargeAnswersAreGaps(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/big" {
+			_, _ = w.Write(bytes.Repeat([]byte("x"), MaxAnswer+1))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	noSleep(t)
+	tu := mustTarget(t, srv.URL+"/")
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test", ReadOnly: true}
+	reqs := []Request{{Method: "GET", Path: "/big?token=secret", Header: http.Header{"Authorization": {"Bearer A"}}}, {Method: "GET", Path: "/ok", Header: http.Header{"Authorization": {"Bearer A"}}}}
+	res, err := Check(context.Background(), sess(cfg), reqs, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []report.Gap{{Cause: report.GapTooLarge, Path: "/big", Detail: "an answer over 2 MiB, not read, so not compared"}}
+	if !slices.Equal(res.Gaps(), want) {
+		t.Errorf("replay gaps %+v", res.Gaps())
+	}
+	wcfg := cfg
+	wcfg.ReadOnly = false
+	ws := []Write{{Method: "DELETE", Path: "/big?token=secret", Header: http.Header{"Authorization": {"Bearer A"}}}}
+	wres, err := WriteCheck(context.Background(), sess(wcfg), ws, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, "", 10, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(wres.Gaps(), want) {
+		t.Errorf("write gaps %+v", wres.Gaps())
 	}
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
@@ -131,8 +132,18 @@ type HAR struct {
 	// DELETE requests to the target's origin, bodies included and static
 	// files left out, for ZAP's attack scan (ADR 0047). This check
 	// replays only their GET and HEAD requests.
-	Recorded          []RecordedRequest
-	RecordedOverLimit int // past MaxRecorded
+	Recorded []RecordedRequest
+	// Gaps names each request access-control left out for a cap: over
+	// MaxRequests, or swept over MaxSweep; RecordedGaps each recorded
+	// request zap-active did not get, over MaxRecorded. Paths carry no
+	// query (ADR 0087).
+	Gaps, RecordedGaps []report.Gap
+}
+
+// leftOut names the request to p as a gap of access-control's, for the
+// cap detail names.
+func (h *HAR) leftOut(p, detail string) {
+	h.Gaps = append(h.Gaps, report.URLGap(report.GapOverLimit, p, detail))
 }
 
 // MaxRecorded is how many recorded requests go to ZAP (ADR 0047).
@@ -237,7 +248,7 @@ func ParseHAR(data []byte, t *target.URL) (*HAR, error) {
 		if u.RawQuery != "" {
 			p += "?" + u.RawQuery
 		}
-		h.addRecorded(method, t.Origin()+p, r.Headers, r.PostData, seenRec)
+		h.addRecorded(method, t.Origin(), p, r.Headers, r.PostData, seenRec)
 		if method != http.MethodGet && method != http.MethodHead {
 			h.OtherMethod++
 			continue
@@ -253,6 +264,7 @@ func ParseHAR(data []byte, t *target.URL) (*HAR, error) {
 		}
 		if len(h.Requests) == MaxRequests {
 			h.OverLimit++
+			h.leftOut(p, fmt.Sprintf("%s not replayed: over the %d-request limit", method, MaxRequests))
 			continue
 		}
 		h.Requests = append(h.Requests, Request{Method: method, Path: p, Header: replayHeaders(r.Headers)})
@@ -292,8 +304,9 @@ func replayHeaders(in []harHeader) http.Header {
 // addRecorded keeps a request for ZAP's attack scan (ADR 0047): its
 // method, URL (origin, path and query), the headers a replay may send and
 // the body with its type. seen drops duplicates of the same method, URL and
-// body; at most MaxRecorded are kept.
-func (h *HAR) addRecorded(method, u string, headers []harHeader, pd *harPostData, seen map[string]bool) {
+// body; at most MaxRecorded are kept. p is the URL's path and query.
+func (h *HAR) addRecorded(method, origin, p string, headers []harHeader, pd *harPostData, seen map[string]bool) {
+	u := origin + p
 	var body, mime string
 	if pd != nil {
 		body, mime = pd.Text, pd.MimeType
@@ -304,7 +317,7 @@ func (h *HAR) addRecorded(method, u string, headers []harHeader, pd *harPostData
 	}
 	seen[key] = true
 	if len(h.Recorded) == MaxRecorded {
-		h.RecordedOverLimit++
+		h.RecordedGaps = append(h.RecordedGaps, report.URLGap(report.GapOverLimit, p, fmt.Sprintf("%s not sent to ZAP: over the %d-request limit on recorded requests", method, MaxRecorded)))
 		return
 	}
 	hd := replayHeaders(headers)
@@ -373,6 +386,7 @@ func (h *HAR) AddSpecRoutes(routes []string, base string) {
 		}
 		if len(h.Requests) == MaxRequests {
 			h.OverLimit++
+			h.leftOut(p, fmt.Sprintf("a route from the OpenAPI spec, not replayed: over the %d-request limit", MaxRequests))
 			continue
 		}
 		h.Requests = append(h.Requests, Request{Method: http.MethodGet, Path: p, Header: session.Clone()})
@@ -454,6 +468,17 @@ type Result struct {
 	Rate429 int
 	BTested bool
 	CTested bool
+	// TooLarge holds the path, with no query, of each request an answer
+	// to was over MaxAnswer, so not read or compared (ADR 0087).
+	TooLarge []string
+}
+
+// Gaps names each request an answer to was too large to read (ADR 0087).
+func (r Result) Gaps() []report.Gap { return tooLargeGaps(r.TooLarge) }
+
+// tooLargeGaps names each path in paths as an answer over MaxAnswer.
+func tooLargeGaps(paths []string) []report.Gap {
+	return report.GapsAt(report.GapTooLarge, fmt.Sprintf("an answer over %d MiB, not read, so not compared", MaxAnswer>>20), paths...)
 }
 
 // Check replays the requests one at a time, at most rate per second. acc
@@ -482,9 +507,12 @@ func Check(ctx context.Context, sess *egress.Session, reqs []Request, acc Accoun
 		if err := sess.Pace(ctx, interval); err != nil {
 			return Answer{}, err
 		}
-		a, _, err := sess.Send(ctx, r.Method, r.Path, h, nil, MaxAnswer)
+		a, o, err := sess.Send(ctx, r.Method, r.Path, h, nil, MaxAnswer)
 		if ctx.Err() != nil {
 			return Answer{}, ctx.Err()
+		}
+		if o == errkind.TooLarge {
+			res.TooLarge = appendOnce(res.TooLarge, report.URLGapPath(r.Path))
 		}
 		if a != nil && a.Status == http.StatusTooManyRequests {
 			res.Rate429++

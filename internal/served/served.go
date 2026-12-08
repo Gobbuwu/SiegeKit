@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
@@ -73,10 +75,16 @@ type Result struct {
 	Failed      int // answered with a status other than 200, did not answer, or redirected elsewhere
 	TooLarge    int // answers larger than MaxFileSize
 	OverLimit   int // links not fetched because MaxRequests was reached
+	TooLong     int // links longer than maxRef characters, not followed
 	// Probed counts the "<file>.map" GETs sent for scripts and styles
 	// that name no source map (ADR 0046); NotMap those whose answer was
 	// not a source map, which are left out.
 	Probed, NotMap int
+	// Gaps names each file the fetch left out for one of its caps (ADR
+	// 0087), by its URL path with no query: over MaxRequests, larger than
+	// MaxFileSize, or linked with a reference too long to follow. Every
+	// check that reads the fetched files lists them.
+	Gaps []report.Gap
 }
 
 // Summary says what was scanned in one line, for reports.
@@ -102,6 +110,7 @@ func (r Result) Summary() string {
 		{r.Failed, "not answered with 200"},
 		{r.TooLarge, "larger than 10 MiB"},
 		{r.OverLimit, fmt.Sprintf("over the %d-request limit", MaxRequests)},
+		{r.TooLong, fmt.Sprintf("linked with a reference over %d characters", maxRef)},
 	} {
 		if x.n > 0 {
 			left = append(left, fmt.Sprintf("%d %s", x.n, x.what))
@@ -149,7 +158,7 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 	if err != nil {
 		return c.res, err
 	}
-	a, page, err := c.get(start)
+	a, page, _, err := c.get(start)
 	switch {
 	case ctx.Err() != nil:
 		return c.res, ctx.Err()
@@ -168,6 +177,12 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 	}
 	var queue []item
 	add := func(base *url.URL, ref string, kind Kind, probe bool) {
+		if len(ref) > maxRef {
+			if !probe {
+				c.longRef(base, ref[:maxRef])
+			}
+			return
+		}
 		u, ok := c.resolve(base, ref)
 		if !ok {
 			return
@@ -182,32 +197,47 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 		}
 	}
 	c.seen[requestPath(page)] = true
-	for _, l := range Links(a.Body) {
+	links, long := Links(a.Body)
+	for _, l := range long {
+		c.longRef(page, l.Ref)
+	}
+	for _, l := range links {
 		add(page, l.Ref, l.Kind, false)
 	}
 	for i := 0; i < len(queue); i++ {
 		it := queue[i]
-		a, u, err := c.get(it.u)
+		a, u, o, err := c.get(it.u)
+		// The answer is decided once, by errkind.OutcomeOf (ADR 0076);
+		// a status is read only from a request it found answered.
 		switch {
 		case ctx.Err() != nil:
 			return c.res, ctx.Err()
 		case errors.Is(err, errLimit):
 			c.res.OverLimit += len(queue) - i
+			over := fmt.Sprintf("over the %d-request limit", MaxRequests)
+			for _, left := range queue[i:] {
+				what := "not fetched: " + over
+				if left.probe {
+					what = "a guessed source map, not tried: " + over
+				}
+				c.gap(report.GapOverLimit, left.u, what)
+			}
 			return c.res, nil
 		case egress.IsBlocked(err):
 			// The host stopped serving the app: the watch reports it, and
 			// the files fetched so far are kept (ADR 0071).
 			return c.res, nil
-		case errors.Is(err, egress.ErrTooLarge):
+		case o == errkind.TooLarge:
 			c.res.TooLarge++
+			c.gap(report.GapTooLarge, u, fmt.Sprintf("an answer over %d MiB, not scanned", MaxFileSize>>20))
 			continue
-		case it.probe && (err != nil || a.Status != http.StatusOK || !IsSourceMap(a.Body)):
+		case it.probe && (o != errkind.Answered || a.Status != http.StatusOK || !IsSourceMap(a.Body)):
 			// Most sites answer a missing file with an error or their
 			// start page (Juice Shop answers 200 with HTML, measured
 			// 2026-11-21): no source map is served there.
 			c.res.NotMap++
 			continue
-		case err != nil || a.Status != http.StatusOK:
+		case o != errkind.Answered || a.Status != http.StatusOK:
 			c.res.Failed++
 			continue
 		}
@@ -221,7 +251,11 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 				ref = a.Header.Get("X-SourceMap")
 			}
 			if ref == "" {
-				ref = SourceMapRef(a.Body)
+				var long bool
+				if ref, long = SourceMapRef(a.Body); long {
+					c.longRef(u, ref)
+					ref = ""
+				}
 			}
 			if ref != "" {
 				add(u, ref, SourceMap, false)
@@ -241,7 +275,7 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 // javascript: and similar are ignored.
 func (c *collector) resolve(base *url.URL, ref string) (*url.URL, bool) {
 	r, err := url.Parse(ref)
-	if err != nil || len(ref) > maxRef {
+	if err != nil {
 		return nil, false
 	}
 	u := base.ResolveReference(r)
@@ -260,6 +294,26 @@ func (c *collector) resolve(base *url.URL, ref string) (*url.URL, bool) {
 	return u, true
 }
 
+// gap names u's path, with no query, as left out for cause.
+func (c *collector) gap(cause report.GapCause, u *url.URL, detail string) {
+	c.res.Gaps = append(c.res.Gaps, report.Gap{Cause: cause, Path: report.URLPath(u), Detail: detail})
+}
+
+// longRef counts a reference in the file at base that is too long to
+// follow, of which head is the first maxRef bytes, when it would have been
+// followed: its scheme and host come first, so head decides that as
+// resolve does. A data: reference or one to another origin is left out by
+// design (ADR 0005), long or short, and is no gap (ADR 0087).
+func (c *collector) longRef(base *url.URL, head string) {
+	if k := strings.LastIndexByte(head, '%'); k >= 0 && k > len(head)-3 {
+		head = head[:k] // an escape cut short would not parse
+	}
+	if _, ok := c.resolve(base, head); ok {
+		c.res.TooLong++
+		c.gap(report.GapTooLarge, base, fmt.Sprintf("links a file with a reference over %d characters, not followed", maxRef))
+	}
+}
+
 func (c *collector) sameOrigin(u *url.URL) bool {
 	t, err := target.Parse(u.Scheme + "://" + u.Host + "/")
 	return err == nil && t.Origin() == c.sess.Config().Target.Origin()
@@ -276,36 +330,37 @@ func requestPath(u *url.URL) string {
 	return p
 }
 
-// get fetches u, following same-origin redirects, and returns the answer
-// and the final URL.
-func (c *collector) get(u *url.URL) (*egress.Answer, *url.URL, error) {
+// get fetches u, following same-origin redirects, and returns the answer,
+// the final URL and the last request's outcome. A request not sent (the
+// cap, or an interrupt while pacing) is errkind.NotSent.
+func (c *collector) get(u *url.URL) (*egress.Answer, *url.URL, errkind.Outcome, error) {
 	for hops := 0; ; hops++ {
 		if c.sent >= MaxRequests {
-			return nil, u, errLimit
+			return nil, u, errkind.NotSent, errLimit
 		}
 		if err := c.sess.Pace(c.ctx, c.interval); err != nil {
-			return nil, u, err
+			return nil, u, errkind.NotSent, err
 		}
 		c.sent++
-		a, _, err := c.sess.Send(c.ctx, http.MethodGet, requestPath(u), nil, nil, MaxFileSize)
+		a, o, err := c.sess.Send(c.ctx, http.MethodGet, requestPath(u), nil, nil, MaxFileSize)
 		if err != nil {
-			return a, u, err
+			return a, u, o, err
 		}
 		switch a.Status {
 		case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
 		default:
-			return a, u, nil
+			return a, u, o, nil
 		}
 		if hops == maxRedirects {
-			return a, u, nil
+			return a, u, o, nil
 		}
 		loc, err := url.Parse(a.Header.Get("Location"))
 		if err != nil || a.Header.Get("Location") == "" {
-			return a, u, nil
+			return a, u, o, nil
 		}
 		next := u.ResolveReference(loc)
 		if (next.Scheme != "http" && next.Scheme != "https") || next.User != nil || !c.sameOrigin(next) {
-			return a, u, nil // not followed: another origin
+			return a, u, o, nil // not followed: another origin
 		}
 		u = next
 	}

@@ -27,9 +27,10 @@ import (
 // (api.BaseRoutes.Channel) is followed by the field's expression.
 
 type goResult struct {
-	routes               []found
-	unparsed, unresolved int
-	truncated            bool // the walk hit maxWalk
+	routes     []found
+	unparsed   []string // paths of the Go files go/parser refused
+	unresolved int
+	truncated  bool // the walk hit maxWalk
 }
 
 // memoKey names one walk of a function: the function and the routers and
@@ -121,7 +122,7 @@ func goRoutes(files []srcFile, root string) goResult {
 	for _, f := range files {
 		af, err := parser.ParseFile(ix.fset, f.path, f.data, parser.SkipObjectResolution)
 		if err != nil {
-			res.unparsed++
+			res.unparsed = append(res.unparsed, f.path)
 			continue
 		}
 		dir := filepath.Dir(f.path)
@@ -406,7 +407,7 @@ type goWalker struct {
 
 // maxWalk bounds the statements walked, so code built to fan out cannot
 // stall a scan.
-const maxWalk = 5_000_000
+var maxWalk = 5_000_000
 
 // scope is one function walk: its local routers and closures.
 type scope struct {

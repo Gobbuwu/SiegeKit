@@ -152,6 +152,8 @@ func (s *Scan) runBackend(ctx context.Context, c *collected, pr *report.Finish) 
 	p, src, envKey := s.backendPlan, s.Repo, s.SupabaseKey
 	pr.SetInput(s.Backend.String())
 	pr.AddGaps(SourceGaps(src)...)
+	// A script not fetched may name a table or path (ADR 0087).
+	pr.AddGaps(c.res.Gaps...)
 	if c.err != nil {
 		return failed("the app's start page and scripts could not be fetched: %v", c.err)
 	}
@@ -194,7 +196,8 @@ func (s *Scan) runBackend(ctx context.Context, c *collected, pr *report.Finish) 
 			}
 		}
 	}
-	names, over := backend.Names(fromScripts, fromSource)
+	names, left := backend.Names(fromScripts, fromSource)
+	pr.AddGaps(backend.LeftOutGaps(kind, left)...)
 	input := fmt.Sprintf("%s%s %s; %d name(s) from the app's scripts", kind, kindFrom, s.Backend, len(fromScripts))
 	if src != nil {
 		input += fmt.Sprintf(", %d from --source", len(fromSource))
@@ -209,7 +212,7 @@ func (s *Scan) runBackend(ctx context.Context, c *collected, pr *report.Finish) 
 			return failed("%v", err)
 		}
 	}
-	res, err := s.BackendCheck(ctx, sess, s.Backend, kind, key.key, names, over)
+	res, err := s.BackendCheck(ctx, sess, s.Backend, kind, key.key, names, len(left))
 	// Noted before the error is read, so a check that failed because no
 	// name got a usable answer keeps its gaps (fresh review round 7, PR
 	// #102), as public-maps does; Run counts its failures from the session.
@@ -282,6 +285,8 @@ var storageCheck = &Check{
 // to the check finish pr.
 func (s *Scan) runStorage(ctx context.Context, pr *report.Finish, col *collected, stdout io.Writer) (fs []findings.Finding, interrupted bool) {
 	pr.AddGaps(SourceGaps(s.Repo)...)
+	// A script not fetched may name a bucket or folder (ADR 0087).
+	pr.AddGaps(col.res.Gaps...)
 	failed := func(format string, a ...any) ([]findings.Finding, bool) {
 		pr.Fail("", fmt.Sprintf(format, a...))
 		return nil, false
@@ -360,10 +365,12 @@ func (s *Scan) runStorage(ctx context.Context, pr *report.Finish, col *collected
 		}
 		pr.SetInput(input + key.input(s.SupabaseKey))
 	}
-	locs, left, err := backend.PlanFiles(buckets, sc.Pairs, folders)
+	locs, leftLocs, err := backend.PlanFiles(buckets, sc.Pairs, folders)
 	if err != nil {
 		return failed("%v", err)
 	}
+	left := len(leftLocs)
+	pr.AddGaps(backend.LeftOutLocationGaps(leftLocs)...)
 	verification, confirmed, reason := s.ConfirmStorage(StorageAsk{Storage: st, Remote: host.remote, Kind: sc.Kind, Locs: locs, Left: left, BackendConfirmed: s.BackendConfirmed}, stdout)
 	if reason != "" {
 		pr.Skip(report.CauseNotConfirmed, reason)
@@ -385,6 +392,7 @@ func (s *Scan) runStorage(ctx context.Context, pr *report.Finish, col *collected
 	}
 	fmt.Fprintf(stdout, "%s: uploading %d test file(s) to %s.\n", backend.StorageID, len(locs), st.URL.Origin())
 	res, err := s.StorageWrite(ctx, sess, sc.Kind, key.key, locs, left)
+	pr.AddGaps(res.Gaps()...)
 	if lo := res.Leftovers(); len(lo) > 0 {
 		fmt.Fprintf(stdout, "%s: %d test file(s) may still be there; delete them:\n", backend.StorageID, len(lo))
 		for _, l := range lo {

@@ -15,17 +15,19 @@ import (
 // name in lower case ("" for an end tag, a doctype or a stray '<'), its
 // attributes (names in lower case, the first of each kept, values decoded
 // and not trimmed; an attribute with no value is ""), and the index after
-// the tag. A value longer than maxValue bytes is left out.
-func Read(page, lower []byte, i, maxValue int) (string, map[string]string, int) {
+// the tag. A value longer than maxValue bytes is left out of attrs; long
+// holds its first maxValue bytes, decoded, by its attribute's name, so a
+// caller can tell what it did not read.
+func Read(page, lower []byte, i, maxValue int) (name string, attrs, long map[string]string, end int) {
 	n := i + 1
 	for n < len(page) && isNameByte(page[n]) {
 		n++
 	}
 	if n == i+1 {
-		return "", nil, i + 1
+		return "", nil, nil, i + 1
 	}
-	name := string(lower[i+1 : n])
-	attrs := map[string]string{}
+	name = string(lower[i+1 : n])
+	attrs = map[string]string{}
 	p := n
 	for p < len(page) {
 		for p < len(page) && (IsSpace(page[p]) || page[p] == '/') {
@@ -35,7 +37,7 @@ func Read(page, lower []byte, i, maxValue int) (string, map[string]string, int) 
 			break
 		}
 		if page[p] == '>' {
-			return name, attrs, p + 1
+			return name, attrs, long, p + 1
 		}
 		s := p
 		for p < len(page) && !IsSpace(page[p]) && page[p] != '=' && page[p] != '>' && page[p] != '/' {
@@ -72,11 +74,21 @@ func Read(page, lower []byte, i, maxValue int) (string, map[string]string, int) 
 				val = string(page[s:p])
 			}
 		}
-		if _, ok := attrs[an]; !ok && len(val) <= maxValue {
-			attrs[an] = html.UnescapeString(val)
+		// The first of each name is kept, as a browser does, even when it
+		// is too long to read: a later one is never used in its place.
+		_, read := attrs[an]
+		if _, cut := long[an]; !read && !cut {
+			if len(val) <= maxValue {
+				attrs[an] = html.UnescapeString(val)
+			} else {
+				if long == nil {
+					long = map[string]string{}
+				}
+				long[an] = html.UnescapeString(val[:maxValue])
+			}
 		}
 	}
-	return name, attrs, min(p, len(page))
+	return name, attrs, long, min(p, len(page))
 }
 
 // IsSpace reports whether c is HTML white space.

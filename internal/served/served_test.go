@@ -13,6 +13,7 @@ import (
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
@@ -28,7 +29,10 @@ func TestLinks(t *testing.T) {
 <script type="module" src="/app.js?v=1&amp;x=2"></script>
 <script src=""></script><script src = "  /spaced.js  " defer></script>
 </head><body><img src="/img.png"></body></html>`
-	got := Links([]byte(page))
+	got, long := Links([]byte(page))
+	if len(long) != 0 {
+		t.Errorf("long = %v", long)
+	}
 	want := []Link{
 		{Style, "/a.css"}, {Script, "/m.js"}, {JSON, "/manifest.json"}, {Script, "/p.js"},
 		{JSON, "/data.json"}, {Style, "/s.css"}, {Script, "/in-style.js"}, {Script, "/app.js?v=1&x=2"}, {Script, "/spaced.js"},
@@ -40,12 +44,23 @@ func TestLinks(t *testing.T) {
 	for _, p := range []string{"<", "<script", "<script src=", `<script src="/x.js`, "<link rel=stylesheet href=/a.css", "<!--", "<script src=/a.js>"} {
 		Links([]byte(p))
 	}
-	if got := Links([]byte("<script src=/a.js>")); !slices.Equal(got, []Link{{Script, "/a.js"}}) {
+	if got, _ := Links([]byte("<script src=/a.js>")); !slices.Equal(got, []Link{{Script, "/a.js"}}) {
 		t.Errorf("unclosed script: %v", got)
+	}
+	// A reference over maxRef is returned cut to maxRef, not followed
+	// (ADR 0087); one at maxRef is followed. A too-long first src is the
+	// one a browser uses, so a second src is not taken in its place.
+	at, over := "/"+strings.Repeat("a", maxRef-1), "/"+strings.Repeat("b", maxRef)
+	got, long = Links([]byte(`<script src="` + over + `" src="/second.js"></script><link rel=stylesheet href=` + over + `><script src="` + at + `"></script><link rel=icon href="` + over + `"><img src="` + over + `">`))
+	if cut := over[:maxRef]; !slices.Equal(got, []Link{{Script, at}}) || !slices.Equal(long, []Link{{Script, cut}, {Style, cut}}) {
+		t.Errorf("long links: %v %v", long, got)
 	}
 }
 
 func TestSourceMapRef(t *testing.T) {
+	if ref, long := SourceMapRef([]byte("//# sourceMappingURL=" + strings.Repeat("m", maxRef+1))); ref != strings.Repeat("m", maxRef) || !long {
+		t.Errorf("long ref: %q %v", ref, long)
+	}
 	for in, want := range map[string]string{
 		"a();\n//# sourceMappingURL=app.js.map\n":                "app.js.map",
 		"a();\n//@ sourceMappingURL=old.map":                     "old.map",
@@ -55,7 +70,7 @@ func TestSourceMapRef(t *testing.T) {
 		"//# sourceMappingURL=a.map\n//# sourceMappingURL=b.map": "b.map",
 		"sourceMappingURL=a.map":                                 "",
 	} {
-		if got := SourceMapRef([]byte(in)); got != want {
+		if got, long := SourceMapRef([]byte(in)); got != want || long {
 			t.Errorf("SourceMapRef(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -66,12 +81,18 @@ func FuzzLinks(f *testing.F) {
 	f.Add([]byte(`<!-- x --><script>"</script"</script><link rel="preload" as="fetch" href='/c.json'>`))
 	f.Add([]byte("//# sourceMappingURL=a.map"))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		for _, l := range Links(b) {
+		links, long := Links(b)
+		for _, l := range long {
+			if len(l.Ref) != maxRef {
+				t.Fatalf("long link %d bytes", len(l.Ref))
+			}
+		}
+		for _, l := range links {
 			if l.Ref == "" || len(l.Ref) > maxRef || !slices.Contains([]Kind{Script, Style, JSON}, l.Kind) {
 				t.Fatalf("bad link %+v", l)
 			}
 		}
-		if r := SourceMapRef(b); len(r) > maxRef || strings.ContainsAny(r, " \t\r\n") {
+		if r, _ := SourceMapRef(b); len(r) > maxRef || strings.ContainsAny(r, " \t\r\n") {
 			t.Fatalf("bad source map ref %q", r)
 		}
 		IsSourceMap(b) // never panics
@@ -199,6 +220,9 @@ func TestCollect(t *testing.T) {
 	if s := r.Summary(); s != want {
 		t.Errorf("Summary =\n%s\nwant\n%s", s, want)
 	}
+	if g := r.Gaps; !slices.Equal(g, []report.Gap{{Cause: report.GapTooLarge, Path: "/big.js", Detail: "an answer over 10 MiB, not scanned"}}) {
+		t.Errorf("gaps %+v", g)
+	}
 	b, _ := os.ReadFile(filepath.Join(dir, "002-script.js"))
 	if !strings.Contains(string(b), "var k = 1") {
 		t.Errorf("script content %q", b)
@@ -224,6 +248,57 @@ func TestCollectLimit(t *testing.T) {
 	}
 	if r.OverLimit == 0 {
 		t.Errorf("OverLimit = 0")
+	}
+	// Each file left out is named, by its path with no query (ADR 0087).
+	g := r.Gaps
+	if len(g) != r.OverLimit {
+		t.Fatalf("%d gaps for %d over the limit", len(g), r.OverLimit)
+	}
+	for _, x := range g {
+		file := strings.HasSuffix(x.Path, ".js") && x.Detail == "not fetched: over the 200-request limit"
+		guess := strings.HasSuffix(x.Path, ".js.map") && x.Detail == "a guessed source map, not tried: over the 200-request limit"
+		if x.Cause != report.GapOverLimit || strings.ContainsAny(x.Path, "?#") || !file && !guess {
+			t.Errorf("gap %+v", x)
+		}
+	}
+}
+
+// TestCollectLongRefs: every reference too long to follow that would have
+// been followed is counted and named at the file that holds it (ADR 0087):
+// a script's and a style's link in the page, a sourceMappingURL comment
+// and a SourceMap header. A long data: map, or a long link to another
+// origin, is left out by design, as a short one is: no gap.
+func TestCollectLongRefs(t *testing.T) {
+	long := "/" + strings.Repeat("x", maxRef)
+	other := "https://cdn.test/" + strings.Repeat("y", maxRef)
+	inline := "data:application/json;base64," + strings.Repeat("e30", maxRef)
+	css := page("a{}")
+	css.Header.Set("SourceMap", long)
+	useSite(t, site{
+		"/":              page(`<script src="` + long + `"></script><link rel=stylesheet href="` + long + `"><script src="/a.js?t=secret"></script><link rel=stylesheet href=/s.css><script src="` + other + `"></script><script src="/b.js"></script>`),
+		"/a.js?t=secret": page("x();\n//# sourceMappingURL=" + long),
+		"/b.js":          page("y();\n//# sourceMappingURL=" + inline),
+		"/s.css":         css,
+	})
+	r, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 0, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.TooLong != 4 {
+		t.Errorf("TooLong = %d", r.TooLong)
+	}
+	var paths []string
+	for _, g := range r.Gaps {
+		if g.Cause != report.GapTooLarge || !strings.Contains(g.Detail, "over 2048 characters") {
+			t.Errorf("gap %+v", g)
+		}
+		paths = append(paths, g.Path)
+	}
+	if want := []string{"/", "/", "/a.js", "/s.css"}; !slices.Equal(paths, want) {
+		t.Errorf("gap paths %v, want %v", paths, want)
+	}
+	if !strings.Contains(r.Summary(), "4 linked with a reference over 2048 characters") {
+		t.Errorf("summary %s", r.Summary())
 	}
 }
 

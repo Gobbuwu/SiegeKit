@@ -22,10 +22,10 @@ const maxRef = 2048
 // reads the page as a browser's tokenizer would, closely enough for links:
 // comments and the content of <script> and <style> are skipped, and
 // attribute values may be quoted or not. It never fails; text it cannot
-// read is skipped.
-func Links(page []byte) []Link {
+// read is skipped. long holds the links whose reference is longer than
+// maxRef, each with its first maxRef bytes.
+func Links(page []byte) (out, long []Link) {
 	lower := htmltag.Lower(page)
-	var out []Link
 	for i := 0; i < len(page); {
 		j := bytes.IndexByte(page[i:], '<')
 		if j < 0 {
@@ -40,7 +40,7 @@ func Links(page []byte) []Link {
 			i += 4 + k + 3
 			continue
 		}
-		name, attrs, end := htmltag.Read(page, lower, i, maxRef)
+		name, attrs, cut, end := htmltag.Read(page, lower, i, maxRef)
 		for k, v := range attrs {
 			attrs[k] = strings.TrimSpace(v)
 		}
@@ -50,21 +50,27 @@ func Links(page []byte) []Link {
 			if name == "script" {
 				if ref := attrs["src"]; ref != "" {
 					out = append(out, Link{Script, ref})
+				} else if head, ok := cut["src"]; ok {
+					long = append(long, Link{Script, head})
 				}
 			}
 			// The content is not HTML: skip to the closing tag.
 			k := bytes.Index(lower[i:], []byte("</"+name))
 			if k < 0 {
-				return out
+				return out, long
 			}
 			i += k
 		case "link":
-			if k := linkKind(attrs["rel"], attrs["as"]); k != "" && attrs["href"] != "" {
-				out = append(out, Link{k, attrs["href"]})
+			if k := linkKind(attrs["rel"], attrs["as"]); k != "" {
+				if ref := attrs["href"]; ref != "" {
+					out = append(out, Link{k, ref})
+				} else if head, ok := cut["href"]; ok {
+					long = append(long, Link{k, head})
+				}
 			}
 		}
 	}
-	return out
+	return out, long
 }
 
 func linkKind(rel, as string) Kind {
@@ -92,25 +98,27 @@ func linkKind(rel, as string) Kind {
 }
 
 // SourceMapRef returns the source map that a script or style names in its
-// last sourceMappingURL comment, or "".
-func SourceMapRef(body []byte) string {
+// last sourceMappingURL comment, or "". long is set when the comment names
+// one longer than maxRef, which is not followed: ref is then its first
+// maxRef bytes.
+func SourceMapRef(body []byte) (ref string, long bool) {
 	const key = "sourceMappingURL="
 	i := bytes.LastIndex(body, []byte(key))
 	if i < 4 {
-		return ""
+		return "", false
 	}
 	switch string(body[i-4 : i]) {
 	case "//# ", "//@ ", "/*# ", "/*@ ":
 	default:
-		return ""
+		return "", false
 	}
 	v := body[i+len(key):]
 	e := 0
 	for e < len(v) && !htmltag.IsSpace(v[e]) && !bytes.HasPrefix(v[e:], []byte("*/")) {
 		e++
 	}
-	if e == 0 || e > maxRef {
-		return ""
+	if e > maxRef {
+		return string(v[:maxRef]), true
 	}
-	return string(v[:e])
+	return string(v[:e]), false
 }

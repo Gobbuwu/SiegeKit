@@ -286,6 +286,14 @@ func TestCheckFails(t *testing.T) {
 			}
 			return answer(401, ""), nil
 		}, "stopped answering after 3 login(s)", 3},
+		// An answer over MaxAnswer fails the check with the reason; it is
+		// not read as a login answered (ADR 0087: not a silent cap).
+		{"too large", func(i int) (*egress.Answer, error) {
+			if i == 2 {
+				return answer(401, ""), fmt.Errorf("%w %d bytes", egress.ErrTooLarge, MaxAnswer)
+			}
+			return answer(401, ""), nil
+		}, "answer larger than 2097152 bytes", 3},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			l, cfg := testLogin(t)

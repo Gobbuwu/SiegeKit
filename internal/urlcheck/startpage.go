@@ -148,6 +148,7 @@ func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, s
 	input := "the start page " + start + " and the files it links"
 	f.SetInput(input)
 	f.AddTally(c.tally)
+	f.AddGaps(c.res.Gaps...)
 	if c.err != nil {
 		if !egress.IsBlocked(c.err) || c.block == nil {
 			// A block is the caller's fact, added once by HostBlocked
@@ -173,6 +174,7 @@ func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, s
 	out.SetInput(input)
 	out.SetResult(c.res.Summary())
 	out.AddTally(c.tally)
+	out.AddGaps(c.res.Gaps...)
 	fs := served.Findings(run.Findings, c.res)
 	out.Keep(len(fs))
 	return out, fs
@@ -199,6 +201,8 @@ var mapsCheck = &Check{
 		f.SetInput(fmt.Sprintf("%d spec path(s) on %s, and the source maps of the files the start page %s links", len(publicmaps.Paths()), s.Target.Origin(), s.Target))
 		f.AddTally(s.probeTally)
 		p.Note(f)
+		// A script or style not fetched may name a source map (ADR 0087).
+		f.AddGaps(col.res.Gaps...)
 		f.AddTally(s.chargeStartPage())
 		var fs []findings.Finding
 		switch {

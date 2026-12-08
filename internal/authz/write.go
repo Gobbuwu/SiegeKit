@@ -36,6 +36,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 	"github.com/Gobbuwu/SiegeKit/internal/webform"
 )
@@ -159,6 +160,9 @@ type Writes struct {
 	NoBody       int // the HAR file holds form fields but not the body text
 	Duplicate    int
 	OverLimit    int // past MaxWrites
+	// Gaps names each write left out past MaxWrites and each try left out
+	// past MaxTries, with no query (ADR 0087).
+	Gaps []report.Gap
 	// GraphQLReads counts GraphQL queries and subscriptions sent with
 	// POST: they read, so they are not replayed as writes.
 	GraphQLReads int
@@ -417,6 +421,7 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 		seen[key] = true
 		if len(kept) == MaxWrites {
 			w.OverLimit++
+			w.Gaps = append(w.Gaps, report.URLGap(report.GapOverLimit, p, fmt.Sprintf("%s not replayed: over the %d-write limit", method, MaxWrites)))
 			continue
 		}
 		kept = append(kept, pending{index: i, w: wr})
@@ -429,9 +434,12 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 		}
 		w.Writes = append(w.Writes, k.w)
 	}
-	tries, over := triesFor(w.Writes, reads, creates)
+	tries, left := triesFor(w.Writes, reads, creates)
 	w.Writes = append(w.Writes, tries...)
-	w.TriesOverLimit = over
+	w.TriesOverLimit = len(left)
+	for _, l := range left {
+		w.Gaps = append(w.Gaps, report.URLGap(report.GapOverLimit, l.Path, fmt.Sprintf("%s on account A's object, not tried: over the %d-try limit", l.Method, MaxTries)))
+	}
 	return w, nil
 }
 
@@ -928,7 +936,13 @@ type WriteResult struct {
 	BTested      bool
 	CTested      bool
 	StepsSent    int // A's earlier writes sent again before replays
+	// TooLarge holds the path, with no query, of each request an answer
+	// to was over MaxAnswer, so not read (ADR 0087).
+	TooLarge []string
 }
+
+// Gaps names each request an answer to was too large to read (ADR 0087).
+func (r WriteResult) Gaps() []report.Gap { return tooLargeGaps(r.TooLarge) }
 
 // plainCreate: a POST whose path holds no ID and not A's login name, and
 // whose body has no ID-named key with an ID value. B sending it makes B's
@@ -988,9 +1002,12 @@ func WriteCheck(ctx context.Context, sess *egress.Session, ws []Write, acc Accou
 		if err := sess.Pace(ctx, interval); err != nil {
 			return Answer{}, err
 		}
-		a, _, err := sess.Send(ctx, method, p, h, body, MaxAnswer)
+		a, o, err := sess.Send(ctx, method, p, h, body, MaxAnswer)
 		if ctx.Err() != nil {
 			return Answer{}, ctx.Err()
+		}
+		if o == errkind.TooLarge {
+			res.TooLarge = appendOnce(res.TooLarge, report.URLGapPath(p))
 		}
 		if egress.IsBlocked(err) {
 			return Answer{}, err // the replay ends; what it read so far is kept

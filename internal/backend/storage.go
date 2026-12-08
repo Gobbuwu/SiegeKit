@@ -23,7 +23,9 @@ import (
 	"strings"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
@@ -253,7 +255,7 @@ var reBucket = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,221}$`)
 // then the folders the scripts upload to in a named bucket (pairs), then
 // each other folder in each bucket. It returns them and how many were
 // left out.
-func PlanFiles(buckets []string, pairs []Location, folders []string) ([]Location, int, error) {
+func PlanFiles(buckets []string, pairs []Location, folders []string) (locs, left []Location, err error) {
 	var all []Location
 	seen := map[Location]bool{}
 	add := func(l Location) {
@@ -276,18 +278,27 @@ func PlanFiles(buckets []string, pairs []Location, folders []string) ([]Location
 			add(Location{Bucket: b, Folder: f})
 		}
 	}
-	left := 0
 	if len(all) > MaxFiles {
-		left, all = len(all)-MaxFiles, all[:MaxFiles]
+		left, all = all[MaxFiles:], all[:MaxFiles]
 	}
 	for i := range all {
 		n, err := randomName()
 		if err != nil {
-			return nil, 0, err
+			return nil, nil, err
 		}
 		all[i].Name = n
 	}
 	return all, left, nil
+}
+
+// LeftOutLocationGaps names each location PlanFiles left out as a gap (ADR 0087),
+// by its bucket and folder: no file was uploaded there.
+func LeftOutLocationGaps(left []Location) []report.Gap {
+	out := make([]report.Gap, 0, len(left))
+	for _, l := range left {
+		out = append(out, report.Gap{Cause: report.GapOverLimit, Path: l.Bucket + "/" + l.Folder, Detail: fmt.Sprintf("not tested: over the %d-file limit", MaxFiles)})
+	}
+	return out
 }
 
 // Outcome is what happened at one location.
@@ -308,6 +319,14 @@ type StorageResult struct {
 	Kind     StorageKind
 	Outcomes []Outcome
 	LeftOut  int // locations over MaxFiles, not tested
+	// TooLarge holds each location, as bucket/folder, where an answer
+	// was over maxStorageAnswer, so not read (ADR 0087).
+	TooLarge []string
+}
+
+// Gaps names each location where an answer was too large to read (ADR 0087).
+func (r StorageResult) Gaps() []report.Gap {
+	return report.GapsAt(report.GapTooLarge, fmt.Sprintf("an answer over %d KiB, not read", maxStorageAnswer>>10), r.TooLarge...)
 }
 
 // Written is the outcomes whose upload was accepted.
@@ -399,6 +418,7 @@ func WriteStorage(ctx context.Context, sess *egress.Session, kind StorageKind, k
 	if len(locs) == 0 {
 		return r, errors.New("no bucket name was found in the app's scripts")
 	}
+	big := false // an answer at the location being tested was too large
 	do := func(ctx context.Context, method, p string, h http.Header, body []byte) (*egress.Answer, error) {
 		if err := sess.Pace(ctx, Interval); err != nil {
 			return nil, err
@@ -410,15 +430,22 @@ func WriteStorage(ctx context.Context, sess *egress.Session, kind StorageKind, k
 		for k, v := range h {
 			hh[k] = v
 		}
-		a, _, err := sess.Send(ctx, method, p, hh, body, maxStorageAnswer)
+		a, o, err := sess.Send(ctx, method, p, hh, body, maxStorageAnswer)
+		big = big || o == errkind.TooLarge
 		return a, err
 	}
 	for _, l := range locs {
 		if ctx.Err() != nil {
 			return r, ctx.Err()
 		}
+		big = false
 		o := testLocation(ctx, do, kind, l)
 		r.Outcomes = append(r.Outcomes, o)
+		if big {
+			// A Firebase request names its object in the query: the
+			// location names it.
+			r.TooLarge = append(r.TooLarge, l.Bucket+"/"+l.Folder)
+		}
 	}
 	answered := 0
 	for _, o := range r.Outcomes {

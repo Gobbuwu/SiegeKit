@@ -83,6 +83,9 @@ type shot struct {
 	// when the answer was not such a redirect.
 	next      *egress.Answer
 	nextWords []string
+	// tooLarge holds the paths whose answer was over MaxAnswer: usable
+	// for its status, its text not read (ADR 0087).
+	tooLarge []string
 }
 
 // try sends one request with wrong and name as the values of {wrong} and
@@ -119,6 +122,9 @@ func (e *Endpoint) try(ctx context.Context, sess *egress.Session, wrong, name st
 	if !usable(a, o, err) {
 		return nil, err
 	}
+	if o == errkind.TooLarge {
+		s.tooLarge = append(s.tooLarge, path)
+	}
 	s.a = a
 	if e.Page != Reset && e.Page != SignUp {
 		return s, nil
@@ -133,6 +139,9 @@ func (e *Endpoint) try(ctx context.Context, sess *egress.Session, wrong, name st
 	}
 	if s.next, o, err = sess.Send(ctx, http.MethodGet, next, nh, nil, MaxAnswer); !usable(s.next, o, err) {
 		return nil, err
+	}
+	if o == errkind.TooLarge {
+		s.tooLarge = append(s.tooLarge, next)
 	}
 	s.nextWords = LimitWords(s.next.Body)
 	return s, nil

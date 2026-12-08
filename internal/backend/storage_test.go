@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
@@ -128,8 +130,19 @@ func TestPlanFiles(t *testing.T) {
 	randomName = func() (string, error) { n++; return fmt.Sprintf("siegekit-write-test-%d.txt", n), nil }
 	t.Cleanup(func() { randomName = old })
 	locs, left, err := PlanFiles([]string{"a", "b"}, []Location{{Bucket: "b", Folder: "x/"}, {Bucket: "c", Folder: "y/"}}, []string{"uploads/", "public/", "x/"})
-	if err != nil || left != 4 || len(locs) != MaxFiles {
-		t.Fatalf("%v %d %v", locs, left, err)
+	if err != nil || len(left) != 4 || len(locs) != MaxFiles {
+		t.Fatalf("%v %v %v", locs, left, err)
+	}
+	// Each location left out is a gap by bucket and folder (ADR 0087).
+	var gaps []string
+	for _, g := range LeftOutLocationGaps(left) {
+		if g.Cause != report.GapOverLimit || g.Detail != "not tested: over the 5-file limit" {
+			t.Errorf("gap %+v", g)
+		}
+		gaps = append(gaps, g.Path)
+	}
+	if want := []string{"a/public/", "a/x/", "b/uploads/", "b/public/"}; !slices.Equal(gaps, want) {
+		t.Errorf("left-out gaps %q, want %q", gaps, want)
 	}
 	var where []string
 	for _, l := range locs {
@@ -487,6 +500,27 @@ func TestWriteStorageInterrupted(t *testing.T) {
 	}
 	if !slices.Contains(f.got, "DELETE /v0/b/demo.appspot.com/o/"+locs[0].Name) {
 		t.Errorf("no delete: %q", f.got)
+	}
+}
+
+// TestWriteStorageTooLarge: an answer over the size the check reads is a
+// gap named by its location, once, as a Firebase request names its object
+// only in the query (ADR 0087).
+func TestWriteStorageTooLarge(t *testing.T) {
+	noSleep(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(bytes.Repeat([]byte("x"), maxStorageAnswer+1))
+	}))
+	defer srv.Close()
+	s, _ := ParseStorage(srv.URL)
+	locs := []Location{{Bucket: "demo.appspot.com", Folder: "uploads/", Name: "siegekit-write-test-0.txt"}}
+	r, err := WriteStorage(context.Background(), sess(storageConfig(s)), FirebaseStorage, "", locs, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []report.Gap{{Cause: report.GapTooLarge, Path: "demo.appspot.com/uploads/", Detail: "an answer over 64 KiB, not read"}}
+	if got := r.Gaps(); !slices.Equal(got, want) {
+		t.Fatalf("gaps %+v, want %+v", got, want)
 	}
 }
 
