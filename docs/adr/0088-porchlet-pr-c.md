@@ -51,6 +51,7 @@ Not changed: every other check; `report.json`'s schema; exit codes; ZAP's own sc
 - **Two posts only** (option B as measured): a single random 5xx on the foreign post would pass as protection.
 
 - PR gate run [48007835609](https://github.com/Gobbuwu/SiegeKit/actions/runs/48007835609) on 2a857a6: `gate.sh csrf` passed with the same results on rootful Docker (29.4.2 amd64, 28.0.4 arm64) and rootless Podman (5.7.0 amd64, 4.9.3 arm64), cgroup v2. A3, the same run with temporary main legs on the web, headers, block and storage jobs (40 jobs): every row of SiegeKit's own checks (served-secrets, public-maps, storage-write and the rest) and of zap, and every 10202 alert (none), is equal on branch and main; only nuclei, nuclei-intrusive, zap-active and ffuf rows differ, within their run-to-run spread on Juice Shop on both sides. On those apps the four start-page checks read no linked page (their request counts are equal on both sides), so the linked-page reading is shown by the logins app's step only.
+- Claude Security change scan (owner's OK 2026-12-08 20:18Z) of the branch against main at b24e370, medium effort, 4 of 4 researchers returned: 0 findings, verification status verified. /security-review and two fresh diff-only reviews (findings fixed, see the M2 row) ran too.
 
 ## Unverified
 
