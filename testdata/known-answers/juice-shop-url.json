@@ -12,7 +12,14 @@
         "cross-account-read /rest/basket/6",
         "no-login-secret /rest/memories/"
       ],
-      "minRequests": 43
+      "minRequests": 43,
+      "verdicts": {
+        "cross-account-read /api/Complaints": "check-by-hand",
+        "cross-account-read /api/Users": "check-by-hand",
+        "cross-account-read /api/Users/26": "confirmed",
+        "cross-account-read /rest/basket/6": "confirmed",
+        "no-login-secret /rest/memories/": "check-by-hand"
+      }
     },
     "access-control-write": {
       "status": "skipped",
@@ -67,7 +74,10 @@
       "findings": [
         "login-not-limited /rest/user/login"
       ],
-      "minRequests": 18
+      "minRequests": 18,
+      "verdicts": {
+        "login-not-limited /rest/user/login": "confirmed"
+      }
     },
     "nuclei": {
       "status": "ran",
@@ -106,7 +116,10 @@
       "findings": [
         "public-api-spec /api-docs/swagger-ui-init.js"
       ],
-      "minRequests": 9
+      "minRequests": 9,
+      "verdicts": {
+        "public-api-spec /api-docs/swagger-ui-init.js": "confirmed"
+      }
     },
     "rate-limit": {
       "status": "ran",
@@ -114,7 +127,10 @@
       "findings": [
         "rate-not-limited /rest/products/search"
       ],
-      "minRequests": 18
+      "minRequests": 18,
+      "verdicts": {
+        "rate-not-limited /rest/products/search": "check-by-hand"
+      }
     },
     "reset-limit": {
       "status": "skipped",

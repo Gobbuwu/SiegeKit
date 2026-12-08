@@ -1103,7 +1103,10 @@
       "findings": [
         "env-file-not-ignored tests/test_apps/.env"
       ],
-      "count": 1
+      "count": 1,
+      "verdicts": {
+        "env-file-not-ignored tests/test_apps/.env": "confirmed"
+      }
     },
     "gitleaks": {
       "status": "ran",

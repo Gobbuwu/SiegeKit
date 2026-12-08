@@ -732,7 +732,10 @@
       "findings": [
         "gitignore-missing-env .gitignore"
       ],
-      "count": 1
+      "count": 1,
+      "verdicts": {
+        "gitignore-missing-env .gitignore": "confirmed"
+      }
     },
     "gitleaks": {
       "status": "ran"

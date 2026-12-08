@@ -11,7 +11,13 @@
         "firebase-rtdb-public-access database/database.rules.json:3",
         "firebase-rtdb-public-access database/database.rules.json:4"
       ],
-      "count": 4
+      "count": 4,
+      "verdicts": {
+        "firebase-public-access firestore/firestore.rules:10": "confirmed",
+        "firebase-public-access firestore/firestore.rules:6": "confirmed",
+        "firebase-rtdb-public-access database/database.rules.json:3": "confirmed",
+        "firebase-rtdb-public-access database/database.rules.json:4": "confirmed"
+      }
     },
     "bandit": {
       "status": "skipped",
@@ -33,7 +39,10 @@
       "findings": [
         "gitignore-missing-env .gitignore"
       ],
-      "count": 1
+      "count": 1,
+      "verdicts": {
+        "gitignore-missing-env .gitignore": "confirmed"
+      }
     },
     "gitleaks": {
       "status": "ran",
@@ -1507,7 +1516,11 @@
         "weak-password dataconnect/.idx/dev.nix:9",
         "weak-password dataconnect/.vscode/settings.json:11"
       ],
-      "count": 2
+      "count": 2,
+      "verdicts": {
+        "weak-password dataconnect/.idx/dev.nix:9": "confirmed",
+        "weak-password dataconnect/.vscode/settings.json:11": "confirmed"
+      }
     }
   }
 }

@@ -208,7 +208,11 @@
         "env-file-not-ignored .env",
         "env-file-not-ignored frontend/.env"
       ],
-      "count": 2
+      "count": 2,
+      "verdicts": {
+        "env-file-not-ignored .env": "confirmed",
+        "env-file-not-ignored frontend/.env": "confirmed"
+      }
     },
     "gitleaks": {
       "status": "ran"
@@ -276,7 +280,11 @@
         "weak-password .env:17",
         "weak-password .env:8"
       ],
-      "count": 2
+      "count": 2,
+      "verdicts": {
+        "weak-password .env:17": "confirmed",
+        "weak-password .env:8": "confirmed"
+      }
     }
   }
 }

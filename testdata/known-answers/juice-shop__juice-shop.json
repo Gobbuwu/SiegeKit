@@ -152,7 +152,10 @@
       "findings": [
         "gitignore-missing-env .gitignore"
       ],
-      "count": 1
+      "count": 1,
+      "verdicts": {
+        "gitignore-missing-env .gitignore": "confirmed"
+      }
     },
     "gitleaks": {
       "status": "ran",
@@ -334,7 +337,14 @@
         "weak-password data/static/users.yml:3",
         "weak-password data/static/users.yml:31"
       ],
-      "count": 5
+      "count": 5,
+      "verdicts": {
+        "weak-password data/static/users.yml:132": "confirmed",
+        "weak-password data/static/users.yml:215": "confirmed",
+        "weak-password data/static/users.yml:261": "confirmed",
+        "weak-password data/static/users.yml:3": "confirmed",
+        "weak-password data/static/users.yml:31": "confirmed"
+      }
     }
   }
 }

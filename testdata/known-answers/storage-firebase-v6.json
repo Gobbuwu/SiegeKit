@@ -10,7 +10,10 @@
       ],
       "count": 1,
       "minRequests": 6,
-      "why": "read and create allowed, delete: if false: the file stays and is named"
+      "why": "read and create allowed, delete: if false: the file stays and is named",
+      "verdicts": {
+        "storage-public-write gs://demo-siegekit.appspot.com/": "confirmed"
+      }
     }
   }
 }

@@ -11,7 +11,12 @@
         "supabase-policy-always-true supabase/migrations/20230530034630_init.sql:99"
       ],
       "count": 3,
-      "why": "ADR 0064: products and prices are readable by anyone (select using (true), low, deliberate public catalogue data) and config.toml has enable_confirmations = false (info). Set from the built check on the pinned commit; the PR's gate run on both engines confirms it."
+      "why": "ADR 0064: products and prices are readable by anyone (select using (true), low, deliberate public catalogue data) and config.toml has enable_confirmations = false (info). Set from the built check on the pinned commit; the PR's gate run on both engines confirms it.",
+      "verdicts": {
+        "supabase-auth-email-unconfirmed supabase/config.toml:94": "confirmed",
+        "supabase-policy-always-true supabase/migrations/20230530034630_init.sql:66": "confirmed",
+        "supabase-policy-always-true supabase/migrations/20230530034630_init.sql:99": "confirmed"
+      }
     },
     "bandit": {
       "status": "skipped",
@@ -27,7 +32,10 @@
       "findings": [
         "env-file-not-ignored .env.local.example"
       ],
-      "count": 1
+      "count": 1,
+      "verdicts": {
+        "env-file-not-ignored .env.local.example": "confirmed"
+      }
     },
     "gitleaks": {
       "status": "ran",

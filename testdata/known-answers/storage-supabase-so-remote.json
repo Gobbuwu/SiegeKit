@@ -10,7 +10,10 @@
       ],
       "count": 1,
       "minRequests": 5,
-      "why": "not on this machine and not named by the page: the typed host, then GET /auth/v1/settings accepted the key (1 request), then the same 4 as so-local"
+      "why": "not on this machine and not named by the page: the typed host, then GET /auth/v1/settings accepted the key (1 request), then the same 4 as so-local",
+      "verdicts": {
+        "storage-public-write /storage/v1/object/files/": "confirmed"
+      }
     }
   }
 }

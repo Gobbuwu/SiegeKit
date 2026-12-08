@@ -11,7 +11,11 @@
       ],
       "count": 2,
       "minRequests": 12,
-      "why": "insert and select, no delete: both files stay, named"
+      "why": "insert and select, no delete: both files stay, named",
+      "verdicts": {
+        "storage-public-write /storage/v1/object/files/": "confirmed",
+        "storage-public-write /storage/v1/object/files/uploads/": "confirmed"
+      }
     }
   }
 }

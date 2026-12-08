@@ -10,7 +10,10 @@
       ],
       "count": 1,
       "minRequests": 1,
-      "why": "every answer carries X-RateLimit-Limit 100, so the page is limited at the first request (ADR 0055 item 7); its X-RateLimit-Reset gives a window of at most 300 s, so more than 100 wrong codes a day: code-limit-high (ADR 0055 item 5)"
+      "why": "every answer carries X-RateLimit-Limit 100, so the page is limited at the first request (ADR 0055 item 7); its X-RateLimit-Reset gives a window of at most 300 s, so more than 100 wrong codes a day: code-limit-high (ADR 0055 item 5)",
+      "verdicts": {
+        "code-limit-high /rest/2fa/verify": "confirmed"
+      }
     },
     "reset-limit": {
       "status": "ran",
@@ -25,7 +28,10 @@
       ],
       "count": 1,
       "minRequests": 18,
-      "why": "20 sign-ups answered 201 with no rate-limit header and made 20 accounts"
+      "why": "20 sign-ups answered 201 with no rate-limit header and made 20 accounts",
+      "verdicts": {
+        "signup-not-limited /api/Users/": "confirmed"
+      }
     }
   }
 }

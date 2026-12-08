@@ -10,7 +10,10 @@
       ],
       "count": 1,
       "minRequests": 7,
-      "why": "open under /uploads/ only: the root is refused, uploads/ (a folder from storage.rules through --source) is open"
+      "why": "open under /uploads/ only: the root is refused, uploads/ (a folder from storage.rules through --source) is open",
+      "verdicts": {
+        "storage-public-write gs://demo-siegekit.appspot.com/uploads/": "confirmed"
+      }
     }
   }
 }

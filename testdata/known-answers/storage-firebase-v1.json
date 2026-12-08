@@ -10,7 +10,10 @@
       ],
       "count": 1,
       "minRequests": 6,
-      "why": "read, write: if true: the upload, read and delete are allowed"
+      "why": "read, write: if true: the upload, read and delete are allowed",
+      "verdicts": {
+        "storage-public-write gs://demo-siegekit.appspot.com/": "confirmed"
+      }
     }
   }
 }

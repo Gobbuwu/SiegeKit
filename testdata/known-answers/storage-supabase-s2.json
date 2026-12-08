@@ -11,7 +11,11 @@
       ],
       "count": 2,
       "minRequests": 12,
-      "why": "all to public on bucket files: the same as s1"
+      "why": "all to public on bucket files: the same as s1",
+      "verdicts": {
+        "storage-public-write /storage/v1/object/files/": "confirmed",
+        "storage-public-write /storage/v1/object/files/uploads/": "confirmed"
+      }
     }
   }
 }

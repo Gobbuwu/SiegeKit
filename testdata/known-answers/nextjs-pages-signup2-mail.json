@@ -10,7 +10,10 @@
       ],
       "count": 1,
       "minRequests": 40,
-      "why": "20 emails show the 20 sign-ups reached the app, which has no limit"
+      "why": "20 emails show the 20 sign-ups reached the app, which has no limit",
+      "verdicts": {
+        "signup-not-limited /signup2": "confirmed"
+      }
     }
   }
 }
