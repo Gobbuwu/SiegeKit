@@ -248,6 +248,7 @@ jobs:
         if: ${{ matrix.bin == 'main' }}
         run: |
           git fetch -q --depth=1 origin main
+          rm -rf cmd internal
           git checkout FETCH_HEAD -- cmd internal go.mod go.sum
           git log -1 --format='main at %H' FETCH_HEAD
       - name: Build
@@ -448,6 +449,7 @@ jobs:
         if: ${{ matrix.bin == 'main' }}
         run: |
           git fetch -q --depth=1 origin main
+          rm -rf cmd internal
           git checkout FETCH_HEAD -- cmd internal go.mod go.sum
           git log -1 --format='main at %H' FETCH_HEAD
       - name: Build
@@ -639,6 +641,7 @@ jobs:
         if: ${{ matrix.bin == 'main' }}
         run: |
           git fetch -q --depth=1 origin main
+          rm -rf cmd internal
           git checkout FETCH_HEAD -- cmd internal go.mod go.sum
           git log -1 --format='main at %H' FETCH_HEAD
       - name: Build
@@ -1291,6 +1294,7 @@ jobs:
         if: ${{ matrix.bin == 'main' }}
         run: |
           git fetch -q --depth=1 origin main
+          rm -rf cmd internal
           git checkout FETCH_HEAD -- cmd internal go.mod go.sum
           git log -1 --format='main at %H' FETCH_HEAD
       - name: Build
