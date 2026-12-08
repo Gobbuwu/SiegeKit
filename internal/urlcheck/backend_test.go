@@ -182,9 +182,9 @@ func TestBackendLive(t *testing.T) {
 	fetch := collect(appFiles, map[string]string{"002-main.js": script}, nil)
 	in = backendInputs(t, hostedBackend)
 	in.Source, in.Repo = repo, src
-	s = newScan(t, in, Deps{Resolver: backendResolver, BackendCheck: backendFake(backend.Result{Tested: 2, Requests: 2}, nil, &calls), Collect: func(ctx context.Context, sess *egress.Session, rate float64, dir string) (served.Result, error) {
+	s = newScan(t, in, Deps{Resolver: backendResolver, BackendCheck: backendFake(backend.Result{Tested: 2, Requests: 2}, nil, &calls), Collect: func(ctx context.Context, sess *egress.Session, rate float64, dir string, named []string) (served.Result, error) {
 		h.blocked.Store(true)
-		return fetch(ctx, sess, rate, dir)
+		return fetch(ctx, sess, rate, dir, named)
 	}}, backend.ID)
 	h = watchHost(t, s)
 	s.BackendConfirmed = "abcdefghijklmnop.supabase.co"

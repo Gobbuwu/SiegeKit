@@ -296,7 +296,7 @@ func Check(ctx context.Context, sess *egress.Session, e *Endpoint, n int) (Resul
 	var pageWords, baseNext []string
 	var baseLoc string
 	if r.guarded() && !e.Form {
-		g, o, err := sess.Send(ctx, http.MethodGet, e.Path, http.Header{"Accept": {htmlAccept}}, nil, MaxAnswer)
+		g, o, err := sess.Send(ctx, http.MethodGet, e.Path, http.Header{"Accept": {webform.HTMLAccept}}, nil, MaxAnswer)
 		if o == errkind.TooLarge {
 			r.tooLarge(e.Path)
 		}
@@ -552,7 +552,7 @@ func Findings(e *Endpoint, r Result, planned int) []findings.Finding {
 		Family:   Family,
 	}
 	// Nothing rules out a URL that answers every request the same way,
-	// such as a single-page app's catch-all page (ADR 0088).
+	// such as a single-page app's catch-all page (ADR 0089).
 	f.ByHand(findings.NoControl, "Open this URL in a browser and check that it is the endpoint you meant, not a page the app shows for every unknown URL; then check the app's rate-limit settings for it.")
 	f.Sources = []findings.Source{{Plugin: ID, RuleID: f.RuleID}}
 	f.ComputeFingerprint()

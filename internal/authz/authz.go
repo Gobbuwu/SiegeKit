@@ -1097,10 +1097,10 @@ func shownPath(r Request) string {
 	return s
 }
 
-// stepBOnly is the check a person makes for a b-only finding (ADR 0088).
+// stepBOnly is the check a person makes for a b-only finding (ADR 0089).
 const stepBOnly = "Check whether account B is a member of a space account A shares, such as a group, team, project or conversation; if it is not, B should not have this access."
 
-// verdict sets a cross-account read's verdict (ADR 0088): on a URL with an
+// verdict sets a cross-account read's verdict (ADR 0089): on a URL with an
 // ID, the data was told apart from a control answer, A's request for an ID
 // that does not exist, so SiegeKit decided it; with no ID there is no
 // control, and the answer may be one every account gets.

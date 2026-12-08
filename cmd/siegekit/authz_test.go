@@ -152,14 +152,14 @@ func TestScanURLAccessControl(t *testing.T) {
 		}
 	}
 
-	// A local run: only the typed confirmation (GET and HEAD only, no "yes"),
-	// and the audit entry. What the check sends and reports is tested in
-	// internal/urlcheck.
+	// A local run: only the typed confirmation (GET and HEAD only: the
+	// "yes" asked is zap's, for its flagged forms, ADR 0088), and the audit
+	// entry. What the check sends and reports is tested in internal/urlcheck.
 	f := useActive(t)
 	data := useData(t)
 	calls := useAuthz(t, leak, 7, nil)
-	code, out := scan("--har", harFile, "--har-user", "alice", "--only", "access-control,zap", "http://localhost:3000/")
-	if code != report.ExitFindings || len(*calls) != 1 || len(f.specs) != 1 || strings.Contains(out, "Type yes") ||
+	code, out := scanIn(true, "yes\ntest accounts\n", "--har", harFile, "--har-user", "alice", "--only", "access-control,zap", "http://localhost:3000/")
+	if code != report.ExitFindings || len(*calls) != 1 || len(f.specs) != 1 || !strings.Contains(out, "which runs the form's action. Type yes to run them: access-control replays") ||
 		!strings.Contains(out, `access-control replays requests with the sessions of accounts A (the HAR file's session) and B (SIEGEKIT_SESSION_B). Type "test accounts"`) {
 		t.Fatalf("exit %d, %d checks, %d runs\n%s", code, len(*calls), len(f.specs), out)
 	}

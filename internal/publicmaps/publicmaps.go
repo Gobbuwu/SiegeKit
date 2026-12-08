@@ -280,7 +280,7 @@ func Findings(p Probe, r served.Result) []findings.Finding {
 				"A spec for a public API may be served on purpose.",
 			CWEs:     []string{"CWE-200"},
 			Location: findings.Location{URI: s.URL},
-			// A public API's spec may be served on purpose (ADR 0088).
+			// A public API's spec may be served on purpose (ADR 0089).
 			Verdict: findings.CheckByHand, Blocker: findings.MaybeByDesign,
 			Step: "Check whether this API is meant for the public; if not, stop serving its spec in production or put it behind a login.",
 		})

@@ -114,7 +114,7 @@ func newScan(t *testing.T, in Inputs, d Deps, ids ...string) *Scan {
 		}
 	}
 	if d.Collect == nil {
-		d.Collect = func(context.Context, *egress.Session, float64, string) (served.Result, error) {
+		d.Collect = func(context.Context, *egress.Session, float64, string, []string) (served.Result, error) {
 			unexpected("Collect")
 			return served.Result{}, nil
 		}
@@ -345,8 +345,8 @@ func (f execFunc) Run(ctx context.Context, s sandbox.Spec) (*sandbox.Result, err
 const noLeaks = `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks"}},"results":[]}]}`
 
 // collected writes files with the given bodies and returns res.
-func collect(res served.Result, bodies map[string]string, calls *[]egress.Config) func(context.Context, *egress.Session, float64, string) (served.Result, error) {
-	return func(_ context.Context, sess *egress.Session, _ float64, dir string) (served.Result, error) {
+func collect(res served.Result, bodies map[string]string, calls *[]egress.Config) func(context.Context, *egress.Session, float64, string, []string) (served.Result, error) {
+	return func(_ context.Context, sess *egress.Session, _ float64, dir string, _ []string) (served.Result, error) {
 		cfg := sess.Config()
 		if calls != nil {
 			*calls = append(*calls, cfg)

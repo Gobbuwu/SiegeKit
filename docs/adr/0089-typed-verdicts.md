@@ -1,4 +1,4 @@
-# 0088. Every finding says who stands behind it
+# 0089. Every finding says who stands behind it
 
 - Status: Accepted (coordinator, full control of 2026-12-01; proposal `security-audit-skill/proposal.md` item P2 and build plan `security-audit-skill/build-plan-p2.md` approved 2026-12-08 06:38Z and 06:41Z with the recommended answers Q1 to Q5)
 - Date: 2026-12-08

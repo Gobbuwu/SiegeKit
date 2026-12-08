@@ -93,13 +93,13 @@ func TestScanURLHostBlocked(t *testing.T) {
 	h := useHostPage(t, f)
 	t.Setenv("SIEGEKIT_EXTRA_HEADERS", "X-Bypass: secret-value")
 	oldCollect := servedCollect
-	servedCollect = func(ctx context.Context, sess *egress.Session, rate float64, dir string) (served.Result, error) {
+	servedCollect = func(ctx context.Context, sess *egress.Session, rate float64, dir string, named []string) (served.Result, error) {
 		cfg := sess.Config()
 		if cfg.Watch == nil {
 			t.Error("the fetch of the start page and its files is not watched")
 		}
 		h.blocked.Store(true)
-		return oldCollect(ctx, sess, rate, dir) // the fake's files
+		return oldCollect(ctx, sess, rate, dir, named) // the fake's files
 	}
 	t.Cleanup(func() { servedCollect = oldCollect })
 	var out, errb bytes.Buffer

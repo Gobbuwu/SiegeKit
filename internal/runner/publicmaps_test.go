@@ -35,7 +35,7 @@ func TestPublicMapsFindsPlantedIssues(t *testing.T) {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	res, err := served.Collect(context.Background(), egress.NewSession(cfg, egress.Hooks{}), 100, dir)
+	res, err := served.Collect(context.Background(), egress.NewSession(cfg, egress.Hooks{}), 100, dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

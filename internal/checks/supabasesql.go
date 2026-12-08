@@ -883,7 +883,7 @@ func (m *sqlModel) policyFinding(p *policy) (findings.Finding, bool) {
 		Location: findings.Location{URI: p.rel, StartLine: p.line},
 	}
 	// Reads alone may be meant for everyone, as the message says (ADR
-	// 0088): only the app's owner knows.
+	// 0089): only the app's owner knows.
 	if !slices.ContainsFunc(who, func(w string) bool { return !strings.HasPrefix(w, "select ") }) {
 		f.ByHand(findings.MaybeByDesign, "Check whether every row of table "+table+" is meant to be public, such as a product list; if not, give the policy a condition such as auth.uid() = user_id.")
 	}

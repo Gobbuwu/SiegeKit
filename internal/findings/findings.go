@@ -71,7 +71,7 @@ type Source struct {
 	RuleID string `json:"ruleId"`
 	// Verdict is this source's own verdict, set by Dedupe: a merged
 	// finding shows the strongest, and the known answers compare each
-	// check's own (ADR 0088).
+	// check's own (ADR 0089).
 	Verdict Verdict `json:"verdict,omitempty"`
 }
 
@@ -95,7 +95,7 @@ type Finding struct {
 	Aliases []string `json:"aliases,omitempty"`
 	// Fingerprint identifies the same issue across runs and tools.
 	Fingerprint string `json:"fingerprint"`
-	// Verdict says who stands behind the finding (ADR 0088): SiegeKit's own
+	// Verdict says who stands behind the finding (ADR 0089): SiegeKit's own
 	// check on complete evidence, the wrapped tool alone, or nobody yet.
 	// Every finding of a run has one; it is not part of the fingerprint.
 	Verdict Verdict `json:"verdict,omitempty"`
@@ -113,7 +113,7 @@ type Finding struct {
 	Variant string `json:"-"`
 }
 
-// Verdict says who stands behind a finding (ADR 0088).
+// Verdict says who stands behind a finding (ADR 0089).
 type Verdict string
 
 // Verdicts, from the weakest to the strongest.
@@ -321,7 +321,7 @@ func Dedupe(in []Finding) []Finding {
 			existing.Aliases = aliases
 		}
 		// The strongest verdict stands for the merged finding, with its
-		// own blocker and step (ADR 0088). The kept text may be another
+		// own blocker and step (ADR 0089). The kept text may be another
 		// source's; the verdict says that one source decided it. Of two
 		// equal verdicts, the one whose text is kept gives the step, so a
 		// step never names another finding's check.

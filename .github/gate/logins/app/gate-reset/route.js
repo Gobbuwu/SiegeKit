@@ -1,6 +1,8 @@
 import { clear } from '../../utils/pages'
-// Clears the page counts between the gate's scans.
+import { clearOrigins } from '../../utils/origins'
+// Clears the page counts and the form runs between the gate's scans.
 export async function POST() {
   clear()
+  clearOrigins()
   return new Response('cleared\n')
 }

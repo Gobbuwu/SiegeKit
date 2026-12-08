@@ -45,13 +45,13 @@ func TestHostBlocked(t *testing.T) {
 	// StartPage: the block begins during the fetch.
 	var h *hostPage
 	fetch := collect(startPage, nil, nil)
-	s := newScan(t, Inputs{}, Deps{Collect: func(ctx context.Context, sess *egress.Session, rate float64, dir string) (served.Result, error) {
+	s := newScan(t, Inputs{}, Deps{Collect: func(ctx context.Context, sess *egress.Session, rate float64, dir string, named []string) (served.Result, error) {
 		cfg := sess.Config()
 		if cfg.Watch == nil {
 			t.Error("the fetch of the start page and its files is not watched")
 		}
 		h.blocked.Store(true)
-		return fetch(ctx, sess, rate, dir)
+		return fetch(ctx, sess, rate, dir, named)
 	}}, served.ID, "public-maps")
 	gitleaks(t, s, noLeaks)
 	h = watchHost(t, s)
@@ -199,7 +199,7 @@ func TestInterrupted(t *testing.T) {
 			}}
 		}},
 		{served.ID, func(*testing.T) Inputs { return Inputs{} }, func(stop func()) Deps {
-			return Deps{Collect: func(context.Context, *egress.Session, float64, string) (served.Result, error) {
+			return Deps{Collect: func(context.Context, *egress.Session, float64, string, []string) (served.Result, error) {
 				stop()
 				return served.Result{}, context.Canceled
 			}}

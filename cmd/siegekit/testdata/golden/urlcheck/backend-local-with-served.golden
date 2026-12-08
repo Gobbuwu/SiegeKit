@@ -6,15 +6,15 @@ Already installed (not downloaded again): gitleaks 8.30.1 container image.
 Environment: <env>
 
 Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
-  served-secrets       gitleaks 8.30.1: GET the start page and up to 199 same-origin scripts, styles, JSON files and source maps it links, then scan them for secrets
+  served-secrets       gitleaks 8.30.1: GET the start page, the pages named by flags, up to 20 same-origin pages they link, and the same-origin scripts, styles, JSON files and source maps of these pages (at most 200 requests), then scan them for secrets
   backend-live         siegekit 0.0.0-dev: one GET (at most one row) per table or path at http://127.0.0.1:<port>/ (127.0.0.1), with the app's own public key for Supabase, with no login for Firebase; table or path names from the app's scripts
 Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 (and http://127.0.0.1:<port> for backend-live) is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
-served-secrets: scanning the start page and the files it links.
+served-secrets: scanning the start page, the pages it links and their files.
 backend-live: reading http://127.0.0.1:<port>/.
 
 No issues found by the 2 check(s) that ran. This does not mean the application is secure.
 
-  served-secrets       ran        0 finding(s) (tested from the start page http://localhost:3000/ and the files it links) (result: scanned 2 file(s): 1 page, 1 script) (not proven complete) (2 request(s) answered by the target, 0 refused by SiegeKit)
+  served-secrets       ran        0 finding(s) (tested from the start page http://localhost:3000/, the pages it links and their files) (result: scanned 2 file(s): 1 page, 1 script) (not proven complete) (2 request(s) answered by the target, 0 refused by SiegeKit)
   backend-live         ran        0 finding(s) (tested from Supabase http://127.0.0.1:<port>/; 1 name(s) from the app's scripts; public key from 002-main.js) (result: 1 tables tested: 0 readable, 1 empty or protected by row-level security) (not proven complete) (1 request(s) answered by the target, 0 refused by SiegeKit)
 
 Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
@@ -30,7 +30,7 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "family": "secrets",
       "findings": 0,
       "id": "served-secrets",
-      "input": "the start page http://localhost:3000/ and the files it links",
+      "input": "the start page http://localhost:3000/, the pages it links and their files",
       "requests": 2,
       "result": "scanned 2 file(s): 1 page, 1 script",
       "status": "ran",

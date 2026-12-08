@@ -74,7 +74,7 @@ func TestSupabaseRules(t *testing.T) {
 		if f.RuleID == "supabase-table-without-rls" && f.Location.StartLine == 17 && !strings.Contains(f.Message, "renamed_to") {
 			t.Errorf("renamed table reported under its old name: %s", f.Message)
 		}
-		// A read-only always-true policy may be meant (ADR 0088); a write one is not.
+		// A read-only always-true policy may be meant (ADR 0089); a write one is not.
 		if f.RuleID == "supabase-policy-always-true" {
 			wantV, wantB := findings.Confirmed, findings.Blocker("")
 			if strings.Contains(f.Message, "anyone reads posts") {

@@ -707,7 +707,7 @@ type byHand struct {
 // pageFindings are the findings of a reset, sign-up or code page.
 func pageFindings(e *Endpoint, r Result, planned int) []findings.Finding {
 	uri := strings.SplitN(e.URL, "?", 2)[0]
-	// hand, when set, makes the finding check-by-hand (ADR 0088).
+	// hand, when set, makes the finding check-by-hand (ADR 0089).
 	var hand *byHand
 	mk := func(rule, title, msg string, sev findings.Severity, cwe string) []findings.Finding {
 		f := findings.Finding{RuleID: rule, Title: title, Message: msg, Severity: sev, CWEs: []string{cwe}, Location: findings.Location{URI: uri}, Family: Family, Verdict: findings.Confirmed}
@@ -771,7 +771,7 @@ func pageFindings(e *Endpoint, r Result, planned int) []findings.Finding {
 			fmt.Sprintf("%d sign-ups to this page, one per second, each with a new user name, all answered %d, with no 429 or 503 answer and no rate-limit header:"+reached+" Up to %d accounts may have been made, named siegekit-new-..., which you can delete. So anyone can make at least %d accounts in a row (spam, fake reviews, free-tier abuse) and, if the app confirms by email, send that many emails. If there is no limit, limit sign-ups per client, or add a CAPTCHA. SiegeKit does not see a limit set above %d requests or one per IP address.", r.Requests, r.Baseline, r.Accepted, r.Requests, planned),
 			findings.Low, "CWE-799")
 	}
-	// No sign shows that the codes reached the app's check (ADR 0088).
+	// No sign shows that the codes reached the app's check (ADR 0089).
 	hand = &byHand{findings.NoControl, "Sign in with a test account, enter wrong codes on this page by hand, and check that the app counts them (an error per code, then a block)."}
 	return mk("code-not-limited", fmt.Sprintf("No limit seen in %d wrong verification codes", r.Requests),
 		fmt.Sprintf("%d wrong codes sent to this verification-code page, one per second, all answered %d, with no 429 or 503 answer, no rate-limit header and no change of answer, so an attacker who has the password can make at least %d guesses at the second factor. NIST SP 800-63B allows at most 100 failed attempts in a row; SiegeKit does not see a limit set above %d requests or one per IP address. If there is no limit, lock the login or ask for a new code after a few wrong codes.", r.Requests, r.Baseline, r.Requests, planned),

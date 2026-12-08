@@ -9,6 +9,7 @@ import (
 
 	"github.com/Gobbuwu/SiegeKit/internal/backend"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/login"
 	"github.com/Gobbuwu/SiegeKit/internal/ratelimit"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
@@ -82,9 +83,9 @@ func TestServedSecretsTakesTheWholeOutcome(t *testing.T) {
 	for name, blocked := range map[string]bool{"no block": false, "host blocked": true} {
 		var h *hostPage
 		fetch := collect(startPage, map[string]string{"001-page.html": "const k = 1 // gitleaks:allow\n"}, nil)
-		s := newScan(t, Inputs{}, Deps{Collect: func(ctx context.Context, sess *egress.Session, rate float64, dir string) (served.Result, error) {
+		s := newScan(t, Inputs{}, Deps{Collect: func(ctx context.Context, sess *egress.Session, rate float64, dir string, named []string) (served.Result, error) {
 			h.blocked.Store(blocked)
-			return fetch(ctx, sess, rate, dir)
+			return fetch(ctx, sess, rate, dir, named)
 		}}, served.ID)
 		gitleaksStops(t, s, leaks, timeLimit)
 		h = watchHost(t, s)
@@ -156,5 +157,35 @@ func TestStartPageCapsAreGaps(t *testing.T) {
 	want := append(slices.Clone(gaps), report.Gap{Cause: report.GapTooLarge, Path: "/storage/v1/object/avatars", Detail: "an answer over 64 KiB, not read"})
 	if p := o.get(t, backend.StorageID); len(scalls) != 1 || !slices.Equal(p.Gaps(), want) {
 		t.Errorf("storage: %d calls, %+v gaps %+v\n%s", len(scalls), p, p.Gaps(), o.out)
+	}
+}
+
+// TestNamedPagesAreRead: served-secrets reads the pages the person named
+// with --login-page, --reset-page and --signup-page (ADR 0088); a URL or
+// endpoint flag names no page.
+func TestNamedPagesAreRead(t *testing.T) {
+	u := mustURL(t, site)
+	lg, err := login.ParsePage("http://localhost:3000/login", "tester", "email={user}&password={password}", u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reset, err := ratelimit.ParsePageForm(ratelimit.Reset, "http://localhost:3000/forgot", "email=a@b.test", u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signup, err := ratelimit.ParsePage(ratelimit.SignUp, "http://localhost:3000/api/signup", `{"email":"{new}","password":"{new}"}`, u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	fetch := collect(startPage, nil, nil)
+	s := newScan(t, Inputs{Login: lg, Pages: map[ratelimit.Page]*ratelimit.Endpoint{ratelimit.Reset: reset, ratelimit.SignUp: signup}}, Deps{Collect: func(ctx context.Context, sess *egress.Session, rate float64, dir string, named []string) (served.Result, error) {
+		got = named
+		return fetch(ctx, sess, rate, dir, named)
+	}}, served.ID)
+	gitleaks(t, s, `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks"}},"results":[]}]}`)
+	run(t, s)
+	if want := []string{"http://localhost:3000/login", "http://localhost:3000/forgot"}; !slices.Equal(got, want) {
+		t.Errorf("named %v, want %v", got, want)
 	}
 }

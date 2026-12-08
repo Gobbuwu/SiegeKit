@@ -527,7 +527,7 @@ func Findings(b *Backend, r Result, keyFrom string) []findings.Finding {
 				cols = strings.Join(rd.Columns, ", ")
 			}
 			f.RuleID, f.Title = "supabase-table-readable", "Supabase table is readable with the project's public key"
-			// A table may be public on purpose, as the message says (ADR 0088).
+			// A table may be public on purpose, as the message says (ADR 0089).
 			f.ByHand(findings.MaybeByDesign, "Check the columns this finding lists: if the table is not meant to be public, enable row-level security on it with policies that return only a user's own rows.")
 			with, anyone := keyReach(keyFrom)
 			f.Message = fmt.Sprintf("GET %s?select=*&limit=1 %s returned a row, so %s can read this table. Columns: %s. Enable row-level security on %s and add policies that return only the rows a user may see (for example auth.uid() = user_id). If the table is meant to be public, such as a product list, check the columns above and ignore this. SiegeKit read one row and kept only the column names.", p, with, anyone, cols, rd.Name)

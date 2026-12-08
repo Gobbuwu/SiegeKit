@@ -12,6 +12,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 	"github.com/Gobbuwu/SiegeKit/internal/publicmaps"
+	"github.com/Gobbuwu/SiegeKit/internal/ratelimit"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/runner"
 	"github.com/Gobbuwu/SiegeKit/internal/served"
@@ -81,9 +82,24 @@ func (s *Scan) collect(ctx context.Context, cfg egress.Config) *collected {
 		return c
 	}
 	sess := s.sharedSession(cfg)
-	c.res, c.err = s.Collect(ctx, sess, s.Limits.Rate, c.files)
+	c.res, c.err = s.Collect(ctx, sess, s.Limits.Rate, c.files, s.namedPages())
 	c.tally = sess.Tally()
 	return c
+}
+
+// namedPages are the form pages the person named, read with the start
+// page (ADR 0088): --login-page, --reset-page and --signup-page.
+func (s *Scan) namedPages() []string {
+	var out []string
+	if s.Login != nil && s.Login.Page {
+		out = append(out, s.Login.URL)
+	}
+	for _, p := range ratelimit.Pages {
+		if e := s.Pages[p]; e != nil && e.Form {
+			out = append(out, e.URL)
+		}
+	}
+	return out
 }
 
 func (c *collected) cleanup() {
@@ -112,11 +128,11 @@ func (s *Scan) appFiles() (map[string][]byte, error) {
 
 var servedCheck = &Check{
 	ID: served.ID, Name: served.Name, Family: served.Family, Watch: StartPage, Tool: servedTool,
-	NotTested:   "The served-secrets check scans for keys only the start page and the same-origin scripts, styles, JSON files and source maps it links (at most 200 requests, 10 MiB each), with Gitleaks' rules: scripts loaded later by other scripts, other pages, files on other origins such as CDNs, inline source maps and files behind a login are not scanned.",
+	NotTested:   "The served-secrets check scans for keys only the start page, the pages named by --login-page, --reset-page and --signup-page, up to 20 same-origin pages these link (not those whose path names an action, such as /logout or /signup), and the same-origin scripts, styles, JSON files and source maps all of them link (at most 200 requests, 10 MiB each), with Gitleaks' rules: scripts loaded later by other scripts, pages reached only through JavaScript or a form, files on other origins such as CDNs, inline source maps and files behind a login are not scanned.",
 	unavailable: func(_ context.Context, s *Scan) (report.Unavailable, bool) { return s.platform() },
 	plan: func(s *Scan, w io.Writer) {
-		fmt.Fprintf(w, "  %-20s %s %s: GET the start page and up to %d same-origin scripts, styles, JSON files and source maps it links, then scan them for secrets\n",
-			served.ID, s.Gitleaks.Tool.Name, s.Gitleaks.Tool.Version, served.MaxRequests-1)
+		fmt.Fprintf(w, "  %-20s %s %s: GET the start page, the pages named by flags, up to %d same-origin pages they link, and the same-origin scripts, styles, JSON files and source maps of these pages (at most %d requests), then scan them for secrets\n",
+			served.ID, s.Gitleaks.Tool.Name, s.Gitleaks.Tool.Version, served.MaxPages, served.MaxRequests)
 	},
 	finish: func(s *Scan) *report.Finish {
 		return report.NewFinish(served.ID, served.Family, s.Gitleaks.Tool.Name, s.Gitleaks.Tool.Version)
@@ -126,7 +142,7 @@ var servedCheck = &Check{
 		if err != nil {
 			return nil, nil, err
 		}
-		fmt.Fprintf(w, "%s: scanning the start page and the files it links.\n", served.ID)
+		fmt.Fprintf(w, "%s: scanning the start page, the pages it links and their files.\n", served.ID)
 		s.chargeStartPage() // runServed counts the fetches
 		f, fs := runServed(ctx, s.Executor, s.Gitleaks, s.Target.String(), col, s.FilesRoot, s.Version, f)
 		if col.block != nil {
@@ -145,7 +161,7 @@ const servedTool = "gitleaks"
 // runServed runs Gitleaks over the fetched files like a source directory,
 // then places the findings at the URLs the files came from (ADR 0032).
 func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, start string, c *collected, filesRoot, version string, f *report.Finish) (*report.Finish, []findings.Finding) {
-	input := "the start page " + start + " and the files it links"
+	input := "the start page " + start + ", the pages it links and their files"
 	f.SetInput(input)
 	f.AddTally(c.tally)
 	f.AddGaps(c.res.Gaps...)
@@ -182,10 +198,10 @@ func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, s
 
 var mapsCheck = &Check{
 	ID: publicmaps.ID, Name: publicmaps.Name, Family: publicmaps.Family, Watch: StartPage,
-	NotTested:   "The public-maps check looks for an API spec only at 11 common paths (a spec elsewhere, Swagger UI mounted elsewhere than /api-docs and GraphQL schemas are not found) and for the source maps of the files the start page links.",
+	NotTested:   "The public-maps check looks for an API spec only at 11 common paths (a spec elsewhere, Swagger UI mounted elsewhere than /api-docs and GraphQL schemas are not found) and for the source maps of the files the start page and the pages served-secrets reads link.",
 	unavailable: func(_ context.Context, s *Scan) (report.Unavailable, bool) { return s.platform() },
 	plan: func(s *Scan, w io.Writer) {
-		fmt.Fprintf(w, "  %-20s siegekit %s: GET %d paths where API specs are often served, and the source maps of the start page's scripts and styles; report each one served\n",
+		fmt.Fprintf(w, "  %-20s siegekit %s: GET %d paths where API specs are often served, and the source maps of the scripts and styles of the start page and its linked pages; report each one served\n",
 			publicmaps.ID, s.Version, len(publicmaps.Paths()))
 	},
 	run: func(ctx context.Context, s *Scan, f *report.Finish, w io.Writer) (*report.Finish, []findings.Finding, error) {
@@ -198,7 +214,7 @@ var mapsCheck = &Check{
 		if ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}
-		f.SetInput(fmt.Sprintf("%d spec path(s) on %s, and the source maps of the files the start page %s links", len(publicmaps.Paths()), s.Target.Origin(), s.Target))
+		f.SetInput(fmt.Sprintf("%d spec path(s) on %s, and the source maps of the files the start page %s and its linked pages link", len(publicmaps.Paths()), s.Target.Origin(), s.Target))
 		f.AddTally(s.probeTally)
 		p.Note(f)
 		// A script or style not fetched may name a source map (ADR 0087).

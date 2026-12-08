@@ -1910,7 +1910,7 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 			f.RuleID, f.Title, f.CWEs = "no-login-write", "Data can be changed with no login", []string{"CWE-306"}
 			f.Message = fmt.Sprintf("%s %s, %s with no login on %s, %s (status %d). Anyone may be able to change this data: missing authentication (OWASP API2). %s", r.Method, label, how, obj, took, r.Answer.Status, proof)
 		}
-		// The verdict follows the proof above (ADR 0088): only A's read
+		// The verdict follows the proof above (ADR 0089): only A's read
 		// that changed and stayed changed decides a write.
 		switch {
 		case f.RuleID == "b-only-write":

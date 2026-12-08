@@ -276,3 +276,45 @@ func TestVerdictSentence(t *testing.T) {
 		}
 	}
 }
+
+// TestFoundBy: a check's line counts the run's findings that name it after
+// merging, and says how many results its tool reported before, when that
+// differs (Porchlet R1 note N3, ADR 0088).
+func TestFoundBy(t *testing.T) {
+	zap := NewFinish("zap", "dast", "zap", "2.17.0")
+	zap.Ran(135) // one alert per URL ZAP saw, merged below
+	nuclei := NewFinish("nuclei", "dast", "nuclei", "3")
+	nuclei.Ran(1)
+	quiet := NewFinish("ffuf", "dast", "ffuf", "2")
+	quiet.Ran(0)
+	src := func(ids ...string) []findings.Source {
+		var out []findings.Source
+		for _, id := range ids {
+			out = append(out, findings.Source{Plugin: id, RuleID: "r"})
+		}
+		return out
+	}
+	r := &Run{Target: "http://app.test/", Mode: "local", Started: time.Unix(0, 0).UTC(),
+		Plugins: []PluginResult{zap.Done(), nuclei.Done(), quiet.Done()},
+		Findings: []findings.Finding{
+			{RuleID: "a", Title: "A", Severity: findings.Low, Sources: src("zap", "nuclei")},
+			{RuleID: "b", Title: "B", Severity: findings.Low, Sources: src("zap")},
+		}}
+	for _, c := range []struct {
+		id    string
+		n     int
+		merge string
+	}{{"zap", 2, "135 result(s) from the tool before merging"}, {"nuclei", 1, ""}, {"ffuf", 0, ""}} {
+		p := r.Plugins[slices.IndexFunc(r.Plugins, func(p PluginResult) bool { return p.ID == c.id })]
+		if r.FoundBy(c.id) != c.n || r.MergedNote(p) != c.merge {
+			t.Errorf("%s: %d %q", c.id, r.FoundBy(c.id), r.MergedNote(p))
+		}
+	}
+	var b bytes.Buffer
+	if err := WriteHTML(&b, r); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "<td>2 (135 result(s) from the tool before merging)</td>") || !strings.Contains(b.String(), "<td>1</td></tr>") {
+		t.Errorf("HTML:\n%s", b.String())
+	}
+}

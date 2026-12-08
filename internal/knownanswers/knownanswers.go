@@ -66,7 +66,7 @@ type Check struct {
 	// (ADR 0038), not an override.
 	ByEngine map[string]Check `json:"byEngine,omitempty"`
 	// Verdicts gives the verdict of each finding of one of SiegeKit's own
-	// checks, by key (ADR 0088): "confirmed" or "check-by-hand". A finding
+	// checks, by key (ADR 0089): "confirmed" or "check-by-hand". A finding
 	// with another verdict, or none listed, fails, so a check that stops
 	// deciding what it decided before is caught. Tools' findings are
 	// always "tool" and are not listed.
@@ -214,7 +214,7 @@ type Observed struct {
 	// tool gives the same advisory (ADR 0083), at the same place.
 	Aliases map[string][]string
 	// Own is set for one of SiegeKit's own checks; Verdicts then gives each
-	// finding's verdict by key (ADR 0088).
+	// finding's verdict by key (ADR 0089).
 	Own      bool
 	Verdicts map[string]string
 }
@@ -276,7 +276,7 @@ type Result struct {
 func Compare(a *Answers, r *report.Run, engine string) Result {
 	var res Result
 	// Every finding's verdict is whole: set, and a blocker and step only
-	// with check-by-hand (ADR 0088).
+	// with check-by-hand (ADR 0089).
 	for i := range r.Findings {
 		if err := r.Findings[i].VerdictErr(); err != nil {
 			res.Failures = append(res.Failures, err.Error())
@@ -386,7 +386,7 @@ func compareCheck(id string, want Check, got Observed) []string {
 		}
 	}
 	// Each finding of an own check keeps the verdict it is known to get
-	// (ADR 0088); a tool's findings are always the tool's claim.
+	// (ADR 0089); a tool's findings are always the tool's claim.
 	if !want.ByRule {
 		for _, k := range got.Findings {
 			v, w := got.Verdicts[k], "tool"

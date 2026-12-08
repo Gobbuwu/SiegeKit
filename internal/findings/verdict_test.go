@@ -104,7 +104,7 @@ func TestVerdictJSON(t *testing.T) {
 
 // setLater lists the functions, as "dir/file.go:func", that build findings
 // without a Verdict field and set the verdict on each one before returning
-// it (ADR 0088). Every other finding literal names its Verdict. Each entry
+// it (ADR 0089). Every other finding literal names its Verdict. Each entry
 // is backed by its package's tests of the verdicts it sets; an entry that
 // no longer builds a finding fails this test so the list stays exact.
 var setLater = map[string]string{

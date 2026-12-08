@@ -84,6 +84,11 @@ type URLOptions struct {
 	// check of its own, stopped when the host stops serving the app. Nil
 	// watches nothing.
 	Watch *egress.Watch
+	// OriginTest says whether the forms ZAP flags for no anti-CSRF token
+	// may be posted to test the app's Origin check (ADR 0088).
+	OriginTest OriginTest
+	// originSend replaces the Origin test's transport in tests.
+	originSend egress.Sender
 }
 
 // RunURL runs each selected active plugin against the target in turn, each
@@ -105,6 +110,7 @@ func RunURL(ctx context.Context, run ActiveRunner, selected []*manifest.Manifest
 	}
 	out := &report.Run{SiegeKitVersion: opt.Version, Target: opt.Target.String(), Mode: mode, Started: time.Now().UTC(), Environment: opt.Environment}
 	var all []findings.Finding
+	org := newOriginRun(opt.OriginTest, opt.Deployed)
 	for _, m := range selected {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -113,7 +119,7 @@ func RunURL(ctx context.Context, run ActiveRunner, selected []*manifest.Manifest
 			out.Plugins = append(out.Plugins, u.Result(m.ID, m.Family, m.Tool.Name, m.Tool.Version))
 			continue
 		}
-		f, fs := runActive(ctx, run, m, opt, work)
+		f, fs := runActive(ctx, run, m, opt, org, work)
 		out.Plugins = append(out.Plugins, f.Done())
 		all = append(all, fs...)
 	}
@@ -149,7 +155,7 @@ func SkipCause(m *manifest.Manifest) report.Cause {
 	return report.CauseTargetMode
 }
 
-func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt URLOptions, work string) (*report.Finish, []findings.Finding) {
+func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt URLOptions, org *originRun, work string) (*report.Finish, []findings.Finding) {
 	// The caller renders its reason from the finish's facts (ADR 0075,
 	// ADR 0077).
 	f := report.NewFinish(m.ID, m.Family, m.Tool.Name, m.Tool.Version)
@@ -277,6 +283,14 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	readFindings := func() ([]findings.Finding, error) {
 		return readReport(filepath.Join(outDir, m.Output.File), m, nil, rc)
 	}
+	// cutShort says on ZAP's flagged forms of a run cut short that they
+	// were not posted, and why (ADR 0088).
+	cutShort := func(fs []findings.Finding, why string) []findings.Finding {
+		if TestsOrigin(m) {
+			notTested(fs, m.ID+" was cut short: "+why)
+		}
+		return fs
+	}
 	blocked := res.Block
 	if blocked == nil && res.Stopped == "" {
 		// The start page again, after the plugin (D1, ADR 0071): a block
@@ -292,13 +306,13 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		if err != nil {
 			f.Lost(err.Error())
 		}
-		return f, HostBlocked(f, blocked, fs)
+		return f, HostBlocked(f, blocked, cutShort(fs, blocked.Reason))
 	case res.Stopped != "":
 		// SiegeKit's proxy stopped the run: the target kept failing (ADR
 		// 0018). A run cut short (ADR 0067).
-		return f, stopped(f, report.StopTargetStopped, "stopped by SiegeKit: "+res.Stopped, readFindings)
+		return f, cutShort(stopped(f, report.StopTargetStopped, "stopped by SiegeKit: "+res.Stopped, readFindings), res.Stopped)
 	case res.Stop != "":
-		return f, stopped(f, report.Stop(res.Stop), res.StopReason, readFindings)
+		return f, cutShort(stopped(f, report.Stop(res.Stop), res.StopReason, readFindings), res.StopReason)
 	case res.Status == sandbox.Failed:
 		return fail("%s", lastLine(res.Stderr))
 	case res.ExitCode != 0 && !slices.Contains(m.Run.FindingsExitCodes, res.ExitCode):
@@ -313,6 +327,10 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		return fail("%v", err)
 	}
 	f.Ran(len(fs))
+	if TestsOrigin(m) {
+		// The forms ZAP flagged for no anti-CSRF token (ADR 0088).
+		return f, org.run(ctx, opt, cfg, f, fs)
+	}
 	return f, fs
 }
 

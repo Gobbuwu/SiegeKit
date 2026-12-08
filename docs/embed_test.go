@@ -34,7 +34,7 @@ func TestAgentsGuideListsEveryField(t *testing.T) {
 }
 
 // TestAgentsGuideListsEveryBlocker keeps the guide's list of the reasons a
-// finding is check-by-hand complete (ADR 0088).
+// finding is check-by-hand complete (ADR 0089).
 func TestAgentsGuideListsEveryBlocker(t *testing.T) {
 	for _, v := range []findings.Verdict{findings.Confirmed, findings.Tool, findings.CheckByHand} {
 		if !strings.Contains(docs.Agents, "`"+string(v)+"`") {

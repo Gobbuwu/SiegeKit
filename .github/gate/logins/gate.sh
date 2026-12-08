@@ -17,6 +17,7 @@
 #
 #   gate.sh start   start Supabase Auth and the app (APP_ENGINE)
 #   gate.sh scan    run the scans; exit 1 if any differs
+#   gate.sh csrf    the anti-CSRF and linked-page scan (ADR 0088)
 #   gate.sh logs    print the logs
 #
 # Needs: SK (the siegekit binary), W (an empty work directory), REPO (the
@@ -285,10 +286,60 @@ SH
   jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("read\\(s\\) proved nothing either way, so no finding was made there \\([^)]*\\); check them by hand: [^;]*GET /latest(\\?[^,;]*)?(,|;|$)")) and (.result | test("check them by hand: [^;]*GET /y/[0-9a-f-]{36}(\\?[^,;]*)?(,|;|$)")))] | length == 1' "$W/report-ws/report.json"
 }
 
+# The anti-CSRF and linked-page case (ADR 0088, Porchlet issues #83 and
+# #84). ZAP flags /note (a Server Action form) and /plain (a plain form)
+# for no anti-CSRF token; SiegeKit posts each with another site's Origin and
+# the app's own. Next.js refuses the other site's post to /note before the
+# action runs, so its 10202 is info; /plain's route handler runs any post,
+# so its 10202 stays medium. The gate counts each form's runs by Origin
+# (/gate-csrf). served-secrets must find a fake secret key planted, after
+# the build, in a script only /plain loads (a page the start page links)
+# and one only /signup2 loads (a page named with --signup-page, linked by
+# no page). The keys are made here and thrown away with the job.
+csrf() {
+  local rep=$W/report-csrf chunks all fail=0 k1 k2 c1 c2 got
+  srcs() { curl -sf "$APP$1" | grep -o '<script src="[^"]*"' | sed 's/.*src="//; s/"$//' | sort -u; }
+  all=$( (srcs /; srcs /login; srcs /note) | sort -u)
+  c1=$(comm -23 <(srcs /plain) <(echo "$all"))
+  c2=$(comm -23 <(srcs /signup2) <( (echo "$all"; srcs /plain) | sort -u))
+  if [ "$(echo "$c1" | grep -c .)" != 1 ] || [ "$(echo "$c2" | grep -c .)" != 1 ]; then
+    echo "FAIL: not one script of /plain's own and one of /signup2's own: $c1 / $c2"; return 1
+  fi
+  chunks=$H/.next/static/${c1#/_next/static/}
+  k1=sb_secret_$(python3 -c 'import secrets; print(secrets.token_urlsafe(30))')
+  k2=sb_secret_$(python3 -c 'import secrets; print(secrets.token_urlsafe(30))')
+  printf '\n/* %s */\n' "$k1" >> "$chunks"
+  printf '\n/* %s */\n' "$k2" >> "$H/.next/static/${c2#/_next/static/}"
+  curl -sf -o /dev/null -X POST $APP/gate-reset
+  "$SK" scan --yes --authorized-host 127.0.0.1 --no-save --report-dir "$rep" --only zap,served-secrets \
+    --signup-page $APP/signup2 --signup-body 'email={new}%40example.com&password=Gate-page-1' $APP/ > "$W/scan-csrf.log" 2>&1 || true
+  echo "== csrf"
+  if [ ! -f "$rep/report.json" ]; then echo "  FAIL: no report"; tail -20 "$W/scan-csrf.log"; return 1; fi
+  jq -r '.plugins[] | "  \(.id): \(.status), \(.requests // 0) requests, \(.findings // 0) findings: \(.result // .reason)"' "$rep/report.json"
+  jq -r --arg a "$APP" '.findings[] | select(.ruleId == "10202" or any(.sources[]; .plugin == "served-secrets")) | "  \(.severity) \(.ruleId) \(.location.uri | ltrimstr($a)) \(.message[0:300])"' "$rep/report.json"
+  if grep -qF -e "$k1" -e "$k2" "$rep/report.json" "$W/scan-csrf.log"; then echo "  FAIL: a planted key was written"; fail=1; fi
+  got=$(curl -sf $APP/gate-csrf)
+  echo "  form runs by Origin: $got"
+  jq -e --arg a "$APP" '.["note " + $a] >= 1 and .["note http://siegekit-origin-test.invalid"] == null and .["plain http://siegekit-origin-test.invalid"] >= 1' <<< "$got" >/dev/null ||
+    { echo "  FAIL: not the runs the posts should cause (/note: the app's own Origin only; /plain: the other site's too)"; fail=1; }
+  jq -e --arg a "$APP" '[.findings[] | select(.ruleId == "10202" and .location.uri == $a + "/note")] | length == 1 and .[0].severity == "info"' "$rep/report.json" >/dev/null ||
+    { echo "  FAIL: /note's 10202 is not one info finding"; fail=1; }
+  jq -e --arg a "$APP" '[.findings[] | select(.ruleId == "10202" and .location.uri == $a + "/plain")] | length == 1 and .[0].severity == "medium"' "$rep/report.json" >/dev/null ||
+    { echo "  FAIL: /plain's 10202 is not one medium finding"; fail=1; }
+  jq -e '[.plugins[] | select(.id == "served-secrets" and .status == "ran" and (.result | test("^scanned [0-9]+ file\\(s\\): 5 pages, ")))] | length == 1' "$rep/report.json" >/dev/null ||
+    { echo "  FAIL: served-secrets did not read the 5 pages (the start page, the 3 it links, /signup2)"; fail=1; }
+  for c in "$c1" "$c2"; do
+    jq -e --arg u "$APP$c" '[.findings[] | select(.ruleId == "siegekit-supabase-secret-key" and .location.uri == $u)] | length == 1' "$rep/report.json" >/dev/null ||
+      { echo "  FAIL: the key planted in $c was not found"; fail=1; }
+  done
+  return $fail
+}
+
 case ${1:-} in
   start) start ;;
   scan) scan ;;
+  csrf) csrf ;;
   writes) writes ;;
   logs) $E logs gt 2>&1 | tail -40; $E logs lgmail 2>&1 | tail -10; tail -40 "$W/next.log" "$W/gateway.log" 2>/dev/null || true ;;
-  *) echo "usage: gate.sh start|scan|writes|logs" >&2; exit 2 ;;
+  *) echo "usage: gate.sh start|scan|csrf|writes|logs" >&2; exit 2 ;;
 esac

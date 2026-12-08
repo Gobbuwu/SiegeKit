@@ -403,7 +403,7 @@ func ownAnswers() *Answers {
 }
 
 // TestCompareVerdicts: an own check's findings keep their known verdicts,
-// and a tool's findings are the tool's claim (ADR 0088).
+// and a tool's findings are the tool's claim (ADR 0089).
 func TestCompareVerdicts(t *testing.T) {
 	if res := Compare(ownAnswers(), ownRun(), "podman"); len(res.Failures) > 0 {
 		t.Fatalf("met answer failed: %v", res.Failures)
@@ -465,7 +465,7 @@ func TestLoadRejectsVerdicts(t *testing.T) {
 
 // TestVerdictsPerSource: a tool's finding merged with an own check's keeps
 // each check's own verdict, so an answer written from a run is met by it
-// (review of ADR 0088).
+// (review of ADR 0089).
 func TestVerdictsPerSource(t *testing.T) {
 	loc := findings.Location{URI: "http://127.0.0.1:3000/api/x/1"}
 	zap := findings.Finding{RuleID: "10202", CWEs: []string{"CWE-639"}, Location: loc, Severity: findings.Medium, Verdict: findings.Tool, Sources: []findings.Source{{Plugin: "zap-active", RuleID: "10202"}}}
