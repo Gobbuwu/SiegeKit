@@ -84,6 +84,11 @@ type URLOptions struct {
 	// check of its own, stopped when the host stops serving the app. Nil
 	// watches nothing.
 	Watch *egress.Watch
+	// OriginTest says whether the forms ZAP flags for no anti-CSRF token
+	// may be posted to test the app's Origin check (ADR 0088).
+	OriginTest OriginTest
+	// originSend replaces the Origin test's transport in tests.
+	originSend egress.Sender
 }
 
 // RunURL runs each selected active plugin against the target in turn, each
@@ -313,6 +318,30 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		return fail("%v", err)
 	}
 	f.Ran(len(fs))
+	if m.Output.Parser == "sarif-zap" && hasRule(fs, CSRFRule) {
+		// The forms ZAP flagged for no anti-CSRF token (ADR 0088), under
+		// a watch of their own: the plugin's has ended.
+		test := opt.OriginTest
+		if opt.Deployed { // a backstop: the caller never allows it there
+			test = OriginTest{Why: "the target is deployed, so the zap plugin sends it only GET and HEAD requests (ADR 0023)"}
+		}
+		var w *egress.Unit
+		if test.Allowed {
+			if w = opt.Watch.Begin(ctx); w.Block() != nil {
+				test = OriginTest{Why: "the host stopped serving the app before SiegeKit could post the forms"}
+			}
+		}
+		pcfg := cfg
+		pcfg.Watch, pcfg.ReadOnly = w, !test.Allowed
+		sess := egress.NewSession(pcfg, egress.Hooks{Send: opt.originSend})
+		f.AddGaps(testOrigins(ctx, sess, opt.Limits.Rate, test, fs)...)
+		f.AddTally(sess.Tally())
+		if test.Allowed {
+			if b := w.End(ctx); b != nil {
+				return f, HostBlocked(f, b, fs)
+			}
+		}
+	}
 	return f, fs
 }
 

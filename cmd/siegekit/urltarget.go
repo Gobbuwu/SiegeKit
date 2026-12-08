@@ -762,6 +762,9 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		}
 		planned = append(planned, m.ID)
 		fmt.Fprintf(stdout, "  %-20s %s %s: %s\n", m.ID, m.Tool.Name, m.Tool.Version, m.Name)
+		if m.Output.Parser == "sarif-zap" && !*m.Destructive && !o.deployed {
+			fmt.Fprintf(stdout, "  %-20s then SiegeKit posts each form it flags for no anti-CSRF token (at most %d) with another site's Origin and the app's own, when the run is confirmed for data changes (ADR 0088)\n", "", runner.MaxOriginForms)
+		}
 	}
 	planned = append(planned, urls.Plan(stdout)...)
 	reach := strings.TrimSuffix(u.String(), u.Path)
@@ -800,16 +803,29 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	// run. Private and deployed targets were confirmed above; a loopback
 	// target was not, so ask now (owner decision, 2026-11-19). --yes does
 	// not count.
+	// zap's flagged forms are posted only under the same confirmation
+	// (ADR 0088); without it zap still runs, and its alerts say why the
+	// forms were not posted.
+	origin := runner.OriginTest{Allowed: !o.deployed && verification != "loopback"}
+	if o.deployed {
+		origin.Why = "the target is deployed, so the zap plugin sends it only GET and HEAD requests (ADR 0023)"
+	}
 	if verification == "loopback" {
-		var destructive []string
+		var destructive, posting []string
 		for _, m := range selected {
 			if slices.Contains(planned, m.ID) && *m.Destructive {
 				destructive = append(destructive, m.ID)
+			}
+			if slices.Contains(planned, m.ID) && !*m.Destructive && m.Output.Parser == "sarif-zap" {
+				posting = append(posting, m.ID)
 			}
 		}
 		var warn []string
 		if len(destructive) > 0 {
 			warn = append(warn, fmt.Sprintf("%s send(s) attack payloads that can change or delete data in the app at %s.", strings.Join(destructive, ", "), u))
+		}
+		if len(posting) > 0 {
+			warn = append(warn, "SiegeKit posts each form zap flags for no anti-CSRF token with another site's Origin and the app's own, which runs the form's action.")
 		}
 		// URL checks that can lock an account, create data or send emails
 		// (ADR 0010, ADR 0036, ADR 0055 item 8).
@@ -820,7 +836,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		}
 		reason := ""
 		switch {
-		case len(destructive) == 0:
+		case len(destructive) == 0 && len(posting) == 0:
 		case o.authorizedHost != "": // matched the target above
 			verification, confirmed = "loopback + --authorized-host", u.Host
 		case stdinIsTerminal():
@@ -839,6 +855,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 				refuse(id, reason)
 			}
 		}
+		origin = runner.OriginTest{Allowed: len(posting) > 0 && reason == "", Why: reason}
 	}
 	// A URL check that reaches a host not on this machine, such as a
 	// hosted backend, is someone's service: the person types its host
@@ -1016,10 +1033,11 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	} else if ex != nil {
 		active = activeRunner // tests
 	}
-	run, err := runner.RunURL(ctx, active, selected, runner.URLOptions{
+	run, err := runPlugins(ctx, active, selected, runner.URLOptions{
 		Version: version, Target: u, Addrs: addrs, Deployed: o.deployed, Limits: limits, Unavailable: unavailable,
 		FilesRoot: rootsIn(dir).Files, OpenAPI: spec, NoOpenAPI: noSpec, Environment: env,
 		Recorded: recordedRequests, RecordedGaps: recordedGaps, RecordedFrom: filepath.Base(o.har), Header: o.extraHeaders, Watch: watch, OpenAPIGaps: specGaps,
+		OriginTest: origin,
 	})
 	if errors.Is(err, context.Canceled) {
 		return fail(urlcheck.ErrInterrupted)
@@ -1038,6 +1056,9 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	run.Hide(extraValues(o.extraHeaders), "[hidden: "+egress.ExtraHeadersEnv+" value]")
 	return finish(run, o.reportDir, o.noSave, u.Host, o.threshold, o.requireAll, o.requireComplete, stdout, stderr)
 }
+
+// runPlugins runs the active plugins; tests replace it.
+var runPlugins = runner.RunURL
 
 // zapActive is the plugin that attacks the HAR file's requests (ADR 0047).
 const zapActive = "zap-active"
