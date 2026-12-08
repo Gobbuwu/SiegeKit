@@ -1097,6 +1097,21 @@ func shownPath(r Request) string {
 	return s
 }
 
+// stepBOnly is the check a person makes for a b-only finding (ADR 0088).
+const stepBOnly = "Check whether account B is a member of a space account A shares, such as a group, team, project or conversation; if it is not, B should not have this access."
+
+// verdict sets a cross-account read's verdict (ADR 0088): on a URL with an
+// ID, the data was told apart from a control answer, A's request for an ID
+// that does not exist, so SiegeKit decided it; with no ID there is no
+// control, and the answer may be one every account gets.
+func (r Replay) verdict(f *findings.Finding) {
+	if hasID(r.Path) {
+		f.Verdict = findings.Confirmed
+		return
+	}
+	f.ByHand(findings.NoControl, "Open this URL as account A and as another account; check that the other account sees account A's own data, not an answer every account gets, such as default settings.")
+}
+
 // Findings turns the replays into findings at the request's URL, without
 // the query, so the findings of one path merge as before (ADR 0074 item 7);
 // the message shows the query's names and the request's kind. Answers are
@@ -1137,6 +1152,7 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 				Family:   Family,
 				Answers:  answered(r.A, r.B, r.C, r.None, r.Again),
 			})
+			r.verdict(&out[len(out)-1])
 		case r.BOnly(cWorks):
 			out = append(out, findings.Finding{
 				RuleID:   "b-only-read",
@@ -1148,6 +1164,7 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 				Family:   Family,
 				Answers:  answered(r.A, r.B, r.C, r.None, r.Again),
 			})
+			out[len(out)-1].ByHand(findings.MaybeByDesign, stepBOnly)
 		case r.CrossAccount():
 			if r.CTested {
 				switch {
@@ -1169,6 +1186,7 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 				Family:   Family,
 				Answers:  answered(r.A, r.B, r.None, r.Again),
 			})
+			r.verdict(&out[len(out)-1])
 		case r.NoLogin(loginName):
 			out = append(out, findings.Finding{
 				RuleID:   "no-login-read",
@@ -1180,6 +1198,7 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 				Family:   Family,
 				Answers:  answered(r.A, r.None, r.Again),
 			})
+			out[len(out)-1].ByHand(findings.MaybeByDesign, "Open this URL signed out and check whether it is meant to be public, such as a profile page; if not, it needs a login.")
 		}
 		if fields := r.NoLoginSecrets(); len(fields) > 0 {
 			out = append(out, findings.Finding{
@@ -1192,6 +1211,7 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 				Family:   Family,
 				Answers:  answered(r.None),
 			})
+			out[len(out)-1].ByHand(findings.PatternOnly, "Open this URL signed out and look at the fields this finding names; if they hold real secrets, such as password hashes, tokens or keys, remove them from the answer.")
 		}
 	}
 	for i := range out {

@@ -369,6 +369,20 @@ func (r *Run) Counts() map[findings.Severity]int {
 	return c
 }
 
+// VerdictSentence says who stands behind the run's findings (ADR 0088),
+// or "" when there are none.
+func (r *Run) VerdictSentence() string {
+	n := map[findings.Verdict]int{}
+	for _, f := range r.Findings {
+		n[f.Verdict]++
+	}
+	if len(r.Findings) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Of these, %d confirmed by SiegeKit's own checks, %d to check by hand, and %d reported by a tool and not checked again by SiegeKit.",
+		n[findings.Confirmed], n[findings.CheckByHand], n[findings.Tool])
+}
+
 // Headline is the one-sentence summary at the top of every report.
 func (r *Run) Headline() string {
 	h := r.findingsSentence()
@@ -479,7 +493,10 @@ func WriteSARIF(w io.Writer, r *Run) error {
 			Level:               levels[f.Severity],
 			Message:             msg{f.Message},
 			PartialFingerprints: map[string]string{"siegekit/v1": f.Fingerprint},
-			Properties:          map[string]any{"siegekit-severity": f.Severity.String(), "sources": f.Sources},
+			Properties:          map[string]any{"siegekit-severity": f.Severity.String(), "sources": f.Sources, "siegekit-verdict": f.Verdict},
+		}
+		if f.Verdict == findings.CheckByHand {
+			res.Properties["siegekit-blocker"], res.Properties["siegekit-step"] = f.Blocker, f.Step
 		}
 		if f.Location.URI != "" {
 			var l loc
@@ -529,6 +546,7 @@ func WriteHTML(w io.Writer, r *Run) error {
 		"New":         isNew,
 		"VersionNote": versionNote,
 		"Headline":    r.Headline(),
+		"Verdicts":    r.VerdictSentence(),
 		"Complete":    r.Complete(),
 		"Gaps":        r.GapCount(),
 		"Plugins":     plugins,
@@ -593,12 +611,14 @@ code,pre{font:13px ui-monospace,monospace;white-space:pre-wrap;word-break:break-
 
 <h2>Findings</h2>
 <p>{{range $i, $c := .Counts}}{{if $i}} · {{end}}{{$c.Name}}: {{$c.N}}{{end}}</p>
+{{with .Verdicts}}<p>{{.}}</p>{{end}}
 {{range .Run.Findings}}
 <h3 class="sev-{{.Severity}}">{{if index $.New .Fingerprint}}New: {{end}}[{{.Severity}}] {{.Title}}</h3>
 <p>{{.Message}}</p>
 <p><code>{{.Location.URI}}{{if .Location.StartLine}}:{{.Location.StartLine}}{{end}}</code>{{if .CWEs}} · {{range $i, $c := .CWEs}}{{if $i}}, {{end}}{{$c}}{{end}}{{end}}</p>
 {{if .Snippet}}<pre>{{.Snippet}}</pre>{{end}}
 {{if .Aliases}}<p>Also known as: {{range $i, $a := .Aliases}}{{if $i}}, {{end}}{{$a}}{{end}}</p>{{end}}
+{{with .VerdictText}}<p>{{.}}</p>{{end}}
 <p>Reported by: {{range $i, $s := .Sources}}{{if $i}}, {{end}}{{$s.Plugin}} ({{$s.RuleID}}){{end}}{{if .HelpURI}} · <a href="{{.HelpURI}}" rel="noreferrer">About this rule</a>{{end}}</p>
 {{else}}<p>None reported by the checks that ran.</p>{{end}}
 </body>

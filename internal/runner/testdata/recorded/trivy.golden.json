@@ -22,7 +22,8 @@
     "aliases": [
       "GHSA-35jh-r3h4-6jhm"
     ],
-    "fingerprint": "4d305a9417cd6967d993f69e388c7977"
+    "fingerprint": "4d305a9417cd6967d993f69e388c7977",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2026-4800",
@@ -47,7 +48,8 @@
     "aliases": [
       "GHSA-r5fr-rjxr-66jc"
     ],
-    "fingerprint": "a5015b41ea30a0d9d7402dbf470ceda4"
+    "fingerprint": "a5015b41ea30a0d9d7402dbf470ceda4",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2020-28500",
@@ -69,7 +71,8 @@
     "aliases": [
       "GHSA-29mw-wpgm-hmr9"
     ],
-    "fingerprint": "f1dbb66661e26882abd064d6f52f66f5"
+    "fingerprint": "f1dbb66661e26882abd064d6f52f66f5",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2025-13465",
@@ -94,7 +97,8 @@
     "aliases": [
       "GHSA-xxjr-mmjv-4gpg"
     ],
-    "fingerprint": "46a88a6cccfb003c15decbded49ae96a"
+    "fingerprint": "46a88a6cccfb003c15decbded49ae96a",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2021-44906",
@@ -119,7 +123,8 @@
     "aliases": [
       "GHSA-xvch-5gv4-984h"
     ],
-    "fingerprint": "e5bcbe68024a5562079bfc726873300c"
+    "fingerprint": "e5bcbe68024a5562079bfc726873300c",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2019-14234",
@@ -144,7 +149,8 @@
     "aliases": [
       "GHSA-6r97-cj55-9hrq"
     ],
-    "fingerprint": "00aacc29211120a314d50cbe7f19a30e"
+    "fingerprint": "00aacc29211120a314d50cbe7f19a30e",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2019-19844",
@@ -169,7 +175,8 @@
     "aliases": [
       "GHSA-vfq6-hq5r-27r6"
     ],
-    "fingerprint": "cf5fccaea7e2a8ea1a065fd76b9ef1d8"
+    "fingerprint": "cf5fccaea7e2a8ea1a065fd76b9ef1d8",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2020-7471",
@@ -194,7 +201,8 @@
     "aliases": [
       "GHSA-hmr4-m2h5-33qx"
     ],
-    "fingerprint": "1e27caf215db51e63f950dfefef65fd4"
+    "fingerprint": "1e27caf215db51e63f950dfefef65fd4",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2022-28346",
@@ -219,7 +227,8 @@
     "aliases": [
       "GHSA-2gwj-7jmv-h26r"
     ],
-    "fingerprint": "1efd013675ff1316a9e653a0f65120fc"
+    "fingerprint": "1efd013675ff1316a9e653a0f65120fc",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2022-28347",
@@ -244,7 +253,8 @@
     "aliases": [
       "GHSA-w24h-v9qh-8gxj"
     ],
-    "fingerprint": "8142bd0ec5723ddb587630b692be1448"
+    "fingerprint": "8142bd0ec5723ddb587630b692be1448",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2025-64459",
@@ -269,7 +279,8 @@
     "aliases": [
       "GHSA-frmv-pr5f-9mcr"
     ],
-    "fingerprint": "8cfd328754f45cd58d207da4a42118d7"
+    "fingerprint": "8cfd328754f45cd58d207da4a42118d7",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2019-14232",
@@ -294,7 +305,8 @@
     "aliases": [
       "GHSA-c4qh-4vgv-qc6g"
     ],
-    "fingerprint": "f755d5b269a307a2d275cd2f87509033"
+    "fingerprint": "f755d5b269a307a2d275cd2f87509033",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2019-14233",
@@ -319,7 +331,8 @@
     "aliases": [
       "GHSA-h5jv-4p7w-64jg"
     ],
-    "fingerprint": "69745467450109fe997f4caf29556470"
+    "fingerprint": "69745467450109fe997f4caf29556470",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2019-14235",
@@ -344,7 +357,8 @@
     "aliases": [
       "GHSA-v9qg-3j8p-r63v"
     ],
-    "fingerprint": "acb378be75560695f56f8ca0fa567853"
+    "fingerprint": "acb378be75560695f56f8ca0fa567853",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2019-19118",
@@ -369,7 +383,8 @@
     "aliases": [
       "GHSA-hvmf-r92r-27hr"
     ],
-    "fingerprint": "b3fdc68998347eeb97b4302b4567797b"
+    "fingerprint": "b3fdc68998347eeb97b4302b4567797b",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2020-13254",
@@ -394,7 +409,8 @@
     "aliases": [
       "GHSA-wpjr-j57x-wxfw"
     ],
-    "fingerprint": "a043ca5993dff39d1b11e9ce9de89298"
+    "fingerprint": "a043ca5993dff39d1b11e9ce9de89298",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2020-24583",
@@ -419,7 +435,8 @@
     "aliases": [
       "GHSA-m6gj-h9gm-gw44"
     ],
-    "fingerprint": "977db43bfd5e7fb80901d095092c702f"
+    "fingerprint": "977db43bfd5e7fb80901d095092c702f",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2020-9402",
@@ -444,7 +461,8 @@
     "aliases": [
       "GHSA-3gh2-xw74-jmcw"
     ],
-    "fingerprint": "008d69cc97e739628a7cec183476d882"
+    "fingerprint": "008d69cc97e739628a7cec183476d882",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2021-31542",
@@ -469,7 +487,8 @@
     "aliases": [
       "GHSA-rxjp-mfm9-w4wr"
     ],
-    "fingerprint": "56abc7c450417cafb3ddf4b9efb32219"
+    "fingerprint": "56abc7c450417cafb3ddf4b9efb32219",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2021-33571",
@@ -494,7 +513,8 @@
     "aliases": [
       "GHSA-p99v-5w3c-jqq9"
     ],
-    "fingerprint": "b47dbb5452d55cc62e6fbfec563a315d"
+    "fingerprint": "b47dbb5452d55cc62e6fbfec563a315d",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2021-45115",
@@ -516,7 +536,8 @@
     "aliases": [
       "GHSA-53qw-q765-4fww"
     ],
-    "fingerprint": "ccb2ecda5619292c88015610dadbc630"
+    "fingerprint": "ccb2ecda5619292c88015610dadbc630",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2021-45116",
@@ -541,7 +562,8 @@
     "aliases": [
       "GHSA-8c5j-9r9f-c6w8"
     ],
-    "fingerprint": "740dada0a68a93cd8e12de93971a67ac"
+    "fingerprint": "740dada0a68a93cd8e12de93971a67ac",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2022-23833",
@@ -566,7 +588,8 @@
     "aliases": [
       "GHSA-6cw3-g6wv-c2xv"
     ],
-    "fingerprint": "ed065455a9ba0f6dadecf3be87360d4f"
+    "fingerprint": "ed065455a9ba0f6dadecf3be87360d4f",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2022-36359",
@@ -591,7 +614,8 @@
     "aliases": [
       "GHSA-8x94-hmjh-97hq"
     ],
-    "fingerprint": "1cb3b6a09932e07cbf613d089b1a362e"
+    "fingerprint": "1cb3b6a09932e07cbf613d089b1a362e",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2025-57833",
@@ -616,7 +640,8 @@
     "aliases": [
       "GHSA-6w2r-r2m5-xq5w"
     ],
-    "fingerprint": "ea113e4e49827216f0e5da9b6bf68f4c"
+    "fingerprint": "ea113e4e49827216f0e5da9b6bf68f4c",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2025-64458",
@@ -641,7 +666,8 @@
     "aliases": [
       "GHSA-qw25-v68c-qjf3"
     ],
-    "fingerprint": "5d651c5e1a8c03b2ec4d2d0636ae1614"
+    "fingerprint": "5d651c5e1a8c03b2ec4d2d0636ae1614",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2026-15307",
@@ -667,7 +693,8 @@
     "aliases": [
       "GHSA-wvqv-fj8w-qmhm"
     ],
-    "fingerprint": "dc49118fee7564d761af0bdaa5f38c21"
+    "fingerprint": "dc49118fee7564d761af0bdaa5f38c21",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2019-11358",
@@ -692,7 +719,8 @@
     "aliases": [
       "GHSA-6c3j-c64m-qhgq"
     ],
-    "fingerprint": "576aaa791e1f59fe5db98b8dff22e8fd"
+    "fingerprint": "576aaa791e1f59fe5db98b8dff22e8fd",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2019-12308",
@@ -717,7 +745,8 @@
     "aliases": [
       "GHSA-7rp2-fm2h-wchj"
     ],
-    "fingerprint": "a5e024ec2e8ef8c58e9cae0795dd2448"
+    "fingerprint": "a5e024ec2e8ef8c58e9cae0795dd2448",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2019-12781",
@@ -742,7 +771,8 @@
     "aliases": [
       "GHSA-6c7v-2f49-8h26"
     ],
-    "fingerprint": "f7c85aa3e6022477ab49de09a7b090d3"
+    "fingerprint": "f7c85aa3e6022477ab49de09a7b090d3",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2020-13596",
@@ -767,7 +797,8 @@
     "aliases": [
       "GHSA-2m34-jcjv-45xf"
     ],
-    "fingerprint": "a4b5c48165b8d531f77b9589dc52fa5a"
+    "fingerprint": "a4b5c48165b8d531f77b9589dc52fa5a",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2020-24584",
@@ -792,7 +823,8 @@
     "aliases": [
       "GHSA-fr28-569j-53c4"
     ],
-    "fingerprint": "f4e46800b9567c64ebd98017fa05376a"
+    "fingerprint": "f4e46800b9567c64ebd98017fa05376a",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2021-28658",
@@ -817,7 +849,8 @@
     "aliases": [
       "GHSA-xgxc-v2qg-chmh"
     ],
-    "fingerprint": "2054d58b45c0f6aae56bcd024dfc3d11"
+    "fingerprint": "2054d58b45c0f6aae56bcd024dfc3d11",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2021-32052",
@@ -842,7 +875,8 @@
     "aliases": [
       "GHSA-qm57-vhq3-3fwf"
     ],
-    "fingerprint": "7897d2dd09770aba60c02d8587264442"
+    "fingerprint": "7897d2dd09770aba60c02d8587264442",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2021-3281",
@@ -867,7 +901,8 @@
     "aliases": [
       "GHSA-fvgf-6h6h-3322"
     ],
-    "fingerprint": "d8d47118a349084a2ea74f421202adc0"
+    "fingerprint": "d8d47118a349084a2ea74f421202adc0",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2021-33203",
@@ -892,7 +927,8 @@
     "aliases": [
       "GHSA-68w8-qjq3-2gfm"
     ],
-    "fingerprint": "3906006c1dd0fd996f5fcb999d2bdc85"
+    "fingerprint": "3906006c1dd0fd996f5fcb999d2bdc85",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2021-44420",
@@ -914,7 +950,8 @@
     "aliases": [
       "GHSA-v6rh-hp5x-86rv"
     ],
-    "fingerprint": "3295b184b4cd030ee13058d24e305079"
+    "fingerprint": "3295b184b4cd030ee13058d24e305079",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2021-45452",
@@ -939,7 +976,8 @@
     "aliases": [
       "GHSA-jrh2-hc4r-7jwx"
     ],
-    "fingerprint": "abaf11901c24fcd4759d05446b25a2cb"
+    "fingerprint": "abaf11901c24fcd4759d05446b25a2cb",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2022-22818",
@@ -964,7 +1002,8 @@
     "aliases": [
       "GHSA-95rw-fx8r-36v6"
     ],
-    "fingerprint": "d76003266852200ebd630d10ecd4c8ee"
+    "fingerprint": "d76003266852200ebd630d10ecd4c8ee",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2024-45231",
@@ -989,7 +1028,8 @@
     "aliases": [
       "GHSA-rrqc-c2jx-6jgv"
     ],
-    "fingerprint": "fd11179f0858026c5a4b756ded53b084"
+    "fingerprint": "fd11179f0858026c5a4b756ded53b084",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2025-48432",
@@ -1014,7 +1054,8 @@
     "aliases": [
       "GHSA-7xr5-9hcq-chf9"
     ],
-    "fingerprint": "439eb0bb82c6ea281764479c38a22ae9"
+    "fingerprint": "439eb0bb82c6ea281764479c38a22ae9",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2026-15830",
@@ -1039,7 +1080,8 @@
     "aliases": [
       "GHSA-q238-5cxm-5c9h"
     ],
-    "fingerprint": "73727ffa5792af341a6a6163a7278136"
+    "fingerprint": "73727ffa5792af341a6a6163a7278136",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2026-53877",
@@ -1064,7 +1106,8 @@
     "aliases": [
       "GHSA-crhf-3pfg-w68w"
     ],
-    "fingerprint": "47338f60222a4c8e1ba7325986264905"
+    "fingerprint": "47338f60222a4c8e1ba7325986264905",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2026-53878",
@@ -1089,7 +1132,8 @@
     "aliases": [
       "GHSA-8qcx-xf44-272x"
     ],
-    "fingerprint": "7b8f2977b7c5ce35dbb38d3f5909ee07"
+    "fingerprint": "7b8f2977b7c5ce35dbb38d3f5909ee07",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2026-48587",
@@ -1114,7 +1158,8 @@
     "aliases": [
       "GHSA-923m-gv2p-w5qp"
     ],
-    "fingerprint": "89f24ebba18fab99f5188da519adbaa2"
+    "fingerprint": "89f24ebba18fab99f5188da519adbaa2",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2026-48588",
@@ -1139,7 +1184,8 @@
     "aliases": [
       "GHSA-3h9f-r86x-qvjx"
     ],
-    "fingerprint": "a5d2984461e9087598b489a7380bd21f"
+    "fingerprint": "a5d2984461e9087598b489a7380bd21f",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2026-6873",
@@ -1164,7 +1210,8 @@
     "aliases": [
       "GHSA-h7pc-vwp9-298g"
     ],
-    "fingerprint": "127da96a917e0ac7d6f28502cddc29de"
+    "fingerprint": "127da96a917e0ac7d6f28502cddc29de",
+    "verdict": "tool"
   },
   {
     "ruleId": "CVE-2026-8404",
@@ -1189,6 +1236,7 @@
     "aliases": [
       "GHSA-8cjm-8mp7-r2xf"
     ],
-    "fingerprint": "a46c52291591984e56e5852cb8bbc37a"
+    "fingerprint": "a46c52291591984e56e5852cb8bbc37a",
+    "verdict": "tool"
   }
 ]

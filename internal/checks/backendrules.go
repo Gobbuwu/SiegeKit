@@ -115,6 +115,7 @@ func firebaseRules(rel string, data []byte) []findings.Finding {
 		}
 		if cond == "" || cond == "true" {
 			out = append(out, findings.Finding{
+				Verdict:  findings.Confirmed,
 				RuleID:   "firebase-public-access",
 				Title:    "Firebase security rule allows access to everyone",
 				Message:  fmt.Sprintf("This rule allows %q with no condition, so anyone with the app's public config can do it without signing in. Add a condition such as request.auth != null and check that the user owns the data.", ops),
@@ -142,6 +143,7 @@ func firebaseRules(rel string, data []byte) []findings.Finding {
 		}
 		o := strings.Join(open, ", ")
 		out = append(out, findings.Finding{
+			Verdict:  findings.Confirmed,
 			RuleID:   "firebase-rule-without-auth",
 			Title:    "Firebase security rule never checks who is asking",
 			Message:  fmt.Sprintf("This rule allows %q when %s, a condition that never looks at request.auth, so anyone with the app's public config can do it without signing in (a size or type check limits what is written, not who writes it). Add request.auth != null and check that the user owns the data.", o, cond),
@@ -256,6 +258,7 @@ func realtimeFinding(rel string, line int, key string) findings.Finding {
 		sev = findings.Critical
 	}
 	return findings.Finding{
+		Verdict:  findings.Confirmed,
 		RuleID:   "firebase-rtdb-public-access",
 		Title:    "Realtime Database rule allows access to everyone",
 		Message:  fmt.Sprintf("%q is true, so anyone can do it without signing in. Use a condition such as \"auth != null && auth.uid === $uid\".", key),

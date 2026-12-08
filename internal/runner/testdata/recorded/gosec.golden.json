@@ -19,7 +19,8 @@
         "ruleId": "G401"
       }
     ],
-    "fingerprint": "81c30d973483edb43516a133ce431431"
+    "fingerprint": "81c30d973483edb43516a133ce431431",
+    "verdict": "tool"
   },
   {
     "ruleId": "G501",
@@ -41,6 +42,7 @@
         "ruleId": "G501"
       }
     ],
-    "fingerprint": "d3f968abd4e61dad7caa3fd65c5ceafb"
+    "fingerprint": "d3f968abd4e61dad7caa3fd65c5ceafb",
+    "verdict": "tool"
   }
 ]

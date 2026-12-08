@@ -119,6 +119,7 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 			}
 			loc, dev := place(v, res.Packages)
 			f := findings.Finding{
+				Verdict:  findings.Tool,
 				RuleID:   v.VulnerabilityID,
 				Title:    v.Title,
 				Message:  message(v),

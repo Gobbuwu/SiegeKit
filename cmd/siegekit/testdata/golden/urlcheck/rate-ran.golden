@@ -10,6 +10,7 @@ Limits: at most 100 requests per second, stop after 100 failed requests in a row
 rate-limit: sending up to 20 requests, one per second.
 
 1 issue(s) found by the 1 check(s) that ran.
+Of these, 0 confirmed by SiegeKit's own checks, 1 to check by hand, and 0 reported by a tool and not checked again by SiegeKit.
 
   rate-limit           ran        1 finding(s) (tested from GET http://localhost:3000/rest/products/search?q=apple) (result: no limit seen in 20 requests, all answered 200 with no rate-limit header) (not proven complete) (20 request(s) answered by the target, 0 refused by SiegeKit)
 
@@ -20,6 +21,7 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
 {
   "findings": [
     {
+      "blocker": "no-control",
       "cwes": [
         "CWE-770"
       ],
@@ -37,7 +39,9 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
           "ruleId": "rate-not-limited"
         }
       ],
-      "title": "No rate limit seen in 20 requests"
+      "step": "Open this URL in a browser and check that it is the endpoint you meant, not a page the app shows for every unknown URL; then check the app's rate-limit settings for it.",
+      "title": "No rate limit seen in 20 requests",
+      "verdict": "check-by-hand"
     }
   ],
   "mode": "local",

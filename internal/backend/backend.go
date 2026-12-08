@@ -515,6 +515,7 @@ func Findings(b *Backend, r Result, keyFrom string) []findings.Finding {
 	for _, rd := range r.Readable {
 		p, _, _ := strings.Cut(RequestPath(r.Kind, rd.Name, ""), "?")
 		f := findings.Finding{
+			Verdict:  findings.Confirmed,
 			Severity: findings.High,
 			CWEs:     []string{"CWE-284", "CWE-862"},
 			Location: findings.Location{URI: strings.TrimSuffix(b.URL.Origin(), "/") + p},

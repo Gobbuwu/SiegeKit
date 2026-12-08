@@ -16,6 +16,7 @@
         "ruleId": "github-pat"
       }
     ],
-    "fingerprint": "eb93908857100c6e6d04c520b1b2c782"
+    "fingerprint": "eb93908857100c6e6d04c520b1b2c782",
+    "verdict": "tool"
   }
 ]

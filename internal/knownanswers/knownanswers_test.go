@@ -40,9 +40,9 @@ func run(engine string) *report.Run {
 			saved("bandit", report.Skipped, report.CauseNoFiles, "no files matching *.py", 0, 0),
 		},
 		Findings: []findings.Finding{
-			{RuleID: "a", Location: findings.Location{URI: "main.go", StartLine: 3}, Sources: []findings.Source{{Plugin: "gosec", RuleID: "G401"}}},
-			{RuleID: "b", Location: findings.Location{URI: "x.go", StartLine: 1}, Sources: []findings.Source{{Plugin: "gosec", RuleID: "G104"}}},
-			{RuleID: "c", Location: findings.Location{URI: "http://127.0.0.1:3000/"}, Sources: []findings.Source{{Plugin: "zap-active", RuleID: "10104"}}},
+			{RuleID: "a", Verdict: findings.Tool, Location: findings.Location{URI: "main.go", StartLine: 3}, Sources: []findings.Source{{Plugin: "gosec", RuleID: "G401"}}},
+			{RuleID: "b", Verdict: findings.Tool, Location: findings.Location{URI: "x.go", StartLine: 1}, Sources: []findings.Source{{Plugin: "gosec", RuleID: "G104"}}},
+			{RuleID: "c", Verdict: findings.Tool, Location: findings.Location{URI: "http://127.0.0.1:3000/"}, Sources: []findings.Source{{Plugin: "zap-active", RuleID: "10104"}}},
 		},
 	}
 }
@@ -90,7 +90,7 @@ func TestCompareShortfalls(t *testing.T) {
 		"no answer": {func(_ *report.Run, a *Answers) { delete(a.Checks, "bandit") }, "bandit: no known answer for this check on test"},
 		"missing":   {func(r *report.Run, _ *Answers) { r.Plugins = r.Plugins[:2] }, "bandit: not in the report"},
 		"met now": {func(r *report.Run, _ *Answers) {
-			r.Findings = append(r.Findings, findings.Finding{Location: findings.Location{URI: "http://127.0.0.1:3000/rest/products/search?q=1"}, Sources: []findings.Source{{Plugin: "zap-active", RuleID: "40018"}}})
+			r.Findings = append(r.Findings, findings.Finding{Verdict: findings.Tool, Location: findings.Location{URI: "http://127.0.0.1:3000/rest/products/search?q=1"}, Sources: []findings.Source{{Plugin: "zap-active", RuleID: "40018"}}})
 		}, `zap-active: now finds "40018 /rest/products/search", listed as not met yet (part 5): move it into the check's findings`},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -106,7 +106,7 @@ func TestCompareShortfalls(t *testing.T) {
 
 func TestCompareIncludesAllowsMore(t *testing.T) {
 	r := run("podman")
-	r.Findings = append(r.Findings, findings.Finding{Location: findings.Location{URI: "http://127.0.0.1:3000/a"}, Sources: []findings.Source{{Plugin: "zap-active", RuleID: "10021"}}})
+	r.Findings = append(r.Findings, findings.Finding{Verdict: findings.Tool, Location: findings.Location{URI: "http://127.0.0.1:3000/a"}, Sources: []findings.Source{{Plugin: "zap-active", RuleID: "10021"}}})
 	if res := Compare(answers(), r, "podman"); len(res.Failures) > 0 {
 		t.Errorf("failures: %v", res.Failures)
 	}
@@ -255,7 +255,7 @@ func TestFailedAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ok := Observed{Status: "failed", Reason: "gosec could not load 2 Go packages, so ...", Findings: []string{"G104 a.go:1"}}
+	ok := Observed{Status: "failed", Reason: "gosec could not load 2 Go packages, so ...", Findings: []string{"G104 a.go:1"}, Verdicts: map[string]string{"G104 a.go:1": "tool"}}
 	if f := compareCheck("gosec", a.Checks["gosec"], ok); len(f) != 0 {
 		t.Errorf("met answer failed: %v", f)
 	}
@@ -310,7 +310,7 @@ func trivyRun(rule string, aliases ...string) *report.Run {
 	return &report.Run{
 		Environment: &report.Environment{Engine: &report.Engine{Name: "docker"}},
 		Plugins:     []report.PluginResult{saved("trivy", report.Ran, "", "", 0, 1)},
-		Findings: []findings.Finding{{RuleID: rule, Aliases: aliases, Family: "sca", Location: findings.Location{URI: "uv.lock", StartLine: 1},
+		Findings: []findings.Finding{{Verdict: findings.Tool, RuleID: rule, Aliases: aliases, Family: "sca", Location: findings.Location{URI: "uv.lock", StartLine: 1},
 			Sources: []findings.Source{{Plugin: "trivy", RuleID: rule}}}},
 	}
 }
@@ -378,5 +378,87 @@ func TestMissedByRuleNamesNoPlace(t *testing.T) {
 	got := Compare(a, run("podman"), "podman").Failures
 	if !slices.Equal(got, []string{"zap-active: missed 10038"}) {
 		t.Errorf("failures = %q", got)
+	}
+}
+
+// ownRun is a run of an own check with one confirmed and one check-by-hand
+// finding, and a tool's finding.
+func ownRun() *report.Run {
+	r := run("podman")
+	f := report.NewFinish("access-control", "dast", "siegekit", "0")
+	f.Ran(2)
+	r.Plugins = append(r.Plugins, f.Done())
+	hand := findings.Finding{Location: findings.Location{URI: "http://127.0.0.1:3000/me"}, Sources: []findings.Source{{Plugin: "access-control", RuleID: "cross-account-read"}}}
+	hand.ByHand(findings.NoControl, "look")
+	r.Findings = append(r.Findings, hand, findings.Finding{Verdict: findings.Confirmed, Location: findings.Location{URI: "http://127.0.0.1:3000/basket/2"}, Sources: []findings.Source{{Plugin: "access-control", RuleID: "cross-account-read"}}})
+	return r
+}
+
+func ownAnswers() *Answers {
+	a := answers()
+	a.Checks["access-control"] = Check{Status: "ran", Match: Exact, Count: 2,
+		Findings: []string{"cross-account-read /basket/2", "cross-account-read /me"},
+		Verdicts: map[string]string{"cross-account-read /basket/2": "confirmed", "cross-account-read /me": "check-by-hand"}}
+	return a
+}
+
+// TestCompareVerdicts: an own check's findings keep their known verdicts,
+// and a tool's findings are the tool's claim (ADR 0088).
+func TestCompareVerdicts(t *testing.T) {
+	if res := Compare(ownAnswers(), ownRun(), "podman"); len(res.Failures) > 0 {
+		t.Fatalf("met answer failed: %v", res.Failures)
+	}
+	for name, c := range map[string]struct {
+		change func(r *report.Run, a *Answers)
+		want   string
+	}{
+		"weaker": {func(r *report.Run, _ *Answers) {
+			r.Findings[4].ByHand(findings.OutcomeUnseen, "look")
+		}, `access-control: cross-account-read /basket/2 is "check-by-hand", known answer is "confirmed"`},
+		"stronger": {func(r *report.Run, _ *Answers) {
+			r.Findings[3].Verdict, r.Findings[3].Blocker, r.Findings[3].Step = findings.Confirmed, "", ""
+		}, `access-control: cross-account-read /me is "confirmed", known answer is "check-by-hand"`},
+		"not listed": {func(_ *report.Run, a *Answers) {
+			c := a.Checks["access-control"]
+			c.Verdicts = map[string]string{"cross-account-read /basket/2": "confirmed"}
+			a.Checks["access-control"] = c
+		}, `access-control: cross-account-read /me is "check-by-hand", known answer is ""`},
+		"tool decided": {func(r *report.Run, _ *Answers) {
+			r.Findings[0].Verdict = findings.Confirmed
+		}, `gosec: G401 main.go:3 is "confirmed", known answer is "tool"`},
+		"no verdict": {func(r *report.Run, _ *Answers) {
+			r.Findings[1].Verdict = ""
+		}, `gosec: G104 x.go:1 is "", known answer is "tool"`},
+		"no step": {func(r *report.Run, _ *Answers) {
+			r.Findings[3].Step = ""
+		}, `finding  at http://127.0.0.1:3000/me: check-by-hand needs a blocker and a step`},
+	} {
+		r, a := ownRun(), ownAnswers()
+		c.change(r, a)
+		if res := Compare(a, r, "podman"); !slices.Contains(res.Failures, c.want) {
+			t.Errorf("%s: failures %v, want %q", name, res.Failures, c.want)
+		}
+	}
+	// An answer written from the run lists the own check's verdicts.
+	got := AnswerFrom("test", "test", ownRun(), nil)
+	if v := got.Checks["access-control"].Verdicts; len(v) != 2 || v["cross-account-read /me"] != "check-by-hand" || got.Checks["gosec"].Verdicts != nil {
+		t.Errorf("AnswerFrom verdicts: %v, gosec %v", v, got.Checks["gosec"].Verdicts)
+	}
+}
+
+func TestLoadRejectsVerdicts(t *testing.T) {
+	for name, body := range map[string]string{
+		"tool listed":   `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran","match":"exact","findings":["x y"],"verdicts":{"x y":"tool"}}}}`,
+		"unknown":       `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran","match":"exact","findings":["x y"],"verdicts":{"x y":"maybe"}}}}`,
+		"not a finding": `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran","match":"exact","findings":["x y"],"verdicts":{"x z":"confirmed"}}}}`,
+		"by rule":       `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran","match":"includes","byRule":true,"why":"w","findings":["x"],"verdicts":{"x":"confirmed"}}}}`,
+	} {
+		p := filepath.Join(t.TempDir(), "a.json")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(p); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

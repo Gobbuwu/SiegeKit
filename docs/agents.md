@@ -131,6 +131,10 @@ Each finding:
 - `family`: `secrets`, `sast`, `sca`, `iac` or `dast` (web tests).
 - `sources`: which `plugin` and `ruleId` reported it. One finding can come from several tools.
 - `confidence`: when the tool gives one.
+- `verdict`: who stands behind the finding.
+  - `confirmed`: SiegeKit's own check decided it on complete evidence: an answer compared against a control or the effect itself, or a rule evaluated in full on the parsed file.
+  - `tool`: the wrapped tool's claim, which SiegeKit did not check again. Read the evidence before you act on it.
+  - `check-by-hand`: SiegeKit's own check saw a sign it could not decide. `blocker` says why: `no-control` (nothing ruled out an answer every request gets), `outcome-unseen` (SiegeKit could not see what the request did), `maybe-by-design` (the access may be allowed on purpose) or `pattern-only` (the decision rests on a name rule). `step` is the check a person makes. Do not call such a finding a confirmed flaw; ask the person or do the step.
 - `helpUri`: the tool's page about the rule, when it has one. It explains the issue and the fix.
 - `fingerprint`: a stable ID for the same issue across runs. Use it to check that a fix removed the finding. A dependency finding's fingerprint comes from its main ID, which can change when its advisory gets a CVE: treat a dependency finding as the same when one of its IDs (`ruleId` or `aliases`) matches at the same `location`. The `comparison` already does this.
 
@@ -138,7 +142,7 @@ Each finding:
 
 1. Run `siegekit scan DIR --no-save`.
 2. Check `plugins`. Report any check that was skipped or failed, with its `reason`, instead of treating the run as clean.
-3. Fix the findings, most severe first. Read `helpUri` when it is set. Make the smallest change that removes the cause, and keep the app working.
+3. Fix the findings, most severe first. For a `check-by-hand` finding, do its `step` first or ask the person, since it may not be a flaw. Read `helpUri` when it is set. Make the smallest change that removes the cause, and keep the app working.
 4. Scan again and compare fingerprints (for dependency findings, also `aliases`, as above). A finding that is gone was fixed. A new one may come from your change.
 5. Tell the person what you changed, what is still open, and what SiegeKit does not test.
 

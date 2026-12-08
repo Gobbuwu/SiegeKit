@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 )
 
@@ -63,6 +64,12 @@ type Check struct {
 	// engines that is explained in Why. An unexplained one is a finding
 	// (ADR 0038), not an override.
 	ByEngine map[string]Check `json:"byEngine,omitempty"`
+	// Verdicts gives the verdict of each finding of one of SiegeKit's own
+	// checks, by key (ADR 0088): "confirmed" or "check-by-hand". A finding
+	// with another verdict, or none listed, fails, so a check that stops
+	// deciding what it decided before is caught. Tools' findings are
+	// always "tool" and are not listed.
+	Verdicts map[string]string `json:"verdicts,omitempty"`
 }
 
 // Gap is an issue the fixture has and SiegeKit does not find yet.
@@ -157,6 +164,17 @@ func (c Check) validate() error {
 			return fmt.Errorf("%q is both required and unstable", k)
 		}
 	}
+	if len(c.Verdicts) > 0 && c.ByRule {
+		return fmt.Errorf("verdicts are given by key, so not with byRule")
+	}
+	for _, k := range slices.Sorted(maps.Keys(c.Verdicts)) {
+		if v := findings.Verdict(c.Verdicts[k]); v != findings.Confirmed && v != findings.CheckByHand {
+			return fmt.Errorf("verdict %q of %q: want confirmed or check-by-hand", v, k)
+		}
+		if !slices.Contains(c.Findings, k) && !slices.Contains(c.Unstable, k) {
+			return fmt.Errorf("verdict of %q, which is not one of the findings", k)
+		}
+	}
 	if c.Status == string(report.Skipped) && (c.Match != "" || c.MinRequests > 0 || c.Reason == "" || !report.Cause(c.Cause).Valid()) {
 		return fmt.Errorf("a skipped check has a reason, a valid cause and no findings or requests")
 	}
@@ -194,19 +212,29 @@ type Observed struct {
 	// Aliases maps a finding's key to its keys under the other IDs the
 	// tool gives the same advisory (ADR 0083), at the same place.
 	Aliases map[string][]string
+	// Own is set for one of SiegeKit's own checks; Verdicts then gives each
+	// finding's verdict by key (ADR 0088).
+	Own      bool
+	Verdicts map[string]string
 }
 
 // Observe collects each check's results from r.
 func Observe(r *report.Run) map[string]Observed {
 	keys := map[string]map[string]bool{}
 	aliases := map[string]map[string][]string{}
+	verdicts := map[string]map[string]string{}
 	for _, f := range r.Findings {
 		for _, s := range f.Sources {
 			if keys[s.Plugin] == nil {
-				keys[s.Plugin], aliases[s.Plugin] = map[string]bool{}, map[string][]string{}
+				keys[s.Plugin], aliases[s.Plugin], verdicts[s.Plugin] = map[string]bool{}, map[string][]string{}, map[string]string{}
 			}
 			k := Key(s.RuleID, f.Location.URI, f.Location.StartLine)
 			keys[s.Plugin][k] = true
+			// Two findings can share a key: the weaker verdict is kept, so
+			// a key never shows a decision one of them lacks.
+			if v, ok := verdicts[s.Plugin][k]; !ok || weaker(f.Verdict, findings.Verdict(v)) {
+				verdicts[s.Plugin][k] = string(f.Verdict)
+			}
 			if s.RuleID != f.RuleID {
 				continue // the aliases are those of the finding's own ID
 			}
@@ -218,7 +246,8 @@ func Observe(r *report.Run) map[string]Observed {
 	}
 	out := map[string]Observed{}
 	for _, p := range r.Plugins {
-		o := Observed{Status: string(p.Status()), Reason: p.Reason(), Cause: string(p.Cause()), Requests: p.Requests(), Count: p.Findings(), Aliases: aliases[p.ID]}
+		o := Observed{Status: string(p.Status()), Reason: p.Reason(), Cause: string(p.Cause()), Requests: p.Requests(), Count: p.Findings(), Aliases: aliases[p.ID],
+			Own: p.Tool == "siegekit", Verdicts: verdicts[p.ID]}
 		for k, as := range o.Aliases { // two findings can share a key
 			slices.Sort(as)
 			o.Aliases[k] = slices.Compact(as)
@@ -242,6 +271,13 @@ type Result struct {
 // Compare checks the report r, from a run on engine, against a.
 func Compare(a *Answers, r *report.Run, engine string) Result {
 	var res Result
+	// Every finding's verdict is whole: set, and a blocker and step only
+	// with check-by-hand (ADR 0088).
+	for i := range r.Findings {
+		if err := r.Findings[i].VerdictErr(); err != nil {
+			res.Failures = append(res.Failures, err.Error())
+		}
+	}
 	obs := Observe(r)
 	ids := make([]string, 0, len(obs))
 	for id := range obs {
@@ -342,7 +378,28 @@ func compareCheck(id string, want Check, got Observed) []string {
 			fails = append(fails, fmt.Sprintf("%s: new finding %s, not in the known answer", id, g[0]))
 		}
 	}
+	// Each finding of an own check keeps the verdict it is known to get
+	// (ADR 0088); a tool's findings are always the tool's claim.
+	if !want.ByRule {
+		for _, k := range got.Findings {
+			v, w := got.Verdicts[k], "tool"
+			if got.Own {
+				w = want.Verdicts[k]
+			}
+			if wanted[k] && v != w {
+				fails = append(fails, fmt.Sprintf("%s: %s is %q, known answer is %q", id, k, v, w))
+			}
+		}
+	}
 	return fails
+}
+
+// weaker reports whether verdict a is weaker than b: a tool's claim, then
+// check-by-hand, then confirmed; an unknown verdict is the weakest.
+func weaker(a, b findings.Verdict) bool { return rank(a) < rank(b) }
+
+func rank(v findings.Verdict) int {
+	return slices.Index([]findings.Verdict{findings.Tool, findings.CheckByHand, findings.Confirmed}, v)
 }
 
 // groups returns each finding of o as its key followed by its alias keys,
@@ -422,6 +479,9 @@ func AnswerFrom(fixture, measured string, r *report.Run, old *Answers) *Answers 
 		if len(o.Findings) > 0 {
 			c.Match, c.Count = Exact, o.Count
 		}
+		if o.Own && len(o.Verdicts) > 0 {
+			c.Verdicts = o.Verdicts
+		}
 		if old != nil {
 			if prev, ok := old.Checks[id]; ok {
 				if prev.Why != "" {
@@ -429,7 +489,7 @@ func AnswerFrom(fixture, measured string, r *report.Run, old *Answers) *Answers 
 				}
 				c.ByEngine, c.ByRule, c.Unstable = prev.ByEngine, prev.ByRule, prev.Unstable
 				if c.ByRule {
-					c.Findings = rules(c.Findings)
+					c.Findings, c.Verdicts = rules(c.Findings), nil
 				}
 				c.Findings = slices.DeleteFunc(c.Findings, func(k string) bool { return slices.Contains(c.Unstable, k) })
 				if prev.Reason != "" && strings.Contains(o.Reason, prev.Reason) {

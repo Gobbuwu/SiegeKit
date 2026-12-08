@@ -14,6 +14,7 @@ zap-active send(s) attack payloads that can change or delete data in the app at 
   access-control       not run - not confirmed: "test accounts" was not typed
 
 1 issue(s) found by the 1 check(s) that ran.
+Of these, 0 confirmed by SiegeKit's own checks, 0 to check by hand, and 1 reported by a tool and not checked again by SiegeKit.
 
   access-control       skipped    0 finding(s) - not confirmed: "test accounts" was not typed
   zap-active           ran        1 finding(s) (not proven complete) (3 request(s) answered by the target, 0 refused by SiegeKit)
@@ -44,7 +45,8 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
           "ruleId": "10020"
         }
       ],
-      "title": "Missing Anti-clickjacking Header"
+      "title": "Missing Anti-clickjacking Header",
+      "verdict": "tool"
     }
   ],
   "mode": "local",

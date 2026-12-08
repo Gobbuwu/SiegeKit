@@ -260,7 +260,7 @@ func Summary(p Probe, r served.Result) string {
 func Findings(p Probe, r served.Result) []findings.Finding {
 	var out []findings.Finding
 	add := func(f findings.Finding) {
-		f.Severity, f.Family = findings.Low, Family
+		f.Severity, f.Family, f.Verdict = findings.Low, Family, findings.Confirmed
 		f.Sources = []findings.Source{{Plugin: ID, RuleID: f.RuleID}}
 		f.ComputeFingerprint()
 		out = append(out, f)

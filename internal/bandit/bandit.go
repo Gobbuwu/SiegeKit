@@ -86,6 +86,7 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 			return nil, errors.New("decode Bandit report: result without test_id")
 		}
 		f := findings.Finding{
+			Verdict:    findings.Tool,
 			RuleID:     res.TestID,
 			Title:      res.TestName,
 			Message:    res.IssueText,

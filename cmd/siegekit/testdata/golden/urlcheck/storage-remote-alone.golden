@@ -13,6 +13,7 @@ storage-write writes to https://abcdefghijklmnop.supabase.co, which is not on th
 Where the rules allow the upload but refuse the delete, the file stays, and SiegeKit lists it for you to delete. An upload and a delete can also start the app's own storage triggers, such as functions that resize images, record uploads or send messages; SiegeKit does not see or delete what they create. Type "write test files" to upload them: storage-write: uploading 2 test file(s) to https://abcdefghijklmnop.supabase.co.
 
 2 issue(s) found by the 1 check(s) that ran.
+Of these, 2 confirmed by SiegeKit's own checks, 0 to check by hand, and 0 reported by a tool and not checked again by SiegeKit.
 
   storage-write        ran        2 finding(s) (tested from Supabase Storage https://abcdefghijklmnop.supabase.co; 1 bucket(s) and 1 folder(s) from the app's scripts; public key from 002-main.js) (result: 2 location(s) tested: 2 accepted an upload with no login, 2 read back; every test file was deleted) (not proven complete) (10 request(s) answered by the target, 0 refused by SiegeKit)
 
@@ -41,7 +42,8 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
           "ruleId": "storage-public-write"
         }
       ],
-      "title": "Anyone can upload files to this storage bucket"
+      "title": "Anyone can upload files to this storage bucket",
+      "verdict": "confirmed"
     },
     {
       "cwes": [
@@ -62,7 +64,8 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
           "ruleId": "storage-public-write"
         }
       ],
-      "title": "Anyone can upload files to this storage bucket"
+      "title": "Anyone can upload files to this storage bucket",
+      "verdict": "confirmed"
     }
   ],
   "mode": "local",

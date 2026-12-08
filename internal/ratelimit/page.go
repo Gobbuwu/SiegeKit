@@ -698,11 +698,22 @@ func isEmail(v string) bool {
 	return at > 0 && at < len(v)-1 && !strings.ContainsAny(v, " \t\r\n<>") && strings.Contains(v[at:], ".")
 }
 
+// byHand is why a page finding is check-by-hand, and what to check.
+type byHand struct {
+	b    findings.Blocker
+	step string
+}
+
 // pageFindings are the findings of a reset, sign-up or code page.
 func pageFindings(e *Endpoint, r Result, planned int) []findings.Finding {
 	uri := strings.SplitN(e.URL, "?", 2)[0]
+	// hand, when set, makes the finding check-by-hand (ADR 0088).
+	var hand *byHand
 	mk := func(rule, title, msg string, sev findings.Severity, cwe string) []findings.Finding {
-		f := findings.Finding{RuleID: rule, Title: title, Message: msg, Severity: sev, CWEs: []string{cwe}, Location: findings.Location{URI: uri}, Family: Family}
+		f := findings.Finding{RuleID: rule, Title: title, Message: msg, Severity: sev, CWEs: []string{cwe}, Location: findings.Location{URI: uri}, Family: Family, Verdict: findings.Confirmed}
+		if hand != nil {
+			f.ByHand(hand.b, hand.step)
+		}
 		f.Sources = []findings.Source{{Plugin: e.Page.ID(), RuleID: rule}}
 		f.ComputeFingerprint()
 		return []findings.Finding{f}
@@ -751,6 +762,7 @@ func pageFindings(e *Endpoint, r Result, planned int) []findings.Finding {
 		if m := r.Mail; m != nil {
 			why = " The answers do not show whether the app sent an email or a text each time, and the mail catcher did not settle it: " + m.said(r) + "."
 		}
+		hand = &byHand{findings.OutcomeUnseen, "Send a few password-reset requests for a test account and count the emails or texts it gets; if each request sends one, the app does not limit them."}
 		return mk("reset-not-limited", title,
 			head+why+fmt.Sprintf(" If it does not limit them, anyone can send an address at least %d reset messages, run up the cost of texts, and make at least %d guesses at reset answers.", r.Requests, r.Requests)+tail,
 			findings.Low, "CWE-799")
@@ -759,6 +771,8 @@ func pageFindings(e *Endpoint, r Result, planned int) []findings.Finding {
 			fmt.Sprintf("%d sign-ups to this page, one per second, each with a new user name, all answered %d, with no 429 or 503 answer and no rate-limit header:"+reached+" Up to %d accounts may have been made, named siegekit-new-..., which you can delete. So anyone can make at least %d accounts in a row (spam, fake reviews, free-tier abuse) and, if the app confirms by email, send that many emails. If there is no limit, limit sign-ups per client, or add a CAPTCHA. SiegeKit does not see a limit set above %d requests or one per IP address.", r.Requests, r.Baseline, r.Accepted, r.Requests, planned),
 			findings.Low, "CWE-799")
 	}
+	// No sign shows that the codes reached the app's check (ADR 0088).
+	hand = &byHand{findings.NoControl, "Sign in with a test account, enter wrong codes on this page by hand, and check that the app counts them (an error per code, then a block)."}
 	return mk("code-not-limited", fmt.Sprintf("No limit seen in %d wrong verification codes", r.Requests),
 		fmt.Sprintf("%d wrong codes sent to this verification-code page, one per second, all answered %d, with no 429 or 503 answer, no rate-limit header and no change of answer, so an attacker who has the password can make at least %d guesses at the second factor. NIST SP 800-63B allows at most 100 failed attempts in a row; SiegeKit does not see a limit set above %d requests or one per IP address. If there is no limit, lock the login or ask for a new code after a few wrong codes.", r.Requests, r.Baseline, r.Requests, planned),
 		findings.Medium, "CWE-307")

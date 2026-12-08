@@ -20,7 +20,8 @@
       }
     ],
     "helpUri": "https://owasp.org/www-community/attacks/Path_Traversal",
-    "fingerprint": "d654de78e05475f94d07d58b6105a91c"
+    "fingerprint": "d654de78e05475f94d07d58b6105a91c",
+    "verdict": "tool"
   },
   {
     "ruleId": "40012",
@@ -43,7 +44,8 @@
       }
     ],
     "helpUri": "https://owasp.org/www-community/attacks/xss/",
-    "fingerprint": "75e3bd4af350b90246101f9953d58ada"
+    "fingerprint": "75e3bd4af350b90246101f9953d58ada",
+    "verdict": "tool"
   },
   {
     "ruleId": "40018",
@@ -66,7 +68,8 @@
       }
     ],
     "helpUri": "https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html",
-    "fingerprint": "7918d3796c4bd7898621222ecc874dae"
+    "fingerprint": "7918d3796c4bd7898621222ecc874dae",
+    "verdict": "tool"
   },
   {
     "ruleId": "90020",
@@ -89,6 +92,7 @@
       }
     ],
     "helpUri": "https://cwe.mitre.org/data/definitions/78.html",
-    "fingerprint": "0cc9701463ee1772f3eaed3be9c49c13"
+    "fingerprint": "0cc9701463ee1772f3eaed3be9c49c13",
+    "verdict": "tool"
   }
 ]

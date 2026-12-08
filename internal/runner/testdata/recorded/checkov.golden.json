@@ -16,7 +16,8 @@
         "ruleId": "CKV_DOCKER_7"
       }
     ],
-    "fingerprint": "f301e065e656b3cbb7969e7a0e946f57"
+    "fingerprint": "f301e065e656b3cbb7969e7a0e946f57",
+    "verdict": "tool"
   },
   {
     "ruleId": "CKV_DOCKER_5",
@@ -35,7 +36,8 @@
         "ruleId": "CKV_DOCKER_5"
       }
     ],
-    "fingerprint": "cb5ad30cd32d0bdbfb2c875b42c39bf8"
+    "fingerprint": "cb5ad30cd32d0bdbfb2c875b42c39bf8",
+    "verdict": "tool"
   },
   {
     "ruleId": "CKV_DOCKER_8",
@@ -54,7 +56,8 @@
         "ruleId": "CKV_DOCKER_8"
       }
     ],
-    "fingerprint": "672560ca93a5b8d95ae8efe812fd9a6d"
+    "fingerprint": "672560ca93a5b8d95ae8efe812fd9a6d",
+    "verdict": "tool"
   },
   {
     "ruleId": "CKV_DOCKER_2",
@@ -73,6 +76,7 @@
         "ruleId": "CKV_DOCKER_2"
       }
     ],
-    "fingerprint": "de8b3ce6be3fe938eb530213b0c70330"
+    "fingerprint": "de8b3ce6be3fe938eb530213b0c70330",
+    "verdict": "tool"
   }
 ]

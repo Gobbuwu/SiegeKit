@@ -638,6 +638,7 @@ func (m *sqlModel) findings() []findings.Finding {
 			}
 			if ok, explicit := m.reachable(r, "select"); ok {
 				out = append(out, findings.Finding{
+					Verdict:  findings.Confirmed,
 					RuleID:   "supabase-view-bypasses-rls",
 					Title:    "Supabase view ignores row-level security",
 					Message:  fmt.Sprintf("View %s is created without security_invoker = true, so it reads its tables with its owner's rights and row-level security does not apply: whoever can select from the view sees every row behind it. %s Use \"create view ... with (security_invoker = true)\" (PostgreSQL 15 and later) or move the view out of the public schema.", r.name, grantNote(explicit)),
@@ -649,6 +650,7 @@ func (m *sqlModel) findings() []findings.Finding {
 		case "materialized view":
 			if ok, explicit := m.reachable(r, "select"); ok {
 				out = append(out, findings.Finding{
+					Verdict:  findings.Confirmed,
 					RuleID:   "supabase-materialized-view-exposed",
 					Title:    "Supabase materialized view in the public schema",
 					Message:  fmt.Sprintf("Materialized view %s is in the public schema. Materialized views cannot use row-level security, so whoever can select from it sees every row it holds. %s Move it to a schema the API does not expose, or revoke select from anon and authenticated.", r.name, grantNote(explicit)),
@@ -701,6 +703,7 @@ func (m *sqlModel) rlsFinding(key string, r *relation) (findings.Finding, bool) 
 	}
 	if !r.everRLS {
 		return findings.Finding{
+			Verdict:  findings.Confirmed,
 			RuleID:   "supabase-table-without-rls",
 			Title:    "Supabase table without row-level security",
 			Message:  fmt.Sprintf("Table %s is created without \"alter table %s enable row level security\". Tables in the public schema are reachable with the public anon key, so anyone could read or change every row. %s Enable RLS and add policies.", r.name, r.name, extra),
@@ -710,6 +713,7 @@ func (m *sqlModel) rlsFinding(key string, r *relation) (findings.Finding, bool) 
 		}, true
 	}
 	return findings.Finding{
+		Verdict:  findings.Confirmed,
 		RuleID:   "supabase-rls-disabled",
 		Title:    "Supabase table has row-level security turned off again",
 		Message:  fmt.Sprintf("Row-level security on table %s is enabled and later disabled here, so the table ends up without it: anyone with the public anon key could read or change every row. %s Remove the \"disable row level security\" or enable it again in a later migration.", r.name, extra),
@@ -858,6 +862,7 @@ func (m *sqlModel) policyFinding(p *policy) (findings.Finding, bool) {
 	}
 	if storage {
 		return findings.Finding{
+			Verdict:  findings.Confirmed,
 			RuleID:   "supabase-storage-policy-open",
 			Title:    "Supabase storage policy lets anyone change files",
 			Message:  fmt.Sprintf("Storage policy %q on storage.objects allows %s: its condition never checks who is asking (no auth.uid() or similar), only which bucket, folder or size. Supabase exposes storage to the public anon key, so this is open to whoever finds the bucket. Add a condition on the caller, such as (storage.foldername(name))[1] = auth.uid()::text, or limit the policy to authenticated users who own the file.", p.name, strings.Join(who, ", ")),
@@ -868,6 +873,7 @@ func (m *sqlModel) policyFinding(p *policy) (findings.Finding, bool) {
 	}
 	_, table, _ := strings.Cut(p.table, ".")
 	return findings.Finding{
+		Verdict:  findings.Confirmed,
 		RuleID:   "supabase-policy-always-true",
 		Title:    "Supabase policy allows every row",
 		Message:  fmt.Sprintf("Policy %q on table %s is always true (using (true) or with check (true)), so row-level security lets through %s for every row. If the table really holds public data that anyone may read, a select policy like this is fine; for writes, add a condition such as auth.uid() = user_id.", p.name, table, strings.Join(who, ", ")),

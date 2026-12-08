@@ -10,6 +10,7 @@ Limits: at most 100 requests per second, stop after 100 failed requests in a row
 public-maps: looking for served API specs and source maps.
 
 1 issue(s) found by the 1 check(s) that ran.
+Of these, 1 confirmed by SiegeKit's own checks, 0 to check by hand, and 0 reported by a tool and not checked again by SiegeKit.
 
   public-maps          ran        1 finding(s) (tested from 11 spec path(s) on http://localhost:3000, and the source maps of the files the start page http://localhost:3000/ links) (result: found 1 API spec(s) at 11 path(s) tried, and 0 source map(s) for 0 script(s) and style(s)) (not proven complete) (12 request(s) answered by the target, 0 refused by SiegeKit)
 
@@ -37,7 +38,8 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
           "ruleId": "public-api-spec"
         }
       ],
-      "title": "API spec served to anyone"
+      "title": "API spec served to anyone",
+      "verdict": "confirmed"
     }
   ],
   "mode": "local",

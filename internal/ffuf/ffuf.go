@@ -84,6 +84,7 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 			msg += ", redirecting to " + res.Redirect
 		}
 		f := findings.Finding{
+			Verdict:  findings.Tool,
 			RuleID:   RuleID,
 			Title:    "Path found by guessing",
 			Message:  msg,

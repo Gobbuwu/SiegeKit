@@ -91,6 +91,14 @@ type Finding struct {
 	Aliases []string `json:"aliases,omitempty"`
 	// Fingerprint identifies the same issue across runs and tools.
 	Fingerprint string `json:"fingerprint"`
+	// Verdict says who stands behind the finding (ADR 0088): SiegeKit's own
+	// check on complete evidence, the wrapped tool alone, or nobody yet.
+	// Every finding of a run has one; it is not part of the fingerprint.
+	Verdict Verdict `json:"verdict,omitempty"`
+	// Blocker and Step are set only on a CheckByHand finding: why SiegeKit
+	// could not decide, as a fixed word, and the check a person makes.
+	Blocker Blocker `json:"blocker,omitempty"`
+	Step    string  `json:"step,omitempty"`
 	// Answers are the answers a URL finding was read from, when the check
 	// knows them (ffuf, access-control). They are not saved: SiegeKit uses
 	// them to drop findings read from a host's block page (ADR 0071).
@@ -99,6 +107,85 @@ type Finding struct {
 	// different issues, such as two Server Actions posted to one page's
 	// URL (issue #95). It is part of the key only.
 	Variant string `json:"-"`
+}
+
+// Verdict says who stands behind a finding (ADR 0088).
+type Verdict string
+
+// Verdicts, from the weakest to the strongest.
+const (
+	// Tool: the wrapped tool's claim; SiegeKit did not check it again.
+	Tool Verdict = "tool"
+	// CheckByHand: SiegeKit's own check found a sign it could not decide;
+	// Blocker says why and Step what to check.
+	CheckByHand Verdict = "check-by-hand"
+	// Confirmed: SiegeKit's own check decided it on complete evidence: a
+	// live answer compared against a control or the effect itself, or a
+	// static rule evaluated in full on the parsed file.
+	Confirmed Verdict = "confirmed"
+)
+
+var verdictRank = map[Verdict]int{Tool: 1, CheckByHand: 2, Confirmed: 3}
+
+// Valid reports whether v is one of the verdicts.
+func (v Verdict) Valid() bool { return verdictRank[v] > 0 }
+
+// Blocker says, as a fixed word, why a CheckByHand finding was not decided.
+type Blocker string
+
+// Blockers.
+const (
+	// NoControl: no control answer rules out an answer every request gets
+	// (a page that answers every URL, default settings every account sees).
+	NoControl Blocker = "no-control"
+	// OutcomeUnseen: SiegeKit could not see what the request did (a block
+	// page, a refusal that answers 200, a change A's reads cannot show).
+	OutcomeUnseen Blocker = "outcome-unseen"
+	// MaybeByDesign: the access seen may be allowed on purpose (a shared
+	// space, a public profile), which only the app's owner knows.
+	MaybeByDesign Blocker = "maybe-by-design"
+	// PatternOnly: the decision rests on a name rule SiegeKit cannot check
+	// further (a field named like a secret, whose value is not kept).
+	PatternOnly Blocker = "pattern-only"
+)
+
+// Blockers lists every blocker, for documentation and tests.
+var Blockers = []Blocker{NoControl, OutcomeUnseen, MaybeByDesign, PatternOnly}
+
+// Valid reports whether b is one of the blockers.
+func (b Blocker) Valid() bool { return slices.Contains(Blockers, b) }
+
+// ByHand marks f as CheckByHand with blocker b and the check step.
+func (f *Finding) ByHand(b Blocker, step string) {
+	f.Verdict, f.Blocker, f.Step = CheckByHand, b, step
+}
+
+// VerdictText says the verdict in a sentence for reports, or "" when f has
+// none (a finding of a run saved before verdicts).
+func (f Finding) VerdictText() string {
+	switch f.Verdict {
+	case Confirmed:
+		return "Confirmed by SiegeKit's own check."
+	case Tool:
+		return "Reported by the tool; SiegeKit did not check it again."
+	case CheckByHand:
+		return "Check by hand (" + string(f.Blocker) + "): " + f.Step
+	}
+	return ""
+}
+
+// VerdictErr says what is wrong with f's verdict fields, or returns nil: a
+// verdict is set, and a blocker and step come with CheckByHand only.
+func (f *Finding) VerdictErr() error {
+	switch {
+	case !f.Verdict.Valid():
+		return fmt.Errorf("finding %s at %s: verdict %q is not one of tool, check-by-hand, confirmed", f.RuleID, f.Location.URI, f.Verdict)
+	case f.Verdict == CheckByHand && (!f.Blocker.Valid() || f.Step == ""):
+		return fmt.Errorf("finding %s at %s: check-by-hand needs a blocker and a step", f.RuleID, f.Location.URI)
+	case f.Verdict != CheckByHand && (f.Blocker != "" || f.Step != ""):
+		return fmt.Errorf("finding %s at %s: a blocker or step without check-by-hand", f.RuleID, f.Location.URI)
+	}
+	return nil
 }
 
 // Answer is the status and body length of an answer behind a finding.
@@ -198,6 +285,7 @@ func Dedupe(in []Finding) []Finding {
 		if f.RuleID == existing.RuleID {
 			aliases = SortAliases(slices.Concat(existing.Aliases, f.Aliases))
 		}
+		prev := *existing
 		if f.Severity > existing.Severity {
 			kept, help := existing.Sources, existing.HelpURI
 			*existing = f
@@ -211,6 +299,14 @@ func Dedupe(in []Finding) []Finding {
 		if aliases != nil {
 			existing.Aliases = aliases
 		}
+		// The strongest verdict stands for the merged finding, with its
+		// own blocker and step (ADR 0088). The kept text may be another
+		// source's; the verdict says that one source decided it.
+		strong := prev
+		if verdictRank[f.Verdict] > verdictRank[prev.Verdict] {
+			strong = f
+		}
+		existing.Verdict, existing.Blocker, existing.Step = strong.Verdict, strong.Blocker, strong.Step
 		for _, s := range f.Sources {
 			if !containsSource(existing.Sources, s) {
 				existing.Sources = append(existing.Sources, s)

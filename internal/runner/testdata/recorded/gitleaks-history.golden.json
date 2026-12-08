@@ -15,7 +15,8 @@
         "ruleId": "env-file-committed"
       }
     ],
-    "fingerprint": "803a57fac7971ec3c1693880d03b14b9"
+    "fingerprint": "803a57fac7971ec3c1693880d03b14b9",
+    "verdict": "tool"
   },
   {
     "ruleId": "aws-access-token",
@@ -34,6 +35,7 @@
         "ruleId": "aws-access-token"
       }
     ],
-    "fingerprint": "92a3fb015e19f1d8810c8b6cf8894611"
+    "fingerprint": "92a3fb015e19f1d8810c8b6cf8894611",
+    "verdict": "tool"
   }
 ]
