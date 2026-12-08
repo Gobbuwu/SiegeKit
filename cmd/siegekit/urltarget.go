@@ -762,7 +762,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		}
 		planned = append(planned, m.ID)
 		fmt.Fprintf(stdout, "  %-20s %s %s: %s\n", m.ID, m.Tool.Name, m.Tool.Version, m.Name)
-		if m.Output.Parser == "sarif-zap" && !o.deployed {
+		if runner.TestsOrigin(m) && !o.deployed {
 			fmt.Fprintf(stdout, "  %-20s then SiegeKit posts each form it flags for no anti-CSRF token (at most %d) with another site's Origin and the app's own, when the run is confirmed for data changes (ADR 0088)\n", "", runner.MaxOriginForms)
 		}
 	}
@@ -806,17 +806,18 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	// The forms zap and zap-active flag are posted only under the same confirmation
 	// (ADR 0088); without it zap still runs, and its alerts say why the
 	// forms were not posted.
-	origin := runner.OriginTest{Allowed: !o.deployed && verification != "loopback"}
-	if o.deployed {
-		origin.Why = "the target is deployed, so the zap plugin sends it only GET and HEAD requests (ADR 0023)"
-	}
+	// A deployed target gets no posts: the runner says why (ADR 0023).
+	origin := runner.OriginTest{Allowed: !o.deployed}
 	if verification == "loopback" {
 		var destructive, posting []string
 		for _, m := range selected {
-			if slices.Contains(planned, m.ID) && *m.Destructive {
+			if !slices.Contains(planned, m.ID) {
+				continue
+			}
+			if *m.Destructive {
 				destructive = append(destructive, m.ID)
 			}
-			if slices.Contains(planned, m.ID) && m.Output.Parser == "sarif-zap" {
+			if runner.TestsOrigin(m) {
 				posting = append(posting, m.ID)
 			}
 		}

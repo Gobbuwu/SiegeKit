@@ -36,7 +36,7 @@ const originPage = `<form method="post" action="/next"><input name="email" value
 <form method="post" action="/busy"><button>Go</button></form>
 <form action="/search"><input name="q"></form>
 <form method="post" action="/twice"><button>Go</button></form>
-<form method="post" action="/twice"><button>Go</button></form>`
+<form method="post" action="/twice"><input name="x" value="2"><button>Go</button></form>`
 
 func (app *originApp) send(_ context.Context, cfg egress.Config, method, path string, h http.Header, body []byte, _ int64) (*egress.Answer, error) {
 	if cfg.ReadOnly && method != http.MethodGet {
@@ -55,6 +55,11 @@ func (app *originApp) send(_ context.Context, cfg egress.Config, method, path st
 			return a, nil
 		case "/gone":
 			return answer(404)
+		}
+		if strings.HasPrefix(path, "/p") { // the cap's pages: one form each
+			a, _ := answer(200)
+			a.Body = []byte(`<form method="post" action="` + strings.TrimSuffix(path, "?x=1") + `/save"><button>Go</button></form>`)
+			return a, nil
 		}
 		return answer(404)
 	}
@@ -170,9 +175,10 @@ func TestOriginTestOncePerForm(t *testing.T) {
 	active := []findings.Finding{csrfFinding("http://app.test:8000/", `<form method="post" action="/twice">`)}
 	o.apply(context.Background(), sess, 0, zap)
 	o.apply(context.Background(), sess, 0, active)
-	// The two /twice forms posted once, as for one alert ("equal tags").
+	// The two /twice forms posted once each, as for one alert ("equal
+	// tags").
 	want := []string{"GET /", "POST /twice " + ForeignOrigin + " sid=1", "POST /twice http://app.test:8000 sid=1", "POST /twice " + ForeignOrigin + " sid=1", "POST /twice " + ForeignOrigin + " sid=1"}
-	if strings.Join(app.sent, "|") != strings.Join(want, "|") || o.tested != 1 {
+	if strings.Join(app.sent, "|") != strings.Join(want, "|") || o.tested != 2 {
 		t.Errorf("sent %q, tested %d", app.sent, o.tested)
 	}
 	for _, f := range append(zap, active...) {
@@ -193,15 +199,18 @@ func TestOriginTestNoReason(t *testing.T) {
 }
 
 // TestOriginTestCap: forms over MaxOriginForms are not posted and are
-// named gaps, by path (ADR 0087).
+// named gaps, by path (ADR 0087); a page read to find its form is no form
+// posted.
 func TestOriginTestCap(t *testing.T) {
 	app := &originApp{t: t, posts: map[string]int{}}
-	var fs []findings.Finding
+	fs := []findings.Finding{csrfFinding("http://app.test:8000/gone", `<form method="post" action="/x">`)}
 	for i := range MaxOriginForms + 2 {
-		fs = append(fs, csrfFinding(fmt.Sprintf("http://app.test:8000/p%d?x=1", i), `<form method="post" action="/next">`))
+		fs = append(fs, csrfFinding(fmt.Sprintf("http://app.test:8000/p%d?x=1", i), fmt.Sprintf(`<form method="post" action="/p%d/save">`, i)))
 	}
 	gaps := newOriginRun(OriginTest{Allowed: true}, false).apply(context.Background(), originSession(t, app, false), 0, fs)
-	if len(app.sent) != MaxOriginForms || len(gaps) != 2 { // each page answers 404: one GET each
+	// /gone: a GET. Each page: a GET and, for the first 20, 3 posts (their
+	// action answers 404, so could not tell).
+	if len(app.sent) != 1+(MaxOriginForms+2)+3*MaxOriginForms || len(gaps) != 2 {
 		t.Fatalf("sent %d, gaps %v", len(app.sent), gaps)
 	}
 	for i, g := range gaps {
@@ -209,8 +218,8 @@ func TestOriginTestCap(t *testing.T) {
 			t.Errorf("gap %+v", g)
 		}
 	}
-	if !strings.Contains(fs[MaxOriginForms].Message, "over the 20-form limit") {
-		t.Errorf("message %q", fs[MaxOriginForms].Message)
+	if !strings.Contains(fs[MaxOriginForms+1].Message, "over the 20-form limit") || strings.Contains(fs[MaxOriginForms].Message, "limit") {
+		t.Errorf("messages %q, %q", fs[MaxOriginForms].Message, fs[MaxOriginForms+1].Message)
 	}
 }
 
@@ -257,7 +266,7 @@ func TestRunURLOriginTest(t *testing.T) {
 		case "deployed":
 			why = "the target is deployed"
 		case "cut short":
-			wantStatus, why = "timed-out", "the zap plugin was cut short"
+			wantStatus, why = "timed-out", "(ADR 0088): zap was cut short: stopped after 600 seconds, its time limit."
 		}
 		if len(app.sent) != wantSent || f.Severity != wantSev || p.Status() != wantStatus || !strings.Contains(f.Message, why) || p.Findings() != 1 || p.Requests() != wantReq || serverErrors(p) != wantFail {
 			t.Errorf("%s: sent %v, finding %v %q, row %+v", name, app.sent, f.Severity, f.Message, p)

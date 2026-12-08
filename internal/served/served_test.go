@@ -280,7 +280,7 @@ func TestCollectLongRefs(t *testing.T) {
 	css := page("a{}")
 	css.Header.Set("SourceMap", long)
 	useSite(t, site{
-		"/":              page(`<script src="` + long + `"></script><link rel=stylesheet href="` + long + `"><script src="/a.js?t=secret"></script><link rel=stylesheet href=/s.css><script src="` + other + `"></script><script src="/b.js"></script>`),
+		"/":              page(`<script src="` + long + `"></script><link rel=stylesheet href="` + long + `"><script src="/a.js?t=secret"></script><link rel=stylesheet href=/s.css><script src="` + other + `"></script><script src="/b.js"></script><a href="` + long + `">l</a><a href="` + other + `">o</a>`),
 		"/a.js?t=secret": page("x();\n//# sourceMappingURL=" + long),
 		"/b.js":          page("y();\n//# sourceMappingURL=" + inline),
 		"/s.css":         css,
@@ -289,8 +289,9 @@ func TestCollectLongRefs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.TooLong != 4 {
-		t.Errorf("TooLong = %d", r.TooLong)
+	// The long link to another site's page is no file left out (ADR 0088).
+	if r.TooLong != 5 || r.OtherOrigin != 1 {
+		t.Errorf("TooLong = %d, OtherOrigin = %d", r.TooLong, r.OtherOrigin)
 	}
 	var paths []string
 	for _, g := range r.Gaps {
@@ -299,10 +300,10 @@ func TestCollectLongRefs(t *testing.T) {
 		}
 		paths = append(paths, g.Path)
 	}
-	if want := []string{"/", "/", "/a.js", "/s.css"}; !slices.Equal(paths, want) {
+	if want := []string{"/", "/", "/", "/a.js", "/s.css"}; !slices.Equal(paths, want) || !strings.Contains(r.Gaps[2].Detail, "links a page") {
 		t.Errorf("gap paths %v, want %v", paths, want)
 	}
-	if !strings.Contains(r.Summary(), "4 linked with a reference over 2048 characters") {
+	if !strings.Contains(r.Summary(), "5 linked with a reference over 2048 characters") {
 		t.Errorf("summary %s", r.Summary())
 	}
 }

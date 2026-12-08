@@ -19,10 +19,6 @@ import (
 // before each request SiegeKit reads the page and sends its form, as the
 // login checks do with --login-page (ADR 0062).
 
-// htmlAccept is the Accept header of the requests a browser makes for a
-// page.
-const htmlAccept = "text/html,application/xhtml+xml"
-
 // PageFlag is the page's page flag, such as --signup-page, "" for a page
 // that has none (the code page).
 func (p Page) PageFlag() string {
@@ -101,7 +97,7 @@ func (e *Endpoint) try(ctx context.Context, sess *egress.Session, wrong, name st
 		h.Set("Content-Type", ct)
 	}
 	if e.Form {
-		pa, _, err := sess.Send(ctx, http.MethodGet, e.Path, http.Header{"Accept": {htmlAccept}}, nil, MaxAnswer)
+		pa, _, err := sess.Send(ctx, http.MethodGet, e.Path, http.Header{"Accept": {webform.HTMLAccept}}, nil, MaxAnswer)
 		if err != nil {
 			return nil, err
 		}
@@ -113,7 +109,7 @@ func (e *Endpoint) try(ctx context.Context, sess *egress.Session, wrong, name st
 			return s, nil
 		}
 		method, path, body, from = http.MethodPost, s.form.Path, s.form.Body, s.form.URL
-		h = http.Header{"Content-Type": {s.form.ContentType}, "Origin": {e.target.Origin()}, "Accept": {htmlAccept}}
+		h = http.Header{"Content-Type": {s.form.ContentType}, "Origin": {e.target.Origin()}, "Accept": {webform.HTMLAccept}}
 		if sent = webform.Cookies(pa.Header, e.target.Host, e.pageURL.Path, path, sess.Now()); sent != "" {
 			h.Set("Cookie", sent)
 		}
@@ -133,7 +129,7 @@ func (e *Endpoint) try(ctx context.Context, sess *egress.Session, wrong, name st
 	if !ok {
 		return s, nil
 	}
-	nh := http.Header{"Accept": {htmlAccept}}
+	nh := http.Header{"Accept": {webform.HTMLAccept}}
 	if cookie != "" {
 		nh.Set("Cookie", cookie)
 	}

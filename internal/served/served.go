@@ -200,10 +200,16 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 		probe bool // a guessed "<file>.map", kept only if it is a source map
 	}
 	var queue []item
+	// queuePage queues a page not read yet, once whatever its query.
+	queuePage := func(u *url.URL) {
+		c.claimPage(u)
+		c.seen[requestPath(u)] = true
+		queue = append(queue, item{u, Page, false})
+	}
 	add := func(base *url.URL, ref string, kind Kind, probe bool) {
 		if len(ref) > maxRef {
 			if !probe {
-				c.longRef(base, ref[:maxRef])
+				c.longRef(base, ref[:maxRef], kind)
 			}
 			return
 		}
@@ -214,29 +220,20 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 		if kind == Page {
 			// A linked page (ADR 0088): read once whatever its query,
 			// never when it names an action, and at most MaxPages.
-			p := u.EscapedPath()
 			switch {
-			case c.pages[p]:
-				return
+			case c.pages[u.EscapedPath()]:
 			case authz.ActionReason(requestPath(u)) != "":
-				// Counted once a link; the path stays readable through a
-				// link without the action.
-				if !c.actions[requestPath(u)] {
-					c.actions[requestPath(u)] = true
-					c.res.Action++
-				}
-				return
+				// The path stays readable through a link without the
+				// action.
+				c.action(u)
 			case c.linked == MaxPages:
+				c.claimPage(u) // counted once
 				c.res.OverPages++
 				c.gap(report.GapOverLimit, u, fmt.Sprintf("a linked page, not read: over the %d-page limit", MaxPages))
 			default:
 				c.linked++
-				c.pages[p] = true
-				c.seen[requestPath(u)] = true
-				queue = append(queue, item{u, kind, probe})
-				return
+				queuePage(u)
 			}
-			c.pages[p] = true // counted once
 			return
 		}
 		key := requestPath(u)
@@ -249,7 +246,7 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 		}
 	}
 	c.seen[requestPath(page)] = true
-	c.pages[page.EscapedPath()] = true
+	c.claimPage(page)
 	// The pages the person named come first, outside the cap and the
 	// action words: they are the pages they asked SiegeKit to test.
 	for _, n := range named {
@@ -258,14 +255,12 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 			continue
 		}
 		u.Fragment, u.RawFragment = "", ""
-		c.pages[u.EscapedPath()] = true
-		c.seen[requestPath(u)] = true
-		queue = append(queue, item{u, Page, false})
+		queuePage(u)
 	}
 	links := func(base *url.URL, body []byte) {
 		ls, long := Links(body)
 		for _, l := range long {
-			c.longRef(base, l.Ref)
+			c.longRef(base, l.Ref, l.Kind)
 		}
 		for _, l := range ls {
 			add(base, l.Ref, l.Kind, false)
@@ -293,10 +288,7 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 			return c.res, nil
 		case errors.Is(err, errAction):
 			// A linked page redirected to an action (ADR 0048): not read.
-			if !c.actions[requestPath(u)] {
-				c.actions[requestPath(u)] = true
-				c.res.Action++
-			}
+			c.action(u)
 			continue
 		case egress.IsBlocked(err):
 			// The host stopped serving the app: the watch reports it, and
@@ -319,10 +311,9 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 		if it.kind == Page {
 			// A page redirected to one already read (a login page, often)
 			// is not read again; an answer that is not HTML is no page.
-			if u.EscapedPath() != it.u.EscapedPath() && c.pages[u.EscapedPath()] {
+			if !c.claimPage(u) && u.EscapedPath() != it.u.EscapedPath() {
 				continue
 			}
-			c.pages[u.EscapedPath()] = true
 			if !isHTML(a.Header.Get("Content-Type")) {
 				c.res.NotHTML++
 				continue
@@ -345,7 +336,7 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 			if ref == "" {
 				var long bool
 				if ref, long = SourceMapRef(a.Body); long {
-					c.longRef(u, ref)
+					c.longRef(u, ref, SourceMap)
 					ref = ""
 				}
 			}
@@ -404,13 +395,37 @@ func (c *collector) gap(cause report.GapCause, u *url.URL, detail string) {
 // followed: its scheme and host come first, so head decides that as
 // resolve does. A data: reference or one to another origin is left out by
 // design (ADR 0005), long or short, and is no gap (ADR 0087).
-func (c *collector) longRef(base *url.URL, head string) {
-	if k := strings.LastIndexByte(head, '%'); k >= 0 && k > len(head)-3 {
-		head = head[:k] // an escape cut short would not parse
+func (c *collector) longRef(base *url.URL, head string, k Kind) {
+	if i := strings.LastIndexByte(head, '%'); i >= 0 && i > len(head)-3 {
+		head = head[:i] // an escape cut short would not parse
 	}
-	if _, ok := c.resolve(base, head, Script); ok {
+	if _, ok := c.resolve(base, head, k); ok {
 		c.res.TooLong++
-		c.gap(report.GapTooLarge, base, fmt.Sprintf("links a file with a reference over %d characters, not followed", maxRef))
+		what := "file"
+		if k == Page {
+			what = "page"
+		}
+		c.gap(report.GapTooLarge, base, fmt.Sprintf("links a %s with a reference over %d characters, not followed", what, maxRef))
+	}
+}
+
+// claimPage marks u's path, with no query, as a page queued or read, and
+// reports whether it was not one yet (ADR 0088).
+func (c *collector) claimPage(u *url.URL) bool {
+	p := u.EscapedPath()
+	if c.pages[p] {
+		return false
+	}
+	c.pages[p] = true
+	return true
+}
+
+// action counts a page link, by path and query, that names an action
+// (ADR 0048), once.
+func (c *collector) action(u *url.URL) {
+	if rp := requestPath(u); !c.actions[rp] {
+		c.actions[rp] = true
+		c.res.Action++
 	}
 }
 

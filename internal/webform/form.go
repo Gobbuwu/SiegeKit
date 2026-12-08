@@ -248,6 +248,10 @@ func textUntilTag(b []byte, i int) string {
 // "email={user}".
 type Field struct{ Name, Value string }
 
+// HTMLAccept is the Accept header of a browser's request for a page or a
+// form's answer.
+const HTMLAccept = "text/html,application/xhtml+xml"
+
 // Submission is the request a page's form makes.
 type Submission struct {
 	Path        string // path and query on the target's origin

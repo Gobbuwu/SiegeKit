@@ -296,7 +296,7 @@ func Check(ctx context.Context, sess *egress.Session, e *Endpoint, n int) (Resul
 	var pageWords, baseNext []string
 	var baseLoc string
 	if r.guarded() && !e.Form {
-		g, o, err := sess.Send(ctx, http.MethodGet, e.Path, http.Header{"Accept": {htmlAccept}}, nil, MaxAnswer)
+		g, o, err := sess.Send(ctx, http.MethodGet, e.Path, http.Header{"Accept": {webform.HTMLAccept}}, nil, MaxAnswer)
 		if o == errkind.TooLarge {
 			r.tooLarge(e.Path)
 		}

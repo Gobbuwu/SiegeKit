@@ -280,17 +280,16 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		return fail("%v", err)
 	}
 	f.SetUsage(usage(res.Result, spec))
-	zapAlerts := m.Output.Parser == "sarif-zap"
-	// cut reads the findings of a run cut short: ZAP's flagged forms are
-	// not posted then, and their alerts say why (ADR 0088).
-	cut := func(why string) func() ([]findings.Finding, error) {
-		return func() ([]findings.Finding, error) {
-			fs, err := readReport(filepath.Join(outDir, m.Output.File), m, nil, rc)
-			if zapAlerts {
-				notTested(fs, why)
-			}
-			return fs, err
+	readFindings := func() ([]findings.Finding, error) {
+		return readReport(filepath.Join(outDir, m.Output.File), m, nil, rc)
+	}
+	// cutShort says on ZAP's flagged forms of a run cut short that they
+	// were not posted, and why (ADR 0088).
+	cutShort := func(fs []findings.Finding, why string) []findings.Finding {
+		if TestsOrigin(m) {
+			notTested(fs, m.ID+" was cut short: "+why)
 		}
+		return fs
 	}
 	blocked := res.Block
 	if blocked == nil && res.Stopped == "" {
@@ -303,17 +302,17 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		if res.Stop != "" {
 			f.Stop(report.Stop(res.Stop), res.StopReason)
 		}
-		fs, err := cut("the host stopped serving the app")()
+		fs, err := readFindings()
 		if err != nil {
 			f.Lost(err.Error())
 		}
-		return f, HostBlocked(f, blocked, fs)
+		return f, HostBlocked(f, blocked, cutShort(fs, blocked.Reason))
 	case res.Stopped != "":
 		// SiegeKit's proxy stopped the run: the target kept failing (ADR
 		// 0018). A run cut short (ADR 0067).
-		return f, stopped(f, report.StopTargetStopped, "stopped by SiegeKit: "+res.Stopped, cut("the zap plugin was stopped"))
+		return f, cutShort(stopped(f, report.StopTargetStopped, "stopped by SiegeKit: "+res.Stopped, readFindings), res.Stopped)
 	case res.Stop != "":
-		return f, stopped(f, report.Stop(res.Stop), res.StopReason, cut("the zap plugin was cut short"))
+		return f, cutShort(stopped(f, report.Stop(res.Stop), res.StopReason, readFindings), res.StopReason)
 	case res.Status == sandbox.Failed:
 		return fail("%s", lastLine(res.Stderr))
 	case res.ExitCode != 0 && !slices.Contains(m.Run.FindingsExitCodes, res.ExitCode):
@@ -323,31 +322,14 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		// tested nothing (ADR 0009).
 		return fail("the target answered no request from the tool")
 	}
-	fs, err := readReport(filepath.Join(outDir, m.Output.File), m, nil, rc)
+	fs, err := readFindings()
 	if err != nil {
 		return fail("%v", err)
 	}
 	f.Ran(len(fs))
-	if zapAlerts && hasRule(fs, CSRFRule) {
-		// The forms ZAP flagged for no anti-CSRF token (ADR 0088), under
-		// a watch of their own: the plugin's has ended.
-		var w *egress.Unit
-		if org.test.Allowed {
-			if w = opt.Watch.Begin(ctx); w.Block() != nil {
-				notTested(fs, "the host stopped serving the app before SiegeKit could post the forms")
-				return f, HostBlocked(f, w.Block(), fs)
-			}
-		}
-		pcfg := cfg
-		pcfg.Watch, pcfg.ReadOnly = w, !org.test.Allowed
-		sess := egress.NewSession(pcfg, egress.Hooks{Send: opt.originSend})
-		f.AddGaps(org.apply(ctx, sess, opt.Limits.Rate, fs)...)
-		f.AddTally(sess.Tally())
-		if org.test.Allowed {
-			if b := w.End(ctx); b != nil {
-				return f, HostBlocked(f, b, fs)
-			}
-		}
+	if TestsOrigin(m) {
+		// The forms ZAP flagged for no anti-CSRF token (ADR 0088).
+		return f, org.run(ctx, opt, cfg, f, fs)
 	}
 	return f, fs
 }
