@@ -3,6 +3,7 @@ package served
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -39,6 +40,10 @@ func TestLinks(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("Links =\n%v\nwant\n%v", got, want)
+	}
+	// Pages are linked by <a href> and <area href> (ADR 0088).
+	if got, _ := Links([]byte(`<a href="/login">x</a><a name=top></a><area href=/map><A HREF='/up'>`)); !slices.Equal(got, []Link{{Page, "/login"}, {Page, "/map"}, {Page, "/up"}}) {
+		t.Errorf("page links: %v", got)
 	}
 	// Broken markup never panics and still finds what it can.
 	for _, p := range []string{"<", "<script", "<script src=", `<script src="/x.js`, "<link rel=stylesheet href=/a.css", "<!--", "<script src=/a.js>"} {
@@ -88,7 +93,7 @@ func FuzzLinks(f *testing.F) {
 			}
 		}
 		for _, l := range links {
-			if l.Ref == "" || len(l.Ref) > maxRef || !slices.Contains([]Kind{Script, Style, JSON}, l.Kind) {
+			if l.Ref == "" || len(l.Ref) > maxRef || !slices.Contains([]Kind{Script, Style, JSON, Page}, l.Kind) {
 				t.Fatalf("bad link %+v", l)
 			}
 		}
@@ -185,7 +190,7 @@ func TestCollect(t *testing.T) {
 		"/off":            {Status: 302, Header: http.Header{"Location": {"https://evil.example/z.js"}}},
 	})
 	dir := t.TempDir()
-	r, err := Collect(context.Background(), sessFor(t, "http://app.test:8080/app/"), 100, dir)
+	r, err := Collect(context.Background(), sessFor(t, "http://app.test:8080/app/"), 100, dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +244,7 @@ func TestCollectLimit(t *testing.T) {
 	}
 	s["/"] = page(links.String())
 	got := useSite(t, s)
-	r, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 0, t.TempDir())
+	r, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 0, t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,7 +285,7 @@ func TestCollectLongRefs(t *testing.T) {
 		"/b.js":          page("y();\n//# sourceMappingURL=" + inline),
 		"/s.css":         css,
 	})
-	r, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 0, t.TempDir())
+	r, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 0, t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,14 +316,14 @@ func TestCollectStartPage(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			useSite(t, s)
-			if _, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 0, t.TempDir()); err == nil {
+			if _, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 0, t.TempDir(), nil); err == nil {
 				t.Error("no error")
 			}
 		})
 	}
 	// A redirect on the same origin is followed for the start page too.
 	useSite(t, site{"/": {Status: 301, Header: http.Header{"Location": {"/home"}}}, "/home": page(`<script src="a.js"></script>`), "/a.js": page("x")})
-	r, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 0, t.TempDir())
+	r, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 0, t.TempDir(), nil)
 	if err != nil || len(r.Files) != 2 || r.Files[0].URL != "http://app.test/home" || r.Files[1].URL != "http://app.test/a.js" {
 		t.Errorf("redirect: %v %+v", err, r)
 	}
@@ -335,7 +340,7 @@ func TestCollectRate(t *testing.T) {
 	// fake requests take (they took 13 ms on a macOS runner).
 	start := time.Now()
 	hooks.Now = func() time.Time { return start }
-	if _, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 10, t.TempDir()); err != nil {
+	if _, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 10, t.TempDir(), nil); err != nil {
 		t.Fatal(err)
 	}
 	// Two scripts, then a "<file>.map" for each (ADR 0046).
@@ -356,7 +361,7 @@ func TestCollectCanceled(t *testing.T) {
 		cancel()
 		return ctx.Err()
 	}
-	if _, err := Collect(ctx, sessFor(t, "http://app.test/"), 1, t.TempDir()); !errors.Is(err, context.Canceled) {
+	if _, err := Collect(ctx, sessFor(t, "http://app.test/"), 1, t.TempDir(), nil); !errors.Is(err, context.Canceled) {
 		t.Errorf("err %v", err)
 	}
 }
@@ -423,7 +428,7 @@ func TestCollectStopsWhenBlocked(t *testing.T) {
 	})
 	waits := 0
 	hooks.Sleep = func(context.Context, time.Duration) error { waits++; return nil }
-	res, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 10, t.TempDir())
+	res, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 10, t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,5 +439,100 @@ func TestCollectStopsWhenBlocked(t *testing.T) {
 		if f.URL != "http://app.test/" && f.URL != "http://app.test/a.js" {
 			t.Errorf("kept %s", f.URL)
 		}
+	}
+}
+
+func html(body string) *egress.Answer {
+	a := page(body)
+	a.Header.Set("Content-Type", "text/html; charset=utf-8")
+	return a
+}
+
+// TestCollectPages: linked pages are read breadth first, at most MaxPages
+// of them, once each whatever their query, never when they name an action,
+// and only when HTML; their files are read; the named pages are read
+// first, outside the cap and the action words; pages over the cap are
+// named gaps (ADR 0088).
+func TestCollectPages(t *testing.T) {
+	s := site{
+		"/": html(`<script src="/start.js"></script><a href="/a">a</a><a href="/b?tab=1#x">b</a><a href="/logout">out</a>` +
+			`<a href="https://other.test/x">o</a><a href="/doc.pdf">pdf</a><a href="/">home</a><a href="/b?tab=2">b2</a><a href="/private">p</a>`),
+		"/start.js":   page("s"),
+		"/a":          html(`<script src="/a.js"></script><a href="/deep">d</a><a href="/b">b</a>`),
+		"/a.js":       page("a"),
+		"/b?tab=1":    html(`<script src="/start.js"></script><script src="/b.js"></script>`),
+		"/b.js":       page("b"),
+		"/doc.pdf":    {Status: 200, Header: http.Header{"Content-Type": {"application/pdf"}}, Body: []byte("%PDF")},
+		"/private":    {Status: 307, Header: http.Header{"Location": {"/signin?next=%2Fprivate"}}},
+		"/signin?x=1": html(`<script src="/signin.js"></script>`),
+		// A page redirected to one already read is not read again.
+		"/signin?next=%2Fprivate": html(`<script src="/other.js"></script>`),
+		"/signin.js":              page("i"),
+		"/deep":                   html(`<script src="/deep.js"></script>`),
+		"/deep.js":                page("d"),
+		"/signup":                 html(`<script src="/signup.js"></script>`),
+		"/signup.js":              page("u"),
+	}
+	got := useSite(t, s)
+	r, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 0, t.TempDir(), []string{"http://app.test/signup", "http://app.test/signin?x=1", "https://other.test/y"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/", "/signup", "/signin?x=1", "/start.js", "/a", "/b?tab=1", "/doc.pdf", "/private", "/signin?next=%2Fprivate",
+		"/signup.js", "/signin.js", "/start.js.map", "/a.js", "/deep", "/b.js", "/signup.js.map", "/signin.js.map", "/a.js.map", "/deep.js", "/b.js.map", "/deep.js.map"}
+	if !slices.Equal(*got, want) {
+		t.Errorf("requests\n%v\nwant\n%v", *got, want)
+	}
+	var urls []string
+	for _, f := range r.Files {
+		urls = append(urls, string(f.Kind)+" "+strings.TrimPrefix(f.URL, "http://app.test"))
+	}
+	wantFiles := []string{"page /", "page /signup", "page /signin", "script /start.js", "page /a", "page /b", "script /signup.js", "script /signin.js", "script /a.js", "page /deep", "script /b.js", "script /deep.js"}
+	if !slices.Equal(urls, wantFiles) {
+		t.Errorf("files\n%v\nwant\n%v", urls, wantFiles)
+	}
+	if r.Action != 1 || r.NotHTML != 1 || r.OverPages != 0 || r.OtherOrigin != 1 || r.Failed != 0 || len(r.Gaps) != 0 {
+		t.Errorf("result %+v", r)
+	}
+	if !strings.Contains(r.Summary(), "1 linked page(s) whose path or query names an action (ADR 0048), 1 linked page(s) not answered with HTML") {
+		t.Errorf("summary %s", r.Summary())
+	}
+}
+
+// TestCollectPageCap: a page linked when MaxPages are queued is not read
+// and is named as a gap, by its path with no query (ADR 0087, ADR 0088).
+func TestCollectPageCap(t *testing.T) {
+	var links strings.Builder
+	s := site{}
+	for i := range MaxPages + 3 {
+		p := fmt.Sprintf("/p%d", i)
+		links.WriteString(`<a href="` + p + `?token=t">x</a>`)
+		s[p+"?token=t"] = html(`<a href="/deeper">d</a>`)
+	}
+	s["/"] = html(links.String())
+	s["/deeper"] = html("")
+	got := useSite(t, s)
+	r, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 0, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != MaxPages+1 || len(r.Files) != MaxPages+1 {
+		t.Errorf("sent %d, files %d", len(*got), len(r.Files))
+	}
+	// 3 linked by the start page, /deeper by every page it read: once.
+	if r.OverPages != 4 || len(r.Gaps) != 4 {
+		t.Fatalf("result %+v", r)
+	}
+	for i, g := range r.Gaps {
+		wantPath := fmt.Sprintf("/p%d", MaxPages+i)
+		if i == 3 {
+			wantPath = "/deeper"
+		}
+		if g.Cause != report.GapOverLimit || g.Path != wantPath || g.Detail != "a linked page, not read: over the 20-page limit" {
+			t.Errorf("gap %+v", g)
+		}
+	}
+	if !strings.Contains(r.Summary(), "4 linked page(s) over the 20-page limit") {
+		t.Errorf("summary %s", r.Summary())
 	}
 }

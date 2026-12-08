@@ -5,13 +5,13 @@ Target allowed (loopback).
 Environment: <env>
 
 Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
-  public-maps          siegekit 0.0.0-dev: GET 11 paths where API specs are often served, and the source maps of the start page's scripts and styles; report each one served
+  public-maps          siegekit 0.0.0-dev: GET 11 paths where API specs are often served, and the source maps of the scripts and styles of the start page and its linked pages; report each one served
 Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
 public-maps: looking for served API specs and source maps.
 
 1 issue(s) found by the 1 check(s) that ran.
 
-  public-maps          ran        1 finding(s) (tested from 11 spec path(s) on http://localhost:3000, and the source maps of the files the start page http://localhost:3000/ links) (result: found 1 API spec(s) at 11 path(s) tried, and 0 source map(s) for 0 script(s) and style(s)) (not proven complete) (12 request(s) answered by the target, 0 refused by SiegeKit)
+  public-maps          ran        1 finding(s) (tested from 11 spec path(s) on http://localhost:3000, and the source maps of the files the start page http://localhost:3000/ and its linked pages link) (result: found 1 API spec(s) at 11 path(s) tried, and 0 source map(s) for 0 script(s) and style(s)) (not proven complete) (12 request(s) answered by the target, 0 refused by SiegeKit)
 
 Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
@@ -47,7 +47,7 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "family": "dast",
       "findings": 1,
       "id": "public-maps",
-      "input": "11 spec path(s) on http://localhost:3000, and the source maps of the files the start page http://localhost:3000/ links",
+      "input": "11 spec path(s) on http://localhost:3000, and the source maps of the files the start page http://localhost:3000/ and its linked pages link",
       "requests": 12,
       "result": "found 1 API spec(s) at 11 path(s) tried, and 0 source map(s) for 0 script(s) and style(s)",
       "status": "ran",

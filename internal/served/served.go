@@ -1,7 +1,8 @@
 // Package served fetches the files a web app serves, for the secrets check
-// of ADR 0010 and ADR 0032: the start page and the same-origin scripts,
-// styles, JSON files and source maps it links, one level deep. Gitleaks
-// then reads them like a source directory.
+// of ADR 0010 and ADR 0032: the start page, the pages the person names and
+// up to MaxPages same-origin pages they link (ADR 0088), and the
+// same-origin scripts, styles, JSON files and source maps those pages
+// link. Gitleaks then reads them like a source directory.
 package served
 
 import (
@@ -10,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Gobbuwu/SiegeKit/internal/authz"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
@@ -33,10 +36,13 @@ const (
 )
 
 // Limits of ADR 0032 (owner decision 2026-11-20): at most 200 GET requests
-// sent, redirects included, and at most 10 MiB per answer.
+// sent, redirects included, and at most 10 MiB per answer. At most
+// MaxPages linked pages are read, breadth first, besides the start page
+// and the pages the person names (ADR 0088, owner pick 2026-11-25).
 const (
 	MaxRequests  = 200
 	MaxFileSize  = 10 << 20
+	MaxPages     = 20
 	maxRedirects = 5
 )
 
@@ -76,6 +82,10 @@ type Result struct {
 	TooLarge    int // answers larger than MaxFileSize
 	OverLimit   int // links not fetched because MaxRequests was reached
 	TooLong     int // links longer than maxRef characters, not followed
+	// Page links not read (ADR 0088): Action names an action in its path
+	// or query (ADR 0048), by design; NotHTML was answered with something
+	// other than HTML; OverPages was over the MaxPages cap (a gap).
+	Action, NotHTML, OverPages int
 	// Probed counts the "<file>.map" GETs sent for scripts and styles
 	// that name no source map (ADR 0046); NotMap those whose answer was
 	// not a source map, which are left out.
@@ -111,6 +121,9 @@ func (r Result) Summary() string {
 		{r.TooLarge, "larger than 10 MiB"},
 		{r.OverLimit, fmt.Sprintf("over the %d-request limit", MaxRequests)},
 		{r.TooLong, fmt.Sprintf("linked with a reference over %d characters", maxRef)},
+		{r.OverPages, fmt.Sprintf("linked page(s) over the %d-page limit", MaxPages)},
+		{r.Action, "linked page(s) whose path or query names an action (ADR 0048)"},
+		{r.NotHTML, "linked page(s) not answered with HTML"},
 	} {
 		if x.n > 0 {
 			left = append(left, fmt.Sprintf("%d %s", x.n, x.what))
@@ -140,17 +153,24 @@ type collector struct {
 	sent     int // requests sent, answered or not: at most MaxRequests
 	res      Result
 	seen     map[string]bool
+	// pages holds the path, with no query, of each page queued or read:
+	// a page is read once, whatever its query (ADR 0088).
+	pages  map[string]bool
+	linked int // linked pages queued, at most MaxPages
 }
 
 var errLimit = errors.New("request limit reached")
 
-// Collect fetches the start page of the session's target and the files it
-// links into dir, which must exist, with GET requests only, at most rate
-// per second. It fails only when the start page cannot be fetched or a file
-// cannot be written.
-func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string) (Result, error) {
+// Collect fetches the start page of the session's target, the named pages
+// (absolute URLs on the target's origin, such as --login-page), up to
+// MaxPages same-origin pages these pages link, breadth first, and the
+// files all of them link, into dir, which must exist, with GET requests
+// only, at most rate per second. A named page is read even when its path
+// names an action (ADR 0088). It fails only when the start page cannot be
+// fetched or a file cannot be written.
+func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string, named []string) (Result, error) {
 	cfg := sess.Config()
-	c := &collector{ctx: ctx, sess: sess, dir: dir, seen: map[string]bool{}}
+	c := &collector{ctx: ctx, sess: sess, dir: dir, seen: map[string]bool{}, pages: map[string]bool{}}
 	if rate > 0 {
 		c.interval = time.Duration(float64(time.Second) / rate)
 	}
@@ -187,6 +207,28 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 		if !ok {
 			return
 		}
+		if kind == Page {
+			// A linked page (ADR 0088): read once whatever its query,
+			// never when it names an action, and at most MaxPages.
+			p := u.EscapedPath()
+			switch {
+			case c.pages[p]:
+				return
+			case authz.ActionReason(requestPath(u)) != "":
+				c.res.Action++
+			case c.linked == MaxPages:
+				c.res.OverPages++
+				c.gap(report.GapOverLimit, u, fmt.Sprintf("a linked page, not read: over the %d-page limit", MaxPages))
+			default:
+				c.linked++
+				c.pages[p] = true
+				c.seen[requestPath(u)] = true
+				queue = append(queue, item{u, kind, probe})
+				return
+			}
+			c.pages[p] = true // counted once
+			return
+		}
 		key := requestPath(u)
 		if !c.seen[key] {
 			c.seen[key] = true
@@ -197,13 +239,29 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 		}
 	}
 	c.seen[requestPath(page)] = true
-	links, long := Links(a.Body)
-	for _, l := range long {
-		c.longRef(page, l.Ref)
+	c.pages[page.EscapedPath()] = true
+	// The pages the person named come first, outside the cap and the
+	// action words: they are the pages they asked SiegeKit to test.
+	for _, n := range named {
+		u, err := url.Parse(n)
+		if err != nil || !c.sameOrigin(u) || c.pages[u.EscapedPath()] {
+			continue
+		}
+		u.Fragment, u.RawFragment = "", ""
+		c.pages[u.EscapedPath()] = true
+		c.seen[requestPath(u)] = true
+		queue = append(queue, item{u, Page, false})
 	}
-	for _, l := range links {
-		add(page, l.Ref, l.Kind, false)
+	links := func(base *url.URL, body []byte) {
+		ls, long := Links(body)
+		for _, l := range long {
+			c.longRef(base, l.Ref)
+		}
+		for _, l := range ls {
+			add(base, l.Ref, l.Kind, false)
+		}
 	}
+	links(page, a.Body)
 	for i := 0; i < len(queue); i++ {
 		it := queue[i]
 		a, u, o, err := c.get(it.u)
@@ -241,6 +299,23 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 			c.res.Failed++
 			continue
 		}
+		if it.kind == Page {
+			// A page redirected to one already read (a login page, often)
+			// is not read again; an answer that is not HTML is no page.
+			if u.EscapedPath() != it.u.EscapedPath() && c.pages[u.EscapedPath()] {
+				continue
+			}
+			c.pages[u.EscapedPath()] = true
+			if !isHTML(a.Header.Get("Content-Type")) {
+				c.res.NotHTML++
+				continue
+			}
+			if err := c.save(u, Page, a.Body); err != nil {
+				return c.res, err
+			}
+			links(u, a.Body)
+			continue
+		}
 		if err := c.save(u, it.kind, a.Body); err != nil {
 			return c.res, err
 		}
@@ -268,6 +343,12 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 		}
 	}
 	return c.res, nil
+}
+
+// isHTML reports whether a Content-Type is an HTML page's.
+func isHTML(ct string) bool {
+	mt, _, err := mime.ParseMediaType(ct)
+	return err == nil && (mt == "text/html" || mt == "application/xhtml+xml")
 }
 
 // resolve resolves ref against base and keeps it only on the target's

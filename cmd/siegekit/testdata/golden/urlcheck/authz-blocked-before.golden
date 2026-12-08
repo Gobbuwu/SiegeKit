@@ -6,17 +6,17 @@ Already installed (not downloaded again): gitleaks 8.30.1 container image.
 Environment: <env>
 
 Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
-  served-secrets       gitleaks 8.30.1: GET the start page and up to 199 same-origin scripts, styles, JSON files and source maps it links, then scan them for secrets
+  served-secrets       gitleaks 8.30.1: GET the start page, the pages named by flags, up to 20 same-origin pages they link, and the same-origin scripts, styles, JSON files and source maps of these pages (at most 200 requests), then scan them for secrets
   access-control       siegekit 0.0.0-dev: replay 1 GET and HEAD request(s) from a.har as account A, as account C, as account B and with no login
                        and every GET route of the OpenAPI spec, if one is given or found, filled with IDs from a.har (at most 500, ADR 0052)
 Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
 access-control replays requests with the sessions of accounts A (the HAR file's session), B (SIEGEKIT_SESSION_B) and C (SIEGEKIT_SESSION_C). Type "test accounts" to confirm they are test accounts you own, not a real person's: OpenAPI spec: http://localhost:3000/openapi.json.
-served-secrets: scanning the start page and the files it links.
+served-secrets: scanning the start page, the pages it links and their files.
 
 No checks completed. Nothing was tested.
 This run is incomplete: at least one check failed, timed out or was cut short.
 
-  served-secrets       failed     0 finding(s) - stopped by SiegeKit: the host stopped serving the app during this check: after it, the start page answered 403 (text/plain, 25000 bytes); at the run's first check it answered 200 (tested from the start page http://localhost:3000/ and the files it links) (result: scanned 1 file(s): 1 page) (cut short: host-blocked) (1 request(s) answered by the target, 0 refused by SiegeKit)
+  served-secrets       failed     0 finding(s) - stopped by SiegeKit: the host stopped serving the app during this check: after it, the start page answered 403 (text/plain, 25000 bytes); at the run's first check it answered 200 (tested from the start page http://localhost:3000/, the pages it links and their files) (result: scanned 1 file(s): 1 page) (cut short: host-blocked) (1 request(s) answered by the target, 0 refused by SiegeKit)
   access-control       failed     0 finding(s) - stopped by SiegeKit: the host stopped serving the app before this check: the start page answered 403 (text/plain, 25000 bytes); at the run's first check it answered 200 (tested from a.har, 1 request(s) recorded as account A; 1 route(s) from the OpenAPI spec http://localhost:3000/openapi.json; account B from SIEGEKIT_SESSION_B; account C from SIEGEKIT_SESSION_C) (cut short: host-blocked)
 
 Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
@@ -31,7 +31,7 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "family": "secrets",
       "findings": 0,
       "id": "served-secrets",
-      "input": "the start page http://localhost:3000/ and the files it links",
+      "input": "the start page http://localhost:3000/, the pages it links and their files",
       "reason": "stopped by SiegeKit: the host stopped serving the app during this check: after it, the start page answered 403 (text/plain, 25000 bytes); at the run's first check it answered 200",
       "requests": 1,
       "result": "scanned 1 file(s): 1 page",

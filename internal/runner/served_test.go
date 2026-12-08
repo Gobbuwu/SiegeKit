@@ -64,7 +64,7 @@ func TestServedFindsPlantedIssues(t *testing.T) {
 		t.Fatal(err)
 	}
 	sess := egress.NewSession(cfg, egress.Hooks{})
-	res, err := served.Collect(context.Background(), sess, 100, dir)
+	res, err := served.Collect(context.Background(), sess, 100, dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
