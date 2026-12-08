@@ -39,7 +39,8 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "storage-write",
-          "ruleId": "storage-public-write"
+          "ruleId": "storage-public-write",
+          "verdict": "confirmed"
         }
       ],
       "title": "Anyone can upload files to this storage bucket",
@@ -61,7 +62,8 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "storage-write",
-          "ruleId": "storage-public-write"
+          "ruleId": "storage-public-write",
+          "verdict": "confirmed"
         }
       ],
       "title": "Anyone can upload files to this storage bucket",

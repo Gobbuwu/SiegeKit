@@ -37,7 +37,8 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "login-throttle",
-          "ruleId": "login-not-limited"
+          "ruleId": "login-not-limited",
+          "verdict": "confirmed"
         }
       ],
       "title": "No limit seen in 20 failed logins",

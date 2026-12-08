@@ -7,6 +7,7 @@
 package publicmaps
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -260,7 +261,8 @@ func Summary(p Probe, r served.Result) string {
 func Findings(p Probe, r served.Result) []findings.Finding {
 	var out []findings.Finding
 	add := func(f findings.Finding) {
-		f.Severity, f.Family, f.Verdict = findings.Low, Family, findings.Confirmed
+		f.Severity, f.Family = findings.Low, Family
+		f.Verdict = cmp.Or(f.Verdict, findings.Confirmed)
 		f.Sources = []findings.Source{{Plugin: ID, RuleID: f.RuleID}}
 		f.ComputeFingerprint()
 		out = append(out, f)
@@ -278,6 +280,9 @@ func Findings(p Probe, r served.Result) []findings.Finding {
 				"A spec for a public API may be served on purpose.",
 			CWEs:     []string{"CWE-200"},
 			Location: findings.Location{URI: s.URL},
+			// A public API's spec may be served on purpose (ADR 0088).
+			Verdict: findings.CheckByHand, Blocker: findings.MaybeByDesign,
+			Step: "Check whether this API is meant for the public; if not, stop serving its spec in production or put it behind a login.",
 		})
 	}
 	for _, m := range Maps(r) {

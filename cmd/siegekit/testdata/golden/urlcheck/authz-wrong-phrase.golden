@@ -42,7 +42,8 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "zap-active",
-          "ruleId": "10020"
+          "ruleId": "10020",
+          "verdict": "tool"
         }
       ],
       "title": "Missing Anti-clickjacking Header",

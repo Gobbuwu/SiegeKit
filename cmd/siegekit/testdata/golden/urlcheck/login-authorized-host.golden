@@ -38,7 +38,8 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "login-spray",
-          "ruleId": "spray-not-limited"
+          "ruleId": "spray-not-limited",
+          "verdict": "confirmed"
         }
       ],
       "title": "No limit seen in 20 failed logins across accounts",

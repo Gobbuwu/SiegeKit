@@ -462,3 +462,35 @@ func TestLoadRejectsVerdicts(t *testing.T) {
 		}
 	}
 }
+
+// TestVerdictsPerSource: a tool's finding merged with an own check's keeps
+// each check's own verdict, so an answer written from a run is met by it
+// (review of ADR 0088).
+func TestVerdictsPerSource(t *testing.T) {
+	loc := findings.Location{URI: "http://127.0.0.1:3000/api/x/1"}
+	zap := findings.Finding{RuleID: "10202", CWEs: []string{"CWE-639"}, Location: loc, Severity: findings.Medium, Verdict: findings.Tool, Sources: []findings.Source{{Plugin: "zap-active", RuleID: "10202"}}}
+	own := findings.Finding{RuleID: "cross-account-read", CWEs: []string{"CWE-639"}, Location: loc, Severity: findings.High, Verdict: findings.Confirmed, Sources: []findings.Source{{Plugin: "access-control", RuleID: "cross-account-read"}}}
+	r := ownRun()
+	r.Findings = findings.Dedupe(append(r.Findings, zap, own))
+	a := AnswerFrom("test", "test", r, nil)
+	if res := Compare(a, r, "podman"); len(res.Failures) > 0 {
+		t.Errorf("an answer written from the run fails it: %v", res.Failures)
+	}
+	if v := a.Checks["access-control"].Verdicts["cross-account-read /api/x/1"]; v != "confirmed" {
+		t.Errorf("own verdict %q", v)
+	}
+}
+
+// TestVerdictsUnstableAndByEngine: an unstable finding's verdict is not
+// compared, and an engine's override without verdicts uses the check's.
+func TestVerdictsUnstableAndByEngine(t *testing.T) {
+	a := ownAnswers()
+	c := a.Checks["access-control"]
+	c.Findings, c.Unstable, c.Count, c.Why = []string{"cross-account-read /basket/2"}, []string{"cross-account-read /me"}, 0, "comes and goes"
+	c.Verdicts = map[string]string{"cross-account-read /basket/2": "confirmed"}
+	c.ByEngine = map[string]Check{"podman": {Status: "ran", Match: Exact, Findings: c.Findings, Unstable: c.Unstable, Why: c.Why}}
+	a.Checks["access-control"] = c
+	if res := Compare(a, ownRun(), "podman"); len(res.Failures) > 0 {
+		t.Errorf("failures: %v", res.Failures)
+	}
+}

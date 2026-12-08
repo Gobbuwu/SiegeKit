@@ -129,7 +129,7 @@ Each finding:
 - `location`: `uri`, the file path relative to the scanned directory, and `startLine`. For URL scans, `uri` is the page's URL.
 - `snippet`: the code at that line. Secrets are masked.
 - `family`: `secrets`, `sast`, `sca`, `iac` or `dast` (web tests).
-- `sources`: which `plugin` and `ruleId` reported it. One finding can come from several tools.
+- `sources`: which `plugin` and `ruleId` reported it, and each one's `verdict`. One finding can come from several tools; the finding's own `verdict` is the strongest of them.
 - `confidence`: when the tool gives one.
 - `verdict`: who stands behind the finding.
   - `confirmed`: SiegeKit's own check decided it on complete evidence: an answer compared against a control or the effect itself, or a rule evaluated in full on the parsed file.

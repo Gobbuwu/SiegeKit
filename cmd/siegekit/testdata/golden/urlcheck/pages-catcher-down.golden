@@ -41,7 +41,8 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "code-limit",
-          "ruleId": "code-not-limited"
+          "ruleId": "code-not-limited",
+          "verdict": "check-by-hand"
         }
       ],
       "step": "Sign in with a test account, enter wrong codes on this page by hand, and check that the app counts them (an error per code, then a block).",

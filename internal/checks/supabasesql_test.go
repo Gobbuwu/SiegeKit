@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Gobbuwu/SiegeKit/internal/findings"
 )
 
 // The fixture's files mark each expected finding on its line with
@@ -71,6 +73,16 @@ func TestSupabaseRules(t *testing.T) {
 	for _, f := range fs {
 		if f.RuleID == "supabase-table-without-rls" && f.Location.StartLine == 17 && !strings.Contains(f.Message, "renamed_to") {
 			t.Errorf("renamed table reported under its old name: %s", f.Message)
+		}
+		// A read-only always-true policy may be meant (ADR 0088); a write one is not.
+		if f.RuleID == "supabase-policy-always-true" {
+			wantV, wantB := findings.Confirmed, findings.Blocker("")
+			if strings.Contains(f.Message, "anyone reads posts") {
+				wantV, wantB = findings.CheckByHand, findings.MaybeByDesign
+			}
+			if f.Verdict != wantV || f.Blocker != wantB || f.VerdictErr() != nil {
+				t.Errorf("%s line %d: verdict %q blocker %q, want %q %q", f.RuleID, f.Location.StartLine, f.Verdict, f.Blocker, wantV, wantB)
+			}
 		}
 	}
 }

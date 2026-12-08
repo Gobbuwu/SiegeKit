@@ -36,7 +36,8 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "rate-limit",
-          "ruleId": "rate-not-limited"
+          "ruleId": "rate-not-limited",
+          "verdict": "check-by-hand"
         }
       ],
       "step": "Open this URL in a browser and check that it is the endpoint you meant, not a page the app shows for every unknown URL; then check the app's rate-limit settings for it.",

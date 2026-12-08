@@ -3,6 +3,7 @@ package checks
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -872,7 +873,7 @@ func (m *sqlModel) policyFinding(p *policy) (findings.Finding, bool) {
 		}, true
 	}
 	_, table, _ := strings.Cut(p.table, ".")
-	return findings.Finding{
+	f := findings.Finding{
 		Verdict:  findings.Confirmed,
 		RuleID:   "supabase-policy-always-true",
 		Title:    "Supabase policy allows every row",
@@ -880,5 +881,11 @@ func (m *sqlModel) policyFinding(p *policy) (findings.Finding, bool) {
 		Severity: sev,
 		CWEs:     []string{"CWE-284", "CWE-862"},
 		Location: findings.Location{URI: p.rel, StartLine: p.line},
-	}, true
+	}
+	// Reads alone may be meant for everyone, as the message says (ADR
+	// 0088): only the app's owner knows.
+	if !slices.ContainsFunc(who, func(w string) bool { return !strings.HasPrefix(w, "select ") }) {
+		f.ByHand(findings.MaybeByDesign, "Check whether every row of table "+table+" is meant to be public, such as a product list; if not, give the policy a condition such as auth.uid() = user_id.")
+	}
+	return f, true
 }

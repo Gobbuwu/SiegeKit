@@ -376,8 +376,8 @@ func (r *Run) VerdictSentence() string {
 	for _, f := range r.Findings {
 		n[f.Verdict]++
 	}
-	if len(r.Findings) == 0 {
-		return ""
+	if len(r.Findings) == 0 || r.RanCount() == 0 {
+		return "" // the headline says nothing was tested
 	}
 	return fmt.Sprintf("Of these, %d confirmed by SiegeKit's own checks, %d to check by hand, and %d reported by a tool and not checked again by SiegeKit.",
 		n[findings.Confirmed], n[findings.CheckByHand], n[findings.Tool])

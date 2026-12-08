@@ -59,6 +59,8 @@ func TestDedupeKeepsStrongestVerdict(t *testing.T) {
 	tool := Finding{RuleID: "t", CWEs: []string{"CWE-1"}, Location: loc, Severity: High, Message: "tool", Verdict: Tool, Sources: []Source{{Plugin: "zap"}}}
 	hand := Finding{RuleID: "o", CWEs: []string{"CWE-1"}, Location: loc, Severity: Medium, Message: "own", Sources: []Source{{Plugin: "own"}}}
 	hand.ByHand(OutcomeUnseen, "look")
+	handHigh := Finding{RuleID: "h", CWEs: []string{"CWE-1"}, Location: loc, Severity: High, Message: "own high", Sources: []Source{{Plugin: "own2"}}}
+	handHigh.ByHand(NoControl, "other look")
 	conf := Finding{RuleID: "c", CWEs: []string{"CWE-1"}, Location: loc, Severity: Low, Message: "conf", Verdict: Confirmed, Sources: []Source{{Plugin: "c"}}}
 	for _, tc := range []struct {
 		in   []Finding
@@ -71,6 +73,9 @@ func TestDedupeKeepsStrongestVerdict(t *testing.T) {
 		{[]Finding{hand, conf}, Confirmed, "", "own"},
 		{[]Finding{conf, tool, hand}, Confirmed, "", "tool"},
 		{[]Finding{tool, tool}, Tool, "", "tool"},
+		// Two check-by-hand findings: the step goes with the kept text.
+		{[]Finding{hand, handHigh}, CheckByHand, NoControl, "own high"},
+		{[]Finding{handHigh, hand}, CheckByHand, NoControl, "own high"},
 	} {
 		out := Dedupe(tc.in)
 		if len(out) != 1 {
@@ -128,13 +133,30 @@ func TestEveryFindingHasAVerdict(t *testing.T) {
 				return err
 			}
 			rel := filepath.ToSlash(filepath.Join(filepath.Base(filepath.Dir(p)), filepath.Base(p)))
+			// Each function, and each package-level variable, whose value
+			// can hold a function that builds findings (a check's run).
+			type part struct {
+				name string
+				node ast.Node
+			}
+			var parts []part
 			for _, decl := range f.Decls {
-				fd, ok := decl.(*ast.FuncDecl)
-				if !ok || fd.Body == nil {
-					continue
+				switch d := decl.(type) {
+				case *ast.FuncDecl:
+					if d.Body != nil {
+						parts = append(parts, part{d.Name.Name, d.Body})
+					}
+				case *ast.GenDecl:
+					for _, sp := range d.Specs {
+						if vs, ok := sp.(*ast.ValueSpec); ok {
+							parts = append(parts, part{vs.Names[0].Name, vs})
+						}
+					}
 				}
-				me := rel + ":" + fd.Name.Name
-				ast.Inspect(fd.Body, func(n ast.Node) bool {
+			}
+			for _, pt := range parts {
+				me := rel + ":" + pt.name
+				ast.Inspect(pt.node, func(n ast.Node) bool {
 					switch n := n.(type) {
 					case *ast.CompositeLit:
 						var lits []*ast.CompositeLit

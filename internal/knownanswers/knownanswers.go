@@ -5,6 +5,7 @@
 package knownanswers
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -230,10 +231,13 @@ func Observe(r *report.Run) map[string]Observed {
 			}
 			k := Key(s.RuleID, f.Location.URI, f.Location.StartLine)
 			keys[s.Plugin][k] = true
-			// Two findings can share a key: the weaker verdict is kept, so
-			// a key never shows a decision one of them lacks.
-			if v, ok := verdicts[s.Plugin][k]; !ok || weaker(f.Verdict, findings.Verdict(v)) {
-				verdicts[s.Plugin][k] = string(f.Verdict)
+			// Each source's own verdict (Dedupe sets it); a finding not
+			// merged by Dedupe has only its own. Two findings can share a
+			// key: the weaker verdict is kept, so a key never shows a
+			// decision one of them lacks.
+			sv := cmp.Or(s.Verdict, f.Verdict)
+			if v, ok := verdicts[s.Plugin][k]; !ok || sv.Rank() < findings.Verdict(v).Rank() {
+				verdicts[s.Plugin][k] = string(sv)
 			}
 			if s.RuleID != f.RuleID {
 				continue // the aliases are those of the finding's own ID
@@ -297,6 +301,9 @@ func Compare(a *Answers, r *report.Run, engine string) Result {
 	for _, id := range ids {
 		want := a.Checks[id]
 		if o, ok := want.ByEngine[engine]; ok {
+			if o.Verdicts == nil {
+				o.Verdicts = want.Verdicts // verdicts do not depend on the engine unless the override says so
+			}
 			want = o
 		}
 		got, ok := obs[id]
@@ -386,20 +393,14 @@ func compareCheck(id string, want Check, got Observed) []string {
 			if got.Own {
 				w = want.Verdicts[k]
 			}
-			if wanted[k] && v != w {
+			// Unstable findings are not compared (ADR 0039), nor is their
+			// verdict.
+			if slices.Contains(want.Findings, k) && v != w {
 				fails = append(fails, fmt.Sprintf("%s: %s is %q, known answer is %q", id, k, v, w))
 			}
 		}
 	}
 	return fails
-}
-
-// weaker reports whether verdict a is weaker than b: a tool's claim, then
-// check-by-hand, then confirmed; an unknown verdict is the weakest.
-func weaker(a, b findings.Verdict) bool { return rank(a) < rank(b) }
-
-func rank(v findings.Verdict) int {
-	return slices.Index([]findings.Verdict{findings.Tool, findings.CheckByHand, findings.Confirmed}, v)
 }
 
 // groups returns each finding of o as its key followed by its alias keys,

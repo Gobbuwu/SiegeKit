@@ -118,7 +118,7 @@
       ],
       "minRequests": 9,
       "verdicts": {
-        "public-api-spec /api-docs/swagger-ui-init.js": "confirmed"
+        "public-api-spec /api-docs/swagger-ui-init.js": "check-by-hand"
       }
     },
     "rate-limit": {

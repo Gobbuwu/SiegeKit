@@ -31,9 +31,9 @@ SiegeKit's own checks already refuse to report what their evidence cannot prove 
    - `pattern-only`: the decision rests on a name rule SiegeKit cannot check further.
 3. **Severity, exit codes, finding counts and fingerprints do not change (Q2).** The skill gives `needs_validation` no severity. SiegeKit keeps the severity, because exit codes depend on it (ADR 0009 item 4); the verdict sits beside it.
 4. **The "proved nothing" reads are not findings (Q3).** They stay in the access-control summary; the next step (refuted and inconclusive candidates kept and counted) types them.
-5. **Merging (ADR 0007).** A merged finding keeps the strongest verdict (`confirmed` over `check-by-hand` over `tool`) with that verdict's own blocker and step. The text is still that of the most severe source (issue #95).
+5. **Merging (ADR 0007).** A merged finding keeps the strongest verdict (`confirmed` over `check-by-hand` over `tool`) with that verdict's own blocker and step; at equal verdicts the more severe source's blocker and step go with its text. The text is still that of the most severe source (issue #95). Each source keeps its own `verdict`, so known answers check an own check's verdict even when a tool reported the same finding.
 6. **Known answers (Q4).** Every finding of an own check is listed in `verdicts` with the verdict it is known to get. A different or missing verdict fails the gate, and a tool's finding that is not `tool` fails too. `AnswerFrom` writes them.
-7. **A guard instead of a run-time refusal.** `TestEveryFindingHasAVerdict` reads `cmd` and `internal`. Every `findings.Finding` literal with fields names its `Verdict`, unless its function is on an exact list that sets the verdict before returning. A finding made with `var` or `new` fails. The build plan had `report.json` refuse a finding with no verdict; that was dropped, because it would lose a person's whole report over one missing word, while the guard and the known answers catch the same bug before a release.
+7. **A guard instead of a run-time refusal.** `TestEveryFindingHasAVerdict` reads `cmd` and `internal`. Every `findings.Finding` literal with fields names its `Verdict`, unless its function is on an exact list that sets the verdict before returning. A finding made with `var` or `new` fails, and package-level values are read too. The build plan had `report.json` refuse a finding with no verdict; that was dropped, because it would lose a person's whole report over one missing word, while the guard and the known answers catch the same bug before a release.
 
 ### Verdict of each check
 
@@ -52,9 +52,12 @@ SiegeKit's own checks already refuse to report what their evidence cannot prove 
 | rate-limit pages | `reset-not-limited` with the messages not counted | `check-by-hand`, `outcome-unseen` |
 | rate-limit pages | `code-not-limited` (nothing shows the codes reached the app's check) | `check-by-hand`, `no-control` |
 | login, spray | `login-not-limited` (a right-password login first reached the login code), `spray-not-limited` | `confirmed` |
-| backend-live, storage-write | table or path read, file uploaded | `confirmed` |
-| public-maps | spec or source map served | `confirmed` |
-| backend-rules, Supabase SQL and config, `.env`, weak passwords | static rules evaluated in full | `confirmed` |
+| backend-live | `supabase-table-readable` (the table may hold public data) | `check-by-hand`, `maybe-by-design` |
+| backend-live, storage-write | other reads, file uploaded | `confirmed` |
+| public-maps | `public-api-spec` (an API may be public on purpose) | `check-by-hand`, `maybe-by-design` |
+| public-maps | source map served | `confirmed` |
+| Supabase SQL | `supabase-policy-always-true` that lets through reads only (the message says such a table may be public) | `check-by-hand`, `maybe-by-design` |
+| backend-rules, Supabase SQL and config, `.env`, weak passwords | other static rules evaluated in full | `confirmed` |
 
 The finding messages are unchanged, including the sentence "This is a heuristic, not proof: compare both answers yourself" on a `confirmed` cross-account read with an ID. Rewording it changes what the report says about a high finding; it goes to the M2 milestone check's message review.
 
@@ -66,7 +69,9 @@ The finding messages are unchanged, including the sentence "This is a heuristic,
 | Verdict fields are valid only in the allowed combinations | `TestVerdictErr` |
 | The verdict is not part of the fingerprint | `TestVerdictNotInFingerprint` |
 | A merged finding keeps the strongest verdict with its own blocker | `TestDedupeKeepsStrongestVerdict` |
-| Known answers catch a weaker, a stronger or an unlisted verdict, and a decided tool finding | `TestCompareVerdicts`, `TestLoadRejectsVerdicts` |
+| Known answers catch a weaker, a stronger or an unlisted verdict, and a decided tool finding; they read each source's verdict, skip unstable findings and fall back to the base verdicts for an engine override | `TestCompareVerdicts`, `TestLoadRejectsVerdicts`, `TestVerdictsPerSource`, `TestVerdictsUnstableAndByEngine` |
+| A read-only always-true Supabase policy is `check-by-hand`, a write one `confirmed` | `TestSupabaseRules` |
+| No count line when nothing ran or nothing was found | `TestVerdictSentence` |
 | Report output | The URL-check goldens (`cmd/siegekit/testdata/golden/urlcheck`) and the recorded tool goldens (`internal/runner/testdata/recorded`) gain only the new fields and the count line |
 | The agents guide names every verdict and blocker | `TestAgentsGuideListsEveryField`, `TestAgentsGuideListsEveryBlocker` |
 | The gate apps' own-check verdicts | Gate run [48006350097](https://github.com/Gobbuwu/SiegeKit/actions/runs/48006350097) on 911ad03 failed only on the missing verdicts (every failure line was "known answer is \"\""), with the same verdict for each finding on rootless Podman 5.7.0 and Docker, amd64 and arm64, cgroup v2. Its printed answers filled all 43 fixtures; psf/black's static checks, whose jobs had not finished, were filled from the code (dotenv-gitignore, weak-passwords and backend-rules always confirm). Gate run [48012696951](https://github.com/Gobbuwu/SiegeKit/actions/runs/48012696951) on e494865: all 128 jobs green |

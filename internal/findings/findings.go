@@ -69,6 +69,10 @@ type Location struct {
 type Source struct {
 	Plugin string `json:"plugin"`
 	RuleID string `json:"ruleId"`
+	// Verdict is this source's own verdict, set by Dedupe: a merged
+	// finding shows the strongest, and the known answers compare each
+	// check's own (ADR 0088).
+	Verdict Verdict `json:"verdict,omitempty"`
 }
 
 // Finding is one normalized result.
@@ -125,10 +129,22 @@ const (
 	Confirmed Verdict = "confirmed"
 )
 
-var verdictRank = map[Verdict]int{Tool: 1, CheckByHand: 2, Confirmed: 3}
+// Rank orders verdicts from the weakest (Tool, 1) to the strongest
+// (Confirmed, 3); 0 for anything else.
+func (v Verdict) Rank() int {
+	switch v {
+	case Tool:
+		return 1
+	case CheckByHand:
+		return 2
+	case Confirmed:
+		return 3
+	}
+	return 0
+}
 
 // Valid reports whether v is one of the verdicts.
-func (v Verdict) Valid() bool { return verdictRank[v] > 0 }
+func (v Verdict) Valid() bool { return v.Rank() > 0 }
 
 // Blocker says, as a fixed word, why a CheckByHand finding was not decided.
 type Blocker string
@@ -271,10 +287,15 @@ func Dedupe(in []Finding) []Finding {
 		if f.Fingerprint == "" {
 			f.ComputeFingerprint()
 		}
+		f.Sources = slices.Clone(f.Sources)
+		for k := range f.Sources {
+			if f.Sources[k].Verdict == "" {
+				f.Sources[k].Verdict = f.Verdict
+			}
+		}
 		i, ok := byFP[f.Fingerprint]
 		if !ok {
 			byFP[f.Fingerprint] = len(out)
-			f.Sources = append([]Source(nil), f.Sources...)
 			out = append(out, f)
 			continue
 		}
@@ -301,15 +322,21 @@ func Dedupe(in []Finding) []Finding {
 		}
 		// The strongest verdict stands for the merged finding, with its
 		// own blocker and step (ADR 0088). The kept text may be another
-		// source's; the verdict says that one source decided it.
+		// source's; the verdict says that one source decided it. Of two
+		// equal verdicts, the one whose text is kept gives the step, so a
+		// step never names another finding's check.
 		strong := prev
-		if verdictRank[f.Verdict] > verdictRank[prev.Verdict] {
+		if r := f.Verdict.Rank() - prev.Verdict.Rank(); r > 0 || r == 0 && f.Severity > prev.Severity {
 			strong = f
 		}
 		existing.Verdict, existing.Blocker, existing.Step = strong.Verdict, strong.Blocker, strong.Step
 		for _, s := range f.Sources {
-			if !containsSource(existing.Sources, s) {
+			if k := sourceAt(existing.Sources, s); k < 0 {
 				existing.Sources = append(existing.Sources, s)
+			} else if s.Verdict.Rank() < existing.Sources[k].Verdict.Rank() {
+				// One check, two findings at one key: keep the weaker,
+				// so the key never shows a decision one of them lacks.
+				existing.Sources[k].Verdict = s.Verdict
 			}
 		}
 	}
@@ -334,13 +361,9 @@ func Sort(fs []Finding) {
 	})
 }
 
-func containsSource(list []Source, s Source) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
+// sourceAt is the index of s's plugin and rule in list, or -1.
+func sourceAt(list []Source, s Source) int {
+	return slices.IndexFunc(list, func(x Source) bool { return x.Plugin == s.Plugin && x.RuleID == s.RuleID })
 }
 
 // MaskSecret hides all but the first four characters of a secret value
