@@ -1267,7 +1267,7 @@ jobs:
     # logins Supabase Auth got, so a login the app never ran is seen.
     name: Form logins on Next.js and Supabase Auth (auth on ${{ matrix.engine }}${{ matrix.os == 'ubuntu-24.04-arm' && ', arm64' || '' }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -1295,6 +1295,13 @@ jobs:
         run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/logins" REPO="$GITHUB_WORKSPACE" .github/gate/logins/gate.sh start
       - name: Scan each login
         run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/logins" REPO="$GITHUB_WORKSPACE" .github/gate/logins/gate.sh scan
+      - name: Anti-CSRF forms and linked pages
+        # ADR 0088 (Porchlet issues #83 and #84): ZAP's 10202 on a Server
+        # Action form is info once SiegeKit sees the app refuse another
+        # site's Origin, and medium on a plain form the app runs for any
+        # site; served-secrets reads the pages the start page links and the
+        # form page named with --signup-page.
+        run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/logins" REPO="$GITHUB_WORKSPACE" .github/gate/logins/gate.sh csrf
       - name: Logs
         if: failure()
         run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/logins" REPO="$GITHUB_WORKSPACE" .github/gate/logins/gate.sh logs
