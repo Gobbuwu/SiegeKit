@@ -68,9 +68,9 @@ func TestServedFindsPlantedIssues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The page, two scripts, the map app.js names and the one found next
-	// to vendor.js (ADR 0046).
-	if len(res.Files) != 5 || sess.Tally().Answered() != 5 || res.Probed != 1 || res.NotMap != 0 {
+	// The page, the 3 pages it links (ADR 0088), two scripts, the map
+	// app.js names and the one found next to vendor.js (ADR 0046).
+	if len(res.Files) != 8 || sess.Tally().Answered() != 8 || res.Probed != 1 || res.NotMap != 0 {
 		t.Fatalf("collected %+v", res)
 	}
 	run, err := Run(context.Background(), e, []*manifest.Manifest{gl}, Options{Version: "test", TargetDir: dir, WorkDir: work})
