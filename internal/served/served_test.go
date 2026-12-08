@@ -491,11 +491,37 @@ func TestCollectPages(t *testing.T) {
 	if !slices.Equal(urls, wantFiles) {
 		t.Errorf("files\n%v\nwant\n%v", urls, wantFiles)
 	}
-	if r.Action != 1 || r.NotHTML != 1 || r.OverPages != 0 || r.OtherOrigin != 1 || r.Failed != 0 || len(r.Gaps) != 0 {
+	// A link to another site is no file left out: not counted.
+	if r.Action != 1 || r.NotHTML != 1 || r.OverPages != 0 || r.OtherOrigin != 0 || r.Failed != 0 || len(r.Gaps) != 0 {
 		t.Errorf("result %+v", r)
 	}
 	if !strings.Contains(r.Summary(), "1 linked page(s) whose path or query names an action (ADR 0048), 1 linked page(s) not answered with HTML") {
 		t.Errorf("summary %s", r.Summary())
+	}
+}
+
+// TestCollectPageActions: an action link does not keep its page from
+// being read through a link without the action, is counted once, and a
+// linked page redirected to an action is not followed there (ADR 0048).
+func TestCollectPageActions(t *testing.T) {
+	s := site{
+		"/":         html(`<a href="/items?action=delete">x</a><a href="/items?action=delete">x</a><a href="/items">i</a><a href="/bye">b</a><a href="/go">g</a>`),
+		"/items":    html(`<script src="/items.js"></script>`),
+		"/bye":      {Status: 302, Header: http.Header{"Location": {"/logout"}}},
+		"/go":       {Status: 303, Header: http.Header{"Location": {"/next?action=delete-me"}}},
+		"/items.js": page("i"),
+	}
+	got := useSite(t, s)
+	r, err := Collect(context.Background(), sessFor(t, "http://app.test/"), 0, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/", "/items", "/bye", "/go", "/items.js", "/items.js.map"}
+	if !slices.Equal(*got, want) {
+		t.Errorf("requests\n%v\nwant\n%v", *got, want)
+	}
+	if r.Action != 3 || r.Failed != 0 || len(r.Files) != 3 {
+		t.Errorf("result %+v", r)
 	}
 }
 

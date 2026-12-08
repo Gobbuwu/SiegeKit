@@ -155,11 +155,15 @@ type collector struct {
 	seen     map[string]bool
 	// pages holds the path, with no query, of each page queued or read:
 	// a page is read once, whatever its query (ADR 0088).
-	pages  map[string]bool
-	linked int // linked pages queued, at most MaxPages
+	pages   map[string]bool
+	actions map[string]bool // page links (path and query) that name an action
+	linked  int             // linked pages queued, at most MaxPages
 }
 
-var errLimit = errors.New("request limit reached")
+var (
+	errLimit  = errors.New("request limit reached")
+	errAction = errors.New("redirected to a path that names an action")
+)
 
 // Collect fetches the start page of the session's target, the named pages
 // (absolute URLs on the target's origin, such as --login-page), up to
@@ -170,7 +174,7 @@ var errLimit = errors.New("request limit reached")
 // fetched or a file cannot be written.
 func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string, named []string) (Result, error) {
 	cfg := sess.Config()
-	c := &collector{ctx: ctx, sess: sess, dir: dir, seen: map[string]bool{}, pages: map[string]bool{}}
+	c := &collector{ctx: ctx, sess: sess, dir: dir, seen: map[string]bool{}, pages: map[string]bool{}, actions: map[string]bool{}}
 	if rate > 0 {
 		c.interval = time.Duration(float64(time.Second) / rate)
 	}
@@ -178,7 +182,7 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 	if err != nil {
 		return c.res, err
 	}
-	a, page, _, err := c.get(start)
+	a, page, _, err := c.get(start, false)
 	switch {
 	case ctx.Err() != nil:
 		return c.res, ctx.Err()
@@ -203,7 +207,7 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 			}
 			return
 		}
-		u, ok := c.resolve(base, ref)
+		u, ok := c.resolve(base, ref, kind)
 		if !ok {
 			return
 		}
@@ -215,7 +219,13 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 			case c.pages[p]:
 				return
 			case authz.ActionReason(requestPath(u)) != "":
-				c.res.Action++
+				// Counted once a link; the path stays readable through a
+				// link without the action.
+				if !c.actions[requestPath(u)] {
+					c.actions[requestPath(u)] = true
+					c.res.Action++
+				}
+				return
 			case c.linked == MaxPages:
 				c.res.OverPages++
 				c.gap(report.GapOverLimit, u, fmt.Sprintf("a linked page, not read: over the %d-page limit", MaxPages))
@@ -264,7 +274,7 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 	links(page, a.Body)
 	for i := 0; i < len(queue); i++ {
 		it := queue[i]
-		a, u, o, err := c.get(it.u)
+		a, u, o, err := c.get(it.u, it.kind == Page)
 		// The answer is decided once, by errkind.OutcomeOf (ADR 0076);
 		// a status is read only from a request it found answered.
 		switch {
@@ -281,6 +291,13 @@ func Collect(ctx context.Context, sess *egress.Session, rate float64, dir string
 				c.gap(report.GapOverLimit, left.u, what)
 			}
 			return c.res, nil
+		case errors.Is(err, errAction):
+			// A linked page redirected to an action (ADR 0048): not read.
+			if !c.actions[requestPath(u)] {
+				c.actions[requestPath(u)] = true
+				c.res.Action++
+			}
+			continue
 		case egress.IsBlocked(err):
 			// The host stopped serving the app: the watch reports it, and
 			// the files fetched so far are kept (ADR 0071).
@@ -352,9 +369,9 @@ func isHTML(ct string) bool {
 }
 
 // resolve resolves ref against base and keeps it only on the target's
-// origin. A link elsewhere is counted, not fetched (ADR 0005); data:,
+// origin. A file elsewhere is counted, not fetched (ADR 0005); data:,
 // javascript: and similar are ignored.
-func (c *collector) resolve(base *url.URL, ref string) (*url.URL, bool) {
+func (c *collector) resolve(base *url.URL, ref string, k Kind) (*url.URL, bool) {
 	r, err := url.Parse(ref)
 	if err != nil {
 		return nil, false
@@ -364,7 +381,9 @@ func (c *collector) resolve(base *url.URL, ref string) (*url.URL, bool) {
 		return nil, false
 	}
 	if u.User != nil || !c.sameOrigin(u) {
-		c.res.OtherOrigin++
+		if k != Page { // a link to another site is no file left out
+			c.res.OtherOrigin++
+		}
 		return nil, false
 	}
 	u.Fragment, u.RawFragment = "", ""
@@ -389,7 +408,7 @@ func (c *collector) longRef(base *url.URL, head string) {
 	if k := strings.LastIndexByte(head, '%'); k >= 0 && k > len(head)-3 {
 		head = head[:k] // an escape cut short would not parse
 	}
-	if _, ok := c.resolve(base, head); ok {
+	if _, ok := c.resolve(base, head, Script); ok {
 		c.res.TooLong++
 		c.gap(report.GapTooLarge, base, fmt.Sprintf("links a file with a reference over %d characters, not followed", maxRef))
 	}
@@ -413,8 +432,10 @@ func requestPath(u *url.URL) string {
 
 // get fetches u, following same-origin redirects, and returns the answer,
 // the final URL and the last request's outcome. A request not sent (the
-// cap, or an interrupt while pacing) is errkind.NotSent.
-func (c *collector) get(u *url.URL) (*egress.Answer, *url.URL, errkind.Outcome, error) {
+// cap, or an interrupt while pacing) is errkind.NotSent. For a page, a
+// redirect to a path or query that names an action is not followed: get
+// returns errAction with that URL (ADR 0048).
+func (c *collector) get(u *url.URL, page bool) (*egress.Answer, *url.URL, errkind.Outcome, error) {
 	for hops := 0; ; hops++ {
 		if c.sent >= MaxRequests {
 			return nil, u, errkind.NotSent, errLimit
@@ -442,6 +463,10 @@ func (c *collector) get(u *url.URL) (*egress.Answer, *url.URL, errkind.Outcome, 
 		next := u.ResolveReference(loc)
 		if (next.Scheme != "http" && next.Scheme != "https") || next.User != nil || !c.sameOrigin(next) {
 			return a, u, o, nil // not followed: another origin
+		}
+		next.Fragment, next.RawFragment = "", ""
+		if page && authz.ActionReason(requestPath(next)) != "" {
+			return a, next, errkind.NotSent, errAction
 		}
 		u = next
 	}

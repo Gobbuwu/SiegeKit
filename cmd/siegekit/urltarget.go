@@ -762,7 +762,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		}
 		planned = append(planned, m.ID)
 		fmt.Fprintf(stdout, "  %-20s %s %s: %s\n", m.ID, m.Tool.Name, m.Tool.Version, m.Name)
-		if m.Output.Parser == "sarif-zap" && !*m.Destructive && !o.deployed {
+		if m.Output.Parser == "sarif-zap" && !o.deployed {
 			fmt.Fprintf(stdout, "  %-20s then SiegeKit posts each form it flags for no anti-CSRF token (at most %d) with another site's Origin and the app's own, when the run is confirmed for data changes (ADR 0088)\n", "", runner.MaxOriginForms)
 		}
 	}
@@ -803,7 +803,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	// run. Private and deployed targets were confirmed above; a loopback
 	// target was not, so ask now (owner decision, 2026-11-19). --yes does
 	// not count.
-	// zap's flagged forms are posted only under the same confirmation
+	// The forms zap and zap-active flag are posted only under the same confirmation
 	// (ADR 0088); without it zap still runs, and its alerts say why the
 	// forms were not posted.
 	origin := runner.OriginTest{Allowed: !o.deployed && verification != "loopback"}
@@ -816,7 +816,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			if slices.Contains(planned, m.ID) && *m.Destructive {
 				destructive = append(destructive, m.ID)
 			}
-			if slices.Contains(planned, m.ID) && !*m.Destructive && m.Output.Parser == "sarif-zap" {
+			if slices.Contains(planned, m.ID) && m.Output.Parser == "sarif-zap" {
 				posting = append(posting, m.ID)
 			}
 		}
@@ -825,7 +825,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			warn = append(warn, fmt.Sprintf("%s send(s) attack payloads that can change or delete data in the app at %s.", strings.Join(destructive, ", "), u))
 		}
 		if len(posting) > 0 {
-			warn = append(warn, "SiegeKit posts each form zap flags for no anti-CSRF token with another site's Origin and the app's own, which runs the form's action.")
+			warn = append(warn, fmt.Sprintf("SiegeKit posts each form %s flags for no anti-CSRF token with another site's Origin and the app's own, which runs the form's action.", strings.Join(posting, " or ")))
 		}
 		// URL checks that can lock an account, create data or send emails
 		// (ADR 0010, ADR 0036, ADR 0055 item 8).

@@ -110,6 +110,7 @@ func RunURL(ctx context.Context, run ActiveRunner, selected []*manifest.Manifest
 	}
 	out := &report.Run{SiegeKitVersion: opt.Version, Target: opt.Target.String(), Mode: mode, Started: time.Now().UTC(), Environment: opt.Environment}
 	var all []findings.Finding
+	org := newOriginRun(opt.OriginTest, opt.Deployed)
 	for _, m := range selected {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -118,7 +119,7 @@ func RunURL(ctx context.Context, run ActiveRunner, selected []*manifest.Manifest
 			out.Plugins = append(out.Plugins, u.Result(m.ID, m.Family, m.Tool.Name, m.Tool.Version))
 			continue
 		}
-		f, fs := runActive(ctx, run, m, opt, work)
+		f, fs := runActive(ctx, run, m, opt, org, work)
 		out.Plugins = append(out.Plugins, f.Done())
 		all = append(all, fs...)
 	}
@@ -154,7 +155,7 @@ func SkipCause(m *manifest.Manifest) report.Cause {
 	return report.CauseTargetMode
 }
 
-func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt URLOptions, work string) (*report.Finish, []findings.Finding) {
+func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt URLOptions, org *originRun, work string) (*report.Finish, []findings.Finding) {
 	// The caller renders its reason from the finish's facts (ADR 0075,
 	// ADR 0077).
 	f := report.NewFinish(m.ID, m.Family, m.Tool.Name, m.Tool.Version)
@@ -279,8 +280,17 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		return fail("%v", err)
 	}
 	f.SetUsage(usage(res.Result, spec))
-	readFindings := func() ([]findings.Finding, error) {
-		return readReport(filepath.Join(outDir, m.Output.File), m, nil, rc)
+	zapAlerts := m.Output.Parser == "sarif-zap"
+	// cut reads the findings of a run cut short: ZAP's flagged forms are
+	// not posted then, and their alerts say why (ADR 0088).
+	cut := func(why string) func() ([]findings.Finding, error) {
+		return func() ([]findings.Finding, error) {
+			fs, err := readReport(filepath.Join(outDir, m.Output.File), m, nil, rc)
+			if zapAlerts {
+				notTested(fs, why)
+			}
+			return fs, err
+		}
 	}
 	blocked := res.Block
 	if blocked == nil && res.Stopped == "" {
@@ -293,7 +303,7 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		if res.Stop != "" {
 			f.Stop(report.Stop(res.Stop), res.StopReason)
 		}
-		fs, err := readFindings()
+		fs, err := cut("the host stopped serving the app")()
 		if err != nil {
 			f.Lost(err.Error())
 		}
@@ -301,9 +311,9 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	case res.Stopped != "":
 		// SiegeKit's proxy stopped the run: the target kept failing (ADR
 		// 0018). A run cut short (ADR 0067).
-		return f, stopped(f, report.StopTargetStopped, "stopped by SiegeKit: "+res.Stopped, readFindings)
+		return f, stopped(f, report.StopTargetStopped, "stopped by SiegeKit: "+res.Stopped, cut("the zap plugin was stopped"))
 	case res.Stop != "":
-		return f, stopped(f, report.Stop(res.Stop), res.StopReason, readFindings)
+		return f, stopped(f, report.Stop(res.Stop), res.StopReason, cut("the zap plugin was cut short"))
 	case res.Status == sandbox.Failed:
 		return fail("%s", lastLine(res.Stderr))
 	case res.ExitCode != 0 && !slices.Contains(m.Run.FindingsExitCodes, res.ExitCode):
@@ -313,30 +323,27 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		// tested nothing (ADR 0009).
 		return fail("the target answered no request from the tool")
 	}
-	fs, err := readFindings()
+	fs, err := readReport(filepath.Join(outDir, m.Output.File), m, nil, rc)
 	if err != nil {
 		return fail("%v", err)
 	}
 	f.Ran(len(fs))
-	if m.Output.Parser == "sarif-zap" && hasRule(fs, CSRFRule) {
+	if zapAlerts && hasRule(fs, CSRFRule) {
 		// The forms ZAP flagged for no anti-CSRF token (ADR 0088), under
 		// a watch of their own: the plugin's has ended.
-		test := opt.OriginTest
-		if opt.Deployed { // a backstop: the caller never allows it there
-			test = OriginTest{Why: "the target is deployed, so the zap plugin sends it only GET and HEAD requests (ADR 0023)"}
-		}
 		var w *egress.Unit
-		if test.Allowed {
+		if org.test.Allowed {
 			if w = opt.Watch.Begin(ctx); w.Block() != nil {
-				test = OriginTest{Why: "the host stopped serving the app before SiegeKit could post the forms"}
+				notTested(fs, "the host stopped serving the app before SiegeKit could post the forms")
+				return f, HostBlocked(f, w.Block(), fs)
 			}
 		}
 		pcfg := cfg
-		pcfg.Watch, pcfg.ReadOnly = w, !test.Allowed
+		pcfg.Watch, pcfg.ReadOnly = w, !org.test.Allowed
 		sess := egress.NewSession(pcfg, egress.Hooks{Send: opt.originSend})
-		f.AddGaps(testOrigins(ctx, sess, opt.Limits.Rate, test, fs)...)
+		f.AddGaps(org.apply(ctx, sess, opt.Limits.Rate, fs)...)
 		f.AddTally(sess.Tally())
-		if test.Allowed {
+		if org.test.Allowed {
 			if b := w.End(ctx); b != nil {
 				return f, HostBlocked(f, b, fs)
 			}

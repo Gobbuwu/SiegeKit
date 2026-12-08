@@ -369,7 +369,6 @@ func (r *Run) Counts() map[findings.Severity]int {
 	return c
 }
 
-// Headline is the one-sentence summary at the top of every report.
 // FoundBy counts the run's findings that list the check id as a source,
 // after findings of the same place and rule were merged (findings.Dedupe):
 // what each check's line shows (Porchlet R1 note N3, ADR 0088). A check's
@@ -395,6 +394,7 @@ func (r *Run) MergedNote(p PluginResult) string {
 	return ""
 }
 
+// Headline is the one-sentence summary at the top of every report.
 func (r *Run) Headline() string {
 	h := r.findingsSentence()
 	if f := r.failureSentence(); f != "" {

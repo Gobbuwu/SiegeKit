@@ -134,7 +134,7 @@ func TestOriginTest(t *testing.T) {
 	} {
 		app := &originApp{t: t, posts: map[string]int{}}
 		fs := []findings.Finding{csrfFinding(c.uri, c.tag), {RuleID: "10021", Severity: findings.Low, Message: "other"}}
-		gaps := testOrigins(context.Background(), originSession(t, app, false), 0, OriginTest{Allowed: true}, fs)
+		gaps := newOriginRun(OriginTest{Allowed: true}, false).apply(context.Background(), originSession(t, app, false), 0, fs)
 		if len(gaps) != 0 || fs[0].Severity != c.severity || !strings.Contains(fs[0].Message, c.why) || !strings.HasPrefix(fs[0].Message, "No known Anti-CSRF token was found. ") {
 			t.Errorf("%s: %v %q gaps %v", c.name, fs[0].Severity, fs[0].Message, gaps)
 		}
@@ -152,9 +152,43 @@ func TestOriginTest(t *testing.T) {
 func TestOriginTestNotAllowed(t *testing.T) {
 	app := &originApp{t: t, posts: map[string]int{}}
 	fs := []findings.Finding{csrfFinding("http://app.test:8000/", `<form method="post" action="/next">`)}
-	testOrigins(context.Background(), originSession(t, app, true), 0, OriginTest{Why: "the target is deployed, so only GET and HEAD requests are sent"}, fs)
+	newOriginRun(OriginTest{Why: "the target is deployed, so only GET and HEAD requests are sent"}, false).apply(context.Background(), originSession(t, app, true), 0, fs)
 	if len(app.sent) != 0 || fs[0].Severity != findings.Medium || !strings.HasSuffix(fs[0].Message, "SiegeKit did not test whether the app checks the Origin header of this form instead (ADR 0088): the target is deployed, so only GET and HEAD requests are sent.") {
 		t.Errorf("sent %v, finding %+v", app.sent, fs[0])
+	}
+}
+
+// TestOriginTestOncePerForm: a run posts each form once (ADR 0088): ZAP's
+// alerts for two forms with the same start tag on one page, and zap's and
+// zap-active's alerts for one form, all take the first posts' result, and
+// count once toward the cap.
+func TestOriginTestOncePerForm(t *testing.T) {
+	app := &originApp{t: t, posts: map[string]int{}}
+	sess := originSession(t, app, false)
+	o := newOriginRun(OriginTest{Allowed: true}, false)
+	zap := []findings.Finding{csrfFinding("http://app.test:8000/", `<form method="post" action="/twice">`), csrfFinding("http://app.test:8000/", `<form method="post" action="/twice">`)}
+	active := []findings.Finding{csrfFinding("http://app.test:8000/", `<form method="post" action="/twice">`)}
+	o.apply(context.Background(), sess, 0, zap)
+	o.apply(context.Background(), sess, 0, active)
+	// The two /twice forms posted once, as for one alert ("equal tags").
+	want := []string{"GET /", "POST /twice " + ForeignOrigin + " sid=1", "POST /twice http://app.test:8000 sid=1", "POST /twice " + ForeignOrigin + " sid=1", "POST /twice " + ForeignOrigin + " sid=1"}
+	if strings.Join(app.sent, "|") != strings.Join(want, "|") || o.tested != 1 {
+		t.Errorf("sent %q, tested %d", app.sent, o.tested)
+	}
+	for _, f := range append(zap, active...) {
+		if f.Severity != findings.Medium || !strings.Contains(f.Message, "the app accepted it (200)") {
+			t.Errorf("finding %v %q", f.Severity, f.Message)
+		}
+	}
+}
+
+// TestOriginTestNoReason: a test not allowed with no reason given still
+// says why its forms were not posted.
+func TestOriginTestNoReason(t *testing.T) {
+	fs := []findings.Finding{csrfFinding("http://app.test:8000/", `<form method="post" action="/next">`)}
+	newOriginRun(OriginTest{}, false).apply(context.Background(), nil, 0, fs)
+	if !strings.HasSuffix(fs[0].Message, "(ADR 0088): the run was not confirmed for data changes.") {
+		t.Errorf("message %q", fs[0].Message)
 	}
 }
 
@@ -166,7 +200,7 @@ func TestOriginTestCap(t *testing.T) {
 	for i := range MaxOriginForms + 2 {
 		fs = append(fs, csrfFinding(fmt.Sprintf("http://app.test:8000/p%d?x=1", i), `<form method="post" action="/next">`))
 	}
-	gaps := testOrigins(context.Background(), originSession(t, app, false), 0, OriginTest{Allowed: true}, fs)
+	gaps := newOriginRun(OriginTest{Allowed: true}, false).apply(context.Background(), originSession(t, app, false), 0, fs)
 	if len(app.sent) != MaxOriginForms || len(gaps) != 2 { // each page answers 404: one GET each
 		t.Fatalf("sent %d, gaps %v", len(app.sent), gaps)
 	}
@@ -191,14 +225,23 @@ func TestRunURLOriginTest(t *testing.T) {
 		os.WriteFile(filepath.Join(sp.OutDir, "zap.json"), []byte(sarifReport), 0o600)
 		return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 5}}, nil
 	}
-	for name, allowed := range map[string]bool{"allowed": true, "not allowed": false, "deployed": false} {
+	for name, allowed := range map[string]bool{"allowed": true, "not allowed": false, "deployed": false, "cut short": false} {
 		app := &originApp{t: t, posts: map[string]int{}}
 		opt := urlOpts(t)
 		opt.OriginTest, opt.originSend = OriginTest{Allowed: allowed, Why: "not confirmed"}, app.send
 		if name == "deployed" {
 			opt.Deployed, opt.OriginTest.Allowed = true, true // never posted there
 		}
-		r, err := RunURL(context.Background(), run, []*manifest.Manifest{zap}, opt)
+		runner := run
+		if name == "cut short" {
+			opt.OriginTest.Allowed = true // allowed, but ZAP stopped at its time limit
+			runner = func(ctx context.Context, sp sandbox.Spec, cfg egress.Config) (*ActiveResult, error) {
+				res, err := run(ctx, sp, cfg)
+				res.Result = &sandbox.Result{Status: sandbox.TimedOut, ExitCode: -1, Stop: sandbox.StopTimeLimit, StopReason: "stopped after 600 seconds, its time limit"}
+				return res, err
+			}
+		}
+		r, err := RunURL(context.Background(), runner, []*manifest.Manifest{zap}, opt)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -207,7 +250,16 @@ func TestRunURLOriginTest(t *testing.T) {
 		if !allowed {
 			wantSent, wantSev, wantReq, wantFail = 0, findings.Medium, 5, 0
 		}
-		if len(app.sent) != wantSent || f.Severity != wantSev || p.Status() != "ran" || p.Findings() != 1 || p.Requests() != wantReq || serverErrors(p) != wantFail {
+		wantStatus, why := report.Status("ran"), "not confirmed"
+		switch name {
+		case "allowed":
+			why = "refused the other site's both times"
+		case "deployed":
+			why = "the target is deployed"
+		case "cut short":
+			wantStatus, why = "timed-out", "the zap plugin was cut short"
+		}
+		if len(app.sent) != wantSent || f.Severity != wantSev || p.Status() != wantStatus || !strings.Contains(f.Message, why) || p.Findings() != 1 || p.Requests() != wantReq || serverErrors(p) != wantFail {
 			t.Errorf("%s: sent %v, finding %v %q, row %+v", name, app.sent, f.Severity, f.Message, p)
 		}
 	}

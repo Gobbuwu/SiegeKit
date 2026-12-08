@@ -34,7 +34,7 @@ const (
 	maxOriginAnswer = 2 << 20
 )
 
-// OriginTest says whether the zap plugin's flagged forms may be posted
+// OriginTest says whether the forms ZAP flags may be posted
 // (ADR 0088): the posts run the form's action, so only on local targets
 // whose run a person confirmed for data changes. Why says why not.
 type OriginTest struct {
@@ -61,40 +61,80 @@ func hasRule(fs []findings.Finding, id string) bool {
 	return false
 }
 
-// testOrigins posts the form of each ZAP 10202 finding in fs, sets its
-// severity and message from what the app did, and returns the forms left
-// out for the cap. Findings of other rules are unchanged.
-func testOrigins(ctx context.Context, sess *egress.Session, rate float64, test OriginTest, fs []findings.Finding) []report.Gap {
+// originRun is one run's Origin test, shared by every plugin that reads
+// ZAP's alerts (zap and zap-active): each form is posted once a run, the
+// cap counts the run's forms, and a plugin's later alerts on a form
+// already posted take its result.
+type originRun struct {
+	test   OriginTest
+	tested int
+	seen   map[string]originResult // by page URL and start tag
+}
+
+type originResult struct {
+	v   originVerdict
+	why string
+}
+
+func newOriginRun(test OriginTest, deployed bool) *originRun {
+	if deployed { // a backstop: the caller never allows it there
+		test = OriginTest{Why: "the target is deployed, so SiegeKit sends it only GET and HEAD requests (ADR 0023)"}
+	}
+	return &originRun{test: test, seen: map[string]originResult{}}
+}
+
+// notTested says on each ZAP 10202 finding in fs that its form was not
+// posted, and why.
+func notTested(fs []findings.Finding, why string) {
+	if why == "" {
+		why = "the run was not confirmed for data changes"
+	}
+	for i := range fs {
+		if fs[i].RuleID == CSRFRule {
+			fs[i].Message = strings.TrimSpace(fs[i].Message) + " SiegeKit did not test whether the app checks the Origin header of this form instead (ADR 0088): " + why + "."
+		}
+	}
+}
+
+// apply posts the form of each ZAP 10202 finding in fs, sets its severity
+// and message from what the app did, and returns the forms left out for
+// the cap. Findings of other rules are unchanged.
+func (o *originRun) apply(ctx context.Context, sess *egress.Session, rate float64, fs []findings.Finding) []report.Gap {
+	if !o.test.Allowed {
+		notTested(fs, o.test.Why)
+		return nil
+	}
 	var interval time.Duration
 	if rate > 0 {
 		interval = time.Duration(float64(time.Second) / rate)
 	}
 	var gaps []report.Gap
-	tested := 0
 	for i := range fs {
 		f := &fs[i]
 		if f.RuleID != CSRFRule {
 			continue
 		}
+		key := f.Location.URI + "\x00" + f.Snippet
+		r, ok := o.seen[key]
 		switch {
-		case !test.Allowed:
-			f.Message = strings.TrimSpace(f.Message) + " SiegeKit did not test whether the app checks the Origin header of this form instead (ADR 0088): " + test.Why + "."
-			continue
-		case tested == MaxOriginForms:
+		case ok:
+		case o.tested == MaxOriginForms:
 			u, err := url.Parse(f.Location.URI)
 			if err == nil {
 				gaps = append(gaps, report.Gap{Cause: report.GapOverLimit, Path: report.URLPath(u), Detail: fmt.Sprintf("a form ZAP flagged for no anti-CSRF token, not posted: over the %d-form limit", MaxOriginForms)})
 			}
 			f.Message = strings.TrimSpace(f.Message) + fmt.Sprintf(" SiegeKit did not test whether the app checks the Origin header of this form instead: over the %d-form limit (ADR 0088).", MaxOriginForms)
 			continue
+		default:
+			o.tested++
+			r.v, r.why = postForm(ctx, sess, interval, f.Location.URI, f.Snippet)
+			if ctx.Err() != nil {
+				return gaps
+			}
+			o.seen[key] = r
 		}
-		tested++
-		v, why := postForm(ctx, sess, interval, f.Location.URI, f.Snippet)
-		if ctx.Err() != nil {
-			return gaps
-		}
-		f.Message = strings.TrimSpace(f.Message) + " " + why
-		if v == originProtected {
+		f.Message = strings.TrimSpace(f.Message) + " " + r.why
+		if r.v == originProtected {
 			f.Severity = findings.Info
 		}
 	}
