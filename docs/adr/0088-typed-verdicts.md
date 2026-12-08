@@ -69,7 +69,7 @@ The finding messages are unchanged, including the sentence "This is a heuristic,
 | Known answers catch a weaker, a stronger or an unlisted verdict, and a decided tool finding | `TestCompareVerdicts`, `TestLoadRejectsVerdicts` |
 | Report output | The URL-check goldens (`cmd/siegekit/testdata/golden/urlcheck`) and the recorded tool goldens (`internal/runner/testdata/recorded`) gain only the new fields and the count line |
 | The agents guide names every verdict and blocker | `TestAgentsGuideListsEveryField`, `TestAgentsGuideListsEveryBlocker` |
-| The gate apps' own-check verdicts | Filled from a gate run on this branch (see the M2 record) |
+| The gate apps' own-check verdicts | Gate run [48006350097](https://github.com/Gobbuwu/SiegeKit/actions/runs/48006350097) on 911ad03 failed only on the missing verdicts (every failure line was "known answer is \"\""), with the same verdict for each finding on rootless Podman 5.7.0 and Docker, amd64 and arm64, cgroup v2. Its printed answers filled all 43 fixtures; psf/black's static checks, whose jobs had not finished, were filled from the code (dotenv-gitignore, weak-passwords and backend-rules always confirm). Gate run [48012696951](https://github.com/Gobbuwu/SiegeKit/actions/runs/48012696951) on e494865: all 128 jobs green |
 
 ## Consequences
 
