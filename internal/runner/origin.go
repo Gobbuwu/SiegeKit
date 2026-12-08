@@ -146,9 +146,10 @@ func postForm(ctx context.Context, sess *egress.Session, interval time.Duration,
 		}
 		var answers [3]*egress.Answer
 		var outcomes [3]errkind.Outcome
+		var errs [3]error
 		for k, origin := range []string{ForeignOrigin, t.Origin(), ForeignOrigin} {
 			h.Set("Origin", origin)
-			answers[k], outcomes[k], err = send(http.MethodPost, s.Path, h, s.Body)
+			answers[k], outcomes[k], errs[k] = send(http.MethodPost, s.Path, h, s.Body)
 			if ctx.Err() != nil {
 				return unknown("interrupted")
 			}
@@ -162,15 +163,15 @@ func postForm(ctx context.Context, sess *egress.Session, interval time.Duration,
 		}
 		switch {
 		case outcomes[2] == errkind.Answered && answers[2].Status < 400:
-			return originAccepted, fmt.Sprintf("SiegeKit posted this form to %s with another site's Origin (%s) twice: the first %s and the second was accepted (%d), so a page on another site can send it (ADR 0088).", s.Path, ForeignOrigin, outcomeText(answers[0], outcomes[0], nil), answers[2].Status)
+			return originAccepted, fmt.Sprintf("SiegeKit posted this form to %s with another site's Origin (%s) twice: the first %s and the second was accepted (%d), so a page on another site can send it (ADR 0088).", s.Path, ForeignOrigin, outcomeText(answers[0], outcomes[0], errs[0]), answers[2].Status)
 		case !refused(0) || !refused(2):
 			k := 0
 			if refused(0) {
 				k = 2
 			}
-			verdict, why = originUnknown, fmt.Sprintf("the post to %s with another site's Origin %s", s.Path, outcomeText(answers[k], outcomes[k], nil))
+			verdict, why = originUnknown, fmt.Sprintf("the post to %s with another site's Origin %s", s.Path, outcomeText(answers[k], outcomes[k], errs[k]))
 		case outcomes[1] != errkind.Answered || answers[1].Status >= 400:
-			verdict, why = originUnknown, fmt.Sprintf("the app refused the post to %s with its own Origin too (%s), so the other site's refusal shows nothing", s.Path, outcomeText(answers[1], outcomes[1], nil))
+			verdict, why = originUnknown, fmt.Sprintf("the app refused the post to %s with its own Origin too (%s), so the other site's refusal shows nothing", s.Path, outcomeText(answers[1], outcomes[1], errs[1]))
 		case verdict == originProtected:
 			why = fmt.Sprintf("SiegeKit posted this form to %s with another site's Origin (%s) twice and with the app's own once: the app refused the other site's both times (%d, %d) and accepted its own (%d). The form is protected by a check of the Origin header rather than a token, as Next.js Server Actions and SvelteKit form actions are; browsers send Origin with every cross-site POST (ADR 0088).", s.Path, ForeignOrigin, answers[0].Status, answers[2].Status, answers[1].Status)
 		}
