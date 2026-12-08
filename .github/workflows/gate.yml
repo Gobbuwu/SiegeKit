@@ -227,7 +227,6 @@ jobs:
         engine: [podman, docker]
         # GitHub's ARM Linux runner too (ADR 0060, owner 2026-11-23).
         os: [ubuntu-latest, ubuntu-24.04-arm]
-        bin: [branch, main] # TEMPORARY (PR C rows)
     env:
       SIEGEKIT_ENGINE: ${{ matrix.engine }}
       EXPECT_ENGINE: ${{ matrix.engine == 'podman' && 'podman rootless' || 'docker rootful' }}
@@ -242,15 +241,6 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
-      - name: Main's code (TEMPORARY, PR C rows)
-        # Removed before merge: the "main" leg builds main's code with this
-        # branch's gate scripts.
-        if: ${{ matrix.bin == 'main' }}
-        run: |
-          git fetch -q --depth=1 origin main
-          rm -rf cmd internal
-          git checkout FETCH_HEAD -- cmd internal go.mod go.sum
-          git log -1 --format='main at %H' FETCH_HEAD
       - name: Build
         # Static, because the relay runs this binary in Alpine (ADR 0021).
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
@@ -405,12 +395,6 @@ jobs:
       - name: Juice Shop log
         if: failure()
         run: docker logs juice-shop 2>&1 | tail -50
-      - name: Rows (TEMPORARY, PR C rows)
-        if: ${{ !cancelled() }}
-        run: |
-          echo "ROWS-BEGIN ${{ matrix.bin }}"
-          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, failures, findings}], f10202: [.findings[] | select(.ruleId == "10202") | {u: .location.uri, s: .severity}]}' {}
-          echo "ROWS-END"
 
   headers:
     # ADR 0070 (issue #87): the same scan as the web job, with Juice Shop
@@ -428,7 +412,6 @@ jobs:
       matrix:
         engine: [podman, docker]
         os: [ubuntu-latest, ubuntu-24.04-arm]
-        bin: [branch, main] # TEMPORARY (PR C rows)
     env:
       SIEGEKIT_ENGINE: ${{ matrix.engine }}
       EXPECT_ENGINE: ${{ matrix.engine == 'podman' && 'podman rootless' || 'docker rootful' }}
@@ -443,15 +426,6 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
-      - name: Main's code (TEMPORARY, PR C rows)
-        # Removed before merge: the "main" leg builds main's code with this
-        # branch's gate scripts.
-        if: ${{ matrix.bin == 'main' }}
-        run: |
-          git fetch -q --depth=1 origin main
-          rm -rf cmd internal
-          git checkout FETCH_HEAD -- cmd internal go.mod go.sum
-          git log -1 --format='main at %H' FETCH_HEAD
       - name: Build
         run: |
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
@@ -580,12 +554,6 @@ jobs:
         run: |
           docker logs juice-shop 2>&1 | tail -50
           tail -n 20 "$RUNNER_TEMP/login-gate.out" "$RUNNER_TEMP/gate-requests.log"
-      - name: Rows (TEMPORARY, PR C rows)
-        if: ${{ !cancelled() }}
-        run: |
-          echo "ROWS-BEGIN ${{ matrix.bin }}"
-          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, failures, findings}], f10202: [.findings[] | select(.ruleId == "10202") | {u: .location.uri, s: .severity}]}' {}
-          echo "ROWS-END"
 
   block:
     # ADR 0071 (issue #86): Juice Shop behind a stand-in for a host that
@@ -620,7 +588,6 @@ jobs:
       matrix:
         engine: [podman, docker]
         os: [ubuntu-latest, ubuntu-24.04-arm]
-        bin: [branch, main] # TEMPORARY (PR C rows)
     env:
       SIEGEKIT_ENGINE: ${{ matrix.engine }}
       EXPECT_ENGINE: ${{ matrix.engine == 'podman' && 'podman rootless' || 'docker rootful' }}
@@ -635,15 +602,6 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
-      - name: Main's code (TEMPORARY, PR C rows)
-        # Removed before merge: the "main" leg builds main's code with this
-        # branch's gate scripts.
-        if: ${{ matrix.bin == 'main' }}
-        run: |
-          git fetch -q --depth=1 origin main
-          rm -rf cmd internal
-          git checkout FETCH_HEAD -- cmd internal go.mod go.sum
-          git log -1 --format='main at %H' FETCH_HEAD
       - name: Build
         run: |
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
@@ -806,12 +764,6 @@ jobs:
         run: |
           docker logs juice-shop 2>&1 | tail -50
           tail -n 20 "$RUNNER_TEMP"/*.out "$RUNNER_TEMP"/*.log || true
-      - name: Rows (TEMPORARY, PR C rows)
-        if: ${{ !cancelled() }}
-        run: |
-          echo "ROWS-BEGIN ${{ matrix.bin }}"
-          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, failures, findings}], f10202: [.findings[] | select(.ruleId == "10202") | {u: .location.uri, s: .severity}]}' {}
-          echo "ROWS-END"
 
   writes:
     # ADR 0054: access-control-write (ADR 0049) on real apps, from a real
@@ -1273,7 +1225,6 @@ jobs:
         engine: [podman, docker]
         # GitHub's ARM Linux runner too (ADR 0060, owner 2026-11-23).
         os: [ubuntu-latest, ubuntu-24.04-arm]
-        bin: [branch, main] # TEMPORARY (PR C rows)
     env:
       BACKEND: ${{ matrix.backend }}
       APP_ENGINE: ${{ matrix.engine }}
@@ -1288,15 +1239,6 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
-      - name: Main's code (TEMPORARY, PR C rows)
-        # Removed before merge: the "main" leg builds main's code with this
-        # branch's gate scripts.
-        if: ${{ matrix.bin == 'main' }}
-        run: |
-          git fetch -q --depth=1 origin main
-          rm -rf cmd internal
-          git checkout FETCH_HEAD -- cmd internal go.mod go.sum
-          git log -1 --format='main at %H' FETCH_HEAD
       - name: Build
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
       - name: Emulator and app tools
@@ -1313,12 +1255,6 @@ jobs:
       - name: Storage log
         if: failure()
         run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/storage" REPO="$GITHUB_WORKSPACE" .github/gate/storage/gate.sh logs
-      - name: Rows (TEMPORARY, PR C rows)
-        if: ${{ !cancelled() }}
-        run: |
-          echo "ROWS-BEGIN ${{ matrix.bin }}"
-          find "$RUNNER_TEMP" -name report.json -print0 | sort -z | xargs -0 -r -I{} jq -cS --arg f {} '{f: $f, rows: [.plugins[] | {id, status, requests, failures, findings}], f10202: [.findings[] | select(.ruleId == "10202") | {u: .location.uri, s: .severity}]}' {}
-          echo "ROWS-END"
 
   logins:
     # ADR 0062: login-throttle and login-spray on a Next.js 16 app whose
