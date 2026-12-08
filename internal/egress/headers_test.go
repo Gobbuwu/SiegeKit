@@ -42,6 +42,7 @@ func TestParseExtraHeaders(t *testing.T) {
 		"Upgrade":              "Upgrade: " + bypass,
 		"Content-Length":       "Content-Length: 123456789",
 		"Content-Type":         "Content-Type: " + bypass,
+		"Origin":               "origin: " + bypass,
 		"Proxy-Authorization":  "Proxy-Authorization: " + bypass,
 		"Proxy-Connection":     "proxy-connection: " + bypass,
 		"name given twice":     "X-A: " + bypass + "\nx-a: " + bypass,

@@ -34,6 +34,7 @@ const originPage = `<form method="post" action="/next"><input name="email" value
 <form method="post" action="/both"><button>Go</button></form>
 <form method="post" action="/flaky"><button>Go</button></form>
 <form method="post" action="/busy"><button>Go</button></form>
+<form method="post" action="/walled"><button>Go</button></form>
 <form action="/search"><input name="q"></form>
 <form method="post" action="/twice"><button>Go</button></form>
 <form method="post" action="/twice"><input name="x" value="2"><button>Go</button></form>`
@@ -56,6 +57,11 @@ func (app *originApp) send(_ context.Context, cfg egress.Config, method, path st
 		case "/gone":
 			return answer(404)
 		}
+		if strings.HasPrefix(path, "/m/") { // one multipart form on many pages
+			a, _ := answer(200)
+			a.Body = []byte(`<form method="post" action="/up" enctype="multipart/form-data"><input name="t" value="1"><button>Go</button></form>`)
+			return a, nil
+		}
 		if strings.HasPrefix(path, "/p") { // the cap's pages: one form each
 			a, _ := answer(200)
 			a.Body = []byte(`<form method="post" action="` + strings.TrimSuffix(path, "?x=1") + `/save"><button>Go</button></form>`)
@@ -66,6 +72,16 @@ func (app *originApp) send(_ context.Context, cfg egress.Config, method, path st
 	foreign := h.Get("Origin") == ForeignOrigin
 	app.posts[path]++
 	switch path {
+	case "/walled": // the host's block page from the first post on
+		if foreign || app.posts[path] > 1 {
+			return &egress.Answer{Status: 403, Header: http.Header{}}, &egress.BlockedError{Block: &egress.Block{Reason: "the host answered its block page"}}
+		}
+		return answer(303)
+	case "/up":
+		if foreign {
+			return answer(403)
+		}
+		return answer(303)
 	case "/next":
 		if foreign {
 			return answer(500)
@@ -129,6 +145,7 @@ func TestOriginTest(t *testing.T) {
 			[]string{"GET /", "POST /plain " + ForeignOrigin + " sid=1"}},
 		{"own refused too", page, `<form method="post" action="/both">`, findings.Medium, "could not tell whether the app checks the Origin header of this form instead (ADR 0088): the app refused the post to /both with its own Origin too (answered 500)", nil},
 		{"server error once", page, `<form method="post" action="/flaky">`, findings.Medium, "the first answered 502 and the second was accepted (200)", nil},
+		{"block page", page, `<form method="post" action="/walled">`, findings.Medium, "the post to /walled with another site's Origin answered 403, which SiegeKit took for the host's block page", nil},
 		{"try again", page, `<form method="post" action="/busy">`, findings.Medium, "could not tell whether the app checks the Origin header of this form instead (ADR 0088): the post to /busy with another site's Origin answered 429", nil},
 		{"GET form", page, `<form action="/search">`, findings.Medium, "the form is sent with GET", []string{"GET /"}},
 		{"no such form", page, `<form method="post" action="/elsewhere">`, findings.Medium, "no form with the start tag", []string{"GET /"}},
@@ -183,6 +200,24 @@ func TestOriginTestOncePerForm(t *testing.T) {
 	}
 	for _, f := range append(zap, active...) {
 		if f.Severity != findings.Medium || !strings.Contains(f.Message, "the app accepted it (200)") {
+			t.Errorf("finding %v %q", f.Severity, f.Message)
+		}
+	}
+}
+
+// TestOriginTestOncePerMultipartForm: a multipart form on many pages is
+// posted once, though each body has its own random boundary.
+func TestOriginTestOncePerMultipartForm(t *testing.T) {
+	app := &originApp{t: t, posts: map[string]int{}}
+	o := newOriginRun(OriginTest{Allowed: true}, false)
+	tag := `<form method="post" action="/up" enctype="multipart/form-data">`
+	fs := []findings.Finding{csrfFinding("http://app.test:8000/m/a", tag), csrfFinding("http://app.test:8000/m/b", tag), csrfFinding("http://app.test:8000/m/c", tag)}
+	o.apply(context.Background(), originSession(t, app, false), 0, fs)
+	if app.posts["/up"] != 3 || o.tested != 1 {
+		t.Errorf("sent %q, tested %d", app.sent, o.tested)
+	}
+	for _, f := range fs {
+		if f.Severity != findings.Info {
 			t.Errorf("finding %v %q", f.Severity, f.Message)
 		}
 	}

@@ -53,10 +53,24 @@ const (
 	originAccepted                       // another site's Origin accepted
 )
 
-// TestsOrigin reports whether m reports ZAP's alerts, whose forms flagged
-// for no anti-CSRF token the Origin test posts (ADR 0088): zap and
-// zap-active.
-func TestsOrigin(m *manifest.Manifest) bool { return m.Output.Parser == "sarif-zap" }
+// TestsOrigin reports whether m runs ZAP's passive rules, whose rule 10202
+// flags forms with no anti-CSRF token that the Origin test posts (ADR
+// 0088): zap, not zap-active, which turns them off (passiveScan-config
+// disableAllRules).
+func TestsOrigin(m *manifest.Manifest) bool {
+	if m.Output.Parser != "sarif-zap" {
+		return false
+	}
+	jobs, _ := m.Run.Config["jobs"].([]any)
+	for _, j := range jobs {
+		job, _ := j.(map[string]any)
+		p, _ := job["parameters"].(map[string]any)
+		if job["type"] == "passiveScan-config" && p["disableAllRules"] == true {
+			return false
+		}
+	}
+	return true
+}
 
 // notTestedText starts every message of a form the test did not post.
 const notTestedText = "SiegeKit did not test whether the app checks the Origin header of this form instead"
@@ -69,7 +83,7 @@ type originRun struct {
 	test   OriginTest
 	tested int                     // forms posted, at most MaxOriginForms
 	pages  map[string]originResult // by page URL and start tag
-	forms  map[string]originResult // by request: path, type and body
+	forms  map[string]originResult // by Submission.Key
 }
 
 type originResult struct {
@@ -205,7 +219,7 @@ func (o *originRun) post(ctx context.Context, sess *egress.Session, interval tim
 	}
 	path := pu.RequestURI()
 	page, oc, err := send(http.MethodGet, path, http.Header{"Accept": {webform.HTMLAccept}}, nil)
-	if oc != errkind.Answered {
+	if oc != errkind.Answered || egress.IsBlocked(err) {
 		return couldNotTell("the page %s %s", path, outcomeText(page, oc, err))
 	}
 	if page.Status != http.StatusOK {
@@ -217,7 +231,7 @@ func (o *originRun) post(ctx context.Context, sess *egress.Session, interval tim
 	}
 	res := originResult{v: originProtected}
 	for _, s := range subs {
-		key := s.Path + "\x00" + s.ContentType + "\x00" + string(s.Body)
+		key := s.Key()
 		r, ok := o.forms[key]
 		if !ok {
 			if o.tested == MaxOriginForms {
@@ -251,11 +265,15 @@ type sent struct {
 	err error
 }
 
-func (p sent) accepted() bool { return p.o == errkind.Answered && p.a.Status < 400 }
+// accepted and refused: an answer the watch took for the host's block page
+// is neither (blocked).
+func (p sent) accepted() bool { return p.o == errkind.Answered && !p.blocked() && p.a.Status < 400 }
 
 func (p sent) refused() bool {
-	return p.o == errkind.ServerError || p.o == errkind.Answered && p.a.Status >= 400
+	return !p.blocked() && (p.o == errkind.ServerError || p.o == errkind.Answered && p.a.Status >= 400)
 }
+
+func (p sent) blocked() bool { return egress.IsBlocked(p.err) }
 
 func (p sent) text() string { return outcomeText(p.a, p.o, p.err) }
 
@@ -293,6 +311,9 @@ func postForm(ctx context.Context, send func(string, string, http.Header, []byte
 
 // outcomeText says how a request ended, for messages.
 func outcomeText(a *egress.Answer, o errkind.Outcome, err error) string {
+	if a != nil && egress.IsBlocked(err) {
+		return fmt.Sprintf("answered %d, which SiegeKit took for the host's block page", a.Status)
+	}
 	switch o {
 	case errkind.Answered, errkind.ServerError, errkind.TryAgain:
 		return fmt.Sprintf("answered %d", a.Status)

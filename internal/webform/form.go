@@ -259,7 +259,13 @@ type Submission struct {
 	ContentType string
 	Body        []byte
 	Button      string // the submit button's label, for reports
+	key         string // see Key
 }
+
+// Key names what the submission sends apart from how it is encoded (a
+// multipart body's boundary is random): two submissions with the same key
+// send the same entries to the same path in the same encoding.
+func (f *Submission) Key() string { return f.key }
 
 // Describe says how the form was sent, for reports.
 func (f *Submission) Describe() string {
@@ -441,14 +447,16 @@ func (pg *Page) build(f *form, pageURL *url.URL, t *target.URL, tmpl []Field, fi
 			entries = append(entries, Field{c.name, c.value})
 		}
 	}
+	v := make([]string, len(entries))
+	for i, e := range entries {
+		v[i] = url.QueryEscape(e.Name) + "=" + url.QueryEscape(e.Value)
+	}
+	urlencoded := strings.Join(v, "&")
+	fl.key = fl.Path + "\x00" + ct + "\x00" + urlencoded
 	if ct == "multipart/form-data" {
 		fl.Body, fl.ContentType = multipartBody(entries)
 	} else {
-		v := make([]string, len(entries))
-		for i, e := range entries {
-			v[i] = url.QueryEscape(e.Name) + "=" + url.QueryEscape(e.Value)
-		}
-		fl.Body = []byte(strings.Join(v, "&"))
+		fl.Body = []byte(urlencoded)
 	}
 	return fl, nil
 }

@@ -7,11 +7,10 @@ Environment: <env>
 
 Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
   zap-active           zap 2.17.0: ZAP attack scan (local targets only)
-                       then SiegeKit posts each form it flags for no anti-CSRF token (at most 20) with another site's Origin and the app's own, when the run is confirmed for data changes (ADR 0088)
   access-control       siegekit 0.0.0-dev: replay 1 GET and HEAD request(s) from a.har as account A, as account C, as account B and with no login
                        and every GET route of the OpenAPI spec, if one is given or found, filled with IDs from a.har (at most 500, ADR 0052)
 Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
-zap-active send(s) attack payloads that can change or delete data in the app at http://localhost:3000/. SiegeKit posts each form zap-active flags for no anti-CSRF token with another site's Origin and the app's own, which runs the form's action. Type yes to run them:   zap-active           not run - not confirmed: "yes" was not typed
+zap-active send(s) attack payloads that can change or delete data in the app at http://localhost:3000/. Type yes to run them:   zap-active           not run - not confirmed: "yes" was not typed
 access-control replays requests with the sessions of accounts A (the HAR file's session), B (SIEGEKIT_SESSION_B) and C (SIEGEKIT_SESSION_C). Type "test accounts" to confirm they are test accounts you own, not a real person's:   access-control       not run - not confirmed: "test accounts" was not typed
 
 No checks completed. Nothing was tested.

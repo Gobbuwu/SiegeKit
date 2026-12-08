@@ -26,6 +26,11 @@ func TestBuiltin(t *testing.T) {
 		if m.ID != want[i] {
 			t.Errorf("plugin %d is %q, want %q", i, m.ID, want[i])
 		}
+		// Only zap runs ZAP's passive rules, so only its alerts can hold
+		// forms for the Origin test (ADR 0088).
+		if runner.TestsOrigin(m) != (m.ID == "zap") {
+			t.Errorf("%s: TestsOrigin %v", m.ID, runner.TestsOrigin(m))
+		}
 		// Built-in plugins must be real pins, not test placeholders.
 		for _, a := range m.Tool.Artifacts {
 			if strings.Contains(a.SHA256, strings.Repeat("0", 16)) || strings.Contains(a.Ref, ".invalid") {
