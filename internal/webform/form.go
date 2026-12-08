@@ -46,6 +46,7 @@ type control struct {
 type form struct {
 	attrs    map[string]string
 	controls []*control
+	tag      string // the start tag as written in the page
 }
 
 // Page is what Read found.
@@ -94,6 +95,7 @@ func Read(b []byte) *Page {
 		case endTag(lower, i, "select"):
 			sel = nil
 		}
+		start := i
 		name, attrs, _, end := htmltag.Read(b, lower, i, maxValue)
 		i = end
 		switch name {
@@ -103,7 +105,7 @@ func Read(b []byte) *Page {
 			}
 		case "form":
 			if open < 0 {
-				pg.forms = append(pg.forms, &form{attrs: attrs})
+				pg.forms = append(pg.forms, &form{attrs: attrs, tag: string(b[start:end])})
 				open = len(pg.forms) - 1
 				if id, ok := attrs["id"]; ok {
 					if _, seen := ids[id]; !seen {
@@ -288,6 +290,33 @@ func (pg *Page) Build(pageURL *url.URL, t *target.URL, tmpl []Field, fill *strin
 	if f == nil {
 		return nil, fmt.Errorf("%w: the page has no form with the fields %s (%s)", ErrNoForm, names(tmpl), pg.describe())
 	}
+	return pg.build(f, pageURL, t, tmpl, fill)
+}
+
+// BuildTag fills in, as Build does with no template, every form whose
+// start tag is tag as the page writes it, such as the evidence a scanner
+// quotes for a form (ADR 0088). Forms with equal start tags are all
+// built, in page order; a form nested in another is not one (Read).
+func (pg *Page) BuildTag(pageURL *url.URL, t *target.URL, tag string) ([]*Submission, error) {
+	var out []*Submission
+	for _, f := range pg.forms {
+		if f.tag != tag {
+			continue
+		}
+		s, err := pg.build(f, pageURL, t, nil, nil)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%w: the page has no form with the start tag %q (%s)", ErrNoForm, tag, pg.describe())
+	}
+	return out, nil
+}
+
+// build fills in the form f; see Build.
+func (pg *Page) build(f *form, pageURL *url.URL, t *target.URL, tmpl []Field, fill *strings.Replacer) (*Submission, error) {
 	var submit *control
 	for _, c := range f.controls {
 		if c.isSubmit() {
