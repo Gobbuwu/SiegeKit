@@ -82,5 +82,12 @@ func TestZAPReplay(t *testing.T) {
 		if r := f.Replay; r == nil || r.Technique != findings.Evidence || r.Attack == "" || r.Evidence != f.Snippet || !strings.HasPrefix(r.URL, "http://app.test:") {
 			t.Errorf("%s: %+v", f.RuleID, f.Replay)
 		}
+		// ZAP's own requests carry an empty User-Agent (its attacks copy
+		// the request they start from), which SiegeKit's proxy labels
+		// "SiegeKit/<version>". The User Agent Fuzzer's re-check sends
+		// that same label as its control (ADR 0091).
+		if ua, ok := f.Replay.Header["User-Agent"]; !ok || len(ua) != 1 || ua[0] != "" {
+			t.Errorf("%s: ZAP's User-Agent %q", f.RuleID, ua)
+		}
 	}
 }

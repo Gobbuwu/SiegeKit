@@ -333,8 +333,8 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	}
 	f.Ran(len(fs))
 	// The tool's findings SiegeKit can send again (ADR 0091).
-	fs = recheckFindings(ctx, m, opt, cfg, f, fs)
-	if TestsOrigin(m) {
+	fs, hostBlocked := recheckFindings(ctx, m, opt, cfg, f, fs)
+	if TestsOrigin(m) && !hostBlocked {
 		// The forms ZAP flagged for no anti-CSRF token (ADR 0088).
 		return f, org.run(ctx, opt, cfg, f, fs)
 	}

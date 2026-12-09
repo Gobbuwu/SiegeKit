@@ -51,29 +51,53 @@ type answer struct {
 	a      authz.Answer
 	header http.Header
 	len    int
-	failed bool // a server error (errkind.ServerError)
+	o      errkind.Outcome // Answered or ServerError
 }
 
-// Run re-checks every finding in fs that carries a Replay, in the row f,
-// through sess, at most one request per 1/rate seconds. It returns the
-// findings to report: refuted ones are left out and recorded in f; the
-// others keep their place, with what SiegeKit saw added to their message.
-// Every Replay is cleared, as it can hold a session.
-func Run(ctx context.Context, sess *egress.Session, rate float64, f *report.Finish, fs []findings.Finding) []findings.Finding {
+// Result is what a re-check decided. It is applied to the check's row
+// only once the run's host watch saw no block (ADR 0091): answers read
+// from a block page refute nothing.
+type Result struct {
+	// Findings are the findings to report: the refuted ones left out,
+	// the others in their place, with what SiegeKit saw added to their
+	// message, and every Replay cleared, as it can hold a session.
+	Findings []findings.Finding
+	refuted  []refutation
+	gaps     []report.Gap
+}
+
+type refutation struct {
+	cause report.RefuteCause
+	x     findings.Finding
+	why   string
+}
+
+// Apply records the result in the row f: the gaps, each refuted finding,
+// and the findings kept.
+func (res Result) Apply(f *report.Finish) {
+	f.AddGaps(res.gaps...)
+	for _, r := range res.refuted {
+		f.RefuteFinding(r.cause, r.x, r.why)
+	}
+	f.Keep(len(res.Findings))
+}
+
+// Run re-checks every finding in fs that carries a Replay through sess,
+// at most one request per 1/rate seconds.
+func Run(ctx context.Context, sess *egress.Session, rate float64, fs []findings.Finding) Result {
 	r := &run{sess: sess}
 	if rate > 0 {
 		r.interval = time.Duration(float64(time.Second) / rate)
 	}
 	// What is not re-checked, and the gaps, are known before any request
-	// is sent, so no count is written where answers are compared.
+	// is sent.
 	notes, gaps := plan(fs, sess.Config().Target.Origin())
-	f.AddGaps(gaps...)
-	out := fs[:0:0]
+	out := Result{Findings: fs[:0:0], gaps: gaps}
 	for i, x := range fs {
 		rp := x.Replay
 		x.Replay = nil
 		if rp == nil || ctx.Err() != nil {
-			out = append(out, x)
+			out.Findings = append(out.Findings, x)
 			continue
 		}
 		res := keep(notes[i])
@@ -82,7 +106,7 @@ func Run(ctx context.Context, sess *egress.Session, rate float64, f *report.Fini
 		}
 		switch res.o {
 		case refuted:
-			f.RefuteFinding(res.cause, x, res.why)
+			out.refuted = append(out.refuted, refutation{res.cause, x, res.why})
 			continue
 		case confirmed:
 			x.Verdict = findings.Confirmed
@@ -90,7 +114,7 @@ func Run(ctx context.Context, sess *egress.Session, rate float64, f *report.Fini
 		if res.why != "" {
 			x.Message = strings.TrimSpace(x.Message) + "\n\n" + res.why
 		}
-		out = append(out, x)
+		out.Findings = append(out.Findings, x)
 	}
 	return out
 }
@@ -160,7 +184,7 @@ func (r *run) send(ctx context.Context, rp *findings.Replay, agent, path string,
 	if o != errkind.Answered && o != errkind.ServerError || egress.IsBlocked(err) || a == nil {
 		return answer{}, outcomeText(a, o, err), false
 	}
-	return answer{a: authz.Answer{Status: a.Status, Body: a.Body}, header: a.Header, len: len(a.Body), failed: o == errkind.ServerError}, "", true
+	return answer{a: authz.Answer{Status: a.Status, Body: a.Body}, header: a.Header, len: len(a.Body), o: o}, "", true
 }
 
 // reads is how many times each side of a re-check is sent; a split only
@@ -204,8 +228,10 @@ func decide(xs, ys []answer) authz.Likeness {
 	// A server error shows the app failed, not what it would have shown:
 	// alike answers then refute nothing (an overloaded app answers 503 to
 	// both values of a real injection).
-	if slices.ContainsFunc(slices.Concat(xs, ys), func(a answer) bool { return a.failed }) {
-		return authz.Unclear
+	for _, a := range slices.Concat(xs, ys) {
+		if a.o == errkind.ServerError {
+			return authz.Unclear
+		}
 	}
 	return authz.Alike
 }
@@ -354,10 +380,10 @@ func (r *run) evidence(ctx context.Context, rp *findings.Replay, path string) re
 			inC++
 		}
 	}
-	switch {
-	case inA == 2 && inC == 2:
-		return result{o: refuted, cause: report.RefutedControlMatches, why: "SiegeKit sent the tool's request again and a control with a harmless value in the attack's place, twice each: every answer held the evidence"}
-	case inA == 2 && inC == 0:
+	// Evidence in the control's answers too refutes nothing: a letter can
+	// break a numeric SQL context as the quote did, and an attack an
+	// earlier request stored shows to every request.
+	if inA == 2 && inC == 0 {
 		return result{o: confirmed, why: fmt.Sprintf("SiegeKit confirmed this finding (ADR 0091): it sent %s %s again twice and both answers held the evidence; the same request with the harmless value %q in the attack's place, sent twice, got none.", rp.Method, report.URLGapPath(path), ctl)}
 	}
 	return keep(fmt.Sprintf("SiegeKit re-checked this finding and could not tell (ADR 0091): of 2 answers to the tool's request sent again, %d held the evidence, and of 2 to the control, %d.", inA, inC))
@@ -431,17 +457,30 @@ func swap(path string, body []byte, old, v string) (string, []byte) {
 }
 
 // strip removes every way of writing each value from b, and as a page
-// shows it (HTML-escaped), so an answer that shows the value back does
+// shows it (HTML-escaped, with any of the entities apps write for a quote,
+// or JSON-escaped as \u0027), so an answer that shows the value back does
 // not differ by it.
 func strip(b []byte, values ...string) []byte {
 	for _, v := range values {
-		for _, w := range []string{v, url.QueryEscape(v), url.PathEscape(v), jsonText(v), html.EscapeString(v)} {
+		h := html.EscapeString(v) // &#39; and &#34;
+		ws := []string{v, url.QueryEscape(v), url.PathEscape(v), jsonText(v), h, jsonHTML(v),
+			strings.NewReplacer("&#39;", "&#x27;", "&#34;", "&#x22;").Replace(h),
+			strings.NewReplacer("&#39;", "&apos;", "&#34;", "&quot;").Replace(h),
+			strings.NewReplacer("'", `\u0027`, `"`, `\u0022`).Replace(v)}
+		for _, w := range ws {
 			if w != "" {
 				b = bytes.ReplaceAll(b, []byte(w), nil)
 			}
 		}
 	}
 	return b
+}
+
+// jsonHTML is v inside a JSON string as Go and many servers write it, with
+// <, > and & escaped.
+func jsonHTML(v string) string {
+	t, _ := json.Marshal(v) // a string always encodes
+	return string(t[1 : len(t)-1])
 }
 
 // outcomeText says how a request ended, for messages.

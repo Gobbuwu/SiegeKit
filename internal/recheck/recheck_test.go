@@ -64,7 +64,9 @@ func finding(rule, uri string, rp *findings.Replay) findings.Finding {
 func recheckAll(t *testing.T, a *app, fs ...findings.Finding) ([]findings.Finding, report.PluginResult) {
 	t.Helper()
 	f := report.NewFinish("zap-active", "dast", "zap", "2.17.0")
-	out := Run(context.Background(), session(t, a), 0, f, fs)
+	res := Run(context.Background(), session(t, a), 0, fs)
+	res.Apply(f)
+	out := res.Findings
 	for _, x := range out {
 		if x.Replay != nil {
 			t.Error("a finding kept its Replay")
@@ -290,7 +292,12 @@ func TestEvidence(t *testing.T) {
 		}, "confirmed"},
 		{"every page", "http://app.test:8000/item?id=%27", "", "'", "SQL syntax", func(int, sent) (int, string, http.Header) {
 			return 200, "<p>Help: how to read an SQL syntax error</p>", nil
-		}, "refuted"},
+		}, "kept"},
+		// A letter breaks a numeric SQL context as the quote does: the
+		// control's error is no sign the attack's is not real.
+		{"numeric context", "http://app.test:8000/item?id=1%27", "", "1'", "SQLITE_ERROR", func(int, sent) (int, string, http.Header) {
+			return 500, "SQLITE_ERROR: no such column", nil
+		}, "kept"},
 		{"not seen again", "http://app.test:8000/item?id=%27", "", "'", "SQL syntax", func(int, sent) (int, string, http.Header) {
 			return 200, "fine", nil
 		}, "kept"},
@@ -302,7 +309,7 @@ func TestEvidence(t *testing.T) {
 			}
 			a := &app{serve: c.serve}
 			out, p := recheckAll(t, a, finding("40018", c.url, rp))
-			check(t, c.want, out, p, report.RefutedControlMatches)
+			check(t, c.want, out, p, "")
 			if len(a.got) != 4 {
 				t.Fatalf("%d requests", len(a.got))
 			}
@@ -362,6 +369,21 @@ func check(t *testing.T, want string, out []findings.Finding, p report.PluginRes
 		// as findings do (ADR 0035 item 9).
 		if strings.Contains(out[0].Message, "?q=") || strings.Contains(out[0].Message, "?id=") {
 			t.Errorf("message names the query: %q", out[0].Message)
+		}
+	}
+}
+
+// TestStrip: a value shown back in any of the ways apps write it is
+// removed, so two values' answers do not differ by the value alone.
+func TestStrip(t *testing.T) {
+	v := `x' AND "1"<2`
+	for _, shown := range []string{
+		v, url.QueryEscape(v), url.PathEscape(v),
+		`x&#39; AND &#34;1&#34;&lt;2`, `x&#x27; AND &#x22;1&#x22;&lt;2`, `x&apos; AND &quot;1&quot;&lt;2`,
+		`x' AND \"1\"<2`, `x' AND \"1\"<2`, `x' AND "1"<2`,
+	} {
+		if got := string(strip([]byte("<p>"+shown+"</p>"), v)); got != "<p></p>" {
+			t.Errorf("%s: %q", shown, got)
 		}
 	}
 }

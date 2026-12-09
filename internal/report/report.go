@@ -205,14 +205,10 @@ const (
 	// a condition (SQL's AND 1=1 and AND 1=2) got different answers, where
 	// SiegeKit got the same answer to both, twice (ADR 0091).
 	RefutedNoEffect RefuteCause = "no-effect"
-	// RefutedControlMatches: a tool's finding read from text in the answer
-	// to its attack, where SiegeKit's request with a harmless value in the
-	// attack's place got that text too (ADR 0091).
-	RefutedControlMatches RefuteCause = "control-matches"
 )
 
 // RefuteCauses lists every refute cause, for documentation and tests.
-var RefuteCauses = []RefuteCause{RefutedOtherData, RefutedBlockPage, RefutedByRead, RefutedMethodIgnored, RefutedSameAsControl, RefutedNoEffect, RefutedControlMatches}
+var RefuteCauses = []RefuteCause{RefutedOtherData, RefutedBlockPage, RefutedByRead, RefutedMethodIgnored, RefutedSameAsControl, RefutedNoEffect}
 
 // Candidate is a sign of a finding a check tested further and did not
 // report: refuted, with a RefuteCause, or inconclusive, with a

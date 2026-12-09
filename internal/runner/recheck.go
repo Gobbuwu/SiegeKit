@@ -20,24 +20,28 @@ func rechecks(m *manifest.Manifest, deployed bool) bool {
 
 // recheckFindings re-checks fs's tool findings that carry the request the
 // tool sent, in the plugin's row f, and returns the findings to report.
-func recheckFindings(ctx context.Context, m *manifest.Manifest, opt URLOptions, cfg egress.Config, f *report.Finish, fs []findings.Finding) []findings.Finding {
+// blocked says the host served its block page: the row is stopped, and
+// what the re-check decided is dropped, as answers read from a block page
+// prove nothing.
+func recheckFindings(ctx context.Context, m *manifest.Manifest, opt URLOptions, cfg egress.Config, f *report.Finish, fs []findings.Finding) (_ []findings.Finding, blocked bool) {
 	if !rechecks(m, opt.Deployed) || !hasReplay(fs) {
-		return fs
+		return fs, false
 	}
 	// A watch unit of its own, as the plugin's has ended: its start-page
 	// read sees a host that stopped serving the app since.
 	w := opt.Watch.Begin(ctx)
 	if b := w.Block(); b != nil {
-		return HostBlocked(f, b, fs)
+		return HostBlocked(f, b, fs), true
 	}
 	cfg.Watch = w
 	sess := egress.NewSession(cfg, egress.Hooks{Send: opt.recheckSend})
-	fs = recheck.Run(ctx, sess, opt.Limits.Rate, f, fs)
+	res := recheck.Run(ctx, sess, opt.Limits.Rate, fs)
 	f.AddTally(sess.Tally())
 	if b := w.End(ctx); b != nil {
-		return HostBlocked(f, b, fs)
+		return HostBlocked(f, b, fs), true
 	}
-	return fs
+	res.Apply(f)
+	return res.Findings, false
 }
 
 func hasReplay(fs []findings.Finding) bool {

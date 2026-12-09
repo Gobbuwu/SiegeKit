@@ -204,7 +204,9 @@ func Compare(prev, cur *report.Run) Diff {
 	for _, p := range cur.Plugins {
 		for _, c := range p.Refuted() {
 			if c.Fingerprint != "" {
-				refutedInCur[c.Fingerprint] = true
+				// A tool's fingerprint can be shared by rules (ZAP's is
+				// the URL and the CWE), so the rule is part of the key.
+				refutedInCur[c.Rule+"\x00"+c.Fingerprint] = true
 			}
 		}
 	}
@@ -222,7 +224,7 @@ func Compare(prev, cur *report.Run) Diff {
 			}
 		}
 		switch {
-		case recheck && refutedInCur[f.Fingerprint]:
+		case recheck && refutedInCur[f.RuleID+"\x00"+f.Fingerprint]:
 			d.Refuted = append(d.Refuted, f)
 		case recheck:
 			d.Fixed = append(d.Fixed, f)
