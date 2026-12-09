@@ -727,13 +727,13 @@ jobs:
           set -e
           kill "$(cat "$RUNNER_TEMP/gate.pid")"
           r="$RUNNER_TEMP/c/report.json"
-          jq '.plugins[] | {id, status, stop, reason, requests, findings}' "$r"
+          jq '.plugins[] | {id, status, stop, reason, requests, findings, refuted}' "$r"
           echo "exit code $code"
           test "$code" -eq 3
           blocked=$(grep -c 'page=no blocked=yes' "$RUNNER_TEMP/c.log" || true)
           echo "block pages answered to the check: $blocked"
           test "$blocked" -eq 3
-          jq -e '[.plugins[] | select(.id == "access-control" and .status == "failed" and .stop == "host-blocked" and .requests == 50 and .findings == 4 and (.reason | contains("during this check: after it, the start page answered 403")) and (.reason | contains("; 1 finding(s) read from answers like the block page dropped; the 4 finding(s) reported before the stop are kept")))] | length == 1' "$r"
+          jq -e '[.plugins[] | select(.id == "access-control" and .status == "failed" and .stop == "host-blocked" and .requests == 50 and .findings == 4 and (.reason | contains("during this check: after it, the start page answered 403")) and (.reason | contains("; 1 finding(s) read from answers like the block page dropped; the 4 finding(s) reported before the stop are kept")) and ([.refuted[]? | select(.cause == "block-page" and .detail == "cross-account-read")] | length == 1))] | length == 1' "$r"
           jq -e --arg b "/rest/basket/$A_BASKET" --arg u "/api/Users/$A_USER" '[.findings[] | .ruleId + " " + (.location.uri | ltrimstr("http://127.0.0.1:3000"))] | sort == (["cross-account-read " + $b, "cross-account-read " + $u, "cross-account-read /api/Users", "cross-account-read /api/Complaints"] | sort)' "$r"
       - name: D. Block from ffuf's 1,000th request, on a host that gzips
         run: |

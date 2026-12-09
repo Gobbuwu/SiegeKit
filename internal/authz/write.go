@@ -1631,6 +1631,38 @@ func (r WriteReplay) Severity() (findings.Severity, bool) {
 	return severityOf(r.judge(), r.read())
 }
 
+// refutedBy is why a sent replay that passed the first sign of a write
+// taken was refused after SiegeKit tested it further, or "" (ADR 0090): a
+// PUT, PATCH or DELETE whose page was the one a GET of its URL gets (the
+// method check), or a Server Action's success answer after which A's read
+// showed no change (judge: only an unchanged read refuses an action that
+// took and whose outcome did not refuse it). A refusal the answer itself
+// says is the normal negative, not a candidate; an accepted or
+// undetermined replay is reported.
+func (r WriteReplay) refutedBy() report.RefuteCause {
+	switch {
+	case r.NotSent != "" || r.judge() != vRefused:
+		return ""
+	case r.MethodCheck == methodIgnored:
+		return report.RefutedMethodIgnored
+	case r.Action != "" && r.took() && r.outcomeMatch() != mOther:
+		return report.RefutedByRead
+	}
+	return ""
+}
+
+// RecordWriteCandidates records in f each replay of res that SiegeKit
+// refuted (refutedBy), at the recorded write's path (ADR 0090). Write
+// replays have no inconclusive candidates: an undetermined one is a
+// check-by-hand finding.
+func RecordWriteCandidates(f *report.Finish, res WriteResult) {
+	for _, r := range res.Replays {
+		if c := r.refutedBy(); c != "" {
+			f.Refute(c, r.Path, r.Method+r.op("")+" as "+whoName(r.Who))
+		}
+	}
+}
+
 // cRefused reports whether C's replay was refused in a way that says
 // something about access: it was sent, got a clear answer (clearAnswer)
 // that was not accepted, and carried C's own CSRF token if the write needs

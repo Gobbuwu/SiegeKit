@@ -19,7 +19,9 @@
         "cross-account-read /api/Users/26": "confirmed",
         "cross-account-read /rest/basket/6": "confirmed",
         "no-login-secret /rest/memories/": "check-by-hand"
-      }
+      },
+      "refuted": 0,
+      "inconclusive": 0
     },
     "access-control-write": {
       "status": "skipped",

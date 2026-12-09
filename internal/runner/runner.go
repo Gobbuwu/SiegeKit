@@ -518,11 +518,12 @@ func HostBlocked(f *report.Finish, b *egress.Block, fs []findings.Finding) []fin
 	f.Stop(report.StopHostBlocked, "stopped by SiegeKit: "+b.Reason)
 	kept := fs[:0:0]
 	for _, x := range fs {
-		if !slices.ContainsFunc(x.Answers, func(a findings.Answer) bool { return b.Matches(a.Status, a.Length) }) {
-			kept = append(kept, x)
+		if slices.ContainsFunc(x.Answers, func(a findings.Answer) bool { return b.Matches(a.Status, a.Length) }) {
+			f.DropBlockPage(x.Location.URI, x.RuleID)
+			continue
 		}
+		kept = append(kept, x)
 	}
-	f.Drop(len(fs) - len(kept))
 	f.Keep(len(kept))
 	return kept
 }

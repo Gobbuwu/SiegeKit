@@ -111,6 +111,7 @@ var authzCheck = &Check{
 		} else {
 			fs = authz.Findings(s.Target.Origin(), res, s.HARUser)
 			f.SetResult(res.Summary(h, s.HARUser, authz.Count(res, s.HARUser)))
+			authz.RecordCandidates(f, res, s.HARUser)
 			f.Ran(len(fs))
 		}
 		return f, s.end(ctx, u, f, fs), nil
@@ -188,6 +189,7 @@ var writeCheck = &Check{
 		} else {
 			fs = authz.WriteFindings(s.Target.Origin(), res)
 			f.SetResult(res.WriteSummary(s.Writes))
+			authz.RecordWriteCandidates(f, res)
 			f.Ran(len(fs))
 		}
 		return f, s.end(ctx, u, f, fs), nil

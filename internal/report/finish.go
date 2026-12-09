@@ -3,10 +3,12 @@ package report
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
 	"github.com/Gobbuwu/SiegeKit/internal/errkind"
+	"github.com/Gobbuwu/SiegeKit/internal/findings"
 )
 
 // Finish is the check finish (ADR 0077): the facts about how one check
@@ -47,6 +49,11 @@ type facts struct {
 	RefusedTo []string
 	Gaps      []Gap
 	GapCount  int
+	// Candidates the check tested further and did not report (ADR 0090).
+	Refuted           []Candidate
+	RefutedCount      int
+	Inconclusive      []Candidate
+	InconclusiveCount int
 	// Complete: the check compared what it was given with what it checked
 	// and found nothing left out (ADR 0067).
 	Complete      bool
@@ -105,9 +112,6 @@ func (f *Finish) Keep(findings int) { f.f.Findings = findings }
 // Lost records why a stopped check's findings could not be read.
 func (f *Finish) Lost(why string) { f.f.Lost = why }
 
-// Drop records n findings dropped as read from a block page (ADR 0071).
-func (f *Finish) Drop(n int) { f.f.Dropped += n }
-
 // Problem records what left a check's kept findings incomplete: a check
 // that ran fails (exit code 4) and keeps its findings.
 func (f *Finish) Problem(why string) { f.f.Problems = append(f.f.Problems, why) }
@@ -136,10 +140,39 @@ func (f *Finish) Refused(n int, to []string) {
 // AddGap records g, listing it while fewer than MaxGaps are listed and
 // no gap the same is: items whose names are the same (requests that differ
 // only in their query, ADR 0087) are counted each and listed once.
-func (f *Finish) AddGap(g Gap) {
-	f.f.GapCount++
-	if len(f.f.Gaps) < MaxGaps && !slices.Contains(f.f.Gaps, g) {
-		f.f.Gaps = append(f.f.Gaps, g)
+func (f *Finish) AddGap(g Gap) { listOnce(&f.f.Gaps, &f.f.GapCount, g) }
+
+// Refute records a candidate the check refuted for cause, at the request
+// path p (named as URLGapPath names it), listed as AddGap lists gaps (ADR
+// 0090).
+func (f *Finish) Refute(cause RefuteCause, p, detail string) {
+	listOnce(&f.f.Refuted, &f.f.RefutedCount, Candidate{Cause: string(cause), Path: URLGapPath(p), Detail: detail})
+}
+
+// Inconclusive records a candidate that proved nothing either way, for
+// blocker, at the request path p, as Refute records one (ADR 0090).
+func (f *Finish) Inconclusive(b findings.Blocker, p, detail string) {
+	listOnce(&f.f.Inconclusive, &f.f.InconclusiveCount, Candidate{Cause: string(b), Path: URLGapPath(p), Detail: detail})
+}
+
+// DropBlockPage records a finding at uri, of rule, dropped as read from an
+// answer like the host's block page (ADR 0071 F2): it is counted for the
+// reason and refuted at its URL's path (ADR 0090).
+func (f *Finish) DropBlockPage(uri, rule string) {
+	f.f.Dropped++
+	p := "/"
+	if u, err := url.Parse(uri); err == nil {
+		p = u.EscapedPath()
+	}
+	f.Refute(RefutedBlockPage, p, rule)
+}
+
+// listOnce counts x and lists it while fewer than MaxGaps are listed and
+// no item the same is (ADR 0087).
+func listOnce[T comparable](list *[]T, n *int, x T) {
+	*n++
+	if len(*list) < MaxGaps && !slices.Contains(*list, x) {
+		*list = append(*list, x)
 	}
 }
 
@@ -211,6 +244,7 @@ func (f *Finish) Done() PluginResult {
 		Cause: o.Cause, Findings: o.Findings, Suppressed: o.Suppressed, RepoSettings: o.RepoSettings,
 		IgnoreMarkers: o.IgnoreMarkers, Requests: o.Requests, Refused: o.Refused, RefusedTo: o.RefusedTo,
 		Input: o.Input, Result: o.Result, Gaps: o.Gaps, GapCount: o.GapCount, Usage: o.Usage,
+		Refuted: o.Refuted, RefutedCount: o.RefutedCount, Inconclusive: o.Inconclusive, InconclusiveCount: o.InconclusiveCount,
 	}
 	switch {
 	case len(o.Stops) > 0:
@@ -296,6 +330,7 @@ func (o facts) reason(status Status, findings int) string {
 func (o facts) clone() facts {
 	o.Stops, o.Problems, o.Notes = slices.Clone(o.Stops), slices.Clone(o.Problems), slices.Clone(o.Notes)
 	o.RefusedTo, o.Gaps, o.RepoSettings = slices.Clone(o.RefusedTo), slices.Clone(o.Gaps), slices.Clone(o.RepoSettings)
+	o.Refuted, o.Inconclusive = slices.Clone(o.Refuted), slices.Clone(o.Inconclusive)
 	if o.Usage != nil {
 		u := *o.Usage
 		o.Usage = &u
@@ -400,7 +435,15 @@ type shown struct {
 	Gaps         []Gap        `json:"gaps,omitempty"`
 	GapCount     int          `json:"gapCount,omitempty"`
 	Completeness Completeness `json:"completeness,omitempty"`
-	Usage        *Usage       `json:"usage,omitempty"`
+	// Candidates the check tested further and did not report: refuted,
+	// with a RefuteCause, or inconclusive, with a findings.Blocker; at
+	// most MaxGaps of each are listed, and the counts count them all (ADR
+	// 0090).
+	Refuted           []Candidate `json:"refuted,omitempty"`
+	RefutedCount      int         `json:"refutedCount,omitempty"`
+	Inconclusive      []Candidate `json:"inconclusive,omitempty"`
+	InconclusiveCount int         `json:"inconclusiveCount,omitempty"`
+	Usage             *Usage      `json:"usage,omitempty"`
 	// Failed requests by kind (ADR 0076).
 	Failures *Failures `json:"failures,omitempty"`
 }
@@ -483,6 +526,60 @@ func (p PluginResult) Gaps() []Gap { return slices.Clone(p.s.Gaps) }
 // GapCount counts what the check could not read.
 func (p PluginResult) GapCount() int { return p.s.GapCount }
 
+// Refuted lists the candidates the check refuted, at most MaxGaps.
+func (p PluginResult) Refuted() []Candidate { return slices.Clone(p.s.Refuted) }
+
+// RefutedCount counts the candidates the check refuted.
+func (p PluginResult) RefutedCount() int { return p.s.RefutedCount }
+
+// Inconclusive lists the candidates that proved nothing either way, at
+// most MaxGaps.
+func (p PluginResult) Inconclusive() []Candidate { return slices.Clone(p.s.Inconclusive) }
+
+// InconclusiveCount counts the candidates that proved nothing either way.
+func (p PluginResult) InconclusiveCount() int { return p.s.InconclusiveCount }
+
+// CandidateNote says in one line how many candidates the check refuted
+// and how many proved nothing either way, naming the first of those, the
+// reads to check by hand, or "" (ADR 0090).
+func (p PluginResult) CandidateNote() string {
+	var parts []string
+	if n := p.s.RefutedCount; n > 0 {
+		parts = append(parts, fmt.Sprintf("%d refuted", n))
+	}
+	if n := p.s.InconclusiveCount; n > 0 {
+		names := make([]string, len(p.s.Inconclusive))
+		for i, c := range p.s.Inconclusive {
+			names[i] = itemName(c.Path, c.Cause, c.Detail)
+		}
+		parts = append(parts, fmt.Sprintf("%d proved nothing either way, to check by hand: %s", n, firstNames(n, names)))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, "; ") + fmt.Sprintf(" (report.json lists up to %d of each, each once, with its cause)", MaxGaps)
+}
+
+// itemName names a listed gap or candidate: its path, then its cause and
+// any detail in brackets.
+func itemName(path, cause, detail string) string {
+	n := path + " (" + cause
+	if detail != "" {
+		n += ": " + detail
+	}
+	return n + ")"
+}
+
+// firstNames joins the first five of names, of n items in all.
+func firstNames(n int, names []string) string {
+	const show = 5
+	s := strings.Join(names[:min(show, len(names))], ", ")
+	if shown := min(show, len(names)); n > shown {
+		s += fmt.Sprintf(" and %d more", n-shown)
+	}
+	return s
+}
+
 // Completeness is whether a check that ran showed it checked everything.
 func (p PluginResult) Completeness() Completeness { return p.s.Completeness }
 
@@ -509,18 +606,13 @@ func (p PluginResult) GapNote() string {
 	if p.s.GapCount == 0 {
 		return ""
 	}
-	const show = 5
-	var names []string
-	for _, g := range p.s.Gaps[:min(show, len(p.s.Gaps))] {
-		n := g.Path + " (" + string(g.Cause)
-		if g.Detail != "" {
-			n += ": " + g.Detail
-		}
-		names = append(names, n+")")
+	names := make([]string, len(p.s.Gaps))
+	for i, g := range p.s.Gaps {
+		names[i] = itemName(g.Path, string(g.Cause), g.Detail)
 	}
-	s := fmt.Sprintf("%d not checked: %s", p.s.GapCount, strings.Join(names, ", "))
-	if p.s.GapCount > len(names) {
-		s += fmt.Sprintf(" and %d more (report.json lists up to %d, each once)", p.s.GapCount-len(names), MaxGaps)
+	s := fmt.Sprintf("%d not checked: %s", p.s.GapCount, firstNames(p.s.GapCount, names))
+	if p.s.GapCount > min(5, len(names)) {
+		s += fmt.Sprintf(" (report.json lists up to %d, each once)", MaxGaps)
 	}
 	return s
 }

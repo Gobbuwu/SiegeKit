@@ -177,6 +177,40 @@ func GapsAt(cause GapCause, detail string, paths ...string) []Gap {
 // MaxGaps is how many gaps a check lists; GapCount counts the rest.
 const MaxGaps = 200
 
+// RefuteCause says, as a fixed word, why a check refuted a candidate: a
+// sign of a finding that it tested further and found not to be one (ADR
+// 0090).
+type RefuteCause string
+
+// Refute causes.
+const (
+	// RefutedOtherData: another account's answer had account A's status
+	// and form, but other values outside what differs between A's own
+	// reads: it is not A's data.
+	RefutedOtherData RefuteCause = "other-data"
+	// RefutedBlockPage: a finding read from an answer like the host's
+	// block page (ADR 0071).
+	RefutedBlockPage RefuteCause = "block-page"
+	// RefutedByRead: a write the app answered with success, after which
+	// account A's read showed no change.
+	RefutedByRead RefuteCause = "refused-by-read"
+	// RefutedMethodIgnored: a PUT, PATCH or DELETE got the page a GET of
+	// its URL gets: the app ignored the method.
+	RefutedMethodIgnored RefuteCause = "method-ignored"
+)
+
+// RefuteCauses lists every refute cause, for documentation and tests.
+var RefuteCauses = []RefuteCause{RefutedOtherData, RefutedBlockPage, RefutedByRead, RefutedMethodIgnored}
+
+// Candidate is a sign of a finding a check tested further and did not
+// report: refuted, with a RefuteCause, or inconclusive, with a
+// findings.Blocker (ADR 0090). Path is named as a gap's (URLGapPath).
+type Candidate struct {
+	Cause  string `json:"cause"`
+	Path   string `json:"path"`
+	Detail string `json:"detail,omitempty"`
+}
+
 // Usage is the program memory and processes a check's container used.
 type Usage struct {
 	// MemoryPeak is the highest program memory sampled every 0.2 s, in
@@ -626,7 +660,7 @@ code,pre{font:13px ui-monospace,monospace;white-space:pre-wrap;word-break:break-
 <h2>What was tested</h2>
 <table>
 <tr><th>Check</th><th>Family</th><th>Tool</th><th>Status</th><th>Findings</th></tr>
-{{range .Plugins}}<tr><td>{{.ID}}</td><td>{{.Family}}</td><td>{{.Tool}} {{.Version}}</td><td>{{.Status}}{{if .Reason}}: {{.Reason}}{{end}}{{with .IgnoreNote}}<br>Repository ignores: {{.}}{{end}}{{with .Input}}<br>Tested from: {{.}}{{end}}{{with .Result}}<br>Result: {{.}}{{end}}{{with .Stop}}<br>Cut short: {{.}}{{end}}{{if not .Failures.Empty}}<br>Failures: {{.Failures}}{{end}}{{with .GapNote}}<br>Gaps: {{.}}{{end}}{{if eq .Completeness "not-proven"}}<br>Not proven complete: the tool gives no count of what it read.{{end}}{{if or .Requests .Refused}}<br>Requests answered by the target: {{.Requests}}. Refused by SiegeKit: {{.Refused}}{{if .RefusedTo}} ({{range $i, $d := .RefusedTo}}{{if $i}}, {{end}}<code>{{$d}}</code>{{end}}){{end}}.{{end}}</td><td>{{$.Run.FoundBy .ID}}{{with $.Run.MergedNote .}} ({{.}}){{end}}</td></tr>
+{{range .Plugins}}<tr><td>{{.ID}}</td><td>{{.Family}}</td><td>{{.Tool}} {{.Version}}</td><td>{{.Status}}{{if .Reason}}: {{.Reason}}{{end}}{{with .IgnoreNote}}<br>Repository ignores: {{.}}{{end}}{{with .Input}}<br>Tested from: {{.}}{{end}}{{with .Result}}<br>Result: {{.}}{{end}}{{with .Stop}}<br>Cut short: {{.}}{{end}}{{if not .Failures.Empty}}<br>Failures: {{.Failures}}{{end}}{{with .GapNote}}<br>Gaps: {{.}}{{end}}{{with .CandidateNote}}<br>Not reported: {{.}}{{end}}{{if eq .Completeness "not-proven"}}<br>Not proven complete: the tool gives no count of what it read.{{end}}{{if or .Requests .Refused}}<br>Requests answered by the target: {{.Requests}}. Refused by SiegeKit: {{.Refused}}{{if .RefusedTo}} ({{range $i, $d := .RefusedTo}}{{if $i}}, {{end}}<code>{{$d}}</code>{{end}}){{end}}.{{end}}</td><td>{{$.Run.FoundBy .ID}}{{with $.Run.MergedNote .}} ({{.}}){{end}}</td></tr>
 {{else}}<tr><td colspan="5">No checks were selected.</td></tr>{{end}}
 </table>
 

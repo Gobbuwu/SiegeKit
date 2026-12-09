@@ -563,6 +563,9 @@ func finish(run *report.Run, reportDir string, noSave bool, name string, thresho
 		if n := p.GapNote(); n != "" {
 			line += " (gaps: " + n + ")"
 		}
+		if n := p.CandidateNote(); n != "" {
+			line += " (not reported: " + n + ")"
+		}
 		if p.Completeness() == report.NotProven {
 			line += " (not proven complete)"
 		}
