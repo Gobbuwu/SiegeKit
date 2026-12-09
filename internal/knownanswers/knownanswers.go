@@ -507,10 +507,15 @@ func AnswerFrom(fixture, measured string, r *report.Run, old *Answers) *Answers 
 		if o.Own && len(o.Verdicts) > 0 {
 			c.Verdicts = o.Verdicts
 		}
-		if o.Refuted > 0 {
+		// A count is written when not zero, or when the old answer set it.
+		prev, hasPrev := Check{}, false
+		if old != nil {
+			prev, hasPrev = old.Checks[id]
+		}
+		if o.Refuted > 0 || hasPrev && prev.Refuted != nil {
 			c.Refuted = &o.Refuted
 		}
-		if o.Inconclusive > 0 {
+		if o.Inconclusive > 0 || hasPrev && prev.Inconclusive != nil {
 			c.Inconclusive = &o.Inconclusive
 		}
 		if old != nil {
@@ -533,13 +538,6 @@ func AnswerFrom(fixture, measured string, r *report.Run, old *Answers) *Answers 
 					c.Count = 0
 				}
 				c.MinRequests = prev.MinRequests
-				// A count the answer set stays set, at what this run saw.
-				if prev.Refuted != nil {
-					c.Refuted = &o.Refuted
-				}
-				if prev.Inconclusive != nil {
-					c.Inconclusive = &o.Inconclusive
-				}
 			}
 		}
 		if c.Status == string(report.Skipped) {

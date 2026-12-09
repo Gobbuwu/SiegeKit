@@ -734,6 +734,13 @@ func (r Replay) undetermined(y Answer) (string, findings.Blocker) {
 	if !r.aLike(y) || r.vs(y) != eNone {
 		return "", ""
 	}
+	return r.noneWhy(y)
+}
+
+// noneWhy is undetermined for y that is aLike and that vs found nothing
+// either way about: why, and the blocker, or "" when nothing blocked the
+// comparison.
+func (r Replay) noneWhy(y Answer) (string, findings.Blocker) {
 	b := r.basis()
 	switch {
 	case r.stopped:
@@ -946,40 +953,16 @@ func (r Result) Summary(h *HAR, loginName string, c Counts) string {
 	if skeletons > 0 {
 		notes = append(notes, fmt.Sprintf("%d Next.js router prefetch(es) (Next-Router-Prefetch: 1) not compared: every account gets the route's layout, and the page's own request is compared (issue #96)", skeletons))
 	}
+	// The reads that proved nothing either way, and those refuted, are
+	// on the check's line, not here (ADR 0090: RecordCandidates).
 	var older []string
-	unsure, refuted := 0, 0
 	for _, rp := range r.Replays {
 		if rp.olderRule(loginName) {
 			older = appendOnce(older, rp.Method+" "+pathOf(rp.Path))
 		}
-		e, ok := rp.candidate(loginName)
-		if !ok {
-			continue
-		}
-		switch e.kind {
-		case endReported:
-		case endInconclusive:
-			unsure++
-		case endRefuted:
-			refuted++
-		default:
-			panic("authz: unknown candidate end")
-		}
 	}
 	if len(older) > 0 {
 		notes = append(notes, olderRuleNote("the findings", older))
-	}
-	// Each is listed in the report with its cause (ADR 0090); these count
-	// reads, so a route recorded twice counts twice.
-	var ends []string
-	if unsure > 0 {
-		ends = append(ends, fmt.Sprintf("%d proved nothing either way (check them by hand)", unsure))
-	}
-	if refuted > 0 {
-		ends = append(ends, fmt.Sprintf("%d were refuted", refuted))
-	}
-	if len(ends) > 0 {
-		notes = append(notes, "of the reads whose answer looked like account A's, "+strings.Join(ends, " and ")+", so no finding was made there")
 	}
 	if h != nil {
 		for _, x := range []struct {
@@ -1039,7 +1022,8 @@ func (r Replay) candidate(loginName string) (end, bool) {
 	if !r.holds() {
 		return end{}, false
 	}
-	var ends []end
+	var first end
+	found := false
 	for _, s := range []struct {
 		who   string
 		y     Answer
@@ -1059,7 +1043,7 @@ func (r Replay) candidate(loginName string) (end, bool) {
 		case eChanged:
 			e.kind, e.cause = endRefuted, string(report.RefutedOtherData)
 		default:
-			why, b := r.undetermined(s.y)
+			why, b := r.noneWhy(s.y)
 			if why == "" {
 				// vs found no value that shows A's data outside A's noise,
 				// and nothing blocked the comparison: only on a route with
@@ -1070,18 +1054,14 @@ func (r Replay) candidate(loginName string) (end, bool) {
 				e.kind, e.cause, e.detail = endInconclusive, string(b), e.detail+": "+why
 			}
 		}
-		ends = append(ends, e)
-	}
-	if len(ends) == 0 {
-		return end{}, false
-	}
-	first := ends[0]
-	for _, e := range ends[1:] {
-		if e.kind < first.kind {
-			first = e
+		if !found || e.kind < first.kind {
+			first, found = e, true
+		}
+		if e.kind == endReported {
+			break // nothing counts before a report
 		}
 	}
-	return first, true
+	return first, found
 }
 
 // RecordCandidates records in f each candidate of res that was not

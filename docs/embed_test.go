@@ -22,7 +22,7 @@ func TestAgentsGuideListsEveryField(t *testing.T) {
 	if !strings.Contains(docs.Agents, "currently 1") {
 		t.Error("guide does not state the current schemaVersion")
 	}
-	for _, v := range []any{report.Run{}, report.Environment{}, report.Engine{}, report.Comparison{}, report.PluginResult{}, findings.Finding{}, findings.Location{}, findings.Source{}} {
+	for _, v := range []any{report.Run{}, report.Environment{}, report.Engine{}, report.Comparison{}, report.PluginResult{}, report.Candidate{}, findings.Finding{}, findings.Location{}, findings.Source{}} {
 		rt := reflect.TypeOf(v)
 		for i := range rt.NumField() {
 			name, _, _ := strings.Cut(rt.Field(i).Tag.Get("json"), ",")
@@ -44,6 +44,11 @@ func TestAgentsGuideListsEveryBlocker(t *testing.T) {
 	for _, b := range findings.Blockers {
 		if !strings.Contains(docs.Agents, "`"+string(b)+"`") {
 			t.Errorf("blocker %q is not described in agents.md", b)
+		}
+	}
+	for _, c := range report.RefuteCauses { // ADR 0090
+		if !strings.Contains(docs.Agents, "`"+string(c)+"`") {
+			t.Errorf("refute cause %q is not described in agents.md", c)
 		}
 	}
 }

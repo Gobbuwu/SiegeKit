@@ -169,6 +169,7 @@ func TestLoadRejects(t *testing.T) {
 		"count unstable":  `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran","match":"exact","findings":["x y"],"count":1,"unstable":["z y"],"why":"w"}}}`,
 		"gap unconfirmed": `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran"}},"notMetYet":[{"check":"a","finding":"x","needs":"n"}]}`,
 		"failed no why":   `{"fixture":"f","measured":"m","checks":{"a":{"status":"failed","reason":"r"}}}`,
+		"negative count":  `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran","refuted":-1}}}`,
 	} {
 		p := filepath.Join(t.TempDir(), "a.json")
 		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
@@ -559,15 +560,4 @@ func TestCompareCandidates(t *testing.T) {
 	if got.Inconclusive == nil || *got.Inconclusive != 0 {
 		t.Errorf("AnswerFrom dropped a set count: %v", got.Inconclusive)
 	}
-	if _, err := Load(writeAnswer(t, `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran","refuted":-1}}}`)); err == nil {
-		t.Error("a negative count accepted")
-	}
-}
-
-func writeAnswer(t *testing.T, body string) string {
-	p := filepath.Join(t.TempDir(), "a.json")
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return p
 }

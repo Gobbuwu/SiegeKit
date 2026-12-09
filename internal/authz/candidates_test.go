@@ -35,9 +35,11 @@ func TestEveryCandidateEnds(t *testing.T) {
 			for _, again := range []Answer{a, ok(`{"id":7,"owner":"alice@x.test","total":13}`), ticked, {Status: 500}} {
 				for _, control := range []Answer{{}, ok(`{"error":"none"}`), a} {
 					for _, b := range answers {
-						for _, c := range short {
+						for _, c := range short[1:] {
 							for _, none := range short {
-								for _, tested := range [][2]bool{{true, true}, {true, false}, {false, true}, {false, false}} {
+								// B alone, or B and C: C's ends are B's
+								// with another sender.
+								for _, tested := range [][2]bool{{true, true}, {true, false}} {
 									r := Replay{Request: Request{Method: "GET", Path: path, Header: http.Header{}}, A: a, B: b, C: c, None: none,
 										Again: again, Control: control, BTested: tested[0], CTested: tested[1]}
 									r.noise, r.noiseOK = contentNoise(r.A, r.Again)
@@ -95,10 +97,7 @@ func TestEveryCandidateEnds(t *testing.T) {
 	}
 	res := Result{Replays: all}
 	c := Count(res, login)
-	f := report.NewFinish(ID, Family, "siegekit", "test")
-	RecordCandidates(f, res, login)
-	f.Ran(0)
-	p := f.Done()
+	p := lineOf(res, login)
 	if got := c.Cross + c.BOnly + c.NoLogin + p.RefutedCount() + p.InconclusiveCount(); got != candidates {
 		t.Errorf("reported %d + refuted %d + inconclusive %d = %d, candidates %d", c.Cross+c.BOnly+c.NoLogin, p.RefutedCount(), p.InconclusiveCount(), got, candidates)
 	}
@@ -120,7 +119,6 @@ func TestEveryWriteCandidateEnds(t *testing.T) {
 						for _, blocked := range []bool{false, true} {
 							r := WriteReplay{Write: Write{Method: method, Path: "/items/1", Action: action, RecordedStatus: 200}, Who: AsB, Answer: answer, MethodCheck: mc,
 								Read: true, ReadPath: "/items/1", Before: page, Again: page, After: after, Settle: after, Blocked: blocked, Control: Answer{Status: 404}}
-							r.noise, r.Noisy = nil, false
 							all = append(all, r)
 						}
 					}
@@ -152,4 +150,12 @@ func TestEveryWriteCandidateEnds(t *testing.T) {
 	if got := f.Done().RefutedCount(); got != ends[report.RefutedMethodIgnored]+ends[report.RefutedByRead] {
 		t.Errorf("refuted %d, ends %v", got, ends)
 	}
+}
+
+// lineOf is the line of a check that recorded res's candidates.
+func lineOf(res Result, loginName string) report.PluginResult {
+	f := report.NewFinish(ID, Family, "siegekit", "test")
+	RecordCandidates(f, res, loginName)
+	f.Ran(0)
+	return f.Done()
 }

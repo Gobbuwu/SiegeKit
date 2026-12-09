@@ -39,7 +39,7 @@ func TestCandidates(t *testing.T) {
 	if p.Status() != Ran || p.Completeness() != NotProven || p.Findings() != 0 {
 		t.Errorf("status %q completeness %q findings %d", p.Status(), p.Completeness(), p.Findings())
 	}
-	if got := p.CandidateNote(); got != "204 refuted; 2 proved nothing either way, to check by hand: /a/b (no-control: GET as account C: control not clear) and more (report.json lists up to 200 of each, each once, with its cause)" {
+	if got := p.CandidateNote(); got != "204 refuted; 2 proved nothing either way, to check by hand: /a/b (no-control: GET as account C: control not clear) and 1 more (report.json lists up to 200 of each, each once, with its cause)" {
 		t.Errorf("note %q", got)
 	}
 	var b bytes.Buffer
@@ -70,20 +70,14 @@ func TestCandidates(t *testing.T) {
 }
 
 // TestAgentsGuideListsEveryLineField keeps the guide's description of a
-// report line complete: every field of plugins[] (docs/embed_test.go
-// reaches only exported types) and every refute cause (ADR 0090).
+// report line complete: every field of plugins[], which
+// docs/embed_test.go cannot reach since ADR 0077 made them unexported.
 func TestAgentsGuideListsEveryLineField(t *testing.T) {
-	for _, rt := range []reflect.Type{reflect.TypeFor[shown](), reflect.TypeFor[Candidate]()} {
-		for i := range rt.NumField() {
-			name, _, _ := strings.Cut(rt.Field(i).Tag.Get("json"), ",")
-			if name != "" && name != "-" && !strings.Contains(docs.Agents, "`"+name+"`") {
-				t.Errorf("%s.%s (%q) is not described in agents.md", rt.Name(), rt.Field(i).Name, name)
-			}
-		}
-	}
-	for _, c := range RefuteCauses {
-		if !strings.Contains(docs.Agents, "`"+string(c)+"`") {
-			t.Errorf("refute cause %q is not described in agents.md", c)
+	rt := reflect.TypeFor[shown]()
+	for i := range rt.NumField() {
+		name, _, _ := strings.Cut(rt.Field(i).Tag.Get("json"), ",")
+		if name != "" && name != "-" && !strings.Contains(docs.Agents, "`"+name+"`") {
+			t.Errorf("shown.%s (%q) is not described in agents.md", rt.Field(i).Name, name)
 		}
 	}
 }

@@ -310,15 +310,12 @@ func TestCheck(t *testing.T) {
 	if c := Count(res, "alice@x.test"); c != (Counts{Cross: 3, NoLogin: 1, Secrets: 1}) {
 		t.Errorf("count %+v", c)
 	}
-	if s := res.Summary(h, "alice@x.test", Count(res, "alice@x.test")); s != "replayed 11 request(s) from the HAR file: 3 readable by account B; account C not tested (SIEGEKIT_SESSION_C not set), 1 readable with no login, 1 with secret fields for no login; 1 did not answer account A with 2xx and were not sent further; the findings on 3 route(s) with no ID in the URL rest on the older data rule (values the app chose, as there is no control answer for an ID that does not exist), which can take values the framework writes for account A's data; check them by hand: GET /api/Users, GET /profile, GET /api/me/settings; of the reads whose answer looked like account A's, 1 were refuted, so no finding was made there" {
+	if s := res.Summary(h, "alice@x.test", Count(res, "alice@x.test")); s != "replayed 11 request(s) from the HAR file: 3 readable by account B; account C not tested (SIEGEKIT_SESSION_C not set), 1 readable with no login, 1 with secret fields for no login; 1 did not answer account A with 2xx and were not sent further; the findings on 3 route(s) with no ID in the URL rest on the older data rule (values the app chose, as there is no control answer for an ID that does not exist), which can take values the framework writes for account A's data; check them by hand: GET /api/Users, GET /profile, GET /api/me/settings" {
 		t.Errorf("summary %q", s)
 	}
 	// The logged-out whoami has A's form with other values: refuted, and
 	// listed (ADR 0090).
-	fin := report.NewFinish(ID, Family, "siegekit", "test")
-	RecordCandidates(fin, res, "alice@x.test")
-	fin.Ran(len(fs))
-	if p := fin.Done(); p.RefutedCount() != 1 || p.InconclusiveCount() != 0 || !slices.Equal(p.Refuted(), []report.Candidate{{Cause: "other-data", Path: "/rest/user/whoami", Detail: "GET as no login"}}) {
+	if p := lineOf(res, "alice@x.test"); p.RefutedCount() != 1 || p.InconclusiveCount() != 0 || !slices.Equal(p.Refuted(), []report.Candidate{{Cause: "other-data", Path: "/rest/user/whoami", Detail: "GET as no login"}}) {
 		t.Errorf("refuted %+v, inconclusive %+v", p.Refuted(), p.Inconclusive())
 	}
 	// Without --har-user, no-login reads are not reported.

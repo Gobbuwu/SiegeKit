@@ -54,14 +54,7 @@ func TestNoUsableControlNamed(t *testing.T) {
 		if got := rules(res); len(got) != 0 {
 			t.Errorf("%s: findings %v", name, got)
 		}
-		s := res.Summary(nil, "alice@x.test", Count(res, "alice@x.test"))
-		if !strings.Contains(s, "1 proved nothing either way (check them by hand), so no finding") {
-			t.Errorf("%s: summary %q", name, s)
-		}
-		f := report.NewFinish(ID, Family, "siegekit", "test")
-		RecordCandidates(f, res, "alice@x.test")
-		f.Ran(0)
-		p := f.Done()
+		p := lineOf(res, "alice@x.test")
 		if got := p.Inconclusive(); p.InconclusiveCount() != 1 || len(got) != 1 || got[0].Cause != string(findings.NoControl) || got[0].Path != pathOf(r.Path) || p.RefutedCount() != 0 {
 			t.Errorf("%s: inconclusive %+v, refuted %+v", name, got, p.Refuted())
 		}
@@ -214,19 +207,15 @@ func TestDeployedNoControl(t *testing.T) {
 		}
 		guessed := strings.Contains(strings.Join(*seen, "\n"), "987654321")
 		fs := Findings(srv.URL, res, "alice@x.test")
-		s := res.Summary(h, "alice@x.test", Count(res, "alice@x.test"))
 		if local {
 			if !guessed || len(fs) != 1 || fs[0].RuleID != "cross-account-read" {
 				t.Errorf("local: guessed %v, findings %+v", guessed, fs)
 			}
 			continue
 		}
-		f := report.NewFinish(ID, Family, "siegekit", "test")
-		RecordCandidates(f, res, "alice@x.test")
-		f.Ran(0)
 		want := []report.Candidate{{Cause: "no-control", Path: "/rest/basket/1", Detail: "GET as account B: no control read on a deployed target"}}
-		if guessed || len(fs) != 0 || !strings.Contains(s, "1 proved nothing either way") || !reflect.DeepEqual(f.Done().Inconclusive(), want) {
-			t.Errorf("deployed: guessed %v, findings %+v, summary %q", guessed, fs, s)
+		if p := lineOf(res, "alice@x.test"); guessed || len(fs) != 0 || p.InconclusiveCount() != 1 || !reflect.DeepEqual(p.Inconclusive(), want) {
+			t.Errorf("deployed: guessed %v, findings %+v, inconclusive %+v", guessed, fs, p.Inconclusive())
 		}
 	}
 }
@@ -339,13 +328,7 @@ func TestCandidatePathsHaveNoQuery(t *testing.T) {
 		rs = append(rs, reviewReplay("/api/orders?id="+q, ok(list), ok(list), ok(list), ok(list)))
 	}
 	res := Result{Replays: rs, ATried: 2, BTested: true}
-	if s := res.Summary(nil, "alice@x.test", Count(res, "alice@x.test")); !strings.Contains(s, "2 proved nothing either way (check them by hand), so no finding") {
-		t.Errorf("summary %q", s)
-	}
-	f := report.NewFinish(ID, Family, "siegekit", "test")
-	RecordCandidates(f, res, "alice@x.test")
-	f.Ran(0)
-	p := f.Done()
+	p := lineOf(res, "alice@x.test")
 	want := []report.Candidate{{Cause: string(findings.NoControl), Path: "/api/orders", Detail: "GET as account B: control shows A's answer"}}
 	if got := p.Inconclusive(); p.InconclusiveCount() != 2 || !reflect.DeepEqual(got, want) {
 		t.Errorf("inconclusive %d %+v", p.InconclusiveCount(), got)

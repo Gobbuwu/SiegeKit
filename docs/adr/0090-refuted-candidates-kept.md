@@ -23,7 +23,7 @@ Cloudflare's security-audit skill keeps every candidate it rejects, with the rea
    - Reads of one path that differ only in their query (`/orders?id=1`, `?id=2`) are one entry, counted twice. The old hand-check list kept number and UUID query values (`shownRoute`); ADR 0087's rule (Q3) drops every query value instead, and the person finds the IDs in their own recording.
    The HTML report and the terminal show one line per check: the counts, and the first five inconclusive entries, because those are the reads to check by hand.
 3. **Refute causes** are fixed words (Q2, `report.RefuteCauses`). Inconclusive causes are the finding blockers of ADR 0089.
-4. **The access-control summary** gives only the counts. The list of routes to check by hand moves to `inconclusive`.
+4. **The access-control summary** no longer names the reads that proved nothing. They move to `inconclusive`, and the check's line gives the counts (the build plan kept the counts in the summary too; `/simplify` found them said twice on the same line, so the summary drops them).
 5. **Known answers** gain optional `refuted` and `inconclusive` counts per check (Q4). When set, a count is compared exactly, so a gate app whose check starts dropping a candidate it listed, or deciding one it could not, fails. `AnswerFrom` writes the counts that are not zero, and keeps any count the old answer set. An engine's override keeps the base counts unless it sets its own.
 6. **No change** to severities, exit codes, findings, fingerprints or the run comparison (Q5, Q6). A refuted candidate carries no fingerprint; P1, which can refute a tool's finding, decides whether it needs one.
 
@@ -54,13 +54,13 @@ Rate-limit, login and the pages have no candidates of this kind. A run with fewe
 - **`control-matches` was dropped.** The case it described, a control for an ID that does not exist showing A's answer, is a read that proved nothing. ADR 0074's fresh review M1 kept it undecided, because a cache-buster in the query makes the control select nothing while the page may still be A's own. Calling it refuted would turn a hand-check prompt into a refutation, so it stays inconclusive with `no-control`.
 - **`other-data` and `method-ignored` were added.** They are the two refutations the trace found that the plan's list did not name.
 - **Public pages are not candidates.** A cross-account candidate needs the request with no login refused, as the finding and the old hand-check list did. An answer every client gets, which does not name account A, is not a sign of either rule.
-- **The block-page sentence stays in the reason**, and the refuted entries are added beside it. The gate asserts the sentence, and it still explains a failed check.
+- **The block-page sentence stays in the reason**, and the refuted entries are added beside it. The gate asserts the sentence, and it still explains a failed check. One method, `Finish.DropBlockPage`, counts the drop and refutes it.
 
 ## Evidence
 
 | Claim | Backed by |
 |---|---|
-| Every read candidate ends exactly once, a reported one exactly when a data finding is made, and the counts add up, over 43,008 combinations of answers, controls and second reads; every end is reached, and `noise-only` only on routes with no ID | `TestEveryCandidateEnds` |
+| Every read candidate ends exactly once, a reported one exactly when a data finding is made, and the counts add up, over 16,128 combinations of answers, controls and second reads; every end is reached, and `noise-only` only on routes with no ID | `TestEveryCandidateEnds` |
 | A write replay is never both reported and refuted; both causes are reached and recorded | `TestEveryWriteCandidateEnds` |
 | The cap, the count, the path rule (no query, fragment or path parameter), the JSON round trip, the HTML and the count line; no status, completeness or finding change | `TestCandidates` |
 | The same read with other queries is listed once and counted each; the old summary cases are now inconclusive entries with their blockers | `TestCandidatePathsHaveNoQuery`, `TestNoUsableControlNamed`, `TestDeployedNoControl`, `TestReadThreeStates`, `TestCheck` |
