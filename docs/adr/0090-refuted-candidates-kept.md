@@ -19,8 +19,9 @@ Cloudflare's security-audit skill keeps every candidate it rejects, with the rea
    - at most `MaxGaps` (200) of each;
    - the same entry once, each one counted;
    - `path` is `URLGapPath`, with no query, fragment, path parameter, host or user;
-   - `detail` is the method, the sender and, when inconclusive, the reason. All of these are fixed text, never content from an answer.
-   The HTML report and the terminal show one count line per check ("Not reported: N refuted, M proved nothing either way").
+   - `detail` is the method, the sender and, when inconclusive, the reason; for a write, also the operation the person's recording names (GraphQL operation, method call or Server Action ID), as the write's findings do. None of it comes from an answer.
+   - Reads of one path that differ only in their query (`/orders?id=1`, `?id=2`) are one entry, counted twice. The old hand-check list kept number and UUID query values (`shownRoute`); ADR 0087's rule (Q3) drops every query value instead, and the person finds the IDs in their own recording.
+   The HTML report and the terminal show one line per check: the counts, and the first five inconclusive entries, because those are the reads to check by hand.
 3. **Refute causes** are fixed words (Q2, `report.RefuteCauses`). Inconclusive causes are the finding blockers of ADR 0089.
 4. **The access-control summary** gives only the counts. The list of routes to check by hand moves to `inconclusive`.
 5. **Known answers** gain optional `refuted` and `inconclusive` counts per check (Q4). When set, a count is compared exactly, so a gate app whose check starts dropping a candidate it listed, or deciding one it could not, fails. `AnswerFrom` writes the counts that are not zero, and keeps any count the old answer set. An engine's override keeps the base counts unless it sets its own.

@@ -55,7 +55,7 @@ func TestNoUsableControlNamed(t *testing.T) {
 			t.Errorf("%s: findings %v", name, got)
 		}
 		s := res.Summary(nil, "alice@x.test", Count(res, "alice@x.test"))
-		if !strings.Contains(s, "1 proved nothing either way (check them by hand) and 0 were refuted") {
+		if !strings.Contains(s, "1 proved nothing either way (check them by hand), so no finding") {
 			t.Errorf("%s: summary %q", name, s)
 		}
 		f := report.NewFinish(ID, Family, "siegekit", "test")
@@ -339,7 +339,7 @@ func TestCandidatePathsHaveNoQuery(t *testing.T) {
 		rs = append(rs, reviewReplay("/api/orders?id="+q, ok(list), ok(list), ok(list), ok(list)))
 	}
 	res := Result{Replays: rs, ATried: 2, BTested: true}
-	if s := res.Summary(nil, "alice@x.test", Count(res, "alice@x.test")); !strings.Contains(s, "2 proved nothing either way (check them by hand) and 0 were refuted") {
+	if s := res.Summary(nil, "alice@x.test", Count(res, "alice@x.test")); !strings.Contains(s, "2 proved nothing either way (check them by hand), so no finding") {
 		t.Errorf("summary %q", s)
 	}
 	f := report.NewFinish(ID, Family, "siegekit", "test")

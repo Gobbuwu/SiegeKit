@@ -969,9 +969,17 @@ func (r Result) Summary(h *HAR, loginName string, c Counts) string {
 	if len(older) > 0 {
 		notes = append(notes, olderRuleNote("the findings", older))
 	}
-	if unsure > 0 || refuted > 0 {
-		// Each is listed in the report with its cause (ADR 0090).
-		notes = append(notes, fmt.Sprintf("of the reads whose answer looked like account A's, %d proved nothing either way (check them by hand) and %d were refuted, so no finding was made there", unsure, refuted))
+	// Each is listed in the report with its cause (ADR 0090); these count
+	// reads, so a route recorded twice counts twice.
+	var ends []string
+	if unsure > 0 {
+		ends = append(ends, fmt.Sprintf("%d proved nothing either way (check them by hand)", unsure))
+	}
+	if refuted > 0 {
+		ends = append(ends, fmt.Sprintf("%d were refuted", refuted))
+	}
+	if len(ends) > 0 {
+		notes = append(notes, "of the reads whose answer looked like account A's, "+strings.Join(ends, " and ")+", so no finding was made there")
 	}
 	if h != nil {
 		for _, x := range []struct {

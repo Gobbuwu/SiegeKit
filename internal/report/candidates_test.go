@@ -39,7 +39,7 @@ func TestCandidates(t *testing.T) {
 	if p.Status() != Ran || p.Completeness() != NotProven || p.Findings() != 0 {
 		t.Errorf("status %q completeness %q findings %d", p.Status(), p.Completeness(), p.Findings())
 	}
-	if got := p.CandidateNote(); got != "204 refuted, 2 proved nothing either way (check them by hand); report.json lists each with its cause" {
+	if got := p.CandidateNote(); got != "204 refuted; 2 proved nothing either way, to check by hand: /a/b (no-control: GET as account C: control not clear) and more (report.json lists up to 200 of each, each once, with its cause)" {
 		t.Errorf("note %q", got)
 	}
 	var b bytes.Buffer

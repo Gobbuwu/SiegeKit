@@ -535,19 +535,29 @@ func (p PluginResult) Inconclusive() []Candidate { return slices.Clone(p.s.Incon
 func (p PluginResult) InconclusiveCount() int { return p.s.InconclusiveCount }
 
 // CandidateNote says in one line how many candidates the check refuted
-// and how many proved nothing either way, or "" (ADR 0090).
+// and how many proved nothing either way, naming the first of those, the
+// reads to check by hand, or "" (ADR 0090).
 func (p PluginResult) CandidateNote() string {
 	var parts []string
 	if n := p.s.RefutedCount; n > 0 {
 		parts = append(parts, fmt.Sprintf("%d refuted", n))
 	}
 	if n := p.s.InconclusiveCount; n > 0 {
-		parts = append(parts, fmt.Sprintf("%d proved nothing either way (check them by hand)", n))
+		const show = 5
+		var names []string
+		for _, c := range p.s.Inconclusive[:min(show, len(p.s.Inconclusive))] {
+			names = append(names, c.Path+" ("+c.Cause+": "+c.Detail+")")
+		}
+		s := fmt.Sprintf("%d proved nothing either way, to check by hand: %s", n, strings.Join(names, ", "))
+		if n > len(names) {
+			s += " and more"
+		}
+		parts = append(parts, s)
 	}
 	if len(parts) == 0 {
 		return ""
 	}
-	return strings.Join(parts, ", ") + "; report.json lists each with its cause"
+	return strings.Join(parts, "; ") + fmt.Sprintf(" (report.json lists up to %d of each, each once, with its cause)", MaxGaps)
 }
 
 // Completeness is whether a check that ran showed it checked everything.
