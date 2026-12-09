@@ -18,7 +18,7 @@ Cloudflare's security-audit skill keeps every candidate it rejects, with the rea
 2. **`refuted` and `inconclusive` on each check's line in `report.json`**, each a list of `{cause, path, detail}` with `refutedCount` and `inconclusiveCount` beside them (Q3). They are listed as gaps are (ADR 0087):
    - at most `MaxGaps` (200) of each;
    - the same entry once, each one counted;
-   - `path` is `URLGapPath`, with no query, fragment, path parameter, host or user;
+   - `path` is `URLGapPath`, with no query, fragment, path parameter, host or user, and a swept request is named by its spec template, never by the values SiegeKit filled from account A's recording (`Request.Route`). The security review of this PR found the filled path in the candidate lists; the same fix names a swept request's too-large gap by its template too, which ADR 0087 decided but did not do for that gap;
    - `detail` is the method, the sender and, when inconclusive, the reason; for a write, also the operation the person's recording names (GraphQL operation, method call or Server Action ID), as the write's findings do. None of it comes from an answer.
    - Reads of one path that differ only in their query (`/orders?id=1`, `?id=2`) are one entry, counted twice. The old hand-check list kept number and UUID query values (`shownRoute`); ADR 0087's rule (Q3) drops every query value instead, and the person finds the IDs in their own recording.
    The HTML report and the terminal show one line per check: the counts, and the first five inconclusive entries, because those are the reads to check by hand.
@@ -63,7 +63,7 @@ Rate-limit, login and the pages have no candidates of this kind. A run with fewe
 | Every read candidate ends exactly once, a reported one exactly when a data finding is made, and the counts add up, over 16,128 combinations of answers, controls and second reads; every end is reached, and `noise-only` only on routes with no ID | `TestEveryCandidateEnds` |
 | A write replay is never both reported and refuted; both causes are reached and recorded | `TestEveryWriteCandidateEnds` |
 | The cap, the count, the path rule (no query, fragment or path parameter), the JSON round trip, the HTML and the count line; no status, completeness or finding change | `TestCandidates` |
-| The same read with other queries is listed once and counted each; the old summary cases are now inconclusive entries with their blockers | `TestCandidatePathsHaveNoQuery`, `TestNoUsableControlNamed`, `TestDeployedNoControl`, `TestReadThreeStates`, `TestCheck` |
+| The same read with other queries is listed once and counted each; the old summary cases are now inconclusive entries with their blockers | `TestCandidatePathsHaveNoQuery` (also: a swept candidate is listed by its template), `TestSweptRequestKeepsTemplate`, `TestNoUsableControlNamed`, `TestDeployedNoControl`, `TestReadThreeStates`, `TestCheck` |
 | F2's dropped finding is a refuted `block-page` at its path | `TestHostBlockedAccessControl`; gate job C asserts it on Juice Shop |
 | Hide reaches the new fields | `TestHideEveryField` (it walks every field) |
 | The agents guide describes every field of a report line, and every refute cause | `TestAgentsGuideListsEveryLineField`. It also closes a hole: `TestAgentsGuideListsEveryField` saw no report-line field after ADR 0077 made them unexported |

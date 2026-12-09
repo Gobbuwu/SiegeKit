@@ -13,6 +13,7 @@ package authz
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -92,7 +93,14 @@ type Request struct {
 	Method string
 	Path   string // path and query on the target's origin
 	Header http.Header
+	// Route is the spec's template of a swept request, the name report
+	// lists give it: its filled values are harvested from account A's
+	// recording and may be tokens (ADR 0087). Empty for other requests.
+	Route string
 }
+
+// listed is the path report lists name r by (ADR 0087).
+func (r Request) listed() string { return cmp.Or(r.Route, r.Path) }
 
 // HAR is what was taken from a HAR file.
 type HAR struct {
@@ -512,7 +520,7 @@ func Check(ctx context.Context, sess *egress.Session, reqs []Request, acc Accoun
 			return Answer{}, ctx.Err()
 		}
 		if o == errkind.TooLarge {
-			res.TooLarge = appendOnce(res.TooLarge, report.URLGapPath(r.Path))
+			res.TooLarge = appendOnce(res.TooLarge, report.URLGapPath(r.listed()))
 		}
 		if a != nil && a.Status == http.StatusTooManyRequests {
 			res.Rate429++
@@ -1075,9 +1083,9 @@ func RecordCandidates(f *report.Finish, res Result, loginName string) {
 		switch e.kind {
 		case endReported:
 		case endInconclusive:
-			f.Inconclusive(findings.Blocker(e.cause), r.Path, e.detail)
+			f.Inconclusive(findings.Blocker(e.cause), r.listed(), e.detail)
 		case endRefuted:
-			f.Refute(report.RefuteCause(e.cause), r.Path, e.detail)
+			f.Refute(report.RefuteCause(e.cause), r.listed(), e.detail)
 		default:
 			panic("authz: unknown candidate end")
 		}

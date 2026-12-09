@@ -333,6 +333,15 @@ func TestCandidatePathsHaveNoQuery(t *testing.T) {
 	if got := p.Inconclusive(); p.InconclusiveCount() != 2 || !reflect.DeepEqual(got, want) {
 		t.Errorf("inconclusive %d %+v", p.InconclusiveCount(), got)
 	}
+	// A swept request is listed by its spec template: its filled value
+	// came from A's recording and may be a token (ADR 0087).
+	r := reviewReplay("/api/orders/Ab12Cd34Ef56Gh78", ok(list), ok(`{"data":[{"id":2,"message":"other order"}]}`), ok(list), Answer{Status: 404, Body: []byte("not found")})
+	r.Route = "/api/orders/{token}"
+	p = lineOf(Result{Replays: []Replay{r}, ATried: 1, BTested: true}, "alice@x.test")
+	all := append(p.Refuted(), p.Inconclusive()...)
+	if len(all) != 1 || all[0].Path != "/api/orders/{token}" {
+		t.Errorf("swept candidate listed as %+v", all)
+	}
 }
 
 // Round 3 final review: a flight text row is its whole text, read by its

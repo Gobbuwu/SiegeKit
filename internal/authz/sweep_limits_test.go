@@ -239,3 +239,15 @@ func TestSweepOverLimitIsGap(t *testing.T) {
 		t.Errorf("over %d, gaps %+v", h.SweepOverLimit, h.Gaps)
 	}
 }
+
+// TestSweptRequestKeepsTemplate: a swept request carries its spec
+// template, which report lists (too-large gaps, refuted and inconclusive
+// candidates) name it by instead of the filled path (ADR 0087, ADR 0090).
+func TestSweptRequestKeepsTemplate(t *testing.T) {
+	h := &HAR{Requests: []Request{{Method: "GET", Path: "/api/x", Header: http.Header{"Cookie": {"s=A"}}}}, ids: newIDSet()}
+	h.ids.add("id", "s3ss10nT0ken99")
+	h.AddSweepRoutes([]SpecRoute{{Path: "/u/{id}", Params: []SpecParam{{Name: "id", In: "path", Required: true}}}}, "/v1")
+	if len(h.Requests) != 2 || h.Requests[1].Path != "/v1/u/s3ss10nT0ken99" || h.Requests[1].listed() != "/v1/u/{id}" || h.Requests[0].listed() != "/api/x" {
+		t.Errorf("requests %+v", h.Requests)
+	}
+}

@@ -338,7 +338,7 @@ func (h *HAR) AddSweepRoutes(routes []SpecRoute, base string) {
 				h.leftOut(base+rt.Path, fmt.Sprintf("a swept route, not replayed: over the route sweep's %d-request limit", MaxSweep))
 				continue
 			}
-			h.Requests = append(h.Requests, Request{Method: http.MethodGet, Path: full, Header: session.Clone()})
+			h.Requests = append(h.Requests, Request{Method: http.MethodGet, Path: full, Header: session.Clone(), Route: base + rt.Path})
 			h.FromSweep++
 			if rt.FromCode {
 				h.FromCodeSweep++
