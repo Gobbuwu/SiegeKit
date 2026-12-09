@@ -84,6 +84,9 @@ type Config struct {
 	// Dial and RootCAs replace the network and system roots in tests.
 	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
 	RootCAs *x509.CertPool
+
+	// TEMP-PHASE-A: diagnostic per-request trace callback (gated on SIEGEKIT_ZAP_DIAG_DIR in runner).
+	DiagTrace func(method, uri, userAgent string, status errkind.Status, outcome string, took time.Duration, detail string)
 }
 
 // Stats counts what the proxy did.
@@ -604,11 +607,16 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 	// ends.
 	way := &tried{rt: p.transport, tool: r.Context()}
 	sw := &switchWriter{ResponseWriter: w}
+	start := time.Now() // TEMP-PHASE-A
 	defer func() {
 		f, what := way.facts(sw)
 		f.ToolClosed, f.BodyFailed = r.Context().Err() != nil, body.failed() || sw.err != nil
 		o := errkind.OutcomeOf(f)
 		p.record(o, what)
+		// TEMP-PHASE-A: record raw per-request diagnostic trace when enabled.
+		if p.cfg.DiagTrace != nil {
+			p.cfg.DiagTrace(r.Method, r.URL.RequestURI(), r.Header.Get("User-Agent"), f.Status, diagOutcomeName(o), time.Since(start), what)
+		}
 		if way.unanswered {
 			// As from the target itself, so the tool's own handling of a
 			// host that does not answer still works: on the proxy's own
@@ -1049,4 +1057,24 @@ func (b *toolBody) failed() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.err != nil
+}
+
+// TEMP-PHASE-A: diagOutcomeName formats an Outcome without comparing status or errors.
+func diagOutcomeName(o errkind.Outcome) string {
+	names := [errkind.NumOutcomes]string{
+		errkind.Answered:    "answered",
+		errkind.ServerError: "server_error",
+		errkind.TryAgain:    "try_again",
+		errkind.TooLarge:    "too_large",
+		errkind.Timeout:     "timeout",
+		errkind.Refused:     "refused",
+		errkind.Reset:       "reset",
+		errkind.NoAnswer:    "no_answer",
+		errkind.ToolGaveUp:  "tool_gave_up",
+		errkind.NotSent:     "not_sent",
+	}
+	if o >= 0 && o < errkind.NumOutcomes {
+		return names[o]
+	}
+	return fmt.Sprintf("outcome(%d)", o)
 }

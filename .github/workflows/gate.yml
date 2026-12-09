@@ -406,9 +406,10 @@ jobs:
     # injection (40018) on Gitea's login and sign-up and the User Agent
     # Fuzzer (10104) on its pages, false on all (measured 2026-12-09, DoD 2):
     # the known answer requires them refuted.
+    # TEMP-PHASE-A: 5-iteration diagnostic capture loop to prove root causes.
     name: Re-check ZAP's findings on Gitea (${{ matrix.engine }}${{ matrix.os == 'ubuntu-24.04-arm' && ', arm64' || '' }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -430,48 +431,106 @@ jobs:
       - name: Build
         # Static, because the relay runs this binary in Alpine (ADR 0021).
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
-      - name: Start Gitea
-        run: |
-          img=$(.github/gate/pull.sh docker gitea/gitea@sha256:2edc102cbb636ae1ddac5fa0c715aa5b03079dee13ac6800b2cef6d4e912e718)
-          docker run -d --name gitea -p 127.0.0.1:3001:3000 -e GITEA__security__INSTALL_LOCK=true \
-            -e GITEA__database__DB_TYPE=sqlite3 -e GITEA__server__ROOT_URL=http://127.0.0.1:3001/ "$img"
-          for i in $(seq 1 90); do
-            curl -sf -o /dev/null http://127.0.0.1:3001/ && exit 0
-            sleep 2
-          done
-          docker logs gitea
-          exit 1
       - name: Scan
-        # --authorized-host stands for the owner's confirmation of the
-        # attack scan on this runner's own app (ADR 0005). Exit 0 or 3.
+        # TEMP-PHASE-A: 5-iteration diagnostic capture with fresh Gitea per iteration.
         run: |
           set +e
-          "$RUNNER_TEMP/siegekit" scan --yes --authorized-host 127.0.0.1 --no-save --report-dir "$RUNNER_TEMP/report" --only zap-active http://127.0.0.1:3001/
-          code=$?
-          set -e
-          echo "exit code $code"
-          if [ "$code" -ne 0 ] && [ "$code" -ne 3 ]; then exit 1; fi
-          r="$RUNNER_TEMP/report/report.json"
-          jq -e --arg e "$EXPECT_ENGINE" '.environment.engine | (.name + (if .rootless then " rootless" else " rootful" end)) == $e' "$r"
-          jq '.plugins[] | {id, status, reason, requests, findings, refutedCount, refuted, gaps}' "$r"
-          jq '[.findings[] | {ruleId, verdict, severity, uri: .location.uri}]' "$r"
-          # The re-check's own sentence on each finding it kept, for the
-          # record of what it saw.
-          jq -r '.findings[] | select(.message | contains("SiegeKit")) | "\(.ruleId) \(.location.uri): \(.message | split("\n\n") | last)"' "$r"
+          img=$(.github/gate/pull.sh docker gitea/gitea@sha256:2edc102cbb636ae1ddac5fa0c715aa5b03079dee13ac6800b2cef6d4e912e718)
+          if [ -z "$img" ]; then echo "failed to pull gitea"; exit 1; fi
+          mkdir -p "$RUNNER_TEMP/zap-gitea-diag"
+          loop_start=$(date +%s)
+          any_fail=0
+          for iter in 1 2 3 4 5; do
+            elapsed=$(( $(date +%s) - loop_start ))
+            if [ "$elapsed" -gt 1680 ]; then
+              echo "Phase A time guard reached (${elapsed}s > 1680s); stopping before iter-$iter so upload-artifact runs"
+              break
+            fi
+            idir="$RUNNER_TEMP/zap-gitea-diag/iter-$iter"
+            mkdir -p "$idir/diag" "$idir/report"
+            echo "=== Iteration $iter (elapsed ${elapsed}s) ==="
+            docker rm -f gitea >/dev/null 2>&1 || true
+            docker run -d --name gitea -p 127.0.0.1:3001:3000 -e GITEA__security__INSTALL_LOCK=true \
+              -e GITEA__database__DB_TYPE=sqlite3 -e GITEA__server__ROOT_URL=http://127.0.0.1:3001/ "$img"
+            ready=0
+            for i in $(seq 1 90); do
+              if curl -sf -o /dev/null http://127.0.0.1:3001/; then ready=1; break; fi
+              sleep 2
+            done
+            if [ "$ready" -ne 1 ]; then
+              echo "Gitea failed to start on iter $iter"
+              docker logs gitea > "$idir/gitea.log" 2>&1
+              docker rm -f gitea >/dev/null 2>&1 || true
+              any_fail=1
+              continue
+            fi
+            SIEGEKIT_ZAP_DIAG_DIR="$idir/diag" "$RUNNER_TEMP/siegekit" scan --yes --authorized-host 127.0.0.1 --no-save --report-dir "$idir/report" --only zap-active http://127.0.0.1:3001/
+            code=$?
+            docker logs gitea > "$idir/gitea.log" 2>&1
+            docker rm -f gitea >/dev/null 2>&1 || true
+            echo "iter-$iter exit code: $code"
+            if [ "$code" -ne 0 ] && [ "$code" -ne 3 ]; then any_fail=1; fi
+            r="$idir/report/report.json"
+            if [ -f "$r" ]; then
+              if ! jq -e --arg e "$EXPECT_ENGINE" '.environment.engine | (.name + (if .rootless then " rootless" else " rootful" end)) == $e' "$r" >/dev/null; then
+                echo "iter-$iter engine mismatch"
+                any_fail=1
+              fi
+              go run ./internal/knownanswers/check -answers testdata/known-answers/gitea-url.json -report "$r" -observed "$idir/observed.json" > "$idir/ka.log" 2>&1
+              ka_code=$?
+              cat "$idir/ka.log"
+              if [ "$ka_code" -ne 0 ]; then any_fail=1; fi
+            else
+              echo "iter-$iter missing report.json"
+              any_fail=1
+            fi
+            echo "::group::iter-$iter diagnostic summary"
+            if [ -f "$r" ]; then
+              echo "--- report.json .plugins[] ---"
+              jq '.plugins[] | {id, status, reason, requests, refused, refusedTo, failures, usage, findings, refutedCount, gaps}' "$r"
+            fi
+            if [ -f "$idir/diag/zap-stdout.log" ]; then
+              echo "--- zap-stdout.log (automation/progress lines) ---"
+              grep -E 'Job |spider|activeScan|report|Automation|WARN|ERROR|Exception|timed out|minutes' "$idir/diag/zap-stdout.log" | head -200 || true
+            fi
+            if [ -f "$idir/diag/zap.json" ]; then
+              echo "--- zap.json alert breakdown by (ruleId, uri) ---"
+              jq -r '[.runs[0].results[]? | {ruleId, uri: (.locations[0].physicalLocation.artifactLocation.uri // "" | split("?")[0])}] | group_by([.ruleId, .uri]) | map({ruleId: .[0].ruleId, uri: .[0].uri, count: length})' "$idir/diag/zap.json"
+              echo "--- zap.json 90035 or unexpected alerts ---"
+              jq '.runs[0].results[]? | select(.ruleId != "10104" and .ruleId != "10058" and .ruleId != "40018") | {ruleId, level, uri: .locations[0].physicalLocation.artifactLocation.uri, message: .message.text, snippet: .locations[0].physicalLocation.region.snippet.text, attack: (.locations[0].properties.attack // .properties.attack), webRequest}' "$idir/diag/zap.json"
+            fi
+            if [ -f "$idir/diag/egress-requests.log" ]; then
+              echo "--- egress-requests.log summary ---"
+              wc -l "$idir/diag/egress-requests.log"
+              jq -s '{total: length, by_outcome: (group_by(.outcome) | map({(.[0].outcome): length}) | add), non_200_statuses: (map(select(.status != 200) | .status) | group_by(.) | map({status: .[0], count: length}))}' "$idir/diag/egress-requests.log"
+              echo "--- egress distinct method+path+status (first 120) ---"
+              jq -r '"\(.method) \(.uri | split("?")[0]) \(.status)"' "$idir/diag/egress-requests.log" | awk '!seen[$0]++' | head -120
+              echo "--- egress first 40 requests (spider window) ---"
+              head -n 40 "$idir/diag/egress-requests.log"
+            fi
+            if [ -f "$idir/gitea.log" ]; then
+              echo "--- gitea.log non-200 / slow (>100ms) / 2522 / 3318 / login / forgot_password ---"
+              grep -E 'completed .* ([345][0-9]{2} |in [0-9]{3,}(\.[0-9]+)?ms|in [0-9]+(\.[0-9]+)?s )|2522|3318|/user/login|/user/forgot_password' "$idir/gitea.log" | tail -120 || true
+            fi
+            echo "::endgroup::"
+          done
+          echo "$any_fail" > "$RUNNER_TEMP/zap-gitea-diag/failed"
+      - name: Upload diagnostic artifacts
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zap-gitea-diag-${{ matrix.engine }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/zap-gitea-diag
       - name: Known answers
         if: ${{ !cancelled() }}
         run: |
-          set +e
-          go run ./internal/knownanswers/check -answers testdata/known-answers/gitea-url.json -report "$RUNNER_TEMP/report/report.json" -observed "$RUNNER_TEMP/observed.json"
-          code=$?
-          set -e
-          echo "::group::Answer of this run"
-          cat "$RUNNER_TEMP/observed.json"
-          echo "::endgroup::"
-          exit $code
-      - name: Gitea log
-        if: failure()
-        run: docker logs gitea 2>&1 | tail -50
+          for f in "$RUNNER_TEMP"/zap-gitea-diag/iter-*/observed.json; do
+            [ -f "$f" ] || continue
+            echo "::group::$(basename "$(dirname "$f")") observed"
+            cat "$f"
+            echo "::endgroup::"
+          done
+          test "$(cat "$RUNNER_TEMP/zap-gitea-diag/failed" 2>/dev/null || echo 1)" -eq 0
   headers:
     # ADR 0070 (issue #87): the same scan as the web job, with Juice Shop
     # behind a stand-in for Vercel Authentication (.github/gate/headers):
