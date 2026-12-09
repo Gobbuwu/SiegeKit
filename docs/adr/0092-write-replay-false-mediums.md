@@ -48,6 +48,7 @@ Porchlet runs: Porchlet 43d50c5 on a local Supabase stack, its own recorder, thr
 - An action on an object A's recording deleted is a named gap, not a finding. It is untested: a scan that needs it tested must record a flow that leaves the object in place.
 - Run comparisons stop calling SiegeKit's own refutations and block-page drops "fixed".
 - A C replay refused by A's read lowers B's accepted replay of the same write to `b-only-write` (low), as every refusal by A's read already did. An app that deletes in the background, so that A's read is unchanged right after C's DELETE, makes both wrong; the first `/code-review` raised it, and it is the known limit of every read-based refusal, not new here.
+- Accepted by the owner (decision card, 2026-12-09 19:46Z): gate run 48375269246's "Re-check ZAP's findings on Gitea (podman, arm64)" failed. ZAP raised 61 alerts instead of 151 to 165, so 10104 on `/user/login` was missing. This change does not touch the ZAP path ([PR comment](https://github.com/Gobbuwu/SiegeKit/pull/131#issuecomment-7562337852)). It is the second failure of this class on that platform, after 90035 in run 48370808855. Root-causing it is the next M2 item.
 
 ## Alternatives considered
 
