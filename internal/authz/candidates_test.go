@@ -2,8 +2,10 @@ package authz
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 
+	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 )
 
@@ -53,29 +55,36 @@ func TestEveryCandidateEnds(t *testing.T) {
 	for _, r := range all {
 		data := r.Outsider() || r.CrossAccount() || r.NoLogin(login)
 		e, cand := r.candidate(login)
-		if data && (!cand || !e.reported) {
+		if data && (!cand || e.kind != endReported) {
 			t.Fatalf("a reported read is no reported candidate: %+v %+v", r, e)
 		}
 		if !cand {
 			continue
 		}
 		candidates++
-		set := 0
-		for _, b := range []bool{e.reported, e.refuted != "", e.blocker != ""} {
-			if b {
-				set++
-			}
+		if (e.kind == endReported) != data {
+			t.Fatalf("candidate ends %+v, reported %v: %+v", e, data, r)
 		}
-		if set != 1 || e.reported != data {
-			t.Fatalf("candidate ends %d ways (%+v), reported %v: %+v", set, e, data, r)
-		}
-		switch {
-		case e.reported:
+		switch e.kind {
+		case endReported:
 			ends["reported"]++
-		case e.refuted != "":
-			ends[string(e.refuted)]++
+		case endInconclusive:
+			if !findings.Blocker(e.cause).Valid() {
+				t.Fatalf("blocker %q", e.cause)
+			}
+			ends[e.cause]++
+		case endRefuted:
+			if !slices.Contains(report.RefuteCauses, report.RefuteCause(e.cause)) {
+				t.Fatalf("cause %q", e.cause)
+			}
+			// noise-only is decided only where no control can be: a
+			// route with no ID (ADR 0090).
+			if e.cause == string(report.RefutedNoiseOnly) && hasID(r.Path) {
+				t.Fatalf("noise-only on a route with an ID: %+v", r)
+			}
+			ends[e.cause]++
 		default:
-			ends[string(e.blocker)]++
+			t.Fatalf("end kind %d", e.kind)
 		}
 	}
 	// Every end is reached (the table above covers each branch).

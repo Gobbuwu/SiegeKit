@@ -247,9 +247,9 @@ func TestReadThreeStates(t *testing.T) {
 		find bool
 		end  end
 	}{
-		{"same", order("alice", "7"), eSame, true, end{reported: true, detail: "GET as account B"}},
-		{"changed", order("bob", "7"), eChanged, false, end{}}, // another form: no candidate
-		{"none", order("alice", "3"), eNone, false, end{blocker: findings.OutcomeUnseen, detail: "GET as account B: a value none of A's reads showed"}},
+		{"same", order("alice", "7"), eSame, true, end{kind: endReported, detail: "GET as account B"}},
+		{"changed", order("bob", "7"), eChanged, false, end{kind: endKinds}}, // another form: no candidate
+		{"none", order("alice", "3"), eNone, false, end{kind: endInconclusive, cause: "outcome-unseen", detail: "GET as account B: a value none of A's reads showed"}},
 	} {
 		r := reviewReplay("/orders/7", order("alice", "7"), c.b, order("alice", "5"), notFound)
 		res := Result{Replays: []Replay{r}, ATried: 1, BTested: true}
@@ -259,7 +259,11 @@ func TestReadThreeStates(t *testing.T) {
 		if got := len(rules(res)) == 1; got != c.find {
 			t.Errorf("%s: finding %v", c.name, got)
 		}
-		if got, ok := r.candidate("alice@x.test"); ok != (c.end != end{}) || got != c.end {
+		got, ok := r.candidate("alice@x.test")
+		if !ok {
+			got.kind = endKinds
+		}
+		if got != c.end {
 			t.Errorf("%s: end %+v %v", c.name, got, ok)
 		}
 	}

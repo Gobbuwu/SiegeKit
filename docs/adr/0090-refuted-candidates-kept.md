@@ -30,7 +30,7 @@ Cloudflare's security-audit skill keeps every candidate it rejects, with the rea
 
 | Check | Candidate (first sign) | Ends | Code |
 |---|---|---|---|
-| access-control | A's answer holds data, and an answer with A's status and A's bytes or form (`aLike`, the trigger of A's second read): account C's or B's while the request with no login was refused, or no login's when A's answer names A's login name | reported when `vs` is `eSame` (the findings' own rule); refuted `other-data` when `vs` is `eChanged`; inconclusive when `vs` is `eNone` and `undetermined` names why; refuted `noise-only` when `vs` is `eNone` with nothing blocking the comparison. The last happens only on a route with no ID, where no value the app chose stayed the same between A's reads. Of a replay's senders, a report counts first, then an inconclusive one, then a refutation, each in the order C, B, no login, as `unsure` read them before | `Replay.candidate`, `Replay.undetermined` (`internal/authz/authz.go`) |
+| access-control | A's answer holds data, and an answer with A's status and A's bytes or form (`aLike`, the trigger of A's second read): account C's or B's while the request with no login was refused, or no login's when A's answer names A's login name | reported when `vs` is `eSame` (the findings' own rule); refuted `other-data` when `vs` is `eChanged`; inconclusive when `vs` is `eNone` and `undetermined` names why; refuted `noise-only` when `vs` is `eNone` with nothing blocking the comparison. The last happens only on a route with no ID, where no value the app chose stayed the same between A's reads. Of a replay's senders, a report counts first, then an inconclusive one, then a refutation, each in the order C, B, no login, as `unsure` read them before | `Replay.candidate` (one typed `endKind` each consumer switches over), `Replay.undetermined` (`internal/authz/authz.go`) |
 | access-control-write | A sent replay whose answer passed the first sign of a write taken | reported when accepted or undetermined (`Severity`; a B replay folded into C's finding counts as reported); refuted `method-ignored` when the PUT, PATCH or DELETE got the page a GET of its URL gets (`methodIgnored`); refuted `refused-by-read` when a Server Action took, its outcome did not refuse it, and A's read showed no change (the only path where `judge` refuses such a replay). There are no inconclusive write candidates, because an undetermined replay is a check-by-hand finding (ADR 0089) | `WriteReplay.refutedBy` (`internal/authz/write.go`) |
 | Every URL check (F2) | A finding read from an answer | refuted `block-page` when any of its answers is like the host's block page | `runner.HostBlocked` |
 
@@ -59,7 +59,7 @@ Rate-limit, login and the pages have no candidates of this kind. A run with fewe
 
 | Claim | Backed by |
 |---|---|
-| Every read candidate ends exactly once, a reported one exactly when a data finding is made, and the counts add up, over 43,008 combinations of answers, controls and second reads; every end is reached | `TestEveryCandidateEnds` |
+| Every read candidate ends exactly once, a reported one exactly when a data finding is made, and the counts add up, over 43,008 combinations of answers, controls and second reads; every end is reached, and `noise-only` only on routes with no ID | `TestEveryCandidateEnds` |
 | A write replay is never both reported and refuted; both causes are reached and recorded | `TestEveryWriteCandidateEnds` |
 | The cap, the count, the path rule (no query, fragment or path parameter), the JSON round trip, the HTML and the count line; no status, completeness or finding change | `TestCandidates` |
 | The same read with other queries is listed once and counted each; the old summary cases are now inconclusive entries with their blockers | `TestCandidatePathsHaveNoQuery`, `TestNoUsableControlNamed`, `TestDeployedNoControl`, `TestReadThreeStates`, `TestCheck` |
@@ -74,6 +74,7 @@ Rate-limit, login and the pages have no candidates of this kind. A run with fewe
 - A person, or an AI assistant through `siegekit agents`, can see what each check ruled out and why, and dispute it.
 - Hand triage (DoD 2) gets the inconclusive list as its queue.
 - A gate app whose check starts dropping a candidate silently fails CI.
+- A refutation is only as good as the rule that decided it, and the rules are unchanged. An answer showing A's data next to a value that names the reader, outside A's own noise, is `other-data`, as it was no finding before. The list makes such a case visible to dispute.
 - Known gap: a cross-account candidate needs the request with no login refused. An app that answers a logged-out request with a 200 login page at the same URL gives no candidate, even if account B got A's data. This was true before this ADR; it is named here and queued for the M2 check.
 
 ## Alternatives considered

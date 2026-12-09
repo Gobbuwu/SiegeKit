@@ -952,12 +952,18 @@ func (r Result) Summary(h *HAR, loginName string, c Counts) string {
 		if rp.olderRule(loginName) {
 			older = appendOnce(older, rp.Method+" "+pathOf(rp.Path))
 		}
-		switch e, ok := rp.candidate(loginName); {
-		case !ok || e.reported:
-		case e.blocker != "":
+		e, ok := rp.candidate(loginName)
+		if !ok {
+			continue
+		}
+		switch e.kind {
+		case endReported:
+		case endInconclusive:
 			unsure++
-		default:
+		case endRefuted:
 			refuted++
+		default:
+			panic("authz: unknown candidate end")
 		}
 	}
 	if len(older) > 0 {
@@ -993,15 +999,26 @@ func (r Result) Summary(h *HAR, loginName string, c Counts) string {
 
 // end is what became of a candidate (ADR 0090): a read that could have
 // shown another account or no login reading A's data, as decided by vs.
-// It is reported, refuted for a cause, or inconclusive for a blocker, with
-// a detail that names the request's method, who sent it and, when
-// inconclusive, why.
+// Its kind is one typed value every consumer switches over (reported,
+// inconclusive for a blocker, refuted for a cause), with a detail that
+// names the request's method, who sent it and, when inconclusive, why.
 type end struct {
-	reported bool
-	refuted  report.RefuteCause
-	blocker  findings.Blocker
-	detail   string
+	kind   endKind
+	cause  string // a findings.Blocker when inconclusive, a report.RefuteCause when refuted
+	detail string
 }
+
+// endKind is what became of a candidate, in the order a replay's senders'
+// ends count: a report first, then a read that proved nothing, then a
+// refutation.
+type endKind int
+
+const (
+	endReported endKind = iota
+	endInconclusive
+	endRefuted
+	endKinds // the number of kinds, for the tests
+)
 
 // candidate is what became of r, and false when r is no candidate: A's
 // answer holds data, and an answer passed the first sign of being A's
@@ -1030,9 +1047,9 @@ func (r Replay) candidate(loginName string) (end, bool) {
 		e := end{detail: r.Method + " as " + s.who}
 		switch r.vs(s.y) {
 		case eSame:
-			e.reported = true
+			e.kind = endReported
 		case eChanged:
-			e.refuted = report.RefutedOtherData
+			e.kind, e.cause = endRefuted, string(report.RefutedOtherData)
 		default:
 			why, b := r.undetermined(s.y)
 			if why == "" {
@@ -1040,37 +1057,41 @@ func (r Replay) candidate(loginName string) (end, bool) {
 				// and nothing blocked the comparison: only on a route with
 				// no ID, where no value the app chose stayed the same
 				// between A's reads.
-				e.refuted = report.RefutedNoiseOnly
+				e.kind, e.cause = endRefuted, string(report.RefutedNoiseOnly)
 			} else {
-				e.blocker, e.detail = b, e.detail+": "+why
+				e.kind, e.cause, e.detail = endInconclusive, string(b), e.detail+": "+why
 			}
 		}
 		ends = append(ends, e)
 	}
-	for _, first := range []func(end) bool{
-		func(e end) bool { return e.reported },
-		func(e end) bool { return e.blocker != "" },
-		func(end) bool { return true },
-	} {
-		for _, e := range ends {
-			if first(e) {
-				return e, true
-			}
+	if len(ends) == 0 {
+		return end{}, false
+	}
+	first := ends[0]
+	for _, e := range ends[1:] {
+		if e.kind < first.kind {
+			first = e
 		}
 	}
-	return end{}, false
+	return first, true
 }
 
 // RecordCandidates records in f each candidate of res that was not
 // reported: refuted or inconclusive, at its path (ADR 0090).
 func RecordCandidates(f *report.Finish, res Result, loginName string) {
 	for _, r := range res.Replays {
-		switch e, ok := r.candidate(loginName); {
-		case !ok || e.reported:
-		case e.blocker != "":
-			f.Inconclusive(e.blocker, r.Path, e.detail)
+		e, ok := r.candidate(loginName)
+		if !ok {
+			continue
+		}
+		switch e.kind {
+		case endReported:
+		case endInconclusive:
+			f.Inconclusive(findings.Blocker(e.cause), r.Path, e.detail)
+		case endRefuted:
+			f.Refute(report.RefuteCause(e.cause), r.Path, e.detail)
 		default:
-			f.Refute(e.refuted, r.Path, e.detail)
+			panic("authz: unknown candidate end")
 		}
 	}
 }
