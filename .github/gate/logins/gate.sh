@@ -271,7 +271,7 @@ SH
   # on all 4 platforms): with the control's swapped IDs mapped back, the
   # /ws, /y and /z pages hold no data A's control lacks, so the method
   # check proves nothing for C's DELETE of each. ADR 0092 (gate run
-  # 48370808855, the same list on all 4 platforms): A's read of /ws and /z
+  # 48375269246, the same list on all 4 platforms): A's read of /ws and /z
   # shows A's data unchanged after C's DELETE, so those two are refuted
   # (refused-by-read) and B's low read of /z stands alone; /y's per-render
   # values leave A's read undetermined, so its DELETE stays a medium. The

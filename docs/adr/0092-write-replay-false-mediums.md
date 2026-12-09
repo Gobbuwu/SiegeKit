@@ -39,6 +39,7 @@ Porchlet runs: Porchlet 43d50c5 on a local Supabase stack, its own recorder, thr
 | Q3 counts a Server Action's answer as the page's | The first `/code-review` asked to count only page loads and navigations. Measured on Porchlet (run 48373642232, 2 recordings): the file's ID was in no GET's answer, only in the upload action's answer at the page's path (it renders the page after its redirect), so the file delete went back to being refused by A's unchanged read, the unsound case. Reverted, with the origin filter kept |
 | Q5: a finding's title and text follow its verdict; B's accepted replay folded into C's undetermined one makes the title "can" | `TestWriteCheckOutsiderDelete` (fails with either wording rule removed) |
 | Q4: refuted candidates carry their finding's fingerprint; the comparison lists refuted, inconclusive, gaps, a mix of them and entries past the cap correctly | `TestEveryCandidateEnds` and `TestEveryWriteCandidateEnds` (fingerprints equal the findings'), `TestComparisonOwnCandidates` (each of its three rules fails when removed), `TestHostBlockedAccessControl` (the block-page drop's rule and fingerprint) |
+| The gate app shows both fixes: C's DELETE of `/ws` and `/z` refused by A's read, `/f` writes as `object-gone` gaps with fingerprints, B's pin-keep low | Gate run 48375269246 (4b73a62): "Access checks on Next.js Server Actions" passed with the new known answers on all 4 platforms (podman and docker, amd64 and arm64) |
 
 ## Consequences
 
