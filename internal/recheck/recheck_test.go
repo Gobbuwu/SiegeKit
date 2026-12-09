@@ -233,6 +233,9 @@ func TestConditionPair(t *testing.T) {
 			}
 			return 200, "same", nil
 		}, "kept"},
+		// An app that fails every request shows nothing about the values:
+		// the same 503 to both refutes nothing.
+		{"server errors on every read", "ZAP AND 1=1 -- ", func(int, sent) (int, string, http.Header) { return 503, "busy", nil }, "kept"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			a := &app{serve: c.serve}
@@ -354,6 +357,11 @@ func check(t *testing.T, want string, out []findings.Finding, p report.PluginRes
 		}
 		if out[0].Verdict != v || !strings.HasPrefix(out[0].Message, "tool says\n\nSiegeKit ") {
 			t.Errorf("verdict %s, message %q", out[0].Verdict, out[0].Message)
+		}
+		// A query can hold a token: SiegeKit's text names the path only,
+		// as findings do (ADR 0035 item 9).
+		if strings.Contains(out[0].Message, "?q=") || strings.Contains(out[0].Message, "?id=") {
+			t.Errorf("message names the query: %q", out[0].Message)
 		}
 	}
 }

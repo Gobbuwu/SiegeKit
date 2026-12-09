@@ -51,6 +51,7 @@ type answer struct {
 	a      authz.Answer
 	header http.Header
 	len    int
+	failed bool // a server error (errkind.ServerError)
 }
 
 // Run re-checks every finding in fs that carries a Replay, in the row f,
@@ -159,7 +160,7 @@ func (r *run) send(ctx context.Context, rp *findings.Replay, agent, path string,
 	if o != errkind.Answered && o != errkind.ServerError || egress.IsBlocked(err) || a == nil {
 		return answer{}, outcomeText(a, o, err), false
 	}
-	return answer{a: authz.Answer{Status: a.Status, Body: a.Body}, header: a.Header, len: len(a.Body)}, "", true
+	return answer{a: authz.Answer{Status: a.Status, Body: a.Body}, header: a.Header, len: len(a.Body), failed: o == errkind.ServerError}, "", true
 }
 
 // reads is how many times each side of a re-check is sent; a split only
@@ -170,7 +171,8 @@ const reads = 3
 // that comparison does not read: a redirect's target, and markup. Markup
 // is compared whole when each group's answers were the same to the byte,
 // and by the bodies' lengths otherwise, as markup that differs mostly
-// changes them. Any doubt is Unclear.
+// changes them. Any doubt is Unclear, and so are alike answers when one
+// was a server error.
 func decide(xs, ys []answer) authz.Likeness {
 	lx, ly := locations(xs), locations(ys)
 	switch {
@@ -197,6 +199,12 @@ func decide(xs, ys []answer) authz.Likeness {
 	minX, maxX := lengths(xs)
 	minY, maxY := lengths(ys)
 	if maxX < minY || maxY < minX {
+		return authz.Unclear
+	}
+	// A server error shows the app failed, not what it would have shown:
+	// alike answers then refute nothing (an overloaded app answers 503 to
+	// both values of a real injection).
+	if slices.ContainsFunc(slices.Concat(xs, ys), func(a answer) bool { return a.failed }) {
 		return authz.Unclear
 	}
 	return authz.Alike
@@ -277,7 +285,7 @@ func (r *run) userAgent(ctx context.Context, rp *findings.Replay, path string) r
 	case l == authz.Alike:
 		return result{o: refuted, cause: report.RefutedSameAsControl, why: "SiegeKit sent the request again with the tool's User-Agent and with its own, interleaved, not following redirects: every part of an answer with the tool's User-Agent was in an answer with SiegeKit's own too"}
 	case l == authz.Unlike:
-		return result{o: confirmed, why: fmt.Sprintf("SiegeKit confirmed this finding (ADR 0091): it sent %s %s %d times with the User-Agent %q and %d times with its own, interleaved, not following redirects, and every answer of the one differed from every answer of the other.", rp.Method, path, len(got[1]), rp.Attack, len(got[0]))}
+		return result{o: confirmed, why: fmt.Sprintf("SiegeKit confirmed this finding (ADR 0091): it sent %s %s %d times with the User-Agent %q and %d times with its own, interleaved, not following redirects, and every answer of the one differed from every answer of the other.", rp.Method, report.URLGapPath(path), len(got[1]), rp.Attack, len(got[0]))}
 	}
 	return keep("SiegeKit re-checked this finding and could not tell (ADR 0091): the answers with the tool's User-Agent and with SiegeKit's own differed, but not on every read, or only in numbers that still differed on more reads.")
 }
@@ -312,7 +320,7 @@ func (r *run) pair(ctx context.Context, rp *findings.Replay, path string) result
 	case l == authz.Alike:
 		return result{o: refuted, cause: report.RefutedNoEffect, why: "SiegeKit sent the tool's two values again, interleaved: every part of an answer to the one was in an answer to the other too"}
 	case l == authz.Unlike:
-		return result{o: confirmed, why: fmt.Sprintf("SiegeKit confirmed this finding (ADR 0091): it sent %s %s %d times with %q and %d times with %q, interleaved, and every answer to the one differed from every answer to the other.", rp.Method, path, len(got[0]), rp.Pair[0], len(got[1]), rp.Pair[1])}
+		return result{o: confirmed, why: fmt.Sprintf("SiegeKit confirmed this finding (ADR 0091): it sent %s %s %d times with %q and %d times with %q, interleaved, and every answer to the one differed from every answer to the other.", rp.Method, report.URLGapPath(path), len(got[0]), rp.Pair[0], len(got[1]), rp.Pair[1])}
 	}
 	return keep(fmt.Sprintf("SiegeKit re-checked this finding and could not tell (ADR 0091): the answers to %q and %q differed, but not on every read, or only in numbers that still differed on more reads.", rp.Pair[0], rp.Pair[1]))
 }
@@ -350,7 +358,7 @@ func (r *run) evidence(ctx context.Context, rp *findings.Replay, path string) re
 	case inA == 2 && inC == 2:
 		return result{o: refuted, cause: report.RefutedControlMatches, why: "SiegeKit sent the tool's request again and a control with a harmless value in the attack's place, twice each: every answer held the evidence"}
 	case inA == 2 && inC == 0:
-		return result{o: confirmed, why: fmt.Sprintf("SiegeKit confirmed this finding (ADR 0091): it sent %s %s again twice and both answers held the evidence; the same request with the harmless value %q in the attack's place, sent twice, got none.", rp.Method, path, ctl)}
+		return result{o: confirmed, why: fmt.Sprintf("SiegeKit confirmed this finding (ADR 0091): it sent %s %s again twice and both answers held the evidence; the same request with the harmless value %q in the attack's place, sent twice, got none.", rp.Method, report.URLGapPath(path), ctl)}
 	}
 	return keep(fmt.Sprintf("SiegeKit re-checked this finding and could not tell (ADR 0091): of 2 answers to the tool's request sent again, %d held the evidence, and of 2 to the control, %d.", inA, inC))
 }
