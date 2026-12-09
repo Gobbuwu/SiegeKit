@@ -11,7 +11,9 @@ import (
 	"html"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -346,7 +348,6 @@ func (r *run) evidence(ctx context.Context, rp *findings.Replay, path string) re
 	ctl := control(old)
 	agent := rp.Header.Get("User-Agent")
 	cp, cb := swap(path, rp.Body, enc(old), enc(ctl))
-	ev := []byte(rp.Evidence)
 	inA, inC := 0, 0
 	for range 2 {
 		c, why, ok := r.send(ctx, rp, agent, cp, cb)
@@ -357,10 +358,10 @@ func (r *run) evidence(ctx context.Context, rp *findings.Replay, path string) re
 		if !ok {
 			return keep("SiegeKit could not re-check this finding: the tool's request " + why + ".")
 		}
-		if bytes.Contains(a.a.Body, ev) {
+		if holds(a, rp.Evidence) {
 			inA++
 		}
-		if bytes.Contains(c.a.Body, ev) {
+		if holds(c, rp.Evidence) {
 			inC++
 		}
 	}
@@ -382,6 +383,28 @@ func control(v string) string {
 		s = strings.Repeat("x", n)
 	}
 	return s
+}
+
+// reStatusLine is evidence a tool took from the answer's status line,
+// such as ZAP's SQL injection rule's "HTTP/1.1 500 Internal Server Error"
+// when the attack made a server error (ADR 0091).
+var reStatusLine = regexp.MustCompile(`^HTTP/\d(?:\.\d)? (\d{3})(?: |$)`)
+
+// holds reports whether a holds the evidence where a tool can take it
+// from: the status line, a header or the body.
+func holds(a answer, ev string) bool {
+	if m := reStatusLine.FindStringSubmatch(ev); m != nil {
+		n, _ := strconv.Atoi(m[1]) // three digits
+		return a.a.Status == errkind.Status(n)
+	}
+	for k, vs := range a.header {
+		for _, v := range vs {
+			if strings.Contains(k+": "+v, ev) {
+				return true
+			}
+		}
+	}
+	return bytes.Contains(a.a.Body, []byte(ev))
 }
 
 // encoders are the ways a tool may have written a value into a request:

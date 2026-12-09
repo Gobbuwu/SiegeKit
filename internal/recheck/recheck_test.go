@@ -290,6 +290,28 @@ func TestEvidence(t *testing.T) {
 			}
 			return 401, "no", nil
 		}, "confirmed"},
+		// ZAP's evidence for a server error is the status line.
+		{"status line", "http://app.test:8000/search?q=apple%27", "", "apple'", "HTTP/1.1 500 Internal Server Error", func(_ int, s sent) (int, string, http.Header) {
+			if strings.Contains(s.path, "%27") {
+				return 500, "Internal Server Error", nil
+			}
+			return 200, `{"data":[]}`, nil
+		}, "confirmed"},
+		{"status line on the control too", "http://app.test:8000/search?q=apple%27", "", "apple'", "HTTP/1.1 500 Internal Server Error", func(int, sent) (int, string, http.Header) {
+			return 500, "HTTP/1.1 500 Internal Server Error", nil
+		}, "kept"},
+		{"status line in the body only", "http://app.test:8000/search?q=apple%27", "", "apple'", "HTTP/1.1 500 Internal Server Error", func(_ int, s sent) (int, string, http.Header) {
+			if strings.Contains(s.path, "%27") {
+				return 200, "HTTP/1.1 500 Internal Server Error", nil
+			}
+			return 200, "fine", nil
+		}, "kept"},
+		{"header", "http://app.test:8000/go?to=x%27", "", "x'", "X-Error: SQLITE_ERROR", func(_ int, s sent) (int, string, http.Header) {
+			if strings.Contains(s.path, "%27") {
+				return 200, "fine", http.Header{"X-Error": {"SQLITE_ERROR: near"}}
+			}
+			return 200, "fine", nil
+		}, "confirmed"},
 		{"every page", "http://app.test:8000/item?id=%27", "", "'", "SQL syntax", func(int, sent) (int, string, http.Header) {
 			return 200, "<p>Help: how to read an SQL syntax error</p>", nil
 		}, "kept"},

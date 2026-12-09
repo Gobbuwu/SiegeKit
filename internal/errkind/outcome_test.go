@@ -111,6 +111,7 @@ func TestOneOutcomeRule(t *testing.T) {
 		"runner/origin.go:refused: p.a.Status >= 400":                                       "what an answered post shows: refused (ADR 0088), after OutcomeOf (Answered only)",
 		"verify/verify.go:checkWellKnown: errkind.Status(resp.StatusCode) != http.StatusOK": "the ownership proof must answer 200; anything else fails it",
 		"ratelimit/form.go:differs: a.Status != page.Status":                                "an answer's shape against the form page's own (guard G1, ADR 0069), not how a request ended",
+		"recheck/recheck.go:holds: a.a.Status == errkind.Status(n)":                         "a tool's status-line evidence against an answered request (ADR 0091), after OutcomeOf (send keeps only Answered and ServerError)",
 		"egress/watch.go:Like: a.Status != b.Status":                                        "the host-block watch compares an answer's shape with the block page (ADR 0071), not an outcome",
 		"egress/watch.go:Matches: b.Page.Status != 0":                                       "the host-block watch compares an answer with the block page (ADR 0071), not an outcome",
 		"egress/watch.go:Matches: status == b.Page.Status":                                  "the host-block watch compares an answer with the block page (ADR 0071), not an outcome",
