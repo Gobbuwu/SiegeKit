@@ -31,7 +31,7 @@ Cloudflare's security-audit skill keeps every candidate it rejects, with the rea
 
 | Check | Candidate (first sign) | Ends | Code |
 |---|---|---|---|
-| access-control | A's answer holds data, and an answer with A's status and A's bytes or form (`aLike`, the trigger of A's second read): account C's or B's while the request with no login was refused, or no login's when A's answer names A's login name | reported when `vs` is `eSame` (the findings' own rule); refuted `other-data` when `vs` is `eChanged`; inconclusive when `vs` is `eNone` and `undetermined` names why; refuted `noise-only` when `vs` is `eNone` with nothing blocking the comparison. The last happens only on a route with no ID, where no value the app chose stayed the same between A's reads. Of a replay's senders, a report counts first, then an inconclusive one, then a refutation, each in the order C, B, no login, as `unsure` read them before | `Replay.candidate` (one typed `endKind` each consumer switches over), `Replay.undetermined` (`internal/authz/authz.go`) |
+| access-control | A's answer holds data, and an answer with A's status and A's bytes or form (`aLike`, the trigger of A's second read): account C's or B's while the request with no login was refused, or no login's when A's answer names A's login name | reported when `vs` is `eSame` (the findings' own rule); refuted `other-data` when `vs` is `eChanged`; inconclusive when `vs` is `eNone`, with the reason `noneWhy` names. `eNone` is never a refutation: on a route with no ID where every value the app chose differed between A's reads, nothing is left to compare, and a value only A's noise held may still be A's. Of a replay's senders, a report counts first, then an inconclusive one, then a refutation, each in the order C, B, no login, as `unsure` read them before | `Replay.candidate` (one typed `endKind` each consumer switches over), `Replay.noneWhy` (`internal/authz/authz.go`) |
 | access-control-write | A sent replay whose answer passed the first sign of a write taken | reported when accepted or undetermined (`Severity`; a B replay folded into C's finding counts as reported); refuted `method-ignored` when the PUT, PATCH or DELETE got the page a GET of its URL gets (`methodIgnored`); refuted `refused-by-read` when a Server Action took, its outcome did not refuse it, and A's read showed no change (the only path where `judge` refuses such a replay). There are no inconclusive write candidates, because an undetermined replay is a check-by-hand finding (ADR 0089) | `WriteReplay.refutedBy` (`internal/authz/write.go`) |
 | Every URL check (F2) | A finding read from an answer | refuted `block-page` when any of its answers is like the host's block page | `runner.HostBlocked` |
 
@@ -45,6 +45,7 @@ Each inconclusive read keeps its old reason as the detail, with a blocker:
 | the check stopped before the control and A's read after it | `outcome-unseen` |
 | no second read of A's | `outcome-unseen` |
 | a value none of A's reads showed | `outcome-unseen` |
+| no value the app chose stayed the same between A's reads (a route with no ID only) | `outcome-unseen` |
 
 Rate-limit, login and the pages have no candidates of this kind. A run with fewer answers or a changed answer gives no finding there, and is already a gap or a result line. Static rules decide on the file alone.
 
@@ -52,6 +53,7 @@ Rate-limit, login and the pages have no candidates of this kind. A run with fewe
 
 - This ADR is 0090: P2 took 0089.
 - **`control-matches` was dropped.** The case it described, a control for an ID that does not exist showing A's answer, is a read that proved nothing. ADR 0074's fresh review M1 kept it undecided, because a cache-buster in the query makes the control select nothing while the page may still be A's own. Calling it refuted would turn a hand-check prompt into a refutation, so it stays inconclusive with `no-control`.
+- **No `noise-only` refutation** (fresh review of this PR). An answer that matched A's only in values that change between A's own reads proved nothing, so it is inconclusive with `outcome-unseen`, for the same reason `control-matches` was dropped: a counter that ticked may still be A's data.
 - **`other-data` and `method-ignored` were added.** They are the two refutations the trace found that the plan's list did not name.
 - **Public pages are not candidates.** A cross-account candidate needs the request with no login refused, as the finding and the old hand-check list did. An answer every client gets, which does not name account A, is not a sign of either rule.
 - **The block-page sentence stays in the reason**, and the refuted entries are added beside it. The gate asserts the sentence, and it still explains a failed check. One method, `Finish.DropBlockPage`, counts the drop and refutes it.
@@ -60,7 +62,7 @@ Rate-limit, login and the pages have no candidates of this kind. A run with fewe
 
 | Claim | Backed by |
 |---|---|
-| Every read candidate ends exactly once, a reported one exactly when a data finding is made, and the counts add up, over 16,128 combinations of answers, controls and second reads; every end is reached, and `noise-only` only on routes with no ID | `TestEveryCandidateEnds` |
+| Every read candidate ends exactly once, a reported one exactly when a data finding is made, and the counts add up, over 16,128 combinations of answers, controls and second reads; every end is reached, and nothing left to compare only on routes with no ID | `TestEveryCandidateEnds` |
 | A write replay is never both reported and refuted; both causes are reached and recorded | `TestEveryWriteCandidateEnds` |
 | The cap, the count, the path rule (no query, fragment or path parameter), the JSON round trip, the HTML and the count line; no status, completeness or finding change | `TestCandidates` |
 | The same read with other queries is listed once and counted each; the old summary cases are now inconclusive entries with their blockers | `TestCandidatePathsHaveNoQuery` (also: a swept candidate is listed by its template), `TestSweptRequestKeepsTemplate`, `TestNoUsableControlNamed`, `TestDeployedNoControl`, `TestReadThreeStates`, `TestCheck` |

@@ -734,20 +734,10 @@ func (r Replay) aLike(y Answer) bool {
 	return ok2xx(r.A) && ok2xx(y) && r.A.Status == y.Status && (same(r.A, y) || sameShape(r.A, y))
 }
 
-// undetermined reports why the comparison of y with A's answer proved
-// nothing where it could have mattered, and the blocker that says so, or
-// "" (fresh review round 1 of PR #105, M2 and M3; ADR 0090): y got A's
-// status with A's bytes or shape, and vs found nothing either way.
-func (r Replay) undetermined(y Answer) (string, findings.Blocker) {
-	if !r.aLike(y) || r.vs(y) != eNone {
-		return "", ""
-	}
-	return r.noneWhy(y)
-}
-
-// noneWhy is undetermined for y that is aLike and that vs found nothing
-// either way about: why, and the blocker, or "" when nothing blocked the
-// comparison.
+// noneWhy says why the comparison of y, aLike, with A's answer proved
+// nothing either way (vs found eNone), and the blocker (fresh review
+// round 1 of PR #105, M2 and M3; ADR 0090). It always names one: eNone is
+// never a refutation, as a value only A's noise held may still be A's.
 func (r Replay) noneWhy(y Answer) (string, findings.Blocker) {
 	b := r.basis()
 	switch {
@@ -764,7 +754,9 @@ func (r Replay) noneWhy(y Answer) (string, findings.Blocker) {
 	case !same(r.A, y) && unseen(r.A, y, r.noise):
 		return "a value none of A's reads showed", findings.OutcomeUnseen
 	}
-	return "", ""
+	// Only on a route with no ID: every value the app chose differed
+	// between A's reads, so none is left to compare.
+	return "no value the app chose stayed the same between A's reads", findings.OutcomeUnseen
 }
 
 // olderRule: a finding of another account or of no login reading A's data
@@ -1052,15 +1044,7 @@ func (r Replay) candidate(loginName string) (end, bool) {
 			e.kind, e.cause = endRefuted, string(report.RefutedOtherData)
 		default:
 			why, b := r.noneWhy(s.y)
-			if why == "" {
-				// vs found no value that shows A's data outside A's noise,
-				// and nothing blocked the comparison: only on a route with
-				// no ID, where no value the app chose stayed the same
-				// between A's reads.
-				e.kind, e.cause = endRefuted, string(report.RefutedNoiseOnly)
-			} else {
-				e.kind, e.cause, e.detail = endInconclusive, string(b), e.detail+": "+why
-			}
+			e.kind, e.cause, e.detail = endInconclusive, string(b), e.detail+": "+why
 		}
 		if !found || e.kind < first.kind {
 			first, found = e, true

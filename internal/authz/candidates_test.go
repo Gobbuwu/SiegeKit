@@ -3,6 +3,7 @@ package authz
 import (
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
@@ -75,14 +76,17 @@ func TestEveryCandidateEnds(t *testing.T) {
 				t.Fatalf("blocker %q", e.cause)
 			}
 			ends[e.cause]++
+			// Nothing left to compare happens only where no control can
+			// be: a route with no ID. It is never a refutation (ADR 0090).
+			if strings.HasSuffix(e.detail, "no value the app chose stayed the same between A's reads") {
+				if hasID(r.Path) {
+					t.Fatalf("nothing to compare on a route with an ID: %+v", r)
+				}
+				ends["nothing-to-compare"]++
+			}
 		case endRefuted:
 			if !slices.Contains(report.RefuteCauses, report.RefuteCause(e.cause)) {
 				t.Fatalf("cause %q", e.cause)
-			}
-			// noise-only is decided only where no control can be: a
-			// route with no ID (ADR 0090).
-			if e.cause == string(report.RefutedNoiseOnly) && hasID(r.Path) {
-				t.Fatalf("noise-only on a route with an ID: %+v", r)
 			}
 			ends[e.cause]++
 		default:
@@ -90,7 +94,7 @@ func TestEveryCandidateEnds(t *testing.T) {
 		}
 	}
 	// Every end is reached (the table above covers each branch).
-	for _, k := range []string{"reported", "other-data", "noise-only", "no-control", "outcome-unseen"} {
+	for _, k := range []string{"reported", "other-data", "nothing-to-compare", "no-control", "outcome-unseen"} {
 		if ends[k] == 0 {
 			t.Errorf("no candidate ended %s: %v", k, ends)
 		}

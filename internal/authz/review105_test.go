@@ -72,7 +72,7 @@ func TestCUndeterminedKeepsB(t *testing.T) {
 	page := func(n string) Answer { return ok("<h1>Order 7 for alice</h1><p>lucky number " + n + "</p>") }
 	r := reviewReplay("/orders/7", page("7"), page("7"), page("5"), Answer{Status: 404, Body: []byte("not found")})
 	r.CTested, r.C = true, page("3")
-	if why, b := r.undetermined(r.C); r.vs(r.C) != eNone || why != "a value none of A's reads showed" || b != findings.OutcomeUnseen {
+	if why, b := r.noneWhy(r.C); !r.aLike(r.C) || r.vs(r.C) != eNone || why != "a value none of A's reads showed" || b != findings.OutcomeUnseen {
 		t.Fatalf("C: %v %q %q", r.vs(r.C), why, b)
 	}
 	// C's session works elsewhere.
@@ -423,7 +423,7 @@ func TestStoppedControlNamed(t *testing.T) {
 	order := `{"id":7,"owner":"alice","total":12}`
 	r := reviewReplay("/api/orders/7", ok(order), ok(order), Answer{}, Answer{})
 	r.noise, r.noiseOK, r.stopped = nil, false, true
-	if got, b := r.undetermined(r.B); got != "the check stopped before the control and A's read after it" || b != findings.OutcomeUnseen {
+	if got, b := r.noneWhy(r.B); got != "the check stopped before the control and A's read after it" || b != findings.OutcomeUnseen {
 		t.Errorf("reason %q %q", got, b)
 	}
 }

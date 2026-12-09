@@ -188,9 +188,6 @@ const (
 	// and form, but other values outside what differs between A's own
 	// reads: it is not A's data.
 	RefutedOtherData RefuteCause = "other-data"
-	// RefutedNoiseOnly: the answer matched A's only in values that differ
-	// between A's own reads, or in none the app chose.
-	RefutedNoiseOnly RefuteCause = "noise-only"
 	// RefutedBlockPage: a finding read from an answer like the host's
 	// block page (ADR 0071).
 	RefutedBlockPage RefuteCause = "block-page"
@@ -203,7 +200,7 @@ const (
 )
 
 // RefuteCauses lists every refute cause, for documentation and tests.
-var RefuteCauses = []RefuteCause{RefutedOtherData, RefutedNoiseOnly, RefutedBlockPage, RefutedByRead, RefutedMethodIgnored}
+var RefuteCauses = []RefuteCause{RefutedOtherData, RefutedBlockPage, RefutedByRead, RefutedMethodIgnored}
 
 // Candidate is a sign of a finding a check tested further and did not
 // report: refuted, with a RefuteCause, or inconclusive, with a
