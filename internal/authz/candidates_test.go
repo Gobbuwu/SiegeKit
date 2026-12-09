@@ -71,6 +71,14 @@ func TestEveryCandidateEnds(t *testing.T) {
 		switch e.kind {
 		case endReported:
 			ends["reported"]++
+			// The fingerprint a candidate carries is its finding's (ADR
+			// 0092): each reported sender's finding has the one its end
+			// would carry.
+			for _, f := range Findings("http://o", Result{Replays: []Replay{r}}, login) {
+				if f.RuleID != "no-login-secret" && f.Fingerprint != r.fingerprint("http://o", f.RuleID == "no-login-read") {
+					t.Fatalf("%s fingerprint %s, candidate's %s: %+v", f.RuleID, f.Fingerprint, r.fingerprint("http://o", f.RuleID == "no-login-read"), r)
+				}
+			}
 		case endInconclusive:
 			if !findings.Blocker(e.cause).Valid() {
 				t.Fatalf("blocker %q", e.cause)
@@ -140,6 +148,15 @@ func TestEveryWriteCandidateEnds(t *testing.T) {
 		}
 		if rep {
 			reported++
+			// The fingerprint a refuted or untested replay carries is the
+			// one its finding has (ADR 0092), for every sender.
+			for _, who := range []string{AsB, AsC, AsNoLogin} {
+				x := r
+				x.Who = who
+				if fs := WriteFindings("http://o", WriteResult{Replays: []WriteReplay{x}}); len(fs) != 1 || fs[0].Fingerprint != x.fingerprint("http://o") {
+					t.Fatalf("as %s: findings %+v, fingerprint %s", who, fs, x.fingerprint("http://o"))
+				}
+			}
 		}
 		if c != "" {
 			ends[c]++
@@ -149,7 +166,7 @@ func TestEveryWriteCandidateEnds(t *testing.T) {
 		t.Errorf("ends %v, reported %d", ends, reported)
 	}
 	f := report.NewFinish(WriteID, Family, "siegekit", "test")
-	RecordWriteCandidates(f, WriteResult{Replays: all})
+	RecordWriteCandidates(f, "", WriteResult{Replays: all})
 	f.Ran(0)
 	if got := f.Done().RefutedCount(); got != ends[report.RefutedMethodIgnored]+ends[report.RefutedByRead] {
 		t.Errorf("refuted %d, ends %v", got, ends)
@@ -159,7 +176,7 @@ func TestEveryWriteCandidateEnds(t *testing.T) {
 // lineOf is the line of a check that recorded res's candidates.
 func lineOf(res Result, loginName string) report.PluginResult {
 	f := report.NewFinish(ID, Family, "siegekit", "test")
-	RecordCandidates(f, res, loginName)
+	RecordCandidates(f, "", res, loginName)
 	f.Ran(0)
 	return f.Done()
 }

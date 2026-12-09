@@ -719,7 +719,7 @@ func TestTooLargeAnswersAreGaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(wres.Gaps(), want) {
-		t.Errorf("write gaps %+v", wres.Gaps())
+	if !slices.Equal(wres.Gaps(""), want) {
+		t.Errorf("write gaps %+v", wres.Gaps(""))
 	}
 }

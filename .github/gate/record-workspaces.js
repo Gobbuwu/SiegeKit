@@ -1,7 +1,8 @@
 // Records test account A on the write-replay gate's Next.js workspace
 // pages (issues #95 and #96) in Chromium: A creates a workspace, renames
 // it, archives it, sets its topic, adds B as a member, adds a note, sets a
-// webhook, reads the notes, sends feedback on the public page and opens
+// webhook, uses the files page (reached only by a link), reads the notes,
+// sends feedback on the public page and opens
 // the list, whose link to /latest the browser prefetches. Every write is
 // a Server Action posted to the page's URL. It also logs B and C in and
 // writes their cookies as session files. Each step must work, or the gate
@@ -103,6 +104,20 @@ const [base, emailA, emailB, emailC, password, out, sessionB, sessionC] = proces
       await p.click('text=details'); const d = await p.locator('#details').innerText();
       if (d !== 'y4: 1, y5: 1') throw new Error('details show ' + d);
     }],
+    // The files page (issue #119), reached only by the workspace page's
+    // link, as Porchlet's project page: the recording has a Next.js
+    // navigation request of it, never a page load. A adds two files, pins
+    // one and deletes the other, which nothing can make again later.
+    ['use the files page', async () => {
+      await p.goto(base + '/ws/' + id); await p.waitForTimeout(700);
+      await Promise.all([p.waitForURL(base + '/f/' + id), p.click('a[href="/f/' + id + '"]')]);
+      await p.waitForTimeout(700);
+      await submit('fadd', { fname: 'keep' }, notice('file-added'));
+      await submit('fadd', { fname: 'scratch' }, () => p.locator('li[aria-label="scratch"]').waitFor());
+      await submit('pin-keep', {}, status('pin-keep', 'pinned'));
+      await submit('del-scratch', {}, notice('file-deleted'));
+      if (await p.locator('li[aria-label="scratch"]').count()) throw new Error('scratch not deleted');
+    }],
     ['read the notes', async () => { await p.goto(base + '/ws/' + id + '/notes'); await p.waitForTimeout(700); }],
     ['send feedback', async () => { await p.goto(base + '/p/' + id); await p.waitForTimeout(700); await submit('feedback', {}, notice('thanks')); }],
     ['open the list', async () => {
@@ -127,6 +142,10 @@ const [base, emailA, emailB, emailC, password, out, sessionB, sessionC] = proces
     const [b] = bodies.splice(i, 1);
     if (!e.response.content.text) { e.response.content.text = b.text; e.response.content.size = Buffer.byteLength(b.text); restored++; }
   }
+  // The files page must be in the recording only as Next.js requests.
+  const loads = har.log.entries.filter((e) => e.request.method === 'GET' && new URL(e.request.url).pathname.startsWith('/f/') &&
+    !e.request.headers.some((h) => h.name.toLowerCase() === 'rsc'))
+  if (loads.length) throw new Error('the files page was loaded as a page ' + loads.length + ' time(s)')
   fs.writeFileSync(out, JSON.stringify(har));
   fs.writeFileSync(out + '.forms.json', JSON.stringify(forms));
   console.log('recorded workspace ' + id + ' (' + restored + ' Server Action answer bodies the HAR lost were restored)');

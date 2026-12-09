@@ -994,9 +994,10 @@ func (r Result) Summary(h *HAR, loginName string, c Counts) string {
 // inconclusive for a blocker, refuted for a cause), with a detail that
 // names the request's method, who sent it and, when inconclusive, why.
 type end struct {
-	kind   endKind
-	cause  string // a findings.Blocker when inconclusive, a report.RefuteCause when refuted
-	detail string
+	kind    endKind
+	cause   string // a findings.Blocker when inconclusive, a report.RefuteCause when refuted
+	detail  string
+	noLogin bool // the request with no login's end
 }
 
 // endKind is what became of a candidate, in the order a replay's senders'
@@ -1036,7 +1037,7 @@ func (r Replay) candidate(loginName string) (end, bool) {
 		if !s.first || !r.aLike(s.y) {
 			continue
 		}
-		e := end{detail: r.Method + " as " + s.who}
+		e := end{detail: r.Method + " as " + s.who, noLogin: s.who == whoName(AsNoLogin)}
 		switch r.vs(s.y) {
 		case eSame:
 			e.kind = endReported
@@ -1056,20 +1057,44 @@ func (r Replay) candidate(loginName string) (end, bool) {
 	return first, found
 }
 
+// findingCWE is the weakness a read finding of r names: missing
+// authentication for the request with no login, else missing
+// authorization, by a user-controlled key when the URL holds an ID.
+func (r Replay) findingCWE(noLogin bool) string {
+	switch {
+	case noLogin:
+		return "CWE-306"
+	case hasID(r.Path):
+		return "CWE-639"
+	}
+	return "CWE-862"
+}
+
+// fingerprint is the fingerprint r's read finding, for the request with no
+// login or for another account, has or would have had on origin (ADR
+// 0092).
+func (r Replay) fingerprint(origin string, noLogin bool) string {
+	f := findings.Finding{Location: findings.Location{URI: origin + pathOf(r.Path)}, CWEs: []string{r.findingCWE(noLogin)}}
+	f.ComputeFingerprint()
+	return f.Fingerprint
+}
+
 // RecordCandidates records in f each candidate of res that was not
-// reported: refuted or inconclusive, at its path (ADR 0090).
-func RecordCandidates(f *report.Finish, res Result, loginName string) {
+// reported: refuted or inconclusive, at its path (ADR 0090), with the
+// fingerprint its finding would have had on origin (ADR 0092).
+func RecordCandidates(f *report.Finish, origin string, res Result, loginName string) {
 	for _, r := range res.Replays {
 		e, ok := r.candidate(loginName)
 		if !ok {
 			continue
 		}
+		fp := r.fingerprint(origin, e.noLogin)
 		switch e.kind {
 		case endReported:
 		case endInconclusive:
-			f.Inconclusive(findings.Blocker(e.cause), r.listed(), e.detail)
+			f.Inconclusive(findings.Blocker(e.cause), r.listed(), e.detail, fp)
 		case endRefuted:
-			f.Refute(report.RefuteCause(e.cause), r.listed(), e.detail)
+			f.Refute(report.RefuteCause(e.cause), r.listed(), e.detail, fp)
 		default:
 			panic("authz: unknown candidate end")
 		}
@@ -1150,10 +1175,7 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 		pathOnly, _, _ := strings.Cut(r.Path, "?")
 		shown := shownPath(r.Request)
 		loc := findings.Location{URI: origin + pathOnly}
-		cwe := "CWE-862"
-		if hasID(r.Path) {
-			cwe = "CWE-639"
-		}
+		cwe := r.findingCWE(false)
 		// High only with a sign that the answer is A's own: an ID in the
 		// URL or A's login name in it. Otherwise two new accounts can get
 		// the same default answer (measured on Gitea's /user/settings, ADR
@@ -1219,7 +1241,7 @@ func Findings(origin string, res Result, loginName string) []findings.Finding {
 				Title:    "Account data is readable with no login",
 				Message:  fmt.Sprintf("%s %s answered a request with no login %s, and the answer holds A's login name. Anyone may be able to read this account's data: missing authentication (OWASP API2). Public pages such as profiles or commit lists also name their author by design, so check it by hand.", r.Method, shown, r.likeA(r.None)),
 				Severity: findings.Medium,
-				CWEs:     []string{"CWE-306"},
+				CWEs:     []string{r.findingCWE(true)},
 				Location: loc,
 				Family:   Family,
 				Answers:  answered(r.A, r.None, r.Again),

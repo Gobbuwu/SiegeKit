@@ -30,7 +30,7 @@ func ZZDump(res WriteResult) {
 			"noisy": r.Noisy, "readNamesCopy": r.ReadNamesCopy, "notSent": r.NotSent,
 			"methodCheck": r.MethodCheck, "pageReads": r.PageReads, "pageCompared": r.pageCompared,
 			"judge": r.judge(), "readResult": r.read(), "outcomeMatch": r.outcomeMatch(),
-			"severity": sev, "reported": rep, "refutedBy": r.refutedBy(),
+			"severity": sev, "reported": rep, "refutedBy": r.refutedBy(), "gone": r.Gone,
 			"recordedStatus": r.RecordedStatus, "recordedRedirect": r.RecordedRedirect, "recordedBody": string(r.RecordedBody),
 			"redirect": r.Redirect, "setCookie": r.SetCookie, "body": string(r.Body),
 			"answer": a(r.Answer), "before": a(r.Before), "again": a(r.Again), "after": a(r.After),

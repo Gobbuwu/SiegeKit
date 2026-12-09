@@ -505,10 +505,10 @@ func TestCompareCandidates(t *testing.T) {
 		r := ownRun()
 		f := report.NewFinish("access-control", "dast", "siegekit", "0")
 		for range refuted {
-			f.Refute(report.RefutedOtherData, "/me", "GET as account B")
+			f.Refute(report.RefutedOtherData, "/me", "GET as account B", "")
 		}
 		for range inconclusive {
-			f.Inconclusive(findings.NoControl, "/x", "GET as account C: control not clear")
+			f.Inconclusive(findings.NoControl, "/x", "GET as account C: control not clear", "")
 		}
 		f.Ran(2)
 		r.Plugins[len(r.Plugins)-1] = f.Done()

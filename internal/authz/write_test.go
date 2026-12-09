@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -2266,6 +2267,266 @@ func TestTriesOverLimitAreGaps(t *testing.T) {
 	for _, g := range w.Gaps {
 		if g.Cause != report.GapOverLimit || strings.ContainsAny(g.Path, "?#") || !strings.HasSuffix(g.Detail, "on account A's object, not tried: over the 50-try limit") {
 			t.Errorf("gap %+v", g)
+		}
+	}
+}
+
+// TestWriteCheckOutsiderDelete: account C's page of A's object is a
+// not-found page with none of A's data, for a GET and for any other method,
+// so the method check, comparing C's own pages, proves nothing. A's own
+// read of the DELETE's URL decides (issue #119, Porchlet's workspace page):
+// unchanged with A's data is refused (refused-by-read), and a DELETE that
+// took shows on A's read (high). PUT stays undetermined: it replays A's own
+// values, so A's unchanged read says nothing about it.
+func TestWriteCheckOutsiderDelete(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		takes  bool
+		want   verdict
+		sev    findings.Severity
+	}{
+		{"DELETE", false, vRefused, 0},
+		{"DELETE", true, vAccepted, findings.High},
+		{"PUT", false, vUndetermined, findings.Medium},
+	} {
+		var mu sync.Mutex
+		gone := false
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			notFound := `<!DOCTYPE html><title>Not found</title><p>This page could not be found.</p>`
+			switch r.Header.Get("Authorization") {
+			case "Bearer A":
+				if r.URL.Path != "/items/7" || gone {
+					w.WriteHeader(http.StatusNotFound)
+					fmt.Fprint(w, notFound)
+					return
+				}
+				fmt.Fprint(w, `<!DOCTYPE html><title>Item</title><h1>Quarterly plan of alice</h1><p>owner alice</p>`)
+			case "Bearer C":
+				if r.Method == tc.method && tc.takes {
+					gone = true
+				}
+				fmt.Fprint(w, notFound) // 200: a page renders for any method
+			default:
+				http.Error(w, "log in", http.StatusUnauthorized)
+			}
+		}))
+		noSleep(t)
+		u := srv.URL
+		har := writeHAR(t, []writeEntry{
+			{method: tc.method, url: u + "/items/7", headers: map[string]string{"Authorization": "Bearer A"}, status: 200, answer: `<!DOCTYPE html><p>done</p>`},
+		})
+		tu := mustTarget(t, u+"/")
+		ws, err := ParseWrites(har, tu)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+		res, err := WriteCheck(context.Background(), sess(cfg), ws.Writes, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := res.replayOf(AsC, 0)
+		if r == nil {
+			t.Fatalf("%s: C's replay not sent", tc.method)
+		}
+		if r.judge() != tc.want {
+			t.Errorf("%s takes %v: verdict %v, want %v (method check %v, read %v)", tc.method, tc.takes, r.judge(), tc.want, r.MethodCheck, r.read())
+		}
+		if sev, ok := r.Severity(); sev != tc.sev || ok != (tc.sev != 0) {
+			t.Errorf("%s takes %v: severity %v %v, want %v", tc.method, tc.takes, sev, ok, tc.sev)
+		}
+		if want := map[bool]report.RefuteCause{true: report.RefutedByRead}[tc.want == vRefused]; r.refutedBy() != want {
+			t.Errorf("%s takes %v: refuted by %q, want %q", tc.method, tc.takes, r.refutedBy(), want)
+		}
+	}
+}
+
+// TestWriteCheckNavigationRead: A reached the page by a client-side link,
+// so the recording's only GET of it is a Next.js navigation (RSC: 1, an
+// _rsc query). A reads the page as a page, without the router's headers,
+// and its read decides C's actions: the refused rename (another return
+// value) is refused, the flawed note accepted (issue #119). A prefetch
+// alone is not a read of the page: then nothing decides the rename.
+func TestWriteCheckNavigationRead(t *testing.T) {
+	for _, prefetch := range []bool{false, true} {
+		var mu sync.Mutex
+		notes := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			who := map[string]string{"Bearer A": "alice", "Bearer C": "carol"}[r.Header.Get("Authorization")]
+			switch {
+			case who == "":
+				http.Redirect(w, r, "/login", http.StatusSeeOther)
+			case r.Method == "GET" && r.URL.Path == "/w/1" && who == "alice":
+				if r.Header.Get("Rsc") != "" {
+					fmt.Fprintf(w, `0:["%d notes"]`, notes)
+					return
+				}
+				fmt.Fprintf(w, "<!DOCTYPE html><h1>Plans of alice</h1><p>%d notes</p>", notes)
+			case r.Method == "POST" && r.URL.Path == "/w/1":
+				switch r.Header.Get("Next-Action") {
+				case "rename":
+					if who != "alice" {
+						fmt.Fprint(w, `0:{"error":"You can't do that"}`)
+						return
+					}
+					w.Header().Set("X-Action-Redirect", "/w/1?notice=renamed;push")
+					fmt.Fprint(w, `0:{}`)
+				case "note": // the flaw: anyone may add a note
+					notes++
+					fmt.Fprint(w, `0:{}`)
+				}
+			default:
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, "<!DOCTYPE html><p>not found</p>")
+			}
+		}))
+		noSleep(t)
+		u := srv.URL
+		nav := map[string]string{"Authorization": "Bearer A", "Rsc": "1", "Next-Url": "/w", "Accept": "*/*"}
+		if prefetch {
+			nav["Next-Router-Prefetch"] = "1"
+		}
+		act := func(id string) map[string]string {
+			return map[string]string{"Authorization": "Bearer A", "Next-Action": id}
+		}
+		har := writeHAR(t, []writeEntry{
+			{method: "GET", url: u + "/w/1?_rsc=x1", headers: nav, status: 200, answer: `0:["0 notes"]`},
+			{method: "POST", url: u + "/w/1", headers: act("rename"), mime: "text/plain", body: `["x"]`, status: 200, answer: "0:{}", answerHeaders: map[string]string{"X-Action-Redirect": "/w/1?notice=renamed;push"}},
+			{method: "POST", url: u + "/w/1", headers: act("note"), mime: "text/plain", body: `["n"]`, status: 200, answer: "0:{}"},
+		})
+		tu := mustTarget(t, u+"/")
+		ws, err := ParseWrites(har, tu)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+		res, err := WriteCheck(context.Background(), sess(cfg), ws.Writes, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]verdict{}
+		for _, rp := range res.Replays {
+			if rp.Who == AsC && rp.Action != "" { // not the DELETE tried on the page
+				got[rp.Action] = rp.judge()
+				if rp.Read == prefetch {
+					t.Errorf("prefetch %v: %s read %v", prefetch, rp.Action, rp.Read)
+				}
+			}
+		}
+		want := map[string]verdict{"rename": vRefused, "note": vAccepted}
+		if prefetch {
+			want = map[string]verdict{"rename": vUndetermined, "note": vUndetermined}
+		}
+		if !maps.Equal(got, want) {
+			t.Errorf("prefetch %v: verdicts %v, want %v", prefetch, got, want)
+		}
+		for _, w := range ws.Writes {
+			if w.Action != "" && (w.PageReadHeader.Get("Rsc") != "" || w.PageReadHeader.Get("Next-Url") != "" || strings.Contains(w.PageRead, "_rsc")) {
+				t.Errorf("prefetch %v: %s reads %s with the router's headers %v", prefetch, w.Action, w.PageRead, w.PageReadHeader)
+			}
+		}
+	}
+}
+
+// TestWriteCheckObjectGone: A's recording deleted a file with a Server
+// Action, and nothing can make it again (the upload's multipart body is
+// not in a HAR file). A's page showed the file before the delete and no
+// longer does, so no replay of the delete could show access: it is not
+// sent, as any sender, and each is a gap with its finding's fingerprint
+// (issue #119, Porchlet's file delete). While the file is still on the
+// page, the replay is sent and A's unchanged read refuses C's.
+func TestWriteCheckObjectGone(t *testing.T) {
+	const fileID = "7f3e9a51-1b2c-4d5e-8f90-a1b2c3d4e5f6"
+	for _, there := range []bool{false, true} {
+		var mu sync.Mutex
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			who := map[string]string{"Bearer A": "alice", "Bearer C": "carol"}[r.Header.Get("Authorization")]
+			switch {
+			case who == "":
+				http.Redirect(w, r, "/login", http.StatusSeeOther)
+			case r.Method == "GET" && r.URL.Path == "/w/1" && who == "alice":
+				files := `<li>design.pdf <input type="hidden" name="_1_file_id" value="0c1d2e3f-4a5b-4c6d-8e7f-001122334455"></li>`
+				if there {
+					files += `<li>scratch.txt <input type="hidden" name="_1_file_id" value="` + fileID + `"></li>`
+				}
+				fmt.Fprintf(w, "<!DOCTYPE html><h1>Files of alice</h1><ul>%s</ul>", files)
+			case r.Method == "POST" && r.URL.Path == "/w/1" && r.Header.Get("Next-Action") == "del":
+				fmt.Fprint(w, `0:{"error":"You can't do that"}`) // refused for everyone but A, who already deleted it
+			default:
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, "<!DOCTYPE html><p>not found</p>")
+			}
+		}))
+		noSleep(t)
+		u := srv.URL
+		a := map[string]string{"Authorization": "Bearer A"}
+		body := "--XB\r\nContent-Disposition: form-data; name=\"_1_file_id\"\r\n\r\n" + fileID + "\r\n--XB--\r\n"
+		har := writeHAR(t, []writeEntry{
+			{method: "GET", url: u + "/w/1", headers: a, status: 200, answer: `<!DOCTYPE html><ul><li>scratch.txt <input type="hidden" name="_1_file_id" value="` + fileID + `"></li></ul>`},
+			{method: "POST", url: u + "/w/1", headers: map[string]string{"Authorization": "Bearer A", "Next-Action": "del"}, mime: "multipart/form-data; boundary=XB", body: body,
+				status: 200, answer: "0:{}", answerHeaders: map[string]string{"X-Action-Redirect": "/w/1?notice=file-deleted;push"}},
+		})
+		tu := mustTarget(t, u+"/")
+		ws, err := ParseWrites(har, tu)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+		res, err := WriteCheck(context.Background(), sess(cfg), ws.Writes, Accounts{C: http.Header{"Authorization": {"Bearer C"}}}, "alice", 10, target.Local)
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(ws.Writes[0].Shown, []string{fileID}) {
+			t.Fatalf("there %v: shown %v", there, ws.Writes[0].Shown)
+		}
+		gone := 0
+		var dels []WriteReplay // not the DELETE tried on the page
+		for _, rp := range res.Replays {
+			if rp.Action != "" {
+				dels = append(dels, rp)
+			}
+		}
+		for _, rp := range dels {
+			if rp.Gone != (rp.NotSent != "") || rp.Gone == there {
+				t.Errorf("there %v: %s gone %v, not sent %q", there, whoName(rp.Who), rp.Gone, rp.NotSent)
+			}
+			if rp.Gone {
+				gone++
+			}
+			if there && rp.Who == AsC && rp.refutedBy() != report.RefutedByRead {
+				t.Errorf("there: C's replay refuted by %q, verdict %v", rp.refutedBy(), rp.judge())
+			}
+		}
+		var gaps []report.Gap
+		for _, g := range res.Gaps(u) {
+			if g.Cause == report.GapObjectGone {
+				gaps = append(gaps, g)
+			}
+		}
+		if len(gaps) != gone || !there && (gone != 2 || gaps[0].Path != "/w/1" || gaps[0].Fingerprint == "") {
+			t.Errorf("there %v: %d gone, gaps %+v", there, gone, gaps)
+		}
+		for i, g := range gaps {
+			if rp := dels[i]; g.Fingerprint != rp.fingerprint(u) {
+				t.Errorf("gap %d fingerprint %s, want %s", i, g.Fingerprint, rp.fingerprint(u))
+			}
+		}
+		if sum := res.WriteSummary(ws); there == strings.Contains(sum, "2 replay(s) not tested, because account A's page no longer shows the object they name") {
+			t.Errorf("there %v: summary %s", there, sum)
+		}
+		for _, f := range WriteFindings(u, res) {
+			if f.Variant != "" {
+				t.Errorf("there %v: finding %+v", there, f)
+			}
 		}
 	}
 }

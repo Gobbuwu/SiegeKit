@@ -16,7 +16,8 @@ for X in $(seq 1 "${REPEATS:-2}"); do
   printf 'test accounts\nchange test data\n' | SIEGEKIT_ZZ_DUMP="$O/dump.json" SIEGEKIT_SESSION_B="$(cat "$O/private/session-b.txt")" SIEGEKIT_SESSION_C="$(cat "$O/private/session-c.txt")" script -qec "$O/scan.sh" "$O/scan.log" >/dev/null
   echo "== repeat $X exit $?"
   jq -r '.plugins[] | "  \(.id): \(.status), \(.findings) finding(s), \(.requests) requests"' "$O/report/report.json"
-  jq -r '"  undetermined replays: \([.[] | select(.judge == 2)] | length), refuted: \([.[] | select(.refutedBy != "")] | length)"' "$O/dump.json"
+  jq -r '"  undetermined replays: \([.[] | select(.judge == 2)] | length), refuted: \([.[] | select(.refutedBy != "")] | length), not sent: \([.[] | select(.notSent != "")] | length), gone: \([.[] | select(.gone)] | length)"' "$O/dump.json"
+  jq -r '.plugins[] | select(.id | startswith("access")) | "  \(.id) gaps by cause: \([.gaps[]?.cause] | group_by(.) | map("\(.[0]) \(length)") | join(", "))"' "$O/report/report.json"
   mkdir -p "$W/private-out/$X"; cp "$O/report/report.json" "$O/dump.json" "$O/scan.log" "$O/private/a.har" "$W/private-out/$X/"
 done 2>&1 | tee "$W/summary.txt"
 (cd "$W" && tar czf private-out.tgz private-out && openssl rand -hex 32 > k && openssl enc -aes-256-cbc -pbkdf2 -pass file:k -in private-out.tgz -out private-out.enc && openssl pkeyutl -encrypt -pubin -inkey "$D/pub.pem" -pkeyopt rsa_padding_mode:oaep -in k -out k.enc && rm -f k private-out.tgz)

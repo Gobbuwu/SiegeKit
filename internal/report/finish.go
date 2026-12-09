@@ -144,15 +144,17 @@ func (f *Finish) AddGap(g Gap) { listOnce(&f.f.Gaps, &f.f.GapCount, g) }
 
 // Refute records a candidate the check refuted for cause, at the request
 // path p (named as URLGapPath names it), listed as AddGap lists gaps (ADR
-// 0090).
-func (f *Finish) Refute(cause RefuteCause, p, detail string) {
-	listOnce(&f.f.Refuted, &f.f.RefutedCount, Candidate{Cause: string(cause), Path: URLGapPath(p), Detail: detail})
+// 0090), with the fingerprint its finding has or would have had, so a run
+// comparison lists it as refuted, not fixed (ADR 0092).
+func (f *Finish) Refute(cause RefuteCause, p, detail, fingerprint string) {
+	listOnce(&f.f.Refuted, &f.f.RefutedCount, Candidate{Cause: string(cause), Path: URLGapPath(p), Detail: detail, Fingerprint: fingerprint})
 }
 
 // Inconclusive records a candidate that proved nothing either way, for
-// blocker, at the request path p, as Refute records one (ADR 0090).
-func (f *Finish) Inconclusive(b findings.Blocker, p, detail string) {
-	listOnce(&f.f.Inconclusive, &f.f.InconclusiveCount, Candidate{Cause: string(b), Path: URLGapPath(p), Detail: detail})
+// blocker, at the request path p, as Refute records one (ADR 0090): a run
+// comparison lists a finding of that fingerprint as not checked again.
+func (f *Finish) Inconclusive(b findings.Blocker, p, detail, fingerprint string) {
+	listOnce(&f.f.Inconclusive, &f.f.InconclusiveCount, Candidate{Cause: string(b), Path: URLGapPath(p), Detail: detail, Fingerprint: fingerprint})
 }
 
 // RefuteFinding records a wrapped tool's finding x that SiegeKit refuted
@@ -172,12 +174,13 @@ func uriPath(uri string) string {
 	return "/"
 }
 
-// DropBlockPage records a finding at uri, of rule, dropped as read from an
-// answer like the host's block page (ADR 0071 F2): it is counted for the
-// reason and refuted at its URL's path (ADR 0090).
-func (f *Finish) DropBlockPage(uri, rule string) {
+// DropBlockPage records finding x, dropped as read from an answer like the
+// host's block page (ADR 0071 F2): it is counted for the reason and
+// refuted at its URL's path with its rule and fingerprint (ADR 0090, ADR
+// 0092), so a run comparison does not list it as fixed.
+func (f *Finish) DropBlockPage(x findings.Finding) {
 	f.f.Dropped++
-	f.Refute(RefutedBlockPage, uriPath(uri), rule)
+	f.RefuteFinding(RefutedBlockPage, x, x.RuleID)
 }
 
 // listOnce counts x and lists it while fewer than MaxGaps are listed and

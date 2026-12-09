@@ -200,15 +200,45 @@ func Compare(prev, cur *report.Run) Diff {
 			ranInCur[p.ID] = true
 		}
 	}
-	refutedInCur := map[string]bool{}
+	// Candidates and gaps that stand where a finding was (ADR 0092): a
+	// refuted one makes it refuted; an inconclusive one, or a gap such as
+	// a write not tested, leaves it open (still). A tool's fingerprint can
+	// be shared by rules (ZAP's is the URL and the CWE), so its rule is
+	// part of the key; a candidate of SiegeKit's own checks has no rule,
+	// and its check's ID is the key's other half instead. A check that
+	// listed fewer candidates or gaps than it counted (MaxGaps) cannot
+	// show which findings they stand for, so none of its findings counts
+	// as fixed.
+	refutedInCur, openInCur, unlisted := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	key := func(plugin string, c report.Candidate) string {
+		if c.Rule != "" {
+			return c.Rule + "\x00" + c.Fingerprint
+		}
+		return "check:" + plugin + "\x00" + c.Fingerprint
+	}
 	for _, p := range cur.Plugins {
 		for _, c := range p.Refuted() {
 			if c.Fingerprint != "" {
-				// A tool's fingerprint can be shared by rules (ZAP's is
-				// the URL and the CWE), so the rule is part of the key.
-				refutedInCur[c.Rule+"\x00"+c.Fingerprint] = true
+				refutedInCur[key(p.ID, c)] = true
 			}
 		}
+		for _, c := range p.Inconclusive() {
+			if c.Fingerprint != "" {
+				openInCur[key(p.ID, c)] = true
+			}
+		}
+		for _, g := range p.Gaps() {
+			if g.Fingerprint != "" {
+				openInCur["check:"+p.ID+"\x00"+g.Fingerprint] = true
+			}
+		}
+		unlisted[p.ID] = p.RefutedCount() > len(p.Refuted()) || p.InconclusiveCount() > len(p.Inconclusive()) || p.GapCount() > len(p.Gaps())
+	}
+	in := func(m map[string]bool, f findings.Finding) bool {
+		if m[f.RuleID+"\x00"+f.Fingerprint] {
+			return true
+		}
+		return slices.ContainsFunc(f.Sources, func(s findings.Source) bool { return m["check:"+s.Plugin+"\x00"+f.Fingerprint] })
 	}
 	curKeys, prevKeys := keysOf(cur.Findings), keysOf(prev.Findings)
 	inCur, inPrev := set(curKeys), set(prevKeys)
@@ -224,8 +254,10 @@ func Compare(prev, cur *report.Run) Diff {
 			}
 		}
 		switch {
-		case recheck && refutedInCur[f.RuleID+"\x00"+f.Fingerprint]:
+		case recheck && in(refutedInCur, f):
 			d.Refuted = append(d.Refuted, f)
+		case recheck && (in(openInCur, f) || slices.ContainsFunc(f.Sources, func(s findings.Source) bool { return unlisted[s.Plugin] })):
+			d.Still = append(d.Still, f)
 		case recheck:
 			d.Fixed = append(d.Fixed, f)
 		default:

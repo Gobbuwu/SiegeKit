@@ -18,11 +18,11 @@ import (
 func TestCandidates(t *testing.T) {
 	f := NewFinish("access-control", "authz", "siegekit", "1")
 	for i := 0; i < MaxGaps+3; i++ {
-		f.Refute(RefutedOtherData, fmt.Sprintf("/r/%d?token=s3cr3t#frag", i), "GET as account B")
+		f.Refute(RefutedOtherData, fmt.Sprintf("/r/%d?token=s3cr3t#frag", i), "GET as account B", "")
 	}
-	f.Refute(RefutedOtherData, "/r/0?token=other", "GET as account B") // the same once its query is gone
-	f.Inconclusive(findings.NoControl, "/a;jsessionid=s3cr3t/b?x=1", "GET as account C: control not clear")
-	f.Inconclusive(findings.NoControl, "/a/b?x=2", "GET as account C: control not clear")
+	f.Refute(RefutedOtherData, "/r/0?token=other", "GET as account B", "") // the same once its query is gone
+	f.Inconclusive(findings.NoControl, "/a;jsessionid=s3cr3t/b?x=1", "GET as account C: control not clear", "")
+	f.Inconclusive(findings.NoControl, "/a/b?x=2", "GET as account C: control not clear", "")
 	f.Ran(0)
 	p := f.Done()
 	if p.RefutedCount() != MaxGaps+4 || len(p.Refuted()) != MaxGaps || p.InconclusiveCount() != 2 || len(p.Inconclusive()) != 1 {

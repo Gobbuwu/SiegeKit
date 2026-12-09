@@ -125,6 +125,9 @@ const (
 	GapNotParsed GapCause = "not-parsed" // the tool could not parse the file
 	GapOverLimit GapCause = "over-limit" // more items than the check takes
 	GapNoAnswer  GapCause = "no-answer"  // a request for it got no usable answer
+	// GapObjectGone: a write replay not sent because account A's page no
+	// longer shows the object it names (ADR 0092).
+	GapObjectGone GapCause = "object-gone"
 )
 
 // Gap is one thing a check could not read.
@@ -133,6 +136,10 @@ type Gap struct {
 	// Path is a slash-separated path in the target, or a URL path.
 	Path   string `json:"path"`
 	Detail string `json:"detail,omitempty"`
+	// Fingerprint is set on a gap that stands where a finding could be,
+	// such as a write not tested (ADR 0092): a run comparison lists a
+	// finding of that fingerprint as not checked again, not fixed.
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // URLGapPath is the path of a request for a gap's Path: the part before
@@ -219,7 +226,9 @@ type Candidate struct {
 	Detail string `json:"detail,omitempty"`
 	// Rule and Fingerprint are set on a wrapped tool's finding that
 	// SiegeKit refuted (ADR 0091): its rule, and its fingerprint, so a run
-	// comparison tells it from a fixed issue.
+	// comparison tells it from a fixed issue. A candidate of SiegeKit's own
+	// checks carries the fingerprint its finding has or would have had and
+	// no rule: one sender's rules at one place share it (ADR 0092).
 	Rule        string `json:"rule,omitempty"`
 	Fingerprint string `json:"fingerprint,omitempty"`
 }
@@ -305,10 +314,11 @@ type Comparison struct {
 	PreviousVersion string             `json:"previousVersion"`
 	New             []string           `json:"new"` // fingerprints of findings the previous run did not report
 	Fixed           []findings.Finding `json:"fixed"`
-	// Refuted are gone from this run because SiegeKit re-checked the
-	// tool's finding and refuted it (ADR 0091): not fixed, disputed.
+	// Refuted are gone from this run because SiegeKit refuted them (ADR
+	// 0091: a tool's finding re-checked; ADR 0092: a candidate of its own
+	// checks): not fixed, disputed.
 	Refuted      []findings.Finding `json:"refuted"`
-	NotRechecked []findings.Finding `json:"notRechecked"` // gone from this run, but a check that reported them could not run or did not complete
+	NotRechecked []findings.Finding `json:"notRechecked"` // gone from this run, but a check that reported them could not run, did not complete, or could not test them this time (ADR 0092)
 	NotRun       []findings.Finding `json:"notRun"`       // gone from this run, but every check that reported them was left out by --only, --skip or --profile
 	StillPresent int                `json:"stillPresent"` // reported by both runs
 }
@@ -318,13 +328,13 @@ func (c *Comparison) Summary() string {
 	s := fmt.Sprintf("Since the last scan of this target (%s): %d new, %d fixed, %d still present",
 		c.PreviousStarted.UTC().Format("2006-01-02 15:04 UTC"), len(c.New), len(c.Fixed), c.StillPresent)
 	if n := len(c.Refuted); n > 0 {
-		s += fmt.Sprintf(", %d refuted by SiegeKit's re-check of the tool's finding (listed under the check's refuted entries)", n)
+		s += fmt.Sprintf(", %d refuted by SiegeKit (listed under the check's refuted entries)", n)
 	}
 	if n := len(c.NotRun); n > 0 {
 		s += fmt.Sprintf(", %d not run this time because their check was left out (--only, --skip or --profile)", n)
 	}
 	if n := len(c.NotRechecked); n > 0 {
-		s += fmt.Sprintf(", %d not checked again because their check could not run or did not complete", n)
+		s += fmt.Sprintf(", %d not checked again because their check could not run, did not complete, or could not test them this time", n)
 	}
 	return s + "."
 }
@@ -673,7 +683,7 @@ code,pre{font:13px ui-monospace,monospace;white-space:pre-wrap;word-break:break-
 <ul>{{range .Fixed}}<li>[{{.Severity}}] {{.Title}} · <code>{{.Location.URI}}{{if .Location.StartLine}}:{{.Location.StartLine}}{{end}}</code></li>{{end}}</ul>{{end}}
 {{if .Refuted}}<p>Refuted: SiegeKit sent the tool's request again next to a control request and the control got the same; each is listed with its cause under the check's refuted entries.</p>
 <ul>{{range .Refuted}}<li>[{{.Severity}}] {{.Title}} · <code>{{.Location.URI}}</code></li>{{end}}</ul>{{end}}
-{{if .NotRechecked}}<p class="warn">Not checked again, because their check could not run or did not complete in this run:</p>
+{{if .NotRechecked}}<p class="warn">Not checked again, because their check could not run, did not complete, or could not test them in this run:</p>
 <ul>{{range .NotRechecked}}<li>[{{.Severity}}] {{.Title}} · <code>{{.Location.URI}}{{if .Location.StartLine}}:{{.Location.StartLine}}{{end}}</code></li>{{end}}</ul>{{end}}
 {{if .NotRun}}<p>Not run this time, because their check was left out with --only, --skip or --profile. They are still open from the last scan:</p>
 <ul>{{range .NotRun}}<li>[{{.Severity}}] {{.Title}} · <code>{{.Location.URI}}{{if .Location.StartLine}}:{{.Location.StartLine}}{{end}}</code></li>{{end}}</ul>{{end}}
