@@ -17,7 +17,9 @@
         "b-only-write /alice/priv/issues/2/comments": "check-by-hand",
         "b-only-write /alice/priv/issues/2/title": "check-by-hand",
         "b-only-write /alice/priv/issues/new": "check-by-hand"
-      }
+      },
+      "refuted": 0,
+      "inconclusive": 0
     }
   }
 }

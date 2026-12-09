@@ -68,7 +68,7 @@ Rate-limit, login and the pages have no candidates of this kind. A run with fewe
 | Hide reaches the new fields | `TestHideEveryField` (it walks every field) |
 | The agents guide describes every field of a report line, and every refute cause | `TestAgentsGuideListsEveryLineField`. It also closes a hole: `TestAgentsGuideListsEveryField` saw no report-line field after ADR 0077 made them unexported |
 | Known-answer counts are met exactly when set, kept by an engine override, and written by `AnswerFrom` | `TestCompareCandidates` |
-| The gate apps' counts | To be filled from a gate run on this branch (see the PR) |
+| The gate apps' counts | Gate run 48211579263 (an earlier commit of this PR; ubuntu-latest and ubuntu-24.04-arm, podman rootless and docker rootful): access-control on juice-shop-url and access-control-write on juice-shop-writes and gitea-writes listed no candidate on any of the 4 platforms, so their known answers pin `refuted` and `inconclusive` at 0. The host-blocking job listed 1 refuted `block-page` entry for access-control on all 4 (asserted with jq), and 10 for ffuf on the podman jobs only, as the block lands at a different point of ffuf's run (not pinned). The Next.js access job's inconclusive entries pass `gate.sh`. The gate on the PR's last commit confirms the pinned counts (see the PR) |
 
 ## Consequences
 

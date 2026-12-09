@@ -33,7 +33,9 @@
         "no-login-write /api/Feedbacks/": "check-by-hand",
         "no-login-write /api/Products/1": "check-by-hand",
         "no-login-write /rest/products/1/reviews": "confirmed"
-      }
+      },
+      "refuted": 0,
+      "inconclusive": 0
     }
   }
 }
