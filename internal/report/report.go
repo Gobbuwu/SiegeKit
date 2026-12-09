@@ -142,8 +142,8 @@ type Gap struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
-// standsFor is the finding g stands for (its fingerprint), or "".
-func (g Gap) standsFor() string { return g.Fingerprint }
+// standsFor is the finding g stands for: its fingerprint, if any.
+func (g Gap) standsFor() [2]string { return [2]string{"", g.Fingerprint} }
 
 // URLGapPath is the path of a request for a gap's Path: the part before
 // any query or fragment, with each segment's parameters (";jsessionid=…")
@@ -236,13 +236,8 @@ type Candidate struct {
 	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
-// standsFor is the finding c stands for (its rule and fingerprint), or "".
-func (c Candidate) standsFor() string {
-	if c.Fingerprint == "" {
-		return ""
-	}
-	return c.Rule + "\x00" + c.Fingerprint
-}
+// standsFor is the finding c stands for: its rule and fingerprint, if any.
+func (c Candidate) standsFor() [2]string { return [2]string{c.Rule, c.Fingerprint} }
 
 // Usage is the program memory and processes a check's container used.
 type Usage struct {

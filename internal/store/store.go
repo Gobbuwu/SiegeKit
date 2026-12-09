@@ -210,35 +210,31 @@ func Compare(prev, cur *report.Run) Diff {
 	// (report.listOnce). A finding with one candidate open and another
 	// refuted (C refused, B not tested) was not checked again in full, so
 	// open wins.
-	refutedInCur, openInCur := map[string]bool{}, map[string]bool{}
-	key := func(plugin string, c report.Candidate) string {
-		if c.Rule != "" {
-			return c.Rule + "\x00" + c.Fingerprint
+	type key struct{ rule, check, fp string } // rule, or check when no rule
+	refutedInCur, openInCur := map[key]bool{}, map[key]bool{}
+	mark := func(m map[key]bool, check, rule, fp string) {
+		if fp == "" {
+			return
 		}
-		return "check:" + plugin + "\x00" + c.Fingerprint
+		if rule != "" {
+			check = ""
+		}
+		m[key{rule, check, fp}] = true
 	}
 	for _, p := range cur.Plugins {
 		for _, c := range p.Refuted() {
-			if c.Fingerprint != "" {
-				refutedInCur[key(p.ID, c)] = true
-			}
+			mark(refutedInCur, p.ID, c.Rule, c.Fingerprint)
 		}
 		for _, c := range p.Inconclusive() {
-			if c.Fingerprint != "" {
-				openInCur[key(p.ID, c)] = true
-			}
+			mark(openInCur, p.ID, c.Rule, c.Fingerprint)
 		}
 		for _, g := range p.Gaps() {
-			if g.Fingerprint != "" {
-				openInCur["check:"+p.ID+"\x00"+g.Fingerprint] = true
-			}
+			mark(openInCur, p.ID, "", g.Fingerprint)
 		}
 	}
-	in := func(m map[string]bool, f findings.Finding) bool {
-		if m[f.RuleID+"\x00"+f.Fingerprint] {
-			return true
-		}
-		return slices.ContainsFunc(f.Sources, func(s findings.Source) bool { return m["check:"+s.Plugin+"\x00"+f.Fingerprint] })
+	in := func(m map[key]bool, f findings.Finding) bool {
+		return m[key{rule: f.RuleID, fp: f.Fingerprint}] ||
+			slices.ContainsFunc(f.Sources, func(s findings.Source) bool { return m[key{check: s.Plugin, fp: f.Fingerprint}] })
 	}
 	curKeys, prevKeys := keysOf(cur.Findings), keysOf(prev.Findings)
 	inCur, inPrev := set(curKeys), set(prevKeys)

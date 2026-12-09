@@ -333,12 +333,7 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 					wr.RecordedRedirect = kv.Value
 				}
 			}
-			wr.RecordedBody = []byte(e.Response.Content.Text)
-			if e.Response.Content.Encoding == "base64" {
-				if d, err := base64.StdEncoding.DecodeString(e.Response.Content.Text); err == nil {
-					wr.RecordedBody = d
-				}
-			}
+			wr.RecordedBody = recordedAnswer(e)
 		}
 		if kind, name, fields, ok := graphQLOp(body); ok {
 			if kind != "mutation" {
@@ -438,7 +433,7 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 			k.w.PageRead, k.w.PageReadHeader = pageRead(k.w, reads)
 		}
 		if k.w.Action != "" && k.w.PageRead != "" {
-			k.w.Shown = shownIDs(k.w, k.index, reads, f.Log.Entries)
+			k.w.Shown = shownIDs(k.w, t, f.Log.Entries[:k.index])
 		}
 		w.Writes = append(w.Writes, k.w)
 	}
@@ -1610,11 +1605,14 @@ func (r WriteReplay) took() bool {
 }
 
 // shownIDs are the IDs w's body names at ID-named fields (a JSON body's,
-// a form's or a multipart form's), outside its path and query, that a
-// recorded read of its page before w (entry index) held: a page load or a
-// navigation, the reads pageRead takes, as A's reads later read the page
-// (an ID only an action's answer or a prefetch held is not "shown").
-func shownIDs(w Write, index int, reads []recordedRead, entries []harWriteEntry) []string {
+// a form's or a multipart form's), outside its path and query, that an
+// answer of the target at its page's path held in entries, the recording
+// before w: any method, as a Server Action's answer renders the page
+// (Porchlet's file list was in no GET's answer, only in the upload
+// action's, gate-free trace run 48373642232). An ID that is only in an
+// action's return value makes the write a named gap, never a refutation
+// or a finding.
+func shownIDs(w Write, t *target.URL, entries []harWriteEntry) []string {
 	inURL := map[string]bool{}
 	p, q, _ := strings.Cut(w.Path, "?")
 	for _, seg := range strings.Split(p, "/") {
@@ -1629,17 +1627,20 @@ func shownIDs(w Write, index int, reads []recordedRead, entries []harWriteEntry)
 			}
 		}
 	}
-	var out []string
-	for _, id := range bodyIDs(w) {
-		if inURL[id] || slices.Contains(out, id) {
+	var answers [][]byte // each answer at the page's path, decoded once
+	for _, e := range entries {
+		u, err := url.Parse(e.Request.URL)
+		if err != nil || u.User != nil || u.EscapedPath() != pathOf(w.PageRead) {
 			continue
 		}
-		for _, rd := range reads {
-			if rd.index < index && rd.path == pathOf(w.PageRead) && (rd.header.Get("Rsc") == "" || navigation(rd.header)) &&
-				bytes.Contains(recordedAnswer(entries[rd.index]), []byte(id)) {
-				out = append(out, id)
-				break
-			}
+		if o, err := target.Parse(u.Scheme + "://" + u.Host + "/"); err == nil && o.Origin() == t.Origin() {
+			answers = append(answers, recordedAnswer(e))
+		}
+	}
+	var out []string
+	for _, id := range bodyIDs(w) {
+		if !inURL[id] && !slices.Contains(out, id) && slices.ContainsFunc(answers, func(a []byte) bool { return bytes.Contains(a, []byte(id)) }) {
+			out = append(out, id)
 		}
 	}
 	return out
@@ -1758,20 +1759,13 @@ func navigation(h http.Header) bool {
 	return isRSC(h) && !isPrefetch(h) && h.Get("Next-Router-Segment-Prefetch") == ""
 }
 
-// routerHeaders are the Next.js router's request headers: with them a
-// GET gets the page's RSC payload, without them its HTML.
-var routerHeaders = []string{"Rsc", "Next-Router-State-Tree", "Next-Router-Prefetch", "Next-Router-Segment-Prefetch", "Next-Url", "Next-Hmr-Refresh"}
+// routerHeaders are the Next.js router's request headers, with the
+// navigation's Accept: with them a GET gets the page's RSC payload,
+// without them its HTML.
+var routerHeaders = map[string]bool{"Rsc": true, "Next-Router-State-Tree": true, "Next-Router-Prefetch": true, "Next-Router-Segment-Prefetch": true, "Next-Url": true, "Next-Hmr-Refresh": true, "Accept": true}
 
-// pageHeader is a navigation's headers as a page load's: the router's
-// headers and its Accept dropped.
-func pageHeader(h http.Header) http.Header {
-	out := h.Clone()
-	for _, k := range routerHeaders {
-		out.Del(k)
-	}
-	out.Del("Accept")
-	return out
-}
+// pageHeader is a navigation's headers as a page load's.
+func pageHeader(h http.Header) http.Header { return without(h, routerHeaders) }
 
 // echoed reports whether a redirect only goes where the request asked: its
 // target is a value of the request's query or form body. Gitea's
@@ -2095,7 +2089,7 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 		if r.Recreated {
 			obj = "a copy of account A's object that SiegeKit made first with A's recorded create"
 		}
-		cwe := r.findingCWE()
+		cwe := cweFor(r.Who == AsNoLogin, r.Path)
 		// An undetermined replay proved nothing either way: its finding
 		// says what may be, not what likely is (issue #119). B's accepted
 		// replay, folded in, shows another account can; whether any
@@ -2161,27 +2155,12 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 	return out
 }
 
-// findingCWE is the weakness a finding of r names: missing
-// authentication with no login, else missing authorization, by a user
-// controlled key when the URL holds an ID.
-func (r WriteReplay) findingCWE() string {
-	switch {
-	case r.Who == AsNoLogin:
-		return "CWE-306"
-	case hasID(r.Path):
-		return "CWE-639"
-	}
-	return "CWE-862"
-}
-
 // fingerprint is the fingerprint r's finding has, or would have had: a
 // refuted or untested replay carries it, so a run comparison tells it from
 // a fixed one (ADR 0092). The rules of one sender share it (the key holds
 // the weakness, not the rule).
 func (r WriteReplay) fingerprint(origin string) string {
-	f := findings.Finding{Location: findings.Location{URI: origin + pathOf(r.Path)}, CWEs: []string{r.findingCWE()}, Variant: actionVariant(r.Write)}
-	f.ComputeFingerprint()
-	return f.Fingerprint
+	return findings.FingerprintAt(origin+pathOf(r.Path), cweFor(r.Who == AsNoLogin, r.Path), actionVariant(r.Write))
 }
 
 // replayOf is the sent replay of write i as who, or nil.

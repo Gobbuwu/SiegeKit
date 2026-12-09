@@ -190,13 +190,13 @@ func (f *Finish) DropBlockPage(x findings.Finding) {
 // and never calls it fixed (ADR 0092).
 func listOnce[T interface {
 	comparable
-	standsFor() string
+	standsFor() [2]string
 }](list *[]T, n *int, x T) {
 	*n++
 	if slices.Contains(*list, x) {
 		return
 	}
-	if k := x.standsFor(); len(*list) < MaxGaps || k != "" && !slices.ContainsFunc(*list, func(y T) bool { return y.standsFor() == k }) {
+	if k := x.standsFor(); len(*list) < MaxGaps || k[1] != "" && !slices.ContainsFunc(*list, func(y T) bool { return y.standsFor() == k }) {
 		*list = append(*list, x)
 	}
 }

@@ -2553,10 +2553,11 @@ func TestWriteCheckObjectGone(t *testing.T) {
 	}
 }
 
-// TestShownOnlyFromPageReads: an ID counts as shown by A's page only when
-// a recorded page load or navigation of the page held it, the reads A's
-// later reads repeat; an action's answer or a prefetch at the page's path
-// is no such read (the first /code-review of ADR 0092).
+// TestShownOnlyFromPageReads: an ID counts as shown by A's page when an
+// answer of the target at the page's path held it before the write: a page
+// load, a navigation, a prefetch or a Server Action's answer, which renders
+// the page (Porchlet's file list was only in its upload action's answer);
+// not another origin's answer at that path, nor one after the write.
 func TestShownOnlyFromPageReads(t *testing.T) {
 	const id = "7f3e9a51-1b2c-4d5e-8f90-a1b2c3d4e5f6"
 	u := "http://app.test"
@@ -2570,8 +2571,9 @@ func TestShownOnlyFromPageReads(t *testing.T) {
 	}{
 		"page load":     {[]writeEntry{{method: "GET", url: u + "/w/1", headers: a, status: 200, answer: `<li>` + id + `</li>`}}, true},
 		"navigation":    {[]writeEntry{page, {method: "GET", url: u + "/w/1?_rsc=x", headers: map[string]string{"Authorization": "Bearer A", "Rsc": "1"}, status: 200, answer: `1:["` + id + `"]`}}, true},
-		"prefetch":      {[]writeEntry{page, {method: "GET", url: u + "/w/1?_rsc=x", headers: map[string]string{"Authorization": "Bearer A", "Rsc": "1", "Next-Router-Prefetch": "1"}, status: 200, answer: `1:["` + id + `"]`}}, false},
-		"action answer": {[]writeEntry{page, {method: "POST", url: u + "/w/1", headers: map[string]string{"Authorization": "Bearer A", "Next-Action": "add"}, mime: "text/plain", body: "[]", status: 200, answer: `0:{"fileId":"` + id + `"}`}}, false},
+		"prefetch":      {[]writeEntry{page, {method: "GET", url: u + "/w/1?_rsc=x", headers: map[string]string{"Authorization": "Bearer A", "Rsc": "1", "Next-Router-Prefetch": "1"}, status: 200, answer: `1:["` + id + `"]`}}, true},
+		"action answer": {[]writeEntry{page, {method: "POST", url: u + "/w/1", headers: map[string]string{"Authorization": "Bearer A", "Next-Action": "add"}, mime: "text/plain", body: "[]", status: 200, answer: `0:{"fileId":"` + id + `"}`}}, true},
+		"other origin":  {[]writeEntry{page, {method: "GET", url: "http://cdn.test/w/1", status: 200, answer: `<li>` + id + `</li>`}}, false},
 		"after":         {[]writeEntry{page}, false},
 	} {
 		entries := append(slices.Clone(c.before), del)
