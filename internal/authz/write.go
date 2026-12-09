@@ -438,7 +438,7 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 			k.w.PageRead, k.w.PageReadHeader = pageRead(k.w, reads)
 		}
 		if k.w.Action != "" && k.w.PageRead != "" {
-			k.w.Shown = shownIDs(k.w, f.Log.Entries[:k.index])
+			k.w.Shown = shownIDs(k.w, k.index, reads, f.Log.Entries)
 		}
 		w.Writes = append(w.Writes, k.w)
 	}
@@ -1610,9 +1610,11 @@ func (r WriteReplay) took() bool {
 }
 
 // shownIDs are the IDs w's body names at ID-named fields (a JSON body's,
-// a form's or a multipart form's), outside its path and query, that an
-// answer at its page's path held in entries, the recording before w.
-func shownIDs(w Write, entries []harWriteEntry) []string {
+// a form's or a multipart form's), outside its path and query, that a
+// recorded read of its page before w (entry index) held: a page load or a
+// navigation, the reads pageRead takes, as A's reads later read the page
+// (an ID only an action's answer or a prefetch held is not "shown").
+func shownIDs(w Write, index int, reads []recordedRead, entries []harWriteEntry) []string {
 	inURL := map[string]bool{}
 	p, q, _ := strings.Cut(w.Path, "?")
 	for _, seg := range strings.Split(p, "/") {
@@ -1632,8 +1634,9 @@ func shownIDs(w Write, entries []harWriteEntry) []string {
 		if inURL[id] || slices.Contains(out, id) {
 			continue
 		}
-		for _, e := range entries {
-			if u, err := url.Parse(e.Request.URL); err == nil && u.EscapedPath() == pathOf(w.PageRead) && bytes.Contains(recordedAnswer(e), []byte(id)) {
+		for _, rd := range reads {
+			if rd.index < index && rd.path == pathOf(w.PageRead) && (rd.header.Get("Rsc") == "" || navigation(rd.header)) &&
+				bytes.Contains(recordedAnswer(entries[rd.index]), []byte(id)) {
 				out = append(out, id)
 				break
 			}
@@ -2045,7 +2048,7 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 		}
 		rc, hasC := byC[r.Index]
 		_, cOK := rc.Severity()
-		alsoB := ""
+		alsoB, bAccepted := "", false
 		switch {
 		case r.Who == AsB && hasC && cOK && !(rc.judge() == vUndetermined && sev > mustSev(rc)):
 			continue // folded into C's finding below
@@ -2053,7 +2056,7 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 			for _, rb := range res.Replays {
 				if rb.Who == AsB && rb.Index == r.Index {
 					if bSev, bOK := rb.Severity(); bOK && !(r.judge() == vUndetermined && bSev > sev) {
-						alsoB = " Account B's replay " + rb.tookText() + " as well."
+						alsoB, bAccepted = " Account B's replay "+rb.tookText()+" as well.", rb.judge() == vAccepted
 						if bSev > sev && r.judge() == vAccepted { // B's proof lifts only a C replay that was accepted
 							// B's replay showed the change; C's did not.
 							sev, r = bSev, rb
@@ -2094,10 +2097,15 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 		}
 		cwe := r.findingCWE()
 		// An undetermined replay proved nothing either way: its finding
-		// says what may be, not what likely is (issue #119).
+		// says what may be, not what likely is (issue #119). B's accepted
+		// replay, folded in, shows another account can; whether any
+		// logged-in account can still rests on C's.
 		likely, title, noLoginTitle := "can likely", "Another account can change this data", "Data can be changed with no login"
 		if r.judge() == vUndetermined {
 			likely, title, noLoginTitle = "may be able to", "Another account may be able to change this data", "Data may be changeable with no login"
+			if bAccepted {
+				title = "Another account can change this data"
+			}
 		}
 		switch {
 		case alsoB != "" || r.Who == AsC:

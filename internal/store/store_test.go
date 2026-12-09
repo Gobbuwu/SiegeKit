@@ -347,15 +347,24 @@ func TestComparisonOwnCandidates(t *testing.T) {
 	if got, want := names(c.Fixed), []string{"cross-account-read http://o/w/1", "cross-account-write http://o/w/5"}; !slices.Equal(got, want) {
 		t.Errorf("fixed %q, want %q", got, want)
 	}
-	// A check that listed fewer candidates than it counted cannot show
-	// which findings they stand for: none of its findings is fixed.
+	// Past the list's cap, a candidate is still listed when it stands for
+	// a finding no listed one does, and gaps with no fingerprint, or the
+	// same candidate twice, take nothing from a fixed finding; a finding
+	// with one candidate refuted and another open was not checked again
+	// in full.
 	full := report.NewFinish(w, "dast", "siegekit", "test")
 	for i := 0; i <= report.MaxGaps; i++ {
 		full.Refute(report.RefutedByRead, "/x/"+strconv.Itoa(i), "POST as account C", strconv.Itoa(i))
+		full.AddGap(report.Gap{Cause: report.GapOverLimit, Path: "/y/" + strconv.Itoa(i)})
 	}
+	full.Refute(report.RefutedByRead, "/w/1", "POST as account C", refuted.Fingerprint)
+	full.Refute(report.RefutedByRead, "/w/2", "POST as account C", unsure.Fingerprint)
+	full.Refute(report.RefutedByRead, "/w/2", "POST as account C", unsure.Fingerprint)
+	full.AddGap(report.Gap{Cause: report.GapObjectGone, Path: "/w/2", Detail: "POST as account B: not tested", Fingerprint: unsure.Fingerprint})
 	full.Ran(0)
-	c = Comparison("id2", &report.Run{Findings: []findings.Finding{fixed}}, &report.Run{Plugins: []report.PluginResult{full.Done()}})
-	if len(c.Fixed) != 0 || len(c.NotRechecked) != 1 {
-		t.Errorf("over the list: fixed %+v, not checked again %+v", c.Fixed, c.NotRechecked)
+	c = Comparison("id2", &report.Run{Findings: []findings.Finding{refuted, unsure, fixed}}, &report.Run{Plugins: []report.PluginResult{full.Done()}})
+	if got := [][]string{names(c.Refuted), names(c.NotRechecked), names(c.Fixed)}; !slices.Equal(got[0], []string{"cross-account-write http://o/w/1"}) ||
+		!slices.Equal(got[1], []string{"cross-account-write http://o/w/4"}) || !slices.Equal(got[2], []string{"cross-account-write http://o/w/5"}) {
+		t.Errorf("over the list: refuted, not checked again, fixed %q", got)
 	}
 }

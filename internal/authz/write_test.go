@@ -2341,6 +2341,28 @@ func TestWriteCheckOutsiderDelete(t *testing.T) {
 		if want := map[bool]report.RefuteCause{true: report.RefutedByRead}[tc.want == vRefused]; r.refutedBy() != want {
 			t.Errorf("%s takes %v: refuted by %q, want %q", tc.method, tc.takes, r.refutedBy(), want)
 		}
+		// What a finding says follows its verdict (issue #119): an
+		// undetermined replay "may be able to", an accepted one "can".
+		fs := WriteFindings(u, res)
+		if want := map[verdict]string{vAccepted: "Another account can change this data", vUndetermined: "Another account may be able to change this data"}[tc.want]; want == "" && len(fs) != 0 ||
+			want != "" && (len(fs) != 1 || fs[0].Title != want || strings.Contains(fs[0].Message, "can likely") == (tc.want == vUndetermined)) {
+			t.Errorf("%s takes %v: findings %+v", tc.method, tc.takes, fs)
+		}
+		if tc.want != vUndetermined {
+			continue
+		}
+		// B's accepted replay folded into C's undetermined one: another
+		// account can, so the title says so; whether any logged-in account
+		// can still rests on C's.
+		rb := *r
+		rb.Who, rb.MethodCheck = AsB, methodOther
+		if sev, _ := rb.Severity(); rb.judge() != vAccepted || sev != findings.Medium {
+			t.Fatalf("setup: B's replay %v", rb.judge())
+		}
+		res.Replays = append(res.Replays, rb)
+		if fs := WriteFindings(u, res); len(fs) != 1 || fs[0].Title != "Another account can change this data" || !strings.Contains(fs[0].Message, "may be able to") || !strings.Contains(fs[0].Message, "Account B's replay") {
+			t.Errorf("B folded in: findings %+v", fs)
+		}
 	}
 }
 
@@ -2527,6 +2549,47 @@ func TestWriteCheckObjectGone(t *testing.T) {
 			if f.Variant != "" {
 				t.Errorf("there %v: finding %+v", there, f)
 			}
+		}
+	}
+}
+
+// TestShownOnlyFromPageReads: an ID counts as shown by A's page only when
+// a recorded page load or navigation of the page held it, the reads A's
+// later reads repeat; an action's answer or a prefetch at the page's path
+// is no such read (the first /code-review of ADR 0092).
+func TestShownOnlyFromPageReads(t *testing.T) {
+	const id = "7f3e9a51-1b2c-4d5e-8f90-a1b2c3d4e5f6"
+	u := "http://app.test"
+	a := map[string]string{"Authorization": "Bearer A"}
+	body := "--XB\r\nContent-Disposition: form-data; name=\"_1_file_id\"\r\n\r\n" + id + "\r\n--XB--\r\n"
+	del := writeEntry{method: "POST", url: u + "/w/1", headers: map[string]string{"Authorization": "Bearer A", "Next-Action": "del"}, mime: "multipart/form-data; boundary=XB", body: body, status: 200, answer: "0:{}"}
+	page := writeEntry{method: "GET", url: u + "/w/1", headers: a, status: 200, answer: `<!DOCTYPE html><ul><li>design.pdf</li></ul>`}
+	for name, c := range map[string]struct {
+		before []writeEntry
+		shown  bool
+	}{
+		"page load":     {[]writeEntry{{method: "GET", url: u + "/w/1", headers: a, status: 200, answer: `<li>` + id + `</li>`}}, true},
+		"navigation":    {[]writeEntry{page, {method: "GET", url: u + "/w/1?_rsc=x", headers: map[string]string{"Authorization": "Bearer A", "Rsc": "1"}, status: 200, answer: `1:["` + id + `"]`}}, true},
+		"prefetch":      {[]writeEntry{page, {method: "GET", url: u + "/w/1?_rsc=x", headers: map[string]string{"Authorization": "Bearer A", "Rsc": "1", "Next-Router-Prefetch": "1"}, status: 200, answer: `1:["` + id + `"]`}}, false},
+		"action answer": {[]writeEntry{page, {method: "POST", url: u + "/w/1", headers: map[string]string{"Authorization": "Bearer A", "Next-Action": "add"}, mime: "text/plain", body: "[]", status: 200, answer: `0:{"fileId":"` + id + `"}`}}, false},
+		"after":         {[]writeEntry{page}, false},
+	} {
+		entries := append(slices.Clone(c.before), del)
+		if name == "after" {
+			entries = append(entries, writeEntry{method: "GET", url: u + "/w/1", headers: a, status: 200, answer: `<li>` + id + `</li>`})
+		}
+		ws, err := ParseWrites(writeHAR(t, entries), mustTarget(t, u+"/"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var shown []string
+		for _, w := range ws.Writes {
+			if w.Action == "del" {
+				shown = w.Shown
+			}
+		}
+		if (len(shown) == 1) != c.shown {
+			t.Errorf("%s: shown %v, want shown %v", name, shown, c.shown)
 		}
 	}
 }

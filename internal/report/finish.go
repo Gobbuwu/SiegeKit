@@ -184,10 +184,19 @@ func (f *Finish) DropBlockPage(x findings.Finding) {
 }
 
 // listOnce counts x and lists it while fewer than MaxGaps are listed and
-// no item the same is (ADR 0087).
-func listOnce[T comparable](list *[]T, n *int, x T) {
+// no item the same is (ADR 0087). Past MaxGaps, an item that stands for a
+// finding is still listed when no listed item stands for the same one, so
+// a run comparison sees every finding a check refuted or left untested
+// and never calls it fixed (ADR 0092).
+func listOnce[T interface {
+	comparable
+	standsFor() string
+}](list *[]T, n *int, x T) {
 	*n++
-	if len(*list) < MaxGaps && !slices.Contains(*list, x) {
+	if slices.Contains(*list, x) {
+		return
+	}
+	if k := x.standsFor(); len(*list) < MaxGaps || k != "" && !slices.ContainsFunc(*list, func(y T) bool { return y.standsFor() == k }) {
 		*list = append(*list, x)
 	}
 }

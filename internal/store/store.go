@@ -205,11 +205,12 @@ func Compare(prev, cur *report.Run) Diff {
 	// a write not tested, leaves it open (still). A tool's fingerprint can
 	// be shared by rules (ZAP's is the URL and the CWE), so its rule is
 	// part of the key; a candidate of SiegeKit's own checks has no rule,
-	// and its check's ID is the key's other half instead. A check that
-	// listed fewer candidates or gaps than it counted (MaxGaps) cannot
-	// show which findings they stand for, so none of its findings counts
-	// as fixed.
-	refutedInCur, openInCur, unlisted := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	// and its check's ID is the key's other half instead. A check lists
+	// every finding its candidates and gaps stand for, past MaxGaps too
+	// (report.listOnce). A finding with one candidate open and another
+	// refuted (C refused, B not tested) was not checked again in full, so
+	// open wins.
+	refutedInCur, openInCur := map[string]bool{}, map[string]bool{}
 	key := func(plugin string, c report.Candidate) string {
 		if c.Rule != "" {
 			return c.Rule + "\x00" + c.Fingerprint
@@ -232,7 +233,6 @@ func Compare(prev, cur *report.Run) Diff {
 				openInCur["check:"+p.ID+"\x00"+g.Fingerprint] = true
 			}
 		}
-		unlisted[p.ID] = p.RefutedCount() > len(p.Refuted()) || p.InconclusiveCount() > len(p.Inconclusive()) || p.GapCount() > len(p.Gaps())
 	}
 	in := func(m map[string]bool, f findings.Finding) bool {
 		if m[f.RuleID+"\x00"+f.Fingerprint] {
@@ -254,10 +254,10 @@ func Compare(prev, cur *report.Run) Diff {
 			}
 		}
 		switch {
+		case recheck && in(openInCur, f):
+			d.Still = append(d.Still, f)
 		case recheck && in(refutedInCur, f):
 			d.Refuted = append(d.Refuted, f)
-		case recheck && (in(openInCur, f) || slices.ContainsFunc(f.Sources, func(s findings.Source) bool { return unlisted[s.Plugin] })):
-			d.Still = append(d.Still, f)
 		case recheck:
 			d.Fixed = append(d.Fixed, f)
 		default:
