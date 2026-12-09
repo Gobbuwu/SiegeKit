@@ -852,3 +852,150 @@ func jsonValues(b []byte) ([]any, bool) {
 		vs = append(vs, v)
 	}
 }
+
+// Likeness is how two groups of reads of one request compare (ADR 0091):
+// each group sent the same way, the two with one thing changed, such as
+// the User-Agent or a value.
+type Likeness int
+
+const (
+	// Alike: the same status, and in every slot a read of one group shows
+	// what a read of the other shows. What varies varies within the
+	// groups too: noise.
+	Alike Likeness = iota
+	// DigitsSplit: like Alike, but in a slot no read of one group shows
+	// what a read of the other shows, and they would if numbers were
+	// left out: render times that fell apart on these reads, or a count
+	// of results. More reads tell which.
+	DigitsSplit
+	// Unclear: a read failed or varied in status, or a slot's values
+	// differ between the groups, no read of one showing what a read of the
+	// other shows, but not as one stable value on each side.
+	Unclear
+	// Unlike: every read of one group got one status and every read of
+	// the other another, or a slot shows one value on every read of one
+	// group and another, in its words, on every read of the other.
+	Unlike
+)
+
+// CompareGroups compares the reads xs with the reads ys on their status
+// and content, read as access-control reads it (slots; markup is not
+// compared). Unlike access-control's comparison it needs no value to show
+// whose data an answer holds, and compares answers of any status.
+func CompareGroups(xs, ys []Answer) Likeness {
+	if len(xs) == 0 || len(ys) == 0 {
+		return Unclear
+	}
+	for _, a := range slices.Concat(xs, ys) {
+		if a.Err != "" {
+			return Unclear
+		}
+	}
+	switch sx, sy := statusesOf(xs), statusesOf(ys); {
+	case len(sx) > 1 || len(sy) > 1:
+		return Unclear
+	case sx[0] != sy[0]:
+		return Unlike
+	}
+	sxs, sys := slotsOf(xs), slotsOf(ys)
+	if len(xs) > 1 && len(ys) > 1 {
+		dropOnce(slices.Concat(sxs, sys))
+	}
+	keys := map[string]bool{}
+	for _, s := range slices.Concat(sxs, sys) {
+		for k := range s {
+			keys[k] = true
+		}
+	}
+	res := Alike
+	for k := range keys {
+		vx, vy := slotValues(sxs, k, nil), slotValues(sys, k, nil)
+		switch {
+		case overlap(vx, vy):
+			// A read of each group showed the same: nothing here tells
+			// the groups apart.
+		case overlap(slotValues(sxs, k, noDigits), slotValues(sys, k, noDigits)):
+			// They differ only in numbers, such as render times that
+			// fell apart on these reads, or a count.
+			res = max(res, DigitsSplit)
+		case len(vx) == 1 && len(vy) == 1:
+			return Unlike
+		default:
+			res = Unclear
+		}
+	}
+	return res
+}
+
+func statusesOf(as []Answer) []string {
+	var out []string
+	for _, a := range as {
+		out = append(out, fmt.Sprint(a.Status))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func slotsOf(as []Answer) []map[string]map[string]int {
+	out := make([]map[string]map[string]int, len(as))
+	for i, a := range as {
+		out[i] = slots(a.Body)
+	}
+	return out
+}
+
+// slotValues is each read's values in slot k, written as one string,
+// without repeats. norm, when set, rewrites each value first, so values it
+// makes equal are counted together.
+func slotValues(reads []map[string]map[string]int, k string, norm func(string) string) []string {
+	var out []string
+	for _, s := range reads {
+		n := map[string]int{}
+		for v, c := range s[k] {
+			if norm != nil {
+				v = norm(v)
+			}
+			n[v] += c
+		}
+		var vs []string
+		for v, c := range n {
+			vs = append(vs, fmt.Sprintf("%q*%d", v, c))
+		}
+		slices.Sort(vs)
+		out = append(out, strings.Join(vs, " "))
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// dropOnce leaves out of reads every value only one read shows, such as a
+// per-request token: it varies within a group as much as between them,
+// as access-control leaves out the values that differ between A's two
+// reads (ADR 0074 item 11). A value every read of one group shows stays.
+func dropOnce(reads []map[string]map[string]int) {
+	seen := map[[2]string]int{}
+	for _, s := range reads {
+		for k, vs := range s {
+			for v := range vs {
+				seen[[2]string{k, v}]++
+			}
+		}
+	}
+	for _, s := range reads {
+		for k, vs := range s {
+			for v := range vs {
+				if seen[[2]string{k, v}] == 1 {
+					delete(vs, v)
+				}
+			}
+		}
+	}
+}
+
+func overlap(x, y []string) bool {
+	return slices.ContainsFunc(x, func(v string) bool { return slices.Contains(y, v) })
+}
+
+// noDigits writes every number in v as 0, so values that differ only in
+// their numbers, such as two render times, are one (ADR 0091).
+func noDigits(v string) string { return reDigits.ReplaceAllString(v, "0") }

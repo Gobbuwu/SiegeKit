@@ -79,6 +79,8 @@ type Result struct {
 	// Suppressions are set when the scanned code asked the tool to ignore
 	// this result (for example a "#nosec" or "checkov:skip" comment).
 	Suppressions []Suppression `json:"suppressions"`
+	// WebRequest is the request ZAP sent for the result (ADR 0091).
+	WebRequest *WebRequest `json:"webRequest"`
 }
 
 // Suppression is a SARIF suppression object.
@@ -101,6 +103,8 @@ func (r *Result) suppressed() bool {
 
 // Location is a SARIF location (physical only).
 type Location struct {
+	// Properties holds ZAP's "attack" (ADR 0091).
+	Properties       map[string]any `json:"properties"`
 	PhysicalLocation struct {
 		ArtifactLocation struct {
 			URI string `json:"uri"`
@@ -203,6 +207,9 @@ func ToFindings(l *Log, opt Options) ([]findings.Finding, error) {
 				if pl.Region.Snippet != nil {
 					f.Snippet = pl.Region.Snippet.Text
 				}
+			}
+			if opt.Parser == "sarif-zap" {
+				f.Replay = zapReplay(res, ruleID, f.Snippet)
 			}
 			if opt.Parser == "sarif-gitleaks" && ruleID == PublishableKeyRule {
 				f.Message = publishableKeyMessage

@@ -143,6 +143,7 @@ func TestOneOutcomeRule(t *testing.T) {
 		"sandbox/sandbox.go:Run: exitErr.ExitCode":                                    "a container's exit code, not a request",
 		"sandbox/sandbox.go:failure: errors.Is(context.Cause(c.ctx), errEngineLimit)": "the engine command's own time limit (ADR 0076 item 7), not a request",
 		"waiter/waiter.go:ParseStatus: errors.Is(err, io.EOF)":                        "the end of the waiter's status file, not a request",
+		"authz/content.go:jsonValues: err == io.EOF":                                  "the end of an answer's JSON values, read after OutcomeOf (ADR 0091: the re-check compares answers), not a request",
 	}
 
 	root := filepath.Join("..", "..")

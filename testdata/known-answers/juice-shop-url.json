@@ -176,12 +176,18 @@
     "zap-active": {
       "status": "ran",
       "match": "includes",
-      "why": "the findings were the same on all four runs; the minimum is 90% of the fewest requests, so a cut-short scan (about 944 requests on Podman before ADR 0039) fails. Since ADR 0047 it also attacks the gate recording's 13 requests: 7,481 requests in each of 2 local runs (docker 29.10.0 rootful, cgroup v1), with 40018 on the product search and the JSON login (both confirmed by hand on 2026-11-20). 40045 on the login was removed in ADR 0065: SiegeKit's HAR gave ZAP the recorded login without a Content-Length, so the proxy answered the next request on the connection 400 and 40045 took that 400 for Juice Shop's; the gate's Scan step now fails if it comes back",
+      "why": "the findings were the same on all four runs; the minimum is 90% of the fewest requests, so a cut-short scan (about 944 requests on Podman before ADR 0039) fails. Since ADR 0047 it also attacks the gate recording's 13 requests: 7,481 requests in each of 2 local runs (docker 29.10.0 rootful, cgroup v1), with 40018 on the product search and the JSON login (both confirmed by hand on 2026-11-20). 40045 on the login was removed in ADR 0065: SiegeKit's HAR gave ZAP the recorded login without a Content-Length, so the proxy answered the next request on the connection 400 and 40045 took that 400 for Juice Shop's; the gate's Scan step now fails if it comes back. Since ADR 0091 SiegeKit re-checks ZAP's findings: 10104 on /assets and /assets/public is refuted (Juice Shop answers every user agent alike; ZAP compared the redirect's target with the redirect, ADR 0043), and both 40018s are confirmed (the boolean pair logs in and fails; the search's error shows only with the attack)",
       "findings": [
-        "10104 /assets",
-        "10104 /assets/public",
         "40018 /rest/products/search",
         "40018 /rest/user/login"
+      ],
+      "verdicts": {
+        "40018 /rest/products/search": "confirmed",
+        "40018 /rest/user/login": "confirmed"
+      },
+      "refutedFindings": [
+        "10104 /assets",
+        "10104 /assets/public"
       ],
       "minRequests": 6732
     }

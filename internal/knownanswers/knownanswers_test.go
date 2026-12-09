@@ -561,3 +561,60 @@ func TestCompareCandidates(t *testing.T) {
 		t.Errorf("AnswerFrom dropped a set count: %v", got.Inconclusive)
 	}
 }
+
+// TestCompareRefutedFindings: a tool's finding SiegeKit refutes is a known
+// answer of its own (ADR 0091): it fails when it is a finding again or is
+// not refuted, and a re-checked tool finding keeps its known verdict.
+func TestCompareRefutedFindings(t *testing.T) {
+	tool := func(rule, uri string, v findings.Verdict) findings.Finding {
+		x := findings.Finding{RuleID: rule, Location: findings.Location{URI: uri}, Sources: []findings.Source{{Plugin: "zap-active", RuleID: rule}}, Verdict: v}
+		x.ComputeFingerprint()
+		return x
+	}
+	ua := tool("10104", "http://127.0.0.1:3000/assets", findings.Tool)
+	sqli := tool("40018", "http://127.0.0.1:3000/rest/products/search?q=1", findings.Confirmed)
+	runWith := func(refute bool, sqliVerdict findings.Verdict) *report.Run {
+		f := report.NewFinish("zap-active", "dast", "zap", "2.17.0")
+		s := sqli
+		s.Verdict = sqliVerdict
+		fs := []findings.Finding{s}
+		if refute {
+			f.RefuteFinding(report.RefutedSameAsControl, ua, "same")
+		} else {
+			fs = append(fs, ua)
+		}
+		f.Ran(len(fs))
+		f.AddRequests(10)
+		return &report.Run{Plugins: []report.PluginResult{f.Done()}, Findings: findings.Dedupe(fs)}
+	}
+	a := &Answers{Fixture: "t", Checks: map[string]Check{"zap-active": {Status: "ran", Match: Includes, Why: "w",
+		Findings: []string{"40018 /rest/products/search"}, Verdicts: map[string]string{"40018 /rest/products/search": "confirmed"},
+		RefutedFindings: []string{"10104 /assets"}}}}
+	for name, c := range map[string]struct {
+		r    *report.Run
+		want string
+	}{
+		"met":         {runWith(true, findings.Confirmed), ""},
+		"back":        {runWith(false, findings.Confirmed), "zap-active: 10104 /assets is a finding again, known answer is refuted (ADR 0091)"},
+		"not decided": {runWith(true, findings.Tool), `zap-active: 40018 /rest/products/search is "tool", known answer is "confirmed"`},
+	} {
+		res := Compare(a, c.r, "docker")
+		if c.want == "" && len(res.Failures) > 0 || c.want != "" && !slices.Contains(res.Failures, c.want) {
+			t.Errorf("%s: failures %v, want %q", name, res.Failures, c.want)
+		}
+	}
+	// Neither a finding nor refuted: the re-check did not run.
+	r := runWith(true, findings.Confirmed)
+	f := report.NewFinish("zap-active", "dast", "zap", "2.17.0")
+	f.Ran(1)
+	f.AddRequests(10)
+	r.Plugins[0] = f.Done()
+	if res := Compare(a, r, "docker"); !slices.Contains(res.Failures, "zap-active: 10104 /assets is not among the refuted findings, known answer is refuted (ADR 0091)") {
+		t.Errorf("failures %v", res.Failures)
+	}
+	// AnswerFrom writes both.
+	got := AnswerFrom("t", "t", runWith(true, findings.Confirmed), nil).Checks["zap-active"]
+	if !slices.Equal(got.RefutedFindings, []string{"10104 /assets"}) || got.Verdicts["40018 /rest/products/search"] != "confirmed" || len(got.Verdicts) != 1 {
+		t.Errorf("AnswerFrom: %+v", got)
+	}
+}

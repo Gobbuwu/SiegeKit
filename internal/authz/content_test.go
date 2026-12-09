@@ -3,6 +3,8 @@ package authz
 import (
 	"maps"
 	"testing"
+
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 )
 
 // TestContentRule: what an answer shows, compared outside the slots that
@@ -180,5 +182,52 @@ func TestControlValues(t *testing.T) {
 	}
 	if !basisFor("/n", nil, nil).holdsData(Answer{Status: 200, Body: []byte(`{"body":"alpha"}`)}) {
 		t.Error("no ID: the older rule takes a byte-identical answer as A's")
+	}
+}
+
+// TestCompareGroups: the comparison the re-check of tools' findings uses
+// (ADR 0091) reads content as access-control does, for answers of any
+// status, takes what varies within the groups for noise, and is never
+// Unlike on numbers alone.
+func TestCompareGroups(t *testing.T) {
+	a := func(st int, bs ...string) []Answer {
+		var out []Answer
+		for _, b := range bs {
+			out = append(out, Answer{Status: errkind.Status(st), Body: []byte(b)})
+		}
+		return out
+	}
+	page := func(ms, text string) string { return "<p>" + text + "</p><p>Page: " + ms + "ms</p>" }
+	timing := func(p, t string) string {
+		return "<p>home</p><p>Page: <strong>" + p + "ms</strong> Template: <strong>" + t + "ms</strong></p>"
+	}
+	for _, c := range []struct {
+		name   string
+		xs, ys []Answer
+		want   Likeness
+	}{
+		{"same redirect", a(301, "Moved", "Moved"), a(301, "Moved", "Moved"), Alike},
+		{"same error page", a(500, "<p>oops</p>"), a(500, "<p>oops</p>"), Alike},
+		{"other status", a(200, "x", "x"), a(401, "x", "x"), Unlike},
+		{"status varies", append(a(200, "x"), a(500, "x")...), a(200, "x"), Unclear},
+		{"other words", a(200, page("1", "home"), page("1", "home")), a(200, page("1", "crawler"), page("1", "crawler")), Unlike},
+		{"render time overlaps", a(200, page("1", "home"), page("0", "home")), a(200, page("0", "home"), page("0", "home")), Alike},
+		{"render time split", a(200, page("1", "home"), page("1", "home")), a(200, page("0", "home"), page("0", "home")), DigitsSplit},
+		// Gitea, measured: "Page: 1ms, Template: 0ms" on each read of one
+		// group, "0ms, 0ms" on each of the other. The two equal times are
+		// one value counted twice, still a split only in numbers.
+		{"render times apart", a(200, page("1", "home"), page("1", "home"), page("1", "home")), a(200, page("2", "home"), page("3", "home"), page("3", "home")), DigitsSplit},
+		{"two times, one split", a(200, timing("1", "0")), a(200, timing("0", "0")), DigitsSplit},
+		{"token on every read", a(200, `<input name="t" value="a1">`, `<input name="t" value="b2">`), a(200, `<input name="t" value="c3">`, `<input name="t" value="d4">`), Alike},
+		{"token, one read each", a(200, `<input name="t" value="a1">`), a(200, `<input name="t" value="c3">`), Unlike},
+		{"a word every read of one group shows", a(200, `<p>a</p>`, `<p>a</p>`, `<p>b</p>`), a(200, `<p>c</p>`, `<p>c</p>`), Unlike},
+		{"words win over a token", a(200, `<input name="t" value="a1"><p>yes</p>`, `<input name="t" value="b2"><p>yes</p>`), a(200, `<input name="t" value="c3"><p>no</p>`, `<input name="t" value="d4"><p>no</p>`), Unlike},
+		{"a read failed", []Answer{{Err: "timeout"}}, a(200, "x"), Unclear},
+		{"markup only", a(200, `<p class="a">home</p>`), a(200, `<p class="b">home</p>`), Alike},
+		{"json value", a(200, `{"token":"t1"}`, `{"token":"t1"}`), a(200, `{"error":"no"}`, `{"error":"no"}`), Unlike},
+	} {
+		if got := CompareGroups(c.xs, c.ys); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
 	}
 }

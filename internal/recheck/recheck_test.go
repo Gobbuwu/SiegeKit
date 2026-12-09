@@ -1,0 +1,359 @@
+package recheck
+
+import (
+	"context"
+	"fmt"
+	"html"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/errkind"
+	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
+	"github.com/Gobbuwu/SiegeKit/internal/target"
+)
+
+// sent is one request the fake app got.
+type sent struct {
+	agent, method, path string
+	header              http.Header
+	body                string
+}
+
+// app answers from serve and records every request.
+type app struct {
+	serve func(n int, s sent) (int, string, http.Header)
+	got   []sent
+}
+
+func (a *app) send(_ context.Context, cfg egress.Config, method, path string, h http.Header, body []byte, _ int64) (*egress.Answer, error) {
+	s := sent{agent: egress.Label(cfg.Agent, cfg.Version), method: method, path: path, header: h, body: string(body)}
+	a.got = append(a.got, s)
+	st, b, hd := a.serve(len(a.got), s)
+	if st == 0 {
+		return nil, fmt.Errorf("the target did not answer: %w", errkind.Wrap(fmt.Errorf("connection refused")))
+	}
+	if hd == nil {
+		hd = http.Header{}
+	}
+	return &egress.Answer{Status: errkind.Status(st), Header: hd, Body: []byte(b)}, nil
+}
+
+func session(t *testing.T, a *app) *egress.Session {
+	t.Helper()
+	u, err := target.Parse("http://app.test:8000/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := egress.Config{Target: u, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "1.0"}
+	return egress.NewSession(cfg, egress.Hooks{Send: a.send, Sleep: func(context.Context, time.Duration) error { return nil }})
+}
+
+func finding(rule, uri string, rp *findings.Replay) findings.Finding {
+	f := findings.Finding{RuleID: rule, Title: rule, Message: "tool says", Severity: findings.High, Location: findings.Location{URI: uri}, Family: "dast",
+		Sources: []findings.Source{{Plugin: "zap-active", RuleID: rule}}, Verdict: findings.Tool, Replay: rp}
+	f.ComputeFingerprint()
+	return f
+}
+
+func recheckAll(t *testing.T, a *app, fs ...findings.Finding) ([]findings.Finding, report.PluginResult) {
+	t.Helper()
+	f := report.NewFinish("zap-active", "dast", "zap", "2.17.0")
+	out := Run(context.Background(), session(t, a), 0, f, fs)
+	for _, x := range out {
+		if x.Replay != nil {
+			t.Error("a finding kept its Replay")
+		}
+	}
+	f.Ran(len(fs))
+	return out, f.Done()
+}
+
+const page = `<html><body><p>Welcome</p><input name="_csrf" value="%s"><p>%s</p></body></html>`
+
+// TestUserAgent: ZAP's 10104 is refuted when SiegeKit gets the same answer
+// with ZAP's User-Agent as with its own, not following the redirect ZAP
+// followed (Juice Shop, ADR 0043), and when only a per-request token
+// differs (Gitea's CSRF field); it is confirmed when the page differs
+// twice, and kept when it differs once.
+func TestUserAgent(t *testing.T) {
+	ua := "msnbot/1.1 (+http://search.msn.com/msnbot.htm)"
+	rp := func() *findings.Replay {
+		return &findings.Replay{Technique: findings.UserAgent, Method: "GET", URL: "http://app.test:8000/assets", Header: http.Header{"Cookie": {"s=1"}}, Attack: ua}
+	}
+	token := func(n int) string { return fmt.Sprintf("tok%04d", n) }
+	isTool := func(s sent) bool { return strings.HasPrefix(s.agent, "msnbot") }
+	timed := func(ms, text string) string { return "<p>" + text + "</p><p>Page: " + ms + "ms</p>" }
+	for _, c := range []struct {
+		name  string
+		serve func(int, sent) (int, string, http.Header)
+		want  string // refuted, confirmed or kept
+		sends int
+	}{
+		{"redirect", func(int, sent) (int, string, http.Header) {
+			return 301, "Moved", http.Header{"Location": {"/assets/"}}
+		}, "refuted", 6},
+		{"token in markup", func(n int, _ sent) (int, string, http.Header) {
+			return 200, fmt.Sprintf(`<html><head><meta name="_csrf" content="%s"></head><body><p>home</p></body></html>`, token(n)), nil
+		}, "refuted", 6},
+		// Gitea's render time: what differs between the tool's answers
+		// and SiegeKit's differs between SiegeKit's own too.
+		{"render time", func(n int, _ sent) (int, string, http.Header) { return 200, timed(fmt.Sprint(n%3), "home"), nil }, "refuted", 6},
+		// A render time that falls one way for each side on the first
+		// reads: as many again tell noise from an effect.
+		{"render time split, then not", func(n int, s sent) (int, string, http.Header) {
+			ms := "0" // SiegeKit's first 3 and the tool's last 3
+			if isTool(s) && n <= 6 || !isTool(s) && n > 6 {
+				ms = "1"
+			}
+			return 200, timed(ms, "home"), nil
+		}, "refuted", 12},
+		// A split in numbers that holds, such as a count, is not decided.
+		{"numbers split", func(_ int, s sent) (int, string, http.Header) {
+			if isTool(s) {
+				return 200, timed("5", "home"), nil
+			}
+			return 200, timed("0", "home"), nil
+		}, "kept", 12},
+		// A token in a form field: each read shows its own, so it tells
+		// the groups apart no more than it tells reads apart (Gitea's
+		// login page with no cookie).
+		{"token in a form field", func(n int, _ sent) (int, string, http.Header) { return 200, fmt.Sprintf(page, token(n), "home"), nil }, "refuted", 6},
+		{"mobile page", func(n int, s sent) (int, string, http.Header) {
+			if isTool(s) {
+				return 200, fmt.Sprintf(page, token(n), "crawler view"), nil
+			}
+			return 200, fmt.Sprintf(page, token(n), "home"), nil
+		}, "confirmed", 6},
+		{"other redirect", func(_ int, s sent) (int, string, http.Header) {
+			if isTool(s) {
+				return 302, "", http.Header{"Location": {"/m/"}}
+			}
+			return 302, "", http.Header{"Location": {"/"}}
+		}, "confirmed", 6},
+		// One answer of three that differs is not the User-Agent's doing:
+		// the other two with it got what SiegeKit's own got.
+		{"once", func(n int, s sent) (int, string, http.Header) {
+			if n == 6 {
+				return 200, "<p>other</p>", nil
+			}
+			return 200, "<p>home</p>", nil
+		}, "refuted", 6},
+		{"markup only", func(_ int, s sent) (int, string, http.Header) {
+			if isTool(s) {
+				return 200, `<p class="m">home</p>`, nil
+			}
+			return 200, `<p class="d">home</p>`, nil
+		}, "kept", 6},
+		{"no answer", func(int, sent) (int, string, http.Header) { return 0, "", nil }, "kept", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := &app{serve: c.serve}
+			out, p := recheckAll(t, a, finding("10104", "http://app.test:8000/assets", rp()))
+			check(t, c.want, out, p, report.RefutedSameAsControl)
+			if len(a.got) != c.sends {
+				t.Errorf("%d requests, want %d", len(a.got), c.sends)
+			}
+			if c.sends == 1 {
+				return
+			}
+			// SiegeKit's own User-Agent and the tool's, interleaved.
+			for i, s := range a.got {
+				own := i%2 == 0
+				if own && s.agent != "SiegeKit/1.0" || !own && s.agent != ua+" SiegeKit/1.0" || s.header.Get("Cookie") != "s=1" || s.path != "/assets" {
+					t.Errorf("request %d: %+v", i, s)
+				}
+			}
+		})
+	}
+}
+
+// TestUserAgentEach: each of ZAP's User-Agents on one URL is re-checked
+// with its own interleaved reads, so a token renewed between two of them
+// cannot split the sides; all are listed once and counted each.
+func TestUserAgentEach(t *testing.T) {
+	a := &app{serve: func(n int, _ sent) (int, string, http.Header) {
+		return 200, fmt.Sprintf(`<input name="_csrf" value="t%d">`, (n-1)/9), nil // renewed after 9 requests
+	}}
+	var fs []findings.Finding
+	for _, ua := range []string{"a/1", "b/2", "c/3"} {
+		fs = append(fs, finding("10104", "http://app.test:8000/", &findings.Replay{Technique: findings.UserAgent, Method: "GET", URL: "http://app.test:8000/", Header: http.Header{}, Attack: ua}))
+	}
+	out, p := recheckAll(t, a, fs...)
+	if len(out) != 0 || p.RefutedCount() != 3 || len(p.Refuted()) != 1 || len(a.got) != 18 {
+		t.Errorf("kept %d, refuted %d listed %d, %d requests", len(out), p.RefutedCount(), len(p.Refuted()), len(a.got))
+	}
+}
+
+// TestConditionPair: ZAP's boolean SQL injection is confirmed when the
+// two conditions answer differently both times (Juice Shop's login
+// bypass), refuted when they answer the same (Gitea's login, measured
+// 2026-12-09), with the value shown back in the page not counted; the
+// value is found in a form body however ZAP wrote it, and from the
+// message's pair when ZAP's attack is the other value (Gitea's sign-up).
+func TestConditionPair(t *testing.T) {
+	pair := [2]string{"ZAP AND 1=1 -- ", "ZAP AND 1=2 -- "}
+	form := "_csrf=abc&user_name=ZAP+AND+1%3D1+--+&password=ZAP"
+	rp := func(attack string) *findings.Replay {
+		return &findings.Replay{Technique: findings.ConditionPair, Method: "POST", URL: "http://app.test:8000/user/login", Header: http.Header{"Content-Type": {"application/x-www-form-urlencoded"}},
+			Body: []byte(form), Attack: attack, Pair: pair}
+	}
+	value := func(s sent) string {
+		for _, kv := range strings.Split(s.body, "&") {
+			if v, ok := strings.CutPrefix(kv, "user_name="); ok {
+				return v
+			}
+		}
+		return ""
+	}
+	for _, c := range []struct {
+		name, attack string
+		serve        func(int, sent) (int, string, http.Header)
+		want         string
+	}{
+		{"same answer, value shown back", "ZAP AND 1=1 -- ", func(_ int, s sent) (int, string, http.Header) {
+			v, _ := url.QueryUnescape(value(s))
+			return 200, fmt.Sprintf(page, "tok", "Wrong user name "+html.EscapeString(v)), nil
+		}, "refuted"},
+		{"bypass", "ZAP AND 1=1 -- ", func(_ int, s sent) (int, string, http.Header) {
+			if strings.Contains(value(s), "1%3D1") {
+				return 200, `{"token":"t"}`, nil
+			}
+			return 401, "Invalid", nil
+		}, "confirmed"},
+		{"attack is the other form", "zaproxy@example.com OR 1=1", func(_ int, s sent) (int, string, http.Header) { return 200, "same", nil }, "refuted"},
+		{"differs once", "ZAP AND 1=1 -- ", func(n int, s sent) (int, string, http.Header) {
+			if n == 2 {
+				return 500, "boom", nil
+			}
+			return 200, "same", nil
+		}, "kept"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := &app{serve: c.serve}
+			out, p := recheckAll(t, a, finding("40018", "http://app.test:8000/user/login", rp(c.attack)))
+			check(t, c.want, out, p, report.RefutedNoEffect)
+			if len(a.got) != 6 {
+				t.Fatalf("%d requests", len(a.got))
+			}
+			for i, s := range a.got {
+				want := strings.Replace(form, "ZAP+AND+1%3D1+--+", []string{"ZAP+AND+1%3D1+--+", "ZAP+AND+1%3D2+--+"}[i%2], 1)
+				if s.body != want || s.method != "POST" || s.agent != "SiegeKit/1.0" {
+					t.Errorf("request %d: %+v", i, s)
+				}
+			}
+		})
+	}
+	// A value that is not in the request, or is there twice, is not
+	// swapped: SiegeKit would not know which one ZAP changed.
+	for _, body := range []string{"user_name=x", "a=ZAP+AND+1%3D1+--+&b=ZAP+AND+1%3D1+--+"} {
+		r := rp("ZAP AND 1=1 -- ")
+		r.Body = []byte(body)
+		a := &app{serve: func(int, sent) (int, string, http.Header) { return 200, "same", nil }}
+		out, p := recheckAll(t, a, finding("40018", "http://app.test:8000/user/login", r))
+		check(t, "kept", out, p, "")
+		if len(a.got) != 0 || !strings.Contains(out[0].Message, "not in its request exactly once") {
+			t.Errorf("%q: %d requests, %q", body, len(a.got), out[0].Message)
+		}
+	}
+}
+
+// TestEvidence: a finding read from text in the answer is confirmed when
+// only the attack's answer holds it, refuted when a harmless value of the
+// same length gets it too, and kept when the attack's answer no longer
+// holds it. The attack is found in a query, a path, or a JSON body.
+func TestEvidence(t *testing.T) {
+	for _, c := range []struct {
+		name, url, body, attack, evidence string
+		serve                             func(int, sent) (int, string, http.Header)
+		want                              string
+	}{
+		{"query", "http://app.test:8000/search?q=apple%27", "", "apple'", "SQLITE_ERROR", func(_ int, s sent) (int, string, http.Header) {
+			if strings.Contains(s.path, "%27") {
+				return 500, "<title>Error: SQLITE_ERROR: near</title>", nil
+			}
+			return 200, `{"data":[]}`, nil
+		}, "confirmed"},
+		{"json body", "http://app.test:8000/login", `{"email":"a@b' OR 1=1--","password":"x"}`, "a@b' OR 1=1--", "SQLITE_ERROR", func(_ int, s sent) (int, string, http.Header) {
+			if strings.Contains(s.body, "'") {
+				return 500, "SQLITE_ERROR", nil
+			}
+			return 401, "no", nil
+		}, "confirmed"},
+		{"every page", "http://app.test:8000/item?id=%27", "", "'", "SQL syntax", func(int, sent) (int, string, http.Header) {
+			return 200, "<p>Help: how to read an SQL syntax error</p>", nil
+		}, "refuted"},
+		{"not seen again", "http://app.test:8000/item?id=%27", "", "'", "SQL syntax", func(int, sent) (int, string, http.Header) {
+			return 200, "fine", nil
+		}, "kept"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rp := &findings.Replay{Technique: findings.Evidence, Method: "GET", URL: c.url, Header: http.Header{}, Attack: c.attack, Evidence: c.evidence}
+			if c.body != "" {
+				rp.Method, rp.Body = "POST", []byte(c.body)
+			}
+			a := &app{serve: c.serve}
+			out, p := recheckAll(t, a, finding("40018", c.url, rp))
+			check(t, c.want, out, p, report.RefutedControlMatches)
+			if len(a.got) != 4 {
+				t.Fatalf("%d requests", len(a.got))
+			}
+			ctl := control(c.attack)
+			if strings.Contains(a.got[0].path+a.got[0].body, c.attack) || !strings.Contains(a.got[0].path+a.got[0].body, ctl) || len(ctl) != len(c.attack) {
+				t.Errorf("control request %+v (control %q)", a.got[0], ctl)
+			}
+		})
+	}
+}
+
+// TestLimitAndOrigin: groups past MaxGroups are named gaps and kept, as
+// is a request to another origin; nothing is sent for either.
+func TestLimitAndOrigin(t *testing.T) {
+	a := &app{serve: func(int, sent) (int, string, http.Header) { return 200, "same", nil }}
+	var fs []findings.Finding
+	for i := range MaxGroups + 2 {
+		u := fmt.Sprintf("http://app.test:8000/p%d", i)
+		fs = append(fs, finding("10104", u, &findings.Replay{Technique: findings.UserAgent, Method: "GET", URL: u, Header: http.Header{}, Attack: "x/1"}))
+	}
+	fs = append(fs, finding("10104", "http://other.test/", &findings.Replay{Technique: findings.UserAgent, Method: "GET", URL: "http://other.test/", Header: http.Header{}, Attack: "x/1"}))
+	out, p := recheckAll(t, a, fs...)
+	if p.RefutedCount() != MaxGroups || len(out) != 3 || p.GapCount() != 2 || len(a.got) != 6*MaxGroups {
+		t.Errorf("refuted %d, kept %d, gaps %d, requests %d", p.RefutedCount(), len(out), p.GapCount(), len(a.got))
+	}
+	if !strings.Contains(out[2].Message, "not to the target's origin") {
+		t.Errorf("message %q", out[2].Message)
+	}
+}
+
+// check asserts what Run did with one finding: refuted (left out and
+// listed with its cause, rule and fingerprint), confirmed (verdict) or
+// kept (the tool's claim, with a sentence added).
+func check(t *testing.T, want string, out []findings.Finding, p report.PluginResult, cause report.RefuteCause) {
+	t.Helper()
+	switch want {
+	case "refuted":
+		if len(out) != 0 || p.RefutedCount() != 1 {
+			t.Fatalf("not refuted: %+v, %d", out, p.RefutedCount())
+		}
+		c := p.Refuted()[0]
+		if c.Cause != string(cause) || c.Rule == "" || c.Fingerprint == "" || c.Detail == "" || strings.Contains(c.Path, "?") {
+			t.Errorf("refuted entry %+v", c)
+		}
+	case "confirmed", "kept":
+		if len(out) != 1 || p.RefutedCount() != 0 {
+			t.Fatalf("got %d findings, %d refuted", len(out), p.RefutedCount())
+		}
+		v := findings.Tool
+		if want == "confirmed" {
+			v = findings.Confirmed
+		}
+		if out[0].Verdict != v || !strings.HasPrefix(out[0].Message, "tool says\n\nSiegeKit ") {
+			t.Errorf("verdict %s, message %q", out[0].Verdict, out[0].Message)
+		}
+	}
+}

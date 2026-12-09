@@ -107,6 +107,9 @@ type Finding struct {
 	// knows them (ffuf, access-control). They are not saved: SiegeKit uses
 	// them to drop findings read from a host's block page (ADR 0071).
 	Answers []Answer `json:"-"`
+	// Replay is the request a wrapped tool sent for this finding, for
+	// SiegeKit's re-check (ADR 0091). It is not saved.
+	Replay *Replay `json:"-"`
 	// Variant tells apart findings of one rule at one location that are
 	// different issues, such as two Server Actions posted to one page's
 	// URL (issue #95). It is part of the key only.

@@ -1,0 +1,25 @@
+{
+  "fixture": "gitea 1.24.6 web UI by URL, no recording (docker.io/gitea/gitea@sha256:2edc102cbb636ae1ddac5fa0c715aa5b03079dee13ac6800b2cef6d4e912e718)",
+  "measured": "3 local runs on 2026-12-09 (Docker 29.9.3 rootful, cgroup v1, linux/amd64): 9,135 to 9,533 requests, ZAP's re-checked findings refuted on the last (ADR 0091); minimum requests are 90% of the fewest",
+  "checks": {
+    "zap-active": {
+      "status": "ran",
+      "match": "exact",
+      "why": "ZAP reports 10104 (User Agent Fuzzer) on up to 14 pages and 40018 (boolean SQL injection) on the login and sign-up, all false: Gitea answers every user agent alike, and its login and sign-up answer the two conditions alike. SiegeKit's re-check refutes each (ADR 0091). The findings are exact, so any of them that is not refuted fails; refutedFindings lists those ZAP flagged on every run (it flagged the sign-up's 40018 on some). 10058 (GET for POST) is not re-checked and stays ZAP's claim",
+      "findings": [
+        "10058 /user/login"
+      ],
+      "refutedFindings": [
+        "10104 /",
+        "10104 /explore",
+        "10104 /explore/organizations",
+        "10104 /explore/repos",
+        "10104 /explore/users",
+        "10104 /user/login",
+        "10104 /user/sign_up",
+        "40018 /user/login"
+      ],
+      "minRequests": 8221
+    }
+  }
+}

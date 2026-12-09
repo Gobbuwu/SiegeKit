@@ -155,6 +155,18 @@ func (f *Finish) Inconclusive(b findings.Blocker, p, detail string) {
 	listOnce(&f.f.Inconclusive, &f.f.InconclusiveCount, Candidate{Cause: string(b), Path: URLGapPath(p), Detail: detail})
 }
 
+// RefuteFinding records a wrapped tool's finding x that SiegeKit refuted
+// for cause, at its URL's path, with its rule and fingerprint (ADR 0091).
+// Every instance is counted; one with the same cause, path, detail, rule
+// and fingerprint is listed once.
+func (f *Finish) RefuteFinding(cause RefuteCause, x findings.Finding, detail string) {
+	p := x.Location.URI
+	if u, err := url.Parse(p); err == nil {
+		p = u.EscapedPath()
+	}
+	listOnce(&f.f.Refuted, &f.f.RefutedCount, Candidate{Cause: string(cause), Path: URLGapPath(p), Detail: detail, Rule: x.RuleID, Fingerprint: x.Fingerprint})
+}
+
 // DropBlockPage records a finding at uri, of rule, dropped as read from an
 // answer like the host's block page (ADR 0071 F2): it is counted for the
 // reason and refuted at its URL's path (ADR 0090).

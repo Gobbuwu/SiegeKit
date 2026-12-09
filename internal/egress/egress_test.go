@@ -702,6 +702,17 @@ func TestSendHeaderGet(t *testing.T) {
 	if r.URL.Path != "/openapi.json" || r.Host != fmt.Sprintf("app.test:%d", u.port()) || r.Header.Get("User-Agent") != "SiegeKit/test" {
 		t.Errorf("%s %s %q", r.Host, r.URL, r.Header.Get("User-Agent"))
 	}
+	// A wrapped tool's User-Agent, sent again by SiegeKit's re-check, is
+	// labelled as the proxy labels the tool's own (ADR 0091); a caller's
+	// header cannot set it.
+	agent := cfg
+	agent.Agent = "msnbot/1.1"
+	if _, err := SendHeader(context.Background(), agent, http.MethodGet, "/openapi.json", http.Header{"User-Agent": {"x"}}, nil, 100); err != nil {
+		t.Fatal(err)
+	}
+	if r := u.last.Load().(*http.Request); r.Header.Get("User-Agent") != "msnbot/1.1 SiegeKit/test" {
+		t.Errorf("agent: %q", r.Header.Get("User-Agent"))
+	}
 	if _, _, err := get1(cfg, "/openapi.json", 5); err == nil || !strings.Contains(err.Error(), "larger than 5 bytes") {
 		t.Errorf("size limit: %v", err)
 	}
@@ -710,8 +721,8 @@ func TestSendHeaderGet(t *testing.T) {
 			t.Errorf("path %q accepted", p)
 		}
 	}
-	if u.hits.Load() != 2 {
-		t.Errorf("%d hits, want 2", u.hits.Load())
+	if u.hits.Load() != 3 {
+		t.Errorf("%d hits, want 3", u.hits.Load())
 	}
 }
 

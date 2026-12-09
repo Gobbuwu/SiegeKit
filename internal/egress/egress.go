@@ -76,6 +76,10 @@ type Config struct {
 	// the app, the proxy stops and Send refuses. Nil watches nothing; it is
 	// set only for the target's own origin.
 	Watch *Unit
+	// Agent is a wrapped tool's User-Agent for a request SiegeKit sends
+	// again in its place (ADR 0091), labelled as the proxy labels the
+	// tool's own (Label). Empty for SiegeKit's own requests.
+	Agent string
 
 	// Dial and RootCAs replace the network and system roots in tests.
 	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -308,7 +312,7 @@ type Answer struct {
 // body is an error, returned with the status and headers. Redirects are not
 // followed. A ReadOnly config allows only GET and HEAD. SiegeKit's own
 // checks send through it, most of them through a Session (ADR 0082).
-// User-Agent is always SiegeKit's own, and Host, the connection, transfer
+// User-Agent is SiegeKit's own, after cfg.Agent if set, and Host, the connection, transfer
 // and proxy headers cannot be set.
 // cfg.Header is added last.
 func SendHeader(ctx context.Context, cfg Config, method, path string, header http.Header, body []byte, max int64) (*Answer, error) {
@@ -339,7 +343,7 @@ func SendHeader(ctx context.Context, cfg Config, method, path string, header htt
 			req.Header.Add(k, v)
 		}
 	}
-	req.Header.Set("User-Agent", "SiegeKit/"+cfg.Version)
+	req.Header.Set("User-Agent", Label(cfg.Agent, cfg.Version))
 	addExtra(req.Header, cfg.Header)
 	if b := cfg.Watch.Block(); b != nil {
 		return nil, notSent{&BlockedError{Block: b}}
@@ -373,6 +377,13 @@ func SendHeader(ctx context.Context, cfg Config, method, path string, header htt
 		return &Answer{Status: a.Status, Header: a.Header, Took: a.Took}, &BlockedError{Block: blk}
 	}
 	return a, nil
+}
+
+// Label is the User-Agent a request goes out with: a tool's own, ua,
+// followed by SiegeKit's label, or SiegeKit's label alone, so the target's
+// owner can tell SiegeKit's requests in a log.
+func Label(ua, version string) string {
+	return strings.TrimSpace(ua + " SiegeKit/" + version)
 }
 
 // notSent is an error SendHeader returned before sending anything: the
@@ -618,8 +629,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request) {
 			pr.Out.URL.Scheme = t.Scheme
 			pr.Out.URL.Host = p.authority
 			pr.Out.Host = p.authority
-			ua := strings.TrimSpace(pr.In.Header.Get("User-Agent") + " SiegeKit/" + p.cfg.Version)
-			pr.Out.Header.Set("User-Agent", ua)
+			pr.Out.Header.Set("User-Agent", Label(pr.In.Header.Get("User-Agent"), p.cfg.Version))
 			addExtra(pr.Out.Header, p.cfg.Header)
 			// Answers come uncompressed, as to the watch's start-page
 			// fetch, so their lengths can be compared (ADR 0071): a
