@@ -29,7 +29,7 @@ Porchlet runs: Porchlet 43d50c5 on a local Supabase stack, its own recorder, thr
 | Claim | Backed by |
 |---|---|
 | Both #119 mediums reproduce on main | Run 48367127072 (main 5b8243f plus a dump): 2 of 2 recordings, 2 undetermined C replays each, 20 refuted |
-| They are gone with this change, and no write finding replaces them | Run 48370763239 (689bdb6 plus the dump): 2 of 2 recordings, `access-control-write` 0 findings, 0 undetermined, 18 refuted, 229 requests; `access-control` keeps the one expected low read (account B only) |
+| They are gone with this change, and no write finding replaces them | Run 48374606189 (d1883b5, the final rules, plus the dump): 2 of 2 recordings, the same counts as run 48370763239 (689bdb6):  `access-control-write` 0 findings, 0 undetermined, 18 refuted, 229 requests; `access-control` keeps the one expected low read (account B only) |
 | The rule for gone objects fires only on objects A's recording deleted | Same run: 3 writes, each as no login, C and B (9 replays), named in the summary and listed as `object-gone` gaps with fingerprints: the file delete, an invitation revoke and a member removal, each one A's recording carried out (its recorded redirect is `?notice=file-deleted`, `invite-revoked`, `member-removed`). On main the revoke and removal were refuted by A's unchanged read, which is unsound for the same reason; they are now untested, and say so |
 | A1: Porchlet's page shows a file's ID while the file exists | Same run: the rule found the file's ID in the recording's answers of the page before the delete |
 | The 4 server errors are not this change's | The same 4 (the upload replays, whose multipart bodies the HAR dropped) on main and on this branch |

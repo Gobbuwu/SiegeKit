@@ -190,7 +190,6 @@ var writeCheck = &Check{
 			fs = authz.WriteFindings(s.Target.Origin(), res)
 			f.SetResult(res.WriteSummary(s.Writes))
 			authz.RecordWriteCandidates(f, s.Target.Origin(), res)
-			authz.ZZDump(res)
 			f.Ran(len(fs))
 		}
 		return f, s.end(ctx, u, f, fs), nil
