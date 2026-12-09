@@ -122,5 +122,13 @@ func (s *Session) Send(ctx context.Context, method, path string, header http.Hea
 	return a, o, err
 }
 
+// SendAgent sends as Send does, with the User-Agent a wrapped tool sent,
+// agent, before SiegeKit's label (ADR 0091).
+func (s *Session) SendAgent(ctx context.Context, agent, method, path string, header http.Header, body []byte, max int64) (*Answer, errkind.Outcome, error) {
+	t := *s // shares s's pacing and tally, as ReadOnly does
+	t.cfg.Agent = agent
+	return t.Send(ctx, method, path, header, body, max)
+}
+
 // Tally is what the session's requests came to, by outcome.
 func (s *Session) Tally() errkind.Tally { return s.tally }

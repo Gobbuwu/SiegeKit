@@ -89,6 +89,8 @@ type URLOptions struct {
 	OriginTest OriginTest
 	// originSend replaces the Origin test's transport in tests.
 	originSend egress.Sender
+	// recheckSend replaces the re-check's transport in tests (ADR 0091).
+	recheckSend egress.Sender
 }
 
 // RunURL runs each selected active plugin against the target in turn, each
@@ -120,6 +122,9 @@ func RunURL(ctx context.Context, run ActiveRunner, selected []*manifest.Manifest
 			continue
 		}
 		f, fs := runActive(ctx, run, m, opt, org, work)
+		for i := range fs {
+			fs[i].Replay = nil // it can hold a session (ADR 0091)
+		}
 		out.Plugins = append(out.Plugins, f.Done())
 		all = append(all, fs...)
 	}
@@ -327,7 +332,9 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		return fail("%v", err)
 	}
 	f.Ran(len(fs))
-	if TestsOrigin(m) {
+	// The tool's findings SiegeKit can send again (ADR 0091).
+	fs, hostBlocked := recheckFindings(ctx, m, opt, cfg, f, fs)
+	if TestsOrigin(m) && !hostBlocked {
 		// The forms ZAP flagged for no anti-CSRF token (ADR 0088).
 		return f, org.run(ctx, opt, cfg, f, fs)
 	}

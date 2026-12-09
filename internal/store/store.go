@@ -148,10 +148,13 @@ func Comparison(id string, prev, cur *report.Run) *report.Comparison {
 	d := Compare(&base, cur)
 	c := &report.Comparison{
 		PreviousRun: id, PreviousStarted: prev.Started, PreviousVersion: prev.SiegeKitVersion,
-		New: []string{}, Fixed: d.Fixed, NotRechecked: []findings.Finding{}, NotRun: []findings.Finding{},
+		New: []string{}, Fixed: d.Fixed, Refuted: d.Refuted, NotRechecked: []findings.Finding{}, NotRun: []findings.Finding{},
 	}
 	if c.Fixed == nil {
 		c.Fixed = []findings.Finding{}
+	}
+	if c.Refuted == nil {
+		c.Refuted = []findings.Finding{}
 	}
 	for _, f := range d.New {
 		c.New = append(c.New, f.Fingerprint)
@@ -181,7 +184,10 @@ func Comparison(id string, prev, cur *report.Run) *report.Comparison {
 type Diff struct {
 	New   []findings.Finding `json:"new"`
 	Fixed []findings.Finding `json:"fixed"`
-	Still []findings.Finding `json:"still"`
+	// Refuted disappeared because SiegeKit refuted the tool's finding in
+	// cur (ADR 0091), so it is not counted as fixed.
+	Refuted []findings.Finding `json:"refuted"`
+	Still   []findings.Finding `json:"still"`
 }
 
 // Compare returns what is new in cur, what disappeared since prev, and what
@@ -192,6 +198,16 @@ func Compare(prev, cur *report.Run) Diff {
 	for _, p := range cur.Plugins {
 		if p.Status() == report.Ran {
 			ranInCur[p.ID] = true
+		}
+	}
+	refutedInCur := map[string]bool{}
+	for _, p := range cur.Plugins {
+		for _, c := range p.Refuted() {
+			if c.Fingerprint != "" {
+				// A tool's fingerprint can be shared by rules (ZAP's is
+				// the URL and the CWE), so the rule is part of the key.
+				refutedInCur[c.Rule+"\x00"+c.Fingerprint] = true
+			}
 		}
 	}
 	curKeys, prevKeys := keysOf(cur.Findings), keysOf(prev.Findings)
@@ -207,9 +223,12 @@ func Compare(prev, cur *report.Run) Diff {
 				recheck = true
 			}
 		}
-		if recheck {
+		switch {
+		case recheck && refutedInCur[f.RuleID+"\x00"+f.Fingerprint]:
+			d.Refuted = append(d.Refuted, f)
+		case recheck:
 			d.Fixed = append(d.Fixed, f)
-		} else {
+		default:
 			d.Still = append(d.Still, f)
 		}
 	}
@@ -222,6 +241,7 @@ func Compare(prev, cur *report.Run) Diff {
 	}
 	findings.Sort(d.New)
 	findings.Sort(d.Fixed)
+	findings.Sort(d.Refuted)
 	findings.Sort(d.Still)
 	return d
 }

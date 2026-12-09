@@ -84,9 +84,24 @@ func TestSessionSend(t *testing.T) {
 		t.Errorf("canceled: outcome %v", o)
 	}
 
+	// SendAgent sends with a wrapped tool's User-Agent before SiegeKit's
+	// label (ADR 0091), tallied with the session's, and leaves the
+	// session's own requests as they were.
+	if _, o, _ := s.SendAgent(context.Background(), "msnbot/1.1", http.MethodGet, "/", nil, nil, 10); o != errkind.Answered {
+		t.Errorf("SendAgent: outcome %v", o)
+	}
+	mu.Lock()
+	if got.Get("User-Agent") != "msnbot/1.1 SiegeKit/test" {
+		t.Errorf("SendAgent User-Agent %q", got.Get("User-Agent"))
+	}
+	mu.Unlock()
+	if s.Config().Agent != "" {
+		t.Error("SendAgent changed the session's agent")
+	}
+
 	// Each request is tallied once, by its outcome.
 	var want errkind.Tally
-	for _, o := range []errkind.Outcome{errkind.Answered, errkind.TooLarge, errkind.TryAgain, errkind.ServerError, errkind.NoAnswer, errkind.NotSent, errkind.ToolGaveUp} {
+	for _, o := range []errkind.Outcome{errkind.Answered, errkind.Answered, errkind.TooLarge, errkind.TryAgain, errkind.ServerError, errkind.NoAnswer, errkind.NotSent, errkind.ToolGaveUp} {
 		want[o]++
 	}
 	if got := s.Tally(); got != want {

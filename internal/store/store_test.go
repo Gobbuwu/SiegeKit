@@ -268,3 +268,35 @@ func TestCompareRenamedAdvisory(t *testing.T) {
 		}
 	}
 }
+
+// A finding that is gone because SiegeKit refuted the tool's claim in
+// this run is refuted, not fixed (ADR 0091).
+func TestComparisonRefuted(t *testing.T) {
+	a, b := f("10104", "zap-active"), f("40018", "zap-active")
+	fin := report.NewFinish("zap-active", "dast", "zap", "2.17.0")
+	fin.Ran(2)
+	fin.RefuteFinding(report.RefutedSameAsControl, a, "same")
+	prev := &report.Run{Findings: []findings.Finding{a, b}}
+	cur := &report.Run{Plugins: []report.PluginResult{fin.Done()}}
+	c := Comparison("id1", prev, cur)
+	if len(c.Refuted) != 1 || c.Refuted[0].RuleID != "10104" || len(c.Fixed) != 1 || c.Fixed[0].RuleID != "40018" {
+		t.Fatalf("refuted %+v, fixed %+v", c.Refuted, c.Fixed)
+	}
+	if s := c.Summary(); !strings.Contains(s, "1 fixed") || !strings.Contains(s, "1 refuted by SiegeKit's re-check") {
+		t.Errorf("summary %q", s)
+	}
+	// Another rule with the same fingerprint (ZAP's is the URL and the
+	// CWE) that is gone is fixed, not refuted.
+	x := f("40019", "zap-active")
+	x.Fingerprint = b.Fingerprint
+	fin2 := report.NewFinish("zap-active", "dast", "zap", "2.17.0")
+	fin2.Ran(0)
+	fin2.RefuteFinding(report.RefutedNoEffect, b, "same")
+	c = Comparison("id3", &report.Run{Findings: []findings.Finding{x}}, &report.Run{Plugins: []report.PluginResult{fin2.Done()}})
+	if len(c.Refuted) != 0 || len(c.Fixed) != 1 {
+		t.Errorf("same fingerprint, other rule: refuted %+v, fixed %+v", c.Refuted, c.Fixed)
+	}
+	if e := Comparison("id2", &report.Run{}, &report.Run{}); e.Refuted == nil {
+		t.Error("nil refuted list")
+	}
+}

@@ -68,9 +68,14 @@ type Check struct {
 	// Verdicts gives the verdict of each finding of one of SiegeKit's own
 	// checks, by key (ADR 0089): "confirmed" or "check-by-hand". A finding
 	// with another verdict, or none listed, fails, so a check that stops
-	// deciding what it decided before is caught. Tools' findings are
-	// always "tool" and are not listed.
+	// deciding what it decided before is caught. A tool's finding is
+	// "tool" unless listed: SiegeKit's re-check confirms some (ADR 0091).
 	Verdicts map[string]string `json:"verdicts,omitempty"`
+	// RefutedFindings are a tool's findings, by key, that SiegeKit's
+	// re-check refutes (ADR 0091): each must be among the check's refuted
+	// entries and not among its findings, so a known false positive that
+	// comes back fails.
+	RefutedFindings []string `json:"refutedFindings,omitempty"`
 	// Refuted and Inconclusive, when set, are how many candidates the
 	// check refuted and how many proved nothing either way (ADR 0090),
 	// compared exactly, so a check that starts dropping a candidate it
@@ -231,6 +236,9 @@ type Observed struct {
 	// Candidates the check refuted and that proved nothing either way
 	// (ADR 0090).
 	Refuted, Inconclusive int
+	// RefutedFindings are the keys of the tool findings SiegeKit refuted
+	// that the report lists (ADR 0091), sorted and unique.
+	RefutedFindings []string
 }
 
 // Observe collects each check's results from r.
@@ -274,6 +282,13 @@ func Observe(r *report.Run) map[string]Observed {
 			o.Findings = append(o.Findings, k)
 		}
 		sort.Strings(o.Findings)
+		for _, c := range p.Refuted() {
+			if c.Rule != "" {
+				o.RefutedFindings = append(o.RefutedFindings, Key(c.Rule, c.Path, 0))
+			}
+		}
+		slices.Sort(o.RefutedFindings)
+		o.RefutedFindings = slices.Compact(o.RefutedFindings)
 		out[p.ID] = o
 	}
 	return out
@@ -319,6 +334,9 @@ func Compare(a *Answers, r *report.Run, engine string) Result {
 				o.Verdicts = want.Verdicts // verdicts do not depend on the engine unless the override says so
 			}
 			o.Refuted, o.Inconclusive = cmp.Or(o.Refuted, want.Refuted), cmp.Or(o.Inconclusive, want.Inconclusive) // nor do the counts
+			if o.RefutedFindings == nil {
+				o.RefutedFindings = want.RefutedFindings // nor what the re-check refutes (ADR 0091)
+			}
 			want = o
 		}
 		got, ok := obs[id]
@@ -364,6 +382,14 @@ func compareCheck(id string, want Check, got Observed) []string {
 	}{{"refuted", want.Refuted, got.Refuted}, {"inconclusive", want.Inconclusive, got.Inconclusive}} {
 		if c.want != nil && *c.want != c.got {
 			fails = append(fails, fmt.Sprintf("%s: %d %s candidate(s), known answer is %d (ADR 0090)", id, c.got, c.what, *c.want))
+		}
+	}
+	for _, k := range want.RefutedFindings {
+		switch {
+		case slices.Contains(got.Findings, k):
+			fails = append(fails, fmt.Sprintf("%s: %s is a finding again, known answer is refuted (ADR 0091)", id, k))
+		case !slices.Contains(got.RefutedFindings, k):
+			fails = append(fails, fmt.Sprintf("%s: %s is not among the refuted findings, known answer is refuted (ADR 0091)", id, k))
 		}
 	}
 	if got.Requests < want.MinRequests {
@@ -413,7 +439,7 @@ func compareCheck(id string, want Check, got Observed) []string {
 	// (ADR 0089); a tool's findings are always the tool's claim.
 	if !want.ByRule {
 		for _, k := range got.Findings {
-			v, w := got.Verdicts[k], "tool"
+			v, w := got.Verdicts[k], cmp.Or(want.Verdicts[k], "tool")
 			if got.Own {
 				w = want.Verdicts[k]
 			}
@@ -507,6 +533,19 @@ func AnswerFrom(fixture, measured string, r *report.Run, old *Answers) *Answers 
 		if o.Own && len(o.Verdicts) > 0 {
 			c.Verdicts = o.Verdicts
 		}
+		if !o.Own {
+			// A tool's findings are listed only when SiegeKit's re-check
+			// confirmed them (ADR 0091).
+			for k, v := range o.Verdicts {
+				if v != string(findings.Tool) {
+					if c.Verdicts == nil {
+						c.Verdicts = map[string]string{}
+					}
+					c.Verdicts[k] = v
+				}
+			}
+		}
+		c.RefutedFindings = o.RefutedFindings
 		// A count is written when not zero, or when the old answer set it.
 		prev, hasPrev := Check{}, false
 		if old != nil {

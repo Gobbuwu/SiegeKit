@@ -23,6 +23,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/authz"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/files"
+	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 	"github.com/Gobbuwu/SiegeKit/internal/openapi"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
@@ -436,6 +437,29 @@ func findsPlanted(t *testing.T, filesRoot string, ids ...string) {
 				if len(logs) == len(r.Plugins) {
 					t.Logf("%s output, warnings and errors:\n%s", p.ID, warnings(logs[i]))
 				}
+			}
+		}
+	}
+	// SiegeKit re-checks zap-active's findings (ADR 0091): each planted
+	// issue is a true positive, so the re-check confirms it and never
+	// refutes it.
+	confirmed := map[string]bool{}
+	for _, f := range r.Findings {
+		for _, s := range f.Sources {
+			if s.Plugin == "zap-active" && s.Verdict == findings.Confirmed {
+				confirmed[s.RuleID] = true
+			}
+		}
+	}
+	for _, p := range r.Plugins {
+		for rule, issue := range vulnAppIssues[p.ID] {
+			if p.ID == "zap-active" && found[p.ID][rule] && !confirmed[rule] {
+				t.Errorf("zap-active's %s (rule %s) is not confirmed by SiegeKit's re-check (ADR 0091); refuted: %+v", issue, rule, p.Refuted())
+			}
+		}
+		for _, c := range p.Refuted() {
+			if vulnAppIssues[p.ID][c.Rule] != "" {
+				t.Errorf("%s: the planted %s was refuted: %+v", p.ID, vulnAppIssues[p.ID][c.Rule], c)
 			}
 		}
 	}

@@ -197,10 +197,18 @@ const (
 	// RefutedMethodIgnored: a PUT, PATCH or DELETE got the page a GET of
 	// its URL gets: the app ignored the method.
 	RefutedMethodIgnored RefuteCause = "method-ignored"
+	// RefutedSameAsControl: a tool's finding that an answer differs with
+	// another User-Agent, where SiegeKit got the same answer with that
+	// User-Agent as with its own (ADR 0091).
+	RefutedSameAsControl RefuteCause = "same-as-control"
+	// RefutedNoEffect: a tool's finding that two values differing only in
+	// a condition (SQL's AND 1=1 and AND 1=2) got different answers, where
+	// SiegeKit got the same answer to both, twice (ADR 0091).
+	RefutedNoEffect RefuteCause = "no-effect"
 )
 
 // RefuteCauses lists every refute cause, for documentation and tests.
-var RefuteCauses = []RefuteCause{RefutedOtherData, RefutedBlockPage, RefutedByRead, RefutedMethodIgnored}
+var RefuteCauses = []RefuteCause{RefutedOtherData, RefutedBlockPage, RefutedByRead, RefutedMethodIgnored, RefutedSameAsControl, RefutedNoEffect}
 
 // Candidate is a sign of a finding a check tested further and did not
 // report: refuted, with a RefuteCause, or inconclusive, with a
@@ -209,6 +217,11 @@ type Candidate struct {
 	Cause  string `json:"cause"`
 	Path   string `json:"path"`
 	Detail string `json:"detail,omitempty"`
+	// Rule and Fingerprint are set on a wrapped tool's finding that
+	// SiegeKit refuted (ADR 0091): its rule, and its fingerprint, so a run
+	// comparison tells it from a fixed issue.
+	Rule        string `json:"rule,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // Usage is the program memory and processes a check's container used.
@@ -292,15 +305,21 @@ type Comparison struct {
 	PreviousVersion string             `json:"previousVersion"`
 	New             []string           `json:"new"` // fingerprints of findings the previous run did not report
 	Fixed           []findings.Finding `json:"fixed"`
-	NotRechecked    []findings.Finding `json:"notRechecked"` // gone from this run, but a check that reported them could not run or did not complete
-	NotRun          []findings.Finding `json:"notRun"`       // gone from this run, but every check that reported them was left out by --only, --skip or --profile
-	StillPresent    int                `json:"stillPresent"` // reported by both runs
+	// Refuted are gone from this run because SiegeKit re-checked the
+	// tool's finding and refuted it (ADR 0091): not fixed, disputed.
+	Refuted      []findings.Finding `json:"refuted"`
+	NotRechecked []findings.Finding `json:"notRechecked"` // gone from this run, but a check that reported them could not run or did not complete
+	NotRun       []findings.Finding `json:"notRun"`       // gone from this run, but every check that reported them was left out by --only, --skip or --profile
+	StillPresent int                `json:"stillPresent"` // reported by both runs
 }
 
 // Summary is one line for the terminal and the HTML report.
 func (c *Comparison) Summary() string {
 	s := fmt.Sprintf("Since the last scan of this target (%s): %d new, %d fixed, %d still present",
 		c.PreviousStarted.UTC().Format("2006-01-02 15:04 UTC"), len(c.New), len(c.Fixed), c.StillPresent)
+	if n := len(c.Refuted); n > 0 {
+		s += fmt.Sprintf(", %d refuted by SiegeKit's re-check of the tool's finding (listed under the check's refuted entries)", n)
+	}
 	if n := len(c.NotRun); n > 0 {
 		s += fmt.Sprintf(", %d not run this time because their check was left out (--only, --skip or --profile)", n)
 	}
@@ -652,6 +671,8 @@ code,pre{font:13px ui-monospace,monospace;white-space:pre-wrap;word-break:break-
 {{with $.VersionNote}}<p class="warn">{{.}}</p>{{end}}
 {{if .Fixed}}<p>Fixed: the check that reported each one ran to completion and did not report it again. An ignore setting added to the repository also hides a finding; each check's ignore counts are under "What was tested".</p>
 <ul>{{range .Fixed}}<li>[{{.Severity}}] {{.Title}} · <code>{{.Location.URI}}{{if .Location.StartLine}}:{{.Location.StartLine}}{{end}}</code></li>{{end}}</ul>{{end}}
+{{if .Refuted}}<p>Refuted: SiegeKit sent the tool's request again next to a control request and the control got the same; each is listed with its cause under the check's refuted entries.</p>
+<ul>{{range .Refuted}}<li>[{{.Severity}}] {{.Title}} · <code>{{.Location.URI}}</code></li>{{end}}</ul>{{end}}
 {{if .NotRechecked}}<p class="warn">Not checked again, because their check could not run or did not complete in this run:</p>
 <ul>{{range .NotRechecked}}<li>[{{.Severity}}] {{.Title}} · <code>{{.Location.URI}}{{if .Location.StartLine}}:{{.Location.StartLine}}{{end}}</code></li>{{end}}</ul>{{end}}
 {{if .NotRun}}<p>Not run this time, because their check was left out with --only, --skip or --profile. They are still open from the last scan:</p>
