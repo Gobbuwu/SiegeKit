@@ -82,6 +82,14 @@ type Check struct {
 	// listed before, or deciding one it could not, fails.
 	Refuted      *int `json:"refuted,omitempty"`
 	Inconclusive *int `json:"inconclusive,omitempty"`
+	// UnstableRefuted lists timing-sensitive refuted candidates (e.g.
+	// ZAP 10104 on Gitea's footer.tmpl) that may or may not be raised on
+	// every run (ADR 0093): they are not required in RefutedFindings,
+	// fail only if they leak back into Findings, and require Why.
+	UnstableRefuted []string `json:"unstableRefuted,omitempty"`
+	// MinRefuted is the minimum number of candidates a complete run must
+	// refute (ADR 0093).
+	MinRefuted int `json:"minRefuted,omitempty"`
 }
 
 // Gap is an issue the fixture has and SiegeKit does not find yet.
@@ -168,8 +176,8 @@ func (c Check) validate() error {
 	if c.Count > 0 && (c.Match != Exact || len(c.Unstable) > 0 || c.ByRule) {
 		return fmt.Errorf("count needs match exact, by key, with no unstable findings")
 	}
-	if (c.ByRule || len(c.Unstable) > 0) && c.Why == "" {
-		return fmt.Errorf("byRule and unstable need a why")
+	if (c.ByRule || len(c.Unstable) > 0 || len(c.UnstableRefuted) > 0) && c.Why == "" {
+		return fmt.Errorf("byRule, unstable and unstableRefuted need a why")
 	}
 	for _, k := range c.Unstable {
 		if slices.Contains(c.Findings, k) {
@@ -179,6 +187,26 @@ func (c Check) validate() error {
 	for _, n := range []*int{c.Refuted, c.Inconclusive} {
 		if n != nil && *n < 0 {
 			return fmt.Errorf("a negative refuted or inconclusive count")
+		}
+	}
+	if c.MinRefuted < 0 {
+		return fmt.Errorf("a negative minRefuted count")
+	}
+	if c.Refuted != nil && c.MinRefuted > *c.Refuted {
+		return fmt.Errorf("minRefuted %d exceeds refuted %d", c.MinRefuted, *c.Refuted)
+	}
+	seenUnstableRefuted := make(map[string]bool, len(c.UnstableRefuted))
+	for _, k := range c.UnstableRefuted {
+		r, p := splitKey(k)
+		if r == "" || p == "" {
+			return fmt.Errorf("unstableRefuted entry %q: want \"rule path\"", k)
+		}
+		if seenUnstableRefuted[k] {
+			return fmt.Errorf("duplicate unstableRefuted %q", k)
+		}
+		seenUnstableRefuted[k] = true
+		if slices.Contains(c.RefutedFindings, k) || slices.Contains(c.Findings, k) || slices.Contains(c.Unstable, k) {
+			return fmt.Errorf("%q is listed in both unstableRefuted and another list", k)
 		}
 	}
 	if len(c.Verdicts) > 0 && c.ByRule {
@@ -192,7 +220,7 @@ func (c Check) validate() error {
 			return fmt.Errorf("verdict of %q, which is not one of the findings", k)
 		}
 	}
-	if c.Status == string(report.Skipped) && (c.Match != "" || c.MinRequests > 0 || c.Reason == "" || !report.Cause(c.Cause).Valid()) {
+	if c.Status == string(report.Skipped) && (c.Match != "" || c.MinRequests > 0 || len(c.UnstableRefuted) > 0 || c.MinRefuted > 0 || c.Reason == "" || !report.Cause(c.Cause).Valid()) {
 		return fmt.Errorf("a skipped check has a reason, a valid cause and no findings or requests")
 	}
 	if c.Status != string(report.Skipped) && c.Cause != "" {
@@ -337,6 +365,11 @@ func Compare(a *Answers, r *report.Run, engine string) Result {
 			if o.RefutedFindings == nil {
 				o.RefutedFindings = want.RefutedFindings // nor what the re-check refutes (ADR 0091)
 			}
+			if o.UnstableRefuted == nil {
+				o.UnstableRefuted = want.UnstableRefuted // nor timing-sensitive refuted candidates (ADR 0093)
+			}
+			o.MinRefuted = cmp.Or(o.MinRefuted, want.MinRefuted)
+			o.Why = cmp.Or(o.Why, want.Why)
 			want = o
 		}
 		got, ok := obs[id]
@@ -347,6 +380,9 @@ func Compare(a *Answers, r *report.Run, engine string) Result {
 		res.Failures = append(res.Failures, compareCheck(id, want, got)...)
 		if len(want.Unstable) > 0 {
 			res.Unstable = append(res.Unstable, fmt.Sprintf("%s: %d findings vary between identical runs, not compared (%s): %s", id, len(want.Unstable), want.Why, strings.Join(want.Unstable, ", ")))
+		}
+		if len(want.UnstableRefuted) > 0 {
+			res.Unstable = append(res.Unstable, fmt.Sprintf("%s: %d timing-sensitive refuted candidates vary between runs, not required in refutedFindings (%s): %s", id, len(want.UnstableRefuted), want.Why, strings.Join(want.UnstableRefuted, ", ")))
 		}
 	}
 	found := map[string]map[string]bool{}
@@ -391,6 +427,14 @@ func compareCheck(id string, want Check, got Observed) []string {
 		case !slices.Contains(got.RefutedFindings, k):
 			fails = append(fails, fmt.Sprintf("%s: %s is not among the refuted findings, known answer is refuted (ADR 0091)", id, k))
 		}
+	}
+	for _, k := range want.UnstableRefuted {
+		if slices.Contains(got.Findings, k) {
+			fails = append(fails, fmt.Sprintf("%s: %s is a finding again, known answer is unstable-refuted (ADR 0093)", id, k))
+		}
+	}
+	if want.MinRefuted > 0 && got.Refuted < want.MinRefuted {
+		fails = append(fails, fmt.Sprintf("%s: %d refuted candidate(s), a complete run refutes at least %d", id, got.Refuted, want.MinRefuted))
 	}
 	if got.Requests < want.MinRequests {
 		fails = append(fails, fmt.Sprintf("%s: sent %d requests, a complete run sends at least %d", id, got.Requests, want.MinRequests))
@@ -563,10 +607,12 @@ func AnswerFrom(fixture, measured string, r *report.Run, old *Answers) *Answers 
 					c.Why = prev.Why
 				}
 				c.ByEngine, c.ByRule, c.Unstable = prev.ByEngine, prev.ByRule, prev.Unstable
+				c.UnstableRefuted, c.MinRefuted = prev.UnstableRefuted, prev.MinRefuted
 				if c.ByRule {
 					c.Findings, c.Verdicts = rules(c.Findings), nil
 				}
 				c.Findings = slices.DeleteFunc(c.Findings, func(k string) bool { return slices.Contains(c.Unstable, k) })
+				c.RefutedFindings = slices.DeleteFunc(c.RefutedFindings, func(k string) bool { return slices.Contains(c.UnstableRefuted, k) })
 				if prev.Reason != "" && strings.Contains(o.Reason, prev.Reason) {
 					c.Reason = prev.Reason
 				}
@@ -581,6 +627,7 @@ func AnswerFrom(fixture, measured string, r *report.Run, old *Answers) *Answers 
 		}
 		if c.Status == string(report.Skipped) {
 			c.Match, c.Findings, c.MinRequests, c.Cause = "", nil, 0, o.Cause
+			c.UnstableRefuted, c.MinRefuted = nil, 0
 		}
 		a.Checks[id] = c
 	}

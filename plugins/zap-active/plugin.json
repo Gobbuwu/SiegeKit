@@ -37,6 +37,7 @@
       "zap.sh",
       "-Xmx1024m",
       "-cmd",
+      "-silent",
       "-port",
       "8090",
       "-dir",

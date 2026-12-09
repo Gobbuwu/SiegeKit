@@ -91,3 +91,58 @@ func TestZAPReplay(t *testing.T) {
 		}
 	}
 }
+
+// TestZAPReplayTemplateEval: ZAP 90035 (SSTI) render-test probes with two
+// bounded numbers decode to findings.TemplateEval from
+// Locations[0].Properties["attack"]; error polyglots and oversized/overflow
+// numbers leave Replay nil so the finding stays the tool's claim.
+func TestZAPReplayTemplateEval(t *testing.T) {
+	msg := func(s string) string { b, _ := json.Marshal(s); return string(b) }
+	web := `"webRequest":{"protocol":"HTTP","version":"1.1","target":"http://app.test/explore/repos?private=x","method":"GET","headers":{"user-agent":""},"body":{}}`
+	res := func(attack string) string {
+		return `{"ruleId":"90035","level":"error","message":{"text":"Server Side Template Injection"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"http://app.test/explore/repos"}},"properties":{"attack":` + msg(attack) + `}}],` + web + `}`
+	}
+
+	valid := []string{
+		`zj{{print "2522" "3318"}}zj`,
+		`zj{{12340|add:56780}}zj`,
+		`zj{@math key="1234" method="multiply" operand="5678"/}zj`,
+		`zj{{1234*5678}}zj`,
+		`zj"${1234 * 5678}"zj`,
+	}
+	invalid := []string{
+		`<%={{={@{#{${zj}}%>`,
+		`zj{{9999999999*9999999999}}zj`,
+		`zj{{1234567890|add:1}}zj`,
+		`zj{{print "1234567890" "1"}}zj`,
+		`zj{@math key="1234567890" method="multiply" operand="2"/}zj`,
+		``,
+	}
+
+	var raw []string
+	for _, atk := range append(append([]string{}, valid...), invalid...) {
+		raw = append(raw, res(atk))
+	}
+	l, err := Read(strings.NewReader(`{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"ZAP"}},"results":[` + strings.Join(raw, ",") + `]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs, err := ToFindings(l, Options{Plugin: "zap-active", Family: "dast", Parser: "sarif-zap"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs) != len(valid)+len(invalid) {
+		t.Fatalf("got %d findings, want %d", len(fs), len(valid)+len(invalid))
+	}
+	for i, atk := range valid {
+		r := fs[i].Replay
+		if r == nil || r.Technique != findings.TemplateEval || r.Attack != atk || r.Method != "GET" || r.URL != "http://app.test/explore/repos?private=x" {
+			t.Errorf("valid[%d] (%q): got Replay %+v", i, atk, r)
+		}
+	}
+	for i, atk := range invalid {
+		if r := fs[len(valid)+i].Replay; r != nil {
+			t.Errorf("invalid[%d] (%q): expected Replay == nil, got %+v", i, atk, r)
+		}
+	}
+}

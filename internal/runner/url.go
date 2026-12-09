@@ -1,12 +1,10 @@
 package runner
 
 import (
-	"bufio" // TEMP-PHASE-A
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io" // TEMP-PHASE-A
 	"maps"
 	"net/http"
 	"net/netip"
@@ -17,13 +15,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"    // TEMP-PHASE-A
-	"syscall" // TEMP-PHASE-A
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/authz"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
-	"github.com/Gobbuwu/SiegeKit/internal/errkind" // TEMP-PHASE-A
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 	"github.com/Gobbuwu/SiegeKit/internal/openapi"
@@ -275,71 +270,7 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		// Java tools keep their working files in /tmp.
 		TmpMiB: m.Resources.MemoryMiB / 2,
 	}
-	// TEMP-PHASE-A: temporary CI-only diagnostic capture for zap-active when SIEGEKIT_ZAP_DIAG_DIR is set.
-	var diagDir string
-	var closeDiagLog func()
-	if m.ID == "zap-active" {
-		if rawDiag := os.Getenv("SIEGEKIT_ZAP_DIAG_DIR"); rawDiag != "" {
-			cleanDir, cerr := filepath.Abs(filepath.Clean(rawDiag))
-			if cerr != nil {
-				return fail("invalid diagnostic directory: %v", cerr)
-			}
-			if cerr := os.MkdirAll(cleanDir, 0o700); cerr != nil { // #nosec G703 -- TEMP-PHASE-A CI diagnostic directory from SIEGEKIT_ZAP_DIAG_DIR
-				return fail("create diagnostic directory: %v", cerr)
-			}
-			diagDir = cleanDir
-			spec.StdoutFile = "zap-stdout.log"
-			spec.StderrFile = "zap-stderr.log"
-			reqPath := filepath.Join(diagDir, "egress-requests.log")
-			reqFile, oerr := os.OpenFile(reqPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600) // #nosec G304 G703 -- TEMP-PHASE-A CI diagnostic log; symlinks refused
-			if oerr != nil {
-				return fail("open diagnostic request log: %v", oerr)
-			}
-			var reqMu sync.Mutex
-			reqWriter := bufio.NewWriter(reqFile)
-			closeDiagLog = func() {
-				reqMu.Lock()
-				defer reqMu.Unlock()
-				if reqWriter != nil {
-					_ = reqWriter.Flush()
-					_ = reqFile.Close()
-					reqWriter = nil
-				}
-			}
-			defer closeDiagLog()
-			cfg.DiagTrace = func(method, uri, userAgent string, status errkind.Status, outcome string, took time.Duration, detail string) {
-				line, merr := json.Marshal(diagTraceEntry{
-					TS:      time.Now().UTC().Format(time.RFC3339Nano),
-					Method:  method,
-					URI:     uri,
-					UA:      userAgent,
-					Status:  status,
-					Outcome: outcome,
-					TookMs:  took.Milliseconds(),
-					Detail:  detail,
-				})
-				reqMu.Lock()
-				defer reqMu.Unlock()
-				if reqWriter == nil {
-					return
-				}
-				if merr != nil {
-					_, _ = fmt.Fprintf(reqWriter, "{\"err\":%q}\n", merr.Error())
-					return
-				}
-				_, _ = reqWriter.Write(line)
-				_ = reqWriter.WriteByte('\n')
-			}
-		}
-	}
 	res, err := run(ctx, spec, cfg)
-	// TEMP-PHASE-A: flush egress trace and copy raw ZAP outputs before RunURL removes work.
-	if diagDir != "" {
-		closeDiagLog()
-		for _, name := range []string{"zap-stdout.log", "zap-stderr.log", "zap.json"} {
-			_ = copyDiagFile(filepath.Join(outDir, name), filepath.Join(diagDir, name))
-		}
-	}
 	if res != nil {
 		// What the proxy counted holds on an error too.
 		f.AddRequests(res.Stats.Requests)
@@ -612,35 +543,4 @@ func configFor(v any, u string) any {
 		return v
 	}
 	return walk(v)
-}
-
-// TEMP-PHASE-A: diagTraceEntry is one JSON line in egress-requests.log.
-type diagTraceEntry struct {
-	TS      string         `json:"ts"`
-	Method  string         `json:"method"`
-	URI     string         `json:"uri"`
-	UA      string         `json:"ua"`
-	Status  errkind.Status `json:"status"`
-	Outcome string         `json:"outcome"`
-	TookMs  int64          `json:"tookMs"`
-	Detail  string         `json:"detail,omitempty"`
-}
-
-// TEMP-PHASE-A: copyDiagFile safely copies a tool output file into diagDir, refusing symlinks.
-func copyDiagFile(src, dst string) error {
-	in, err := openOutput(src)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = in.Close() }()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600) // #nosec G304 G703 -- TEMP-PHASE-A CI diagnostic file; symlinks refused
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(out, in)
-	closeErr := out.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	return closeErr
 }

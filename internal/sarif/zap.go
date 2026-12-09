@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
@@ -22,11 +23,14 @@ type WebRequest struct {
 	} `json:"body"`
 }
 
-// ZAP rules SiegeKit re-checks (ADR 0091).
+// ZAP rules SiegeKit re-checks (ADR 0091, ADR 0093).
 const (
 	// userAgentRule is ZAP's User Agent Fuzzer: the answer differed for
 	// another User-Agent.
 	userAgentRule = "10104"
+	// sstiRule is ZAP's Server Side Template Injection rule: render-test
+	// probes evaluate two numbers inside zj...zj delimiters.
+	sstiRule = "90035"
 )
 
 // evidenceRules are ZAP's attack rules whose evidence is text in the
@@ -43,11 +47,45 @@ var evidenceRules = []string{"40018", "40012", "6", "7", "40009", "90019", "9002
 // (SqlInjectionScanRule): the two values whose answers differed.
 var reConditionPair = regexp.MustCompile(`^The page results were successfully manipulated using the boolean conditions \[(.*)\] and \[(.*)\]\s*$`)
 
+// sstiAttackPatterns match ZAP 2.17.0 SstiScanRule two-number render probes in
+// priority order (Go print, Django |add:, Dust @math, then generic *
+// multiplication). Digit tokens are validated to 1..9 digits and int64-bounded
+// in isTemplateEvalAttack so fuzzing cannot overflow or match truncated tokens.
+var sstiAttackPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`zj.*?\{\{print "(\d+)" "(\d+)"\}\}.*?zj`),
+	regexp.MustCompile(`zj.*?\{\{(\d+)\|add:(\d+)\}\}.*?zj`),
+	regexp.MustCompile(`zj.*?\{@math key="(\d+)" method="multiply" operand="(\d+)"/\}.*?zj`),
+	regexp.MustCompile(`zj.*?(\d+)\s*\*\s*(\d+).*?zj`),
+}
+
+func isTemplateEvalAttack(attack string) bool {
+	if attack == "" {
+		return false
+	}
+	for _, re := range sstiAttackPatterns {
+		m := re.FindStringSubmatch(attack)
+		if m == nil {
+			continue
+		}
+		if len(m[1]) == 0 || len(m[1]) > 9 || len(m[2]) == 0 || len(m[2]) > 9 {
+			return false
+		}
+		if _, err := strconv.ParseInt(m[1], 10, 64); err != nil {
+			return false
+		}
+		if _, err := strconv.ParseInt(m[2], 10, 64); err != nil {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
 // zapReplay types how ZAP decided the result and keeps the request it
-// sent, or returns nil when SiegeKit cannot re-check it (ADR 0091).
+// sent, or returns nil when SiegeKit cannot re-check it (ADR 0091, ADR 0093).
 func zapReplay(res Result, ruleID, evidence string) *findings.Replay {
 	wr := res.WebRequest
-	if wr == nil || wr.Target == "" || wr.Method == "" || ruleID != userAgentRule && !slices.Contains(evidenceRules, ruleID) {
+	if wr == nil || wr.Target == "" || wr.Method == "" || ruleID != userAgentRule && ruleID != sstiRule && !slices.Contains(evidenceRules, ruleID) {
 		return nil
 	}
 	r := &findings.Replay{Method: strings.ToUpper(wr.Method), URL: wr.Target, Header: http.Header{}, Evidence: evidence}
@@ -72,6 +110,11 @@ func zapReplay(res Result, ruleID, evidence string) *findings.Replay {
 	switch {
 	case ruleID == userAgentRule && r.Attack != "":
 		r.Technique = findings.UserAgent
+	case ruleID == sstiRule:
+		if !isTemplateEvalAttack(r.Attack) {
+			return nil
+		}
+		r.Technique = findings.TemplateEval
 	case ruleID != userAgentRule && m != nil:
 		if m[1] == "" || m[2] == "" || m[1] == m[2] {
 			return nil
