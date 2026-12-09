@@ -7,6 +7,8 @@ Every finding carries a verdict ([ADR 0089](adr/0089-typed-verdicts.md)). The ta
 - `tool`: a wrapped tool's claim, not checked again by SiegeKit. Every finding of Gitleaks, Checkov, Bandit, gosec, Trivy, ZAP, Nuclei, ffuf and Schemathesis is `tool`.
 - `check-by-hand`: one of SiegeKit's own checks saw a sign it could not decide. The finding names why and the check a person makes.
 
+What SiegeKit's own checks tested further and did not report is listed too ([ADR 0090](adr/0090-refuted-candidates-kept.md)). `refuted` entries are signs its evidence ruled out, each with a fixed cause. `inconclusive` entries are signs that proved nothing either way, each with a blocker: check them by hand. Today `access-control` and `access-control-write` list them, and so does every URL check for the findings it drops as read from a host's block page.
+
 | Concern | Checked by | Milestone |
 | --- | --- | --- |
 | API keys, tokens, private keys in source code and **git history** | Gitleaks (files, M1); gitleaks-history (every commit on every branch, including secrets deleted later; added in M2 on 2026-11-19, because M1 scanned only the files); TruffleHog (optional) | M1, M2 |

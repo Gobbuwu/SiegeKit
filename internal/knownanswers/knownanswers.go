@@ -71,6 +71,12 @@ type Check struct {
 	// deciding what it decided before is caught. Tools' findings are
 	// always "tool" and are not listed.
 	Verdicts map[string]string `json:"verdicts,omitempty"`
+	// Refuted and Inconclusive, when set, are how many candidates the
+	// check refuted and how many proved nothing either way (ADR 0090),
+	// compared exactly, so a check that starts dropping a candidate it
+	// listed before, or deciding one it could not, fails.
+	Refuted      *int `json:"refuted,omitempty"`
+	Inconclusive *int `json:"inconclusive,omitempty"`
 }
 
 // Gap is an issue the fixture has and SiegeKit does not find yet.
@@ -165,6 +171,11 @@ func (c Check) validate() error {
 			return fmt.Errorf("%q is both required and unstable", k)
 		}
 	}
+	for _, n := range []*int{c.Refuted, c.Inconclusive} {
+		if n != nil && *n < 0 {
+			return fmt.Errorf("a negative refuted or inconclusive count")
+		}
+	}
 	if len(c.Verdicts) > 0 && c.ByRule {
 		return fmt.Errorf("verdicts are given by key, so not with byRule")
 	}
@@ -217,6 +228,9 @@ type Observed struct {
 	// finding's verdict by key (ADR 0089).
 	Own      bool
 	Verdicts map[string]string
+	// Candidates the check refuted and that proved nothing either way
+	// (ADR 0090).
+	Refuted, Inconclusive int
 }
 
 // Observe collects each check's results from r.
@@ -251,7 +265,7 @@ func Observe(r *report.Run) map[string]Observed {
 	out := map[string]Observed{}
 	for _, p := range r.Plugins {
 		o := Observed{Status: string(p.Status()), Reason: p.Reason(), Cause: string(p.Cause()), Requests: p.Requests(), Count: p.Findings(), Aliases: aliases[p.ID],
-			Own: p.Tool == "siegekit", Verdicts: verdicts[p.ID]}
+			Own: p.Tool == "siegekit", Verdicts: verdicts[p.ID], Refuted: p.RefutedCount(), Inconclusive: p.InconclusiveCount()}
 		for k, as := range o.Aliases { // two findings can share a key
 			slices.Sort(as)
 			o.Aliases[k] = slices.Compact(as)
@@ -304,6 +318,7 @@ func Compare(a *Answers, r *report.Run, engine string) Result {
 			if o.Verdicts == nil {
 				o.Verdicts = want.Verdicts // verdicts do not depend on the engine unless the override says so
 			}
+			o.Refuted, o.Inconclusive = cmp.Or(o.Refuted, want.Refuted), cmp.Or(o.Inconclusive, want.Inconclusive) // nor do the counts
 			want = o
 		}
 		got, ok := obs[id]
@@ -341,6 +356,15 @@ func compareCheck(id string, want Check, got Observed) []string {
 	}
 	if want.Status == string(report.Skipped) && got.Cause != want.Cause {
 		fails = append(fails, fmt.Sprintf("%s: cause %q, known answer is %q", id, got.Cause, want.Cause))
+	}
+	for _, c := range []struct {
+		what string
+		want *int
+		got  int
+	}{{"refuted", want.Refuted, got.Refuted}, {"inconclusive", want.Inconclusive, got.Inconclusive}} {
+		if c.want != nil && *c.want != c.got {
+			fails = append(fails, fmt.Sprintf("%s: %d %s candidate(s), known answer is %d (ADR 0090)", id, c.got, c.what, *c.want))
+		}
 	}
 	if got.Requests < want.MinRequests {
 		fails = append(fails, fmt.Sprintf("%s: sent %d requests, a complete run sends at least %d", id, got.Requests, want.MinRequests))
@@ -483,6 +507,12 @@ func AnswerFrom(fixture, measured string, r *report.Run, old *Answers) *Answers 
 		if o.Own && len(o.Verdicts) > 0 {
 			c.Verdicts = o.Verdicts
 		}
+		if o.Refuted > 0 {
+			c.Refuted = &o.Refuted
+		}
+		if o.Inconclusive > 0 {
+			c.Inconclusive = &o.Inconclusive
+		}
 		if old != nil {
 			if prev, ok := old.Checks[id]; ok {
 				if prev.Why != "" {
@@ -503,6 +533,13 @@ func AnswerFrom(fixture, measured string, r *report.Run, old *Answers) *Answers 
 					c.Count = 0
 				}
 				c.MinRequests = prev.MinRequests
+				// A count the answer set stays set, at what this run saw.
+				if prev.Refuted != nil {
+					c.Refuted = &o.Refuted
+				}
+				if prev.Inconclusive != nil {
+					c.Inconclusive = &o.Inconclusive
+				}
 			}
 		}
 		if c.Status == string(report.Skipped) {

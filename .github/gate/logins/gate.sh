@@ -282,8 +282,9 @@ SH
   if [ "$got" != "$want" ]; then echo "  FAIL: not the known answers"; return 1; fi
   jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("; [0-9]+ Next.js router prefetch\\(es\\) \\(Next-Router-Prefetch: 1\\) not compared")))] | length == 1' "$W/report-ws/report.json"
   # The two true read leaks card 9 lost (C's RSC read of /latest, B's read
-  # of /y) are named as reads that proved nothing (ADR 0074 item 14).
-  jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("read\\(s\\) proved nothing either way, so no finding was made there \\([^)]*\\); check them by hand: [^;]*GET /latest(\\?[^,;]*)?(,|;|$)")) and (.result | test("check them by hand: [^;]*GET /y/[0-9a-f-]{36}(\\?[^,;]*)?(,|;|$)")))] | length == 1' "$W/report-ws/report.json"
+  # of /y) are listed as reads that proved nothing (ADR 0074 item 14), with
+  # a blocker, and counted in the summary (ADR 0090).
+  jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("; of the reads whose answer looked like account A.s, [1-9][0-9]* proved nothing either way \\(check them by hand\\)")) and ([.inconclusive[] | select(.path == "/latest" and (.cause == "no-control" or .cause == "outcome-unseen"))] | length >= 1) and ([.inconclusive[] | select((.path | test("^/y/[0-9a-f-]{36}$")) and (.cause == "no-control" or .cause == "outcome-unseen"))] | length >= 1))] | length == 1' "$W/report-ws/report.json"
 }
 
 # The anti-CSRF and linked-page case (ADR 0088, Porchlet issues #83 and

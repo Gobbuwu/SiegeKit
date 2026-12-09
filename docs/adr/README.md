@@ -91,6 +91,7 @@ Each significant design decision is recorded as a short ADR before code is writt
 | [0087](0087-url-check-caps-are-gaps.md) | What SiegeKit's own URL checks leave out for a cap is a named gap (amends 0067, 0032 and others) | Accepted |
 | [0088](0088-porchlet-pr-c.md) | Linked pages for the start-page checks, an Origin test for ZAP's anti-CSRF alert, per-check counts after merging (amends 0032, 0043, 0087) | Accepted |
 | [0089](0089-typed-verdicts.md) | Every finding says who stands behind it: confirmed, tool or check by hand with a blocker and a step | Accepted |
+| [0090](0090-refuted-candidates-kept.md) | Refuted and inconclusive candidates are kept in the report and counted, each with a fixed cause | Accepted |
 
 ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 

@@ -494,3 +494,80 @@ func TestVerdictsUnstableAndByEngine(t *testing.T) {
 		t.Errorf("failures: %v", res.Failures)
 	}
 }
+
+// TestCompareCandidates: a check's refuted and inconclusive counts, when
+// its answer sets them, are met exactly, an engine's override keeps them
+// unless it sets its own, and AnswerFrom writes them (ADR 0090).
+func TestCompareCandidates(t *testing.T) {
+	two, one, zero := 2, 1, 0
+	runWith := func(refuted, inconclusive int) *report.Run {
+		r := ownRun()
+		f := report.NewFinish("access-control", "dast", "siegekit", "0")
+		for range refuted {
+			f.Refute(report.RefutedOtherData, "/me", "GET as account B")
+		}
+		for range inconclusive {
+			f.Inconclusive(findings.NoControl, "/x", "GET as account C: control not clear")
+		}
+		f.Ran(2)
+		r.Plugins[len(r.Plugins)-1] = f.Done()
+		return r
+	}
+	set := func(refuted, inconclusive *int) *Answers {
+		a := ownAnswers()
+		c := a.Checks["access-control"]
+		c.Refuted, c.Inconclusive = refuted, inconclusive
+		a.Checks["access-control"] = c
+		return a
+	}
+	for name, c := range map[string]struct {
+		a    *Answers
+		r    *report.Run
+		want string
+	}{
+		"met":               {set(&two, &one), runWith(2, 1), ""},
+		"not set":           {set(nil, nil), runWith(2, 1), ""},
+		"one dropped":       {set(&two, &one), runWith(1, 1), "access-control: 1 refuted candidate(s), known answer is 2 (ADR 0090)"},
+		"one decided":       {set(&two, &one), runWith(2, 0), "access-control: 0 inconclusive candidate(s), known answer is 1 (ADR 0090)"},
+		"zero pinned, more": {set(&zero, nil), runWith(1, 0), "access-control: 1 refuted candidate(s), known answer is 0 (ADR 0090)"},
+	} {
+		res := Compare(c.a, c.r, "podman")
+		if c.want == "" && len(res.Failures) > 0 || c.want != "" && !slices.Contains(res.Failures, c.want) {
+			t.Errorf("%s: failures %v, want %q", name, res.Failures, c.want)
+		}
+	}
+	// An engine's override with no counts keeps the base's; with its own,
+	// it replaces them.
+	a := set(&two, &one)
+	c := a.Checks["access-control"]
+	c.Why, c.ByEngine = "w", map[string]Check{"docker": {Status: "ran", Match: Exact, Count: 2, Findings: c.Findings}}
+	a.Checks["access-control"] = c
+	if res := Compare(a, runWith(1, 1), "docker"); !slices.Contains(res.Failures, "access-control: 1 refuted candidate(s), known answer is 2 (ADR 0090)") {
+		t.Errorf("override dropped the base counts: %v", res.Failures)
+	}
+	c.ByEngine["docker"] = Check{Status: "ran", Match: Exact, Count: 2, Findings: c.Findings, Refuted: &one}
+	if res := Compare(a, runWith(1, 1), "docker"); slices.ContainsFunc(res.Failures, func(s string) bool { return strings.Contains(s, "candidate") }) {
+		t.Errorf("override's own count not used: %v", res.Failures)
+	}
+	// AnswerFrom writes non-zero counts, and keeps a count the answer set
+	// at what the run saw, zero included.
+	got := AnswerFrom("test", "test", runWith(2, 0), nil).Checks["access-control"]
+	if got.Refuted == nil || *got.Refuted != 2 || got.Inconclusive != nil {
+		t.Errorf("AnswerFrom: refuted %v, inconclusive %v", got.Refuted, got.Inconclusive)
+	}
+	got = AnswerFrom("test", "test", runWith(2, 0), set(&two, &one)).Checks["access-control"]
+	if got.Inconclusive == nil || *got.Inconclusive != 0 {
+		t.Errorf("AnswerFrom dropped a set count: %v", got.Inconclusive)
+	}
+	if _, err := Load(writeAnswer(t, `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran","refuted":-1}}}`)); err == nil {
+		t.Error("a negative count accepted")
+	}
+}
+
+func writeAnswer(t *testing.T, body string) string {
+	p := filepath.Join(t.TempDir(), "a.json")
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
