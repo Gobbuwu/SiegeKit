@@ -753,4 +753,145 @@ func TestTemplateEval(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("witness pool exhaustion", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			attack string
+			eval   func(q string) (string, bool)
+		}{
+			{
+				name:   "go template",
+				attack: `zj{{print "7319" "8647"}}zj`,
+				eval: func(q string) (string, bool) {
+					if m := reGo.FindStringSubmatch(q); m != nil {
+						return fmt.Sprintf("zj%s%szj", m[1], m[2]), true
+					}
+					return "plain", false
+				},
+			},
+			{
+				name:   "multiplication pool 1",
+				attack: `zj{{7319*8647}}zj`,
+				eval: func(q string) (string, bool) {
+					if m := reMul.FindStringSubmatch(q); m != nil {
+						a, _ := strconv.ParseInt(m[1], 10, 64)
+						b, _ := strconv.ParseInt(m[2], 10, 64)
+						return fmt.Sprintf("zj%dzj", a*b), true
+					}
+					return "plain", false
+				},
+			},
+			{
+				name:   "multiplication pool 2",
+				attack: `zj{{6143*9421}}zj`,
+				eval: func(q string) (string, bool) {
+					if m := reMul.FindStringSubmatch(q); m != nil {
+						a, _ := strconv.ParseInt(m[1], 10, 64)
+						b, _ := strconv.ParseInt(m[2], 10, 64)
+						return fmt.Sprintf("zj%dzj", a*b), true
+					}
+					return "plain", false
+				},
+			},
+			{
+				name:   "django add pool 1",
+				attack: `zj{{73190|add:86470}}zj`,
+				eval: func(q string) (string, bool) {
+					if m := reDjango.FindStringSubmatch(q); m != nil {
+						a, _ := strconv.ParseInt(m[1], 10, 64)
+						b, _ := strconv.ParseInt(m[2], 10, 64)
+						return fmt.Sprintf("zj%dzj", a+b), true
+					}
+					return "plain", false
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sess, port, got := httpSession(t, func(w http.ResponseWriter, r *http.Request) {
+					body, _ := tc.eval(r.URL.Query().Get("q"))
+					_, _ = fmt.Fprint(w, body)
+				})
+				u := fmt.Sprintf("http://app.test:%s/render?q=%s", port, url.QueryEscape(tc.attack))
+				rp := &findings.Replay{Technique: findings.TemplateEval, Method: "GET", URL: u, Header: http.Header{}, Attack: tc.attack}
+				out, p := recheckHTTP(t, sess, finding("90035", u, rp))
+				check(t, "confirmed", out, p, "")
+				if len(*got) != 3 {
+					t.Fatalf("got %d requests, want 3 (2 witnesses + 1 control)", len(*got))
+				}
+			})
+		}
+	})
+
+	t.Run("java URLEncoder literal asterisk", func(t *testing.T) {
+		atk := `zj{{1234*5678}}zj`
+		rawQuery := "q=zj%7B%7B1234*5678%7D%7Dzj"
+
+		t.Run("query refuted", func(t *testing.T) {
+			sess, port, got := httpSession(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = fmt.Fprintf(w, "<div>no results for %s</div>", html.EscapeString(r.URL.Query().Get("q")))
+			})
+			u := fmt.Sprintf("http://app.test:%s/search?%s", port, rawQuery)
+			rp := &findings.Replay{Technique: findings.TemplateEval, Method: "GET", URL: u, Header: http.Header{}, Attack: atk}
+			out, p := recheckHTTP(t, sess, finding("90035", u, rp))
+			if len(*got) == 0 {
+				t.Fatalf("placed failed: got 0 requests, want 2")
+			}
+			check(t, "refuted", out, p, report.RefutedNoEffect)
+			if len(*got) != 2 {
+				t.Fatalf("got %d requests, want 2", len(*got))
+			}
+		})
+
+		t.Run("query confirmed", func(t *testing.T) {
+			sess, port, got := httpSession(t, func(w http.ResponseWriter, r *http.Request) {
+				if m := reMul.FindStringSubmatch(r.URL.Query().Get("q")); m != nil {
+					a, _ := strconv.ParseInt(m[1], 10, 64)
+					b, _ := strconv.ParseInt(m[2], 10, 64)
+					_, _ = fmt.Fprintf(w, "zj%dzj", a*b)
+					return
+				}
+				_, _ = fmt.Fprint(w, "plain")
+			})
+			u := fmt.Sprintf("http://app.test:%s/search?%s", port, rawQuery)
+			rp := &findings.Replay{Technique: findings.TemplateEval, Method: "GET", URL: u, Header: http.Header{}, Attack: atk}
+			out, p := recheckHTTP(t, sess, finding("90035", u, rp))
+			if len(*got) == 0 {
+				t.Fatalf("placed failed: got 0 requests, want 3")
+			}
+			check(t, "confirmed", out, p, "")
+			if len(*got) != 3 {
+				t.Fatalf("got %d requests, want 3 (2 witnesses + 1 control)", len(*got))
+			}
+		})
+
+		t.Run("form body confirmed", func(t *testing.T) {
+			a := &app{serve: func(_ int, s sent) (int, string, http.Header) {
+				vals, _ := url.ParseQuery(s.body)
+				if m := reMul.FindStringSubmatch(vals.Get("q")); m != nil {
+					x, _ := strconv.ParseInt(m[1], 10, 64)
+					y, _ := strconv.ParseInt(m[2], 10, 64)
+					return 200, fmt.Sprintf("zj%dzj", x*y), nil
+				}
+				return 200, "plain", nil
+			}}
+			u := "http://app.test:8000/search"
+			rp := &findings.Replay{
+				Technique: findings.TemplateEval,
+				Method:    "POST",
+				URL:       u,
+				Header:    http.Header{"Content-Type": {"application/x-www-form-urlencoded"}},
+				Body:      []byte(rawQuery),
+				Attack:    atk,
+			}
+			out, p := recheckAll(t, a, finding("90035", u, rp))
+			if len(a.got) == 0 {
+				t.Fatalf("placed failed: got 0 requests, want 3")
+			}
+			check(t, "confirmed", out, p, "")
+			if len(a.got) != 3 {
+				t.Fatalf("got %d requests, want 3 (2 witnesses + 1 control)", len(a.got))
+			}
+		})
+	})
 }

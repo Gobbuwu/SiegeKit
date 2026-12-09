@@ -434,7 +434,7 @@ func parseTemplateProbe(attack string) (templateProbe, bool) {
 	return templateProbe{}, false
 }
 
-func (p templateProbe) witness(poolA, poolB []string) (string, []string) {
+func (p templateProbe) witness(poolA, poolB []string) (string, []string, bool) {
 	suffix := ""
 	if p.op == opAdd {
 		suffix = "0"
@@ -454,16 +454,29 @@ func (p templateProbe) witness(poolA, poolB []string) (string, []string) {
 			break
 		}
 	}
+	if wa == "" || wb == "" {
+		return "", nil, false
+	}
+	exp, ok := p.expected(wa, wb)
+	if !ok {
+		return "", nil, false
+	}
 	atk := p.attack[:p.aStart] + wa + p.attack[p.aEnd:p.bStart] + wb + p.attack[p.bEnd:]
-	return atk, p.expected(wa, wb)
+	return atk, exp, true
 }
 
-func (p templateProbe) expected(wa, wb string) []string {
+func (p templateProbe) expected(wa, wb string) ([]string, bool) {
 	if p.op == opConcat {
-		return []string{wa + wb}
+		return []string{wa + wb}, true
 	}
-	a, _ := strconv.ParseInt(wa, 10, 64)
-	b, _ := strconv.ParseInt(wb, 10, 64)
+	a, err := strconv.ParseInt(wa, 10, 64)
+	if err != nil {
+		return nil, false
+	}
+	b, err := strconv.ParseInt(wb, 10, 64)
+	if err != nil {
+		return nil, false
+	}
 	var val int64
 	switch p.op {
 	case opAdd:
@@ -481,7 +494,7 @@ func (p templateProbe) expected(wa, wb string) []string {
 	if !slices.Contains(out, de) {
 		out = append(out, de)
 	}
-	return out
+	return out, true
 }
 
 func formatThousands(digits, sep string) string {
@@ -548,8 +561,11 @@ func (r *run) templateEval(ctx context.Context, rp *findings.Replay, path string
 		return keep("SiegeKit could not re-check this finding: the attack is not in the tool's request exactly once.")
 	}
 	agent := rp.Header.Get("User-Agent")
-	atk1, exp1 := probe.witness([]string{"7319", "8647", "9157"}, []string{"8647", "7319", "9157"})
-	atk2, exp2 := probe.witness([]string{"6143", "9421", "5839"}, []string{"9421", "6143", "5839"})
+	atk1, exp1, ok1 := probe.witness([]string{"7319", "8647", "9157", "4783"}, []string{"8647", "7319", "9157", "4783"})
+	atk2, exp2, ok2 := probe.witness([]string{"6143", "9421", "5839", "4397"}, []string{"9421", "6143", "5839", "4397"})
+	if !ok1 || !ok2 {
+		return keep("SiegeKit could not re-check this finding: failed to construct independent template witness inputs.")
+	}
 	p1, b1 := swap(path, rp.Body, enc(old), enc(atk1))
 	p2, b2 := swap(path, rp.Body, enc(old), enc(atk2))
 
@@ -633,9 +649,16 @@ func holds(a answer, ev string) bool {
 }
 
 // encoders are the ways a tool may have written a value into a request:
-// a query or form value, a path segment, as it is (a header or plain
-// body), a JSON string's content.
-var encoders = []func(string) string{url.QueryEscape, url.PathEscape, func(s string) string { return s }, jsonText}
+// a query or form value (Go QueryEscape and Java URLEncoder literal '*'),
+// a path segment, as it is (a header or plain body), a JSON string's
+// content.
+var encoders = []func(string) string{
+	url.QueryEscape,
+	func(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "%2A", "*") },
+	url.PathEscape,
+	func(s string) string { return s },
+	jsonText,
+}
 
 // jsonText is s as it is written inside a JSON string, with no HTML
 // escaping.
