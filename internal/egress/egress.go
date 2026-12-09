@@ -283,7 +283,7 @@ func Reachable(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "SiegeKit/"+cfg.Version)
+	req.Header.Set("User-Agent", Label("", cfg.Version))
 	addExtra(req.Header, cfg.Header)
 	resp, err := tr.RoundTrip(req)
 	if err != nil {

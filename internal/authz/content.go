@@ -879,8 +879,8 @@ const (
 )
 
 // CompareGroups compares the reads xs with the reads ys on their status
-// and content, read as access-control reads it (slots; markup is not
-// compared). Unlike access-control's comparison it needs no value to show
+// and content, read as access-control reads it (slots), and on markup as
+// sameMarkup reads it. Unlike access-control's comparison it needs no value to show
 // whose data an answer holds, and compares answers of any status.
 func CompareGroups(xs, ys []Answer) Likeness {
 	if len(xs) == 0 || len(ys) == 0 {
@@ -924,7 +924,40 @@ func CompareGroups(xs, ys []Answer) Likeness {
 			res = Unclear
 		}
 	}
+	if res == Alike && !sameMarkup(xs, ys) {
+		return Unclear
+	}
 	return res
+}
+
+// sameMarkup checks what the slots do not read, markup: when each group's
+// answers are the same to the byte, the two groups' must be too;
+// otherwise their lengths must overlap, as markup that differs mostly
+// changes them.
+func sameMarkup(xs, ys []Answer) bool {
+	if sameBytes(xs) && sameBytes(ys) {
+		return bytes.Equal(xs[0].Body, ys[0].Body)
+	}
+	lx, hx := lengthRange(xs)
+	ly, hy := lengthRange(ys)
+	return hx >= ly && hy >= lx
+}
+
+func sameBytes(as []Answer) bool {
+	for _, a := range as[1:] {
+		if !bytes.Equal(a.Body, as[0].Body) {
+			return false
+		}
+	}
+	return true
+}
+
+func lengthRange(as []Answer) (lo, hi int) {
+	lo = len(as[0].Body)
+	for _, a := range as {
+		lo, hi = min(lo, len(a.Body)), max(hi, len(a.Body))
+	}
+	return lo, hi
 }
 
 func statusesOf(as []Answer) []string {

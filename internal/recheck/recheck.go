@@ -46,11 +46,12 @@ type result struct {
 	why   string // a sentence for the finding's message or the refuted entry
 }
 
+func keep(why string) result { return result{o: kept, why: why} }
+
 // answer is one request's answer, as the comparison reads it.
 type answer struct {
 	a      authz.Answer
 	header http.Header
-	len    int
 	o      errkind.Outcome // Answered or ServerError
 }
 
@@ -67,9 +68,8 @@ type Result struct {
 }
 
 type refutation struct {
-	cause report.RefuteCause
-	x     findings.Finding
-	why   string
+	result
+	x findings.Finding
 }
 
 // Apply records the result in the row f: the gaps, each refuted finding,
@@ -100,13 +100,15 @@ func Run(ctx context.Context, sess *egress.Session, rate float64, fs []findings.
 			out.Findings = append(out.Findings, x)
 			continue
 		}
-		res := keep(notes[i])
-		if notes[i] == "" {
+		var res result
+		if notes[i] != "" {
+			res = keep(notes[i])
+		} else {
 			res = r.check(ctx, rp)
 		}
 		switch res.o {
 		case refuted:
-			out.refuted = append(out.refuted, refutation{res.cause, x, res.why})
+			out.refuted = append(out.refuted, refutation{res, x})
 			continue
 		case confirmed:
 			x.Verdict = findings.Confirmed
@@ -127,8 +129,8 @@ type run struct {
 // plan says, for each finding in fs with a Replay, why it is not
 // re-checked (empty when it is), and names a gap for each finding over
 // the limit of MaxGroups (rule, URL) groups.
-func plan(fs []findings.Finding, origin string) (map[int]string, []report.Gap) {
-	notes := map[int]string{}
+func plan(fs []findings.Finding, origin string) ([]string, []report.Gap) {
+	notes := make([]string, len(fs))
 	var gaps []report.Gap
 	groups := map[string]bool{}
 	for i, x := range fs {
@@ -159,19 +161,16 @@ func plan(fs []findings.Finding, origin string) (map[int]string, []report.Gap) {
 
 // check decides one finding whose request plan accepted.
 func (r *run) check(ctx context.Context, rp *findings.Replay) result {
-	u, _ := url.Parse(rp.URL)
+	u, _ := url.Parse(rp.URL) // plan read it
+	path := u.RequestURI()
 	switch rp.Technique {
 	case findings.UserAgent:
-		return r.userAgent(ctx, rp, u.RequestURI())
+		return r.userAgent(ctx, rp, path)
 	case findings.ConditionPair:
-		return r.pair(ctx, rp, u.RequestURI())
-	case findings.Evidence:
-		return r.evidence(ctx, rp, u.RequestURI())
+		return r.pair(ctx, rp, path)
 	}
-	return result{}
+	return r.evidence(ctx, rp, path)
 }
-
-func keep(why string) result { return result{o: kept, why: why} }
 
 // send sends the tool's request with path and body, its headers, and
 // agent as the User-Agent before SiegeKit's label. ok is false when the
@@ -184,7 +183,7 @@ func (r *run) send(ctx context.Context, rp *findings.Replay, agent, path string,
 	if o != errkind.Answered && o != errkind.ServerError || egress.IsBlocked(err) || a == nil {
 		return answer{}, outcomeText(a, o, err), false
 	}
-	return answer{a: authz.Answer{Status: a.Status, Body: a.Body}, header: a.Header, len: len(a.Body), o: o}, "", true
+	return answer{a: authz.Answer{Status: a.Status, Body: a.Body}, header: a.Header, o: o}, "", true
 }
 
 // reads is how many times each side of a re-check is sent; a split only
@@ -192,11 +191,10 @@ func (r *run) send(ctx context.Context, rp *findings.Replay, agent, path string,
 const reads = 3
 
 // decide compares two groups of answers (authz.CompareGroups), plus what
-// that comparison does not read: a redirect's target, and markup. Markup
-// is compared whole when each group's answers were the same to the byte,
-// and by the bodies' lengths otherwise, as markup that differs mostly
-// changes them. Any doubt is Unclear, and so are alike answers when one
-// was a server error.
+// that comparison does not read: a redirect's target. Alike answers
+// refute nothing when one was a server error: the app failed rather than
+// showed what it would have (an overloaded app answers 503 to both values
+// of a real injection).
 func decide(xs, ys []answer) authz.Likeness {
 	lx, ly := locations(xs), locations(ys)
 	switch {
@@ -205,29 +203,10 @@ func decide(xs, ys []answer) authz.Likeness {
 	case lx[0] != ly[0]:
 		return authz.Unlike
 	}
-	ax, ay := make([]authz.Answer, len(xs)), make([]authz.Answer, len(ys))
-	for i, x := range xs {
-		ax[i] = x.a
-	}
-	for i, y := range ys {
-		ay[i] = y.a
-	}
-	l := authz.CompareGroups(ax, ay)
+	l := authz.CompareGroups(answers(xs), answers(ys))
 	if l != authz.Alike {
 		return l
 	}
-	bx, by := bodies(xs), bodies(ys)
-	if len(bx) == 1 && len(by) == 1 && bx[0] != by[0] {
-		return authz.Unclear
-	}
-	minX, maxX := lengths(xs)
-	minY, maxY := lengths(ys)
-	if maxX < minY || maxY < minX {
-		return authz.Unclear
-	}
-	// A server error shows the app failed, not what it would have shown:
-	// alike answers then refute nothing (an overloaded app answers 503 to
-	// both values of a real injection).
 	for _, a := range slices.Concat(xs, ys) {
 		if a.o == errkind.ServerError {
 			return authz.Unclear
@@ -260,29 +239,55 @@ func decideMore(get func(n int) ([]answer, []answer, string, bool)) (authz.Liken
 func locations(as []answer) []string {
 	var out []string
 	for _, a := range as {
-		if !slices.Contains(out, a.header.Get("Location")) {
-			out = append(out, a.header.Get("Location"))
+		if l := a.header.Get("Location"); !slices.Contains(out, l) {
+			out = append(out, l)
 		}
 	}
 	return out
 }
 
-func bodies(as []answer) []string {
-	var out []string
-	for _, a := range as {
-		if !slices.Contains(out, string(a.a.Body)) {
-			out = append(out, string(a.a.Body))
-		}
+func answers(as []answer) []authz.Answer {
+	out := make([]authz.Answer, len(as))
+	for i, a := range as {
+		out[i] = a.a
 	}
 	return out
 }
 
-func lengths(as []answer) (lo, hi int) {
-	lo = as[0].len
-	for _, a := range as {
-		lo, hi = min(lo, a.len), max(hi, a.len)
+// interleave sends a re-check's two sides in turn, side 0 first, until
+// each has enough answers to decide (decideMore), and returns how they
+// compared and the answers. send(i) sends side i; its sentence on a
+// failure names the side.
+func interleave(send func(side int) (answer, string, bool)) (authz.Likeness, string, [2][]answer) {
+	var got [2][]answer
+	l, why := decideMore(func(n int) ([]answer, []answer, string, bool) {
+		for len(got[1]) < n {
+			for i := range got {
+				a, why, ok := send(i)
+				if !ok {
+					return nil, nil, why, false
+				}
+				got[i] = append(got[i], a)
+			}
+		}
+		return got[0], got[1], "", true
+	})
+	return l, why, got
+}
+
+// verdict turns how a re-check's two sides compared into its result:
+// alike refutes for cause, with the sentence no; unlike confirms, with
+// yes; anything else leaves the tool's claim, with unsure.
+func verdict(l authz.Likeness, why string, cause report.RefuteCause, no, yes, unsure string) result {
+	switch {
+	case why != "":
+		return keep("SiegeKit could not re-check this finding: " + why + ".")
+	case l == authz.Alike:
+		return result{o: refuted, cause: cause, why: no}
+	case l == authz.Unlike:
+		return result{o: confirmed, why: yes}
 	}
-	return lo, hi
+	return keep(unsure)
 }
 
 // userAgent re-checks ZAP's User Agent Fuzzer (10104): reads with the
@@ -292,28 +297,16 @@ func lengths(as []answer) (lo, hi int) {
 // compares the last answer with the first (ADR 0043), which made it
 // differ on every redirect.
 func (r *run) userAgent(ctx context.Context, rp *findings.Replay, path string) result {
-	var got [2][]answer // SiegeKit's own User-Agent, the tool's
-	l, why := decideMore(func(n int) ([]answer, []answer, string, bool) {
-		for len(got[1]) < n {
-			for i, agent := range []string{"", rp.Attack} {
-				a, why, ok := r.send(ctx, rp, agent, path, rp.Body)
-				if !ok {
-					return nil, nil, fmt.Sprintf("its request with %s %s", []string{"SiegeKit's own User-Agent", "the tool's User-Agent"}[i], why), false
-				}
-				got[i] = append(got[i], a)
-			}
-		}
-		return got[0], got[1], "", true
+	agents := [2]string{"", rp.Attack} // SiegeKit's own User-Agent, the tool's
+	names := [2]string{"SiegeKit's own User-Agent", "the tool's User-Agent"}
+	l, why, got := interleave(func(i int) (answer, string, bool) {
+		a, why, ok := r.send(ctx, rp, agents[i], path, rp.Body)
+		return a, fmt.Sprintf("its request with %s %s", names[i], why), ok
 	})
-	switch {
-	case why != "":
-		return keep("SiegeKit could not re-check this finding: " + why + ".")
-	case l == authz.Alike:
-		return result{o: refuted, cause: report.RefutedSameAsControl, why: "SiegeKit sent the request again with the tool's User-Agent and with its own, interleaved, not following redirects: every part of an answer with the tool's User-Agent was in an answer with SiegeKit's own too"}
-	case l == authz.Unlike:
-		return result{o: confirmed, why: fmt.Sprintf("SiegeKit confirmed this finding (ADR 0091): it sent %s %s %d times with the User-Agent %q and %d times with its own, interleaved, not following redirects, and every answer of the one differed from every answer of the other.", rp.Method, report.URLGapPath(path), len(got[1]), rp.Attack, len(got[0]))}
-	}
-	return keep("SiegeKit re-checked this finding and could not tell (ADR 0091): the answers with the tool's User-Agent and with SiegeKit's own differed, but not on every read, or only in numbers that still differed on more reads.")
+	return verdict(l, why, report.RefutedSameAsControl,
+		"SiegeKit sent the request again with the tool's User-Agent and with its own, interleaved, not following redirects: every part of an answer with the tool's User-Agent was in an answer with SiegeKit's own too",
+		fmt.Sprintf("SiegeKit confirmed this finding (ADR 0091): it sent %s %s %d times with the User-Agent %q and %d times with its own, interleaved, not following redirects, and every answer of the one differed from every answer of the other.", rp.Method, report.URLGapPath(path), len(got[1]), rp.Attack, len(got[0])),
+		"SiegeKit re-checked this finding and could not tell (ADR 0091): the answers with the tool's User-Agent and with SiegeKit's own differed, but not on every read, or only in numbers that still differed on more reads.")
 }
 
 // pair re-checks a finding decided by two values that differ only in a
@@ -324,31 +317,22 @@ func (r *run) pair(ctx context.Context, rp *findings.Replay, path string) result
 	if !ok {
 		return keep("SiegeKit could not re-check this finding: the value the tool sent is not in its request exactly once.")
 	}
-	var got [2][]answer
-	l, why := decideMore(func(n int) ([]answer, []answer, string, bool) {
-		for len(got[1]) < n {
-			for i, v := range rp.Pair {
-				p, b := swap(path, rp.Body, enc(old), enc(v))
-				a, why, ok := r.send(ctx, rp, rp.Header.Get("User-Agent"), p, b)
-				if !ok {
-					return nil, nil, fmt.Sprintf("its request with %q %s", v, why), false
-				}
-				a.a.Body = strip(a.a.Body, rp.Pair[0], rp.Pair[1])
-				a.len = len(a.a.Body)
-				got[i] = append(got[i], a)
-			}
-		}
-		return got[0], got[1], "", true
-	})
-	switch {
-	case why != "":
-		return keep("SiegeKit could not re-check this finding: " + why + ".")
-	case l == authz.Alike:
-		return result{o: refuted, cause: report.RefutedNoEffect, why: "SiegeKit sent the tool's two values again, interleaved: every part of an answer to the one was in an answer to the other too"}
-	case l == authz.Unlike:
-		return result{o: confirmed, why: fmt.Sprintf("SiegeKit confirmed this finding (ADR 0091): it sent %s %s %d times with %q and %d times with %q, interleaved, and every answer to the one differed from every answer to the other.", rp.Method, report.URLGapPath(path), len(got[0]), rp.Pair[0], len(got[1]), rp.Pair[1])}
+	var paths [2]string
+	var bodies [2][]byte
+	for i, v := range rp.Pair {
+		paths[i], bodies[i] = swap(path, rp.Body, enc(old), enc(v))
 	}
-	return keep(fmt.Sprintf("SiegeKit re-checked this finding and could not tell (ADR 0091): the answers to %q and %q differed, but not on every read, or only in numbers that still differed on more reads.", rp.Pair[0], rp.Pair[1]))
+	shown := shownForms(rp.Pair[0], rp.Pair[1])
+	agent := rp.Header.Get("User-Agent")
+	l, why, got := interleave(func(i int) (answer, string, bool) {
+		a, why, ok := r.send(ctx, rp, agent, paths[i], bodies[i])
+		a.a.Body = strip(a.a.Body, shown)
+		return a, fmt.Sprintf("its request with %q %s", rp.Pair[i], why), ok
+	})
+	return verdict(l, why, report.RefutedNoEffect,
+		"SiegeKit sent the tool's two values again, interleaved: every part of an answer to the one was in an answer to the other too",
+		fmt.Sprintf("SiegeKit confirmed this finding (ADR 0091): it sent %s %s %d times with %q and %d times with %q, interleaved, and every answer to the one differed from every answer to the other.", rp.Method, report.URLGapPath(path), len(got[0]), rp.Pair[0], len(got[1]), rp.Pair[1]),
+		fmt.Sprintf("SiegeKit re-checked this finding and could not tell (ADR 0091): the answers to %q and %q differed, but not on every read, or only in numbers that still differed on more reads.", rp.Pair[0], rp.Pair[1]))
 }
 
 // evidence re-checks a finding read from text in the answer to the
@@ -456,21 +440,31 @@ func swap(path string, body []byte, old, v string) (string, []byte) {
 	return path, bytes.Replace(body, []byte(old), []byte(v), 1)
 }
 
-// strip removes every way of writing each value from b, and as a page
-// shows it (HTML-escaped, with any of the entities apps write for a quote,
-// or JSON-escaped as \u0027), so an answer that shows the value back does
-// not differ by it.
-func strip(b []byte, values ...string) []byte {
+// shownForms is every way a page can show each value back: as sent
+// (query, path, JSON), HTML-escaped with any of the entities apps write
+// for a quote, or JSON-escaped as \u0027.
+func shownForms(values ...string) []string {
+	var out []string
 	for _, v := range values {
 		h := html.EscapeString(v) // &#39; and &#34;
-		ws := []string{v, url.QueryEscape(v), url.PathEscape(v), jsonText(v), h, jsonHTML(v),
+		for _, w := range []string{v, url.QueryEscape(v), url.PathEscape(v), jsonText(v), h, jsonHTML(v),
 			strings.NewReplacer("&#39;", "&#x27;", "&#34;", "&#x22;").Replace(h),
 			strings.NewReplacer("&#39;", "&apos;", "&#34;", "&quot;").Replace(h),
-			strings.NewReplacer("'", `\u0027`, `"`, `\u0022`).Replace(v)}
-		for _, w := range ws {
-			if w != "" {
-				b = bytes.ReplaceAll(b, []byte(w), nil)
+			strings.NewReplacer("'", `\u0027`, `"`, `\u0022`).Replace(v)} {
+			if w != "" && !slices.Contains(out, w) {
+				out = append(out, w)
 			}
+		}
+	}
+	return out
+}
+
+// strip removes each of forms from b, so an answer that shows a value
+// back does not differ by it.
+func strip(b []byte, forms []string) []byte {
+	for _, w := range forms {
+		if bytes.Contains(b, []byte(w)) {
+			b = bytes.ReplaceAll(b, []byte(w), nil)
 		}
 	}
 	return b

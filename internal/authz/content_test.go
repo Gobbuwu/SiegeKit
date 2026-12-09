@@ -223,7 +223,8 @@ func TestCompareGroups(t *testing.T) {
 		{"a word every read of one group shows", a(200, `<p>a</p>`, `<p>a</p>`, `<p>b</p>`), a(200, `<p>c</p>`, `<p>c</p>`), Unlike},
 		{"words win over a token", a(200, `<input name="t" value="a1"><p>yes</p>`, `<input name="t" value="b2"><p>yes</p>`), a(200, `<input name="t" value="c3"><p>no</p>`, `<input name="t" value="d4"><p>no</p>`), Unlike},
 		{"a read failed", []Answer{{Err: "timeout"}}, a(200, "x"), Unclear},
-		{"markup only", a(200, `<p class="a">home</p>`), a(200, `<p class="b">home</p>`), Alike},
+		{"markup only", a(200, `<p class="a">home</p>`), a(200, `<p class="b">home</p>`), Unclear},
+		{"markup only, lengths apart", a(200, `<p class="a">home</p><i>x</i>`, `<p class="a">home</p><i>y</i>`), a(200, `<p class="bbbbbbbb">home</p><i>x</i>`, `<p class="bbbbbbbb">home</p><i>y</i>`), Unclear},
 		{"json value", a(200, `{"token":"t1"}`, `{"token":"t1"}`), a(200, `{"error":"no"}`, `{"error":"no"}`), Unlike},
 	} {
 		if got := CompareGroups(c.xs, c.ys); got != c.want {

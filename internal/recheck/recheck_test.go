@@ -382,7 +382,7 @@ func TestStrip(t *testing.T) {
 		`x&#39; AND &#34;1&#34;&lt;2`, `x&#x27; AND &#x22;1&#x22;&lt;2`, `x&apos; AND &quot;1&quot;&lt;2`,
 		`x' AND \"1\"<2`, `x' AND \"1\"<2`, `x' AND "1"<2`,
 	} {
-		if got := string(strip([]byte("<p>"+shown+"</p>"), v)); got != "<p></p>" {
+		if got := string(strip([]byte("<p>"+shown+"</p>"), shownForms(v))); got != "<p></p>" {
 			t.Errorf("%s: %q", shown, got)
 		}
 	}

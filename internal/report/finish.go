@@ -160,11 +160,16 @@ func (f *Finish) Inconclusive(b findings.Blocker, p, detail string) {
 // Every instance is counted; one with the same cause, path, detail, rule
 // and fingerprint is listed once.
 func (f *Finish) RefuteFinding(cause RefuteCause, x findings.Finding, detail string) {
-	p := x.Location.URI
-	if u, err := url.Parse(p); err == nil {
-		p = u.EscapedPath()
+	listOnce(&f.f.Refuted, &f.f.RefutedCount, Candidate{Cause: string(cause), Path: uriPath(x.Location.URI), Detail: detail, Rule: x.RuleID, Fingerprint: x.Fingerprint})
+}
+
+// uriPath is a finding's URI as URLPath names it, "/" when it cannot be
+// read.
+func uriPath(uri string) string {
+	if u, err := url.Parse(uri); err == nil {
+		return URLPath(u)
 	}
-	listOnce(&f.f.Refuted, &f.f.RefutedCount, Candidate{Cause: string(cause), Path: URLGapPath(p), Detail: detail, Rule: x.RuleID, Fingerprint: x.Fingerprint})
+	return "/"
 }
 
 // DropBlockPage records a finding at uri, of rule, dropped as read from an
@@ -172,11 +177,7 @@ func (f *Finish) RefuteFinding(cause RefuteCause, x findings.Finding, detail str
 // reason and refuted at its URL's path (ADR 0090).
 func (f *Finish) DropBlockPage(uri, rule string) {
 	f.f.Dropped++
-	p := "/"
-	if u, err := url.Parse(uri); err == nil {
-		p = u.EscapedPath()
-	}
-	f.Refute(RefutedBlockPage, p, rule)
+	f.Refute(RefutedBlockPage, uriPath(uri), rule)
 }
 
 // listOnce counts x and lists it while fewer than MaxGaps are listed and

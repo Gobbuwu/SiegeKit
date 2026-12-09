@@ -24,9 +24,9 @@ type WebRequest struct {
 
 // ZAP rules SiegeKit re-checks (ADR 0091).
 const (
-	// UserAgentRule is ZAP's User Agent Fuzzer: the answer differed for
+	// userAgentRule is ZAP's User Agent Fuzzer: the answer differed for
 	// another User-Agent.
-	UserAgentRule = "10104"
+	userAgentRule = "10104"
 )
 
 // evidenceRules are ZAP's attack rules whose evidence is text in the
@@ -47,7 +47,7 @@ var reConditionPair = regexp.MustCompile(`^The page results were successfully ma
 // sent, or returns nil when SiegeKit cannot re-check it (ADR 0091).
 func zapReplay(res Result, ruleID, evidence string) *findings.Replay {
 	wr := res.WebRequest
-	if wr == nil || wr.Target == "" || wr.Method == "" {
+	if wr == nil || wr.Target == "" || wr.Method == "" || ruleID != userAgentRule && !slices.Contains(evidenceRules, ruleID) {
 		return nil
 	}
 	r := &findings.Replay{Method: strings.ToUpper(wr.Method), URL: wr.Target, Header: http.Header{}, Evidence: evidence}
@@ -68,16 +68,16 @@ func zapReplay(res Result, ruleID, evidence string) *findings.Replay {
 		r.Attack, _ = res.Locations[0].Properties["attack"].(string)
 	}
 	first, _, _ := strings.Cut(res.Message.Text, "\n")
+	m := reConditionPair.FindStringSubmatch(first)
 	switch {
-	case ruleID == UserAgentRule && r.Attack != "":
+	case ruleID == userAgentRule && r.Attack != "":
 		r.Technique = findings.UserAgent
-	case slices.Contains(evidenceRules, ruleID) && reConditionPair.MatchString(first):
-		m := reConditionPair.FindStringSubmatch(first)
+	case ruleID != userAgentRule && m != nil:
 		if m[1] == "" || m[2] == "" || m[1] == m[2] {
 			return nil
 		}
 		r.Technique, r.Pair = findings.ConditionPair, [2]string{m[1], m[2]}
-	case slices.Contains(evidenceRules, ruleID) && r.Attack != "" && evidence != "":
+	case ruleID != userAgentRule && r.Attack != "" && evidence != "":
 		r.Technique = findings.Evidence
 	default:
 		return nil

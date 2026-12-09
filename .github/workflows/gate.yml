@@ -366,6 +366,8 @@ jobs:
           jq -e '[.findings[] | select(.ruleId == "login-not-limited" and .location.uri == "http://127.0.0.1:3000/rest/user/login")] | length == 1' "$r"
           jq -e '[.plugins[] | select(.id == "access-control" and .requests == 53 and (.result | contains(": 4 readable by account C or B, 0 only by account B (low),")))] | length == 1' "$r"
           jq -e '[.plugins[] | select(.id == "zap-active" and .input == "13 recorded request(s) from a.har")] | length == 1' "$r"
+          # The re-check's own sentence on each zap-active finding (ADR 0091).
+          jq -r '.findings[] | select(.sources[].plugin == "zap-active") | "\(.ruleId) \(.verdict) \(.location.uri): \(.message | split("\n\n") | last)"' "$r"
           for u in /rest/products/search /rest/user/login; do
             jq -e --arg u "http://127.0.0.1:3000$u" '[.findings[] | select(.ruleId == "40018" and .severity == "high" and (.location.uri | startswith($u)))] | length > 0' "$r" > /dev/null || { echo "zap-active: no 40018 on $u"; exit 1; }
           done
