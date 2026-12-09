@@ -5,14 +5,13 @@
     "zap-active": {
       "status": "ran",
       "match": "exact",
-      "why": "ZAP reports 10104 (User Agent Fuzzer) on up to 14 pages and 40018 (boolean SQL injection) on the login and sign-up, all false: Gitea answers every user agent alike, and its login and sign-up answer the two conditions alike. SiegeKit's re-check refutes each (ADR 0091). The findings are exact, so any of them that is not refuted fails; refutedFindings lists those ZAP flagged on every run; it flagged 40018 on some runs only (none in gate run 48238059170), so the exact findings, not refutedFindings, keep it from coming back. 10058 (GET for POST) is not re-checked and stays ZAP's claim",
+      "why": "ZAP reports 10104 (User Agent Fuzzer) on up to 14 pages and 40018 (boolean SQL injection) on the login and sign-up, all false: Gitea answers every user agent alike, and its login and sign-up answer the two conditions alike. SiegeKit's re-check refutes each (ADR 0091). The findings are exact, so any of them that is not refuted fails; refutedFindings lists those ZAP flagged on every run measured (gate runs 48238059170 and 48244981804, 8 runs, both engines and chips); it flagged /explore/organizations and 40018 on some runs only (no 40018 on 2 of 4 in run 48238059170, no /explore/organizations on docker arm64 in 48244981804), so the exact findings, not refutedFindings, keep it from coming back. 10058 (GET for POST) is not re-checked and stays ZAP's claim",
       "findings": [
         "10058 /user/login"
       ],
       "refutedFindings": [
         "10104 /",
         "10104 /explore",
-        "10104 /explore/organizations",
         "10104 /explore/repos",
         "10104 /explore/users",
         "10104 /user/login",
