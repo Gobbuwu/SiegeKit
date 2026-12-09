@@ -1,0 +1,56 @@
+# TEMPORARY (issue #119, removed before merge): SiegeKit's access checks on
+# Porchlet (public, read only; only counts are printed) to trace why two
+# write replays end up undetermined.
+name: zz verify 119 on Porchlet
+
+on:
+  push:
+    branches: [claude/project-thread-gnwvsr]
+    paths:
+      - .github/workflows/zz-verify-119.yml
+      - .github/zz-verify-119/**
+      - internal/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zz-verify-119
+  cancel-in-progress: true
+
+jobs:
+  porchlet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=54320-54329
+      - run: echo SUPABASE_INTERNAL_IMAGE_REGISTRY=ghcr.io >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Gobbuwu/porchlet
+          ref: 43d50c553b02e98acb4e37350f29216b8eb2e689
+          path: porchlet
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.4"
+          cache: false
+      - run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
+      - name: Porchlet stack, build and app
+        working-directory: porchlet
+        run: |
+          set -euo pipefail
+          echo "node $(node --version); $(docker --version); $(uname -m)"
+          command -v psql >/dev/null || sudo apt-get install -y -q postgresql-client >/dev/null
+          npm ci --no-audit --no-fund >/dev/null
+          npx supabase start -x realtime,imgproxy,postgres-meta,studio,edge-runtime,logflare,vector,supavisor > "$RUNNER_TEMP/sb-start.log" 2>&1 || { tail -20 "$RUNNER_TEMP/sb-start.log" | grep -v -i -E 'key|secret|jwt|token|password|eyJ'; exit 1; }
+          scripts/e2e/write-env.sh > /dev/null
+          npm run build > "$RUNNER_TEMP/porchlet-build.log" 2>&1 || { tail -30 "$RUNNER_TEMP/porchlet-build.log"; exit 1; }
+          npx playwright install chromium > /dev/null
+          nohup npx next start -H 127.0.0.1 -p 3000 > "$RUNNER_TEMP/porchlet-app.log" 2>&1 &
+          for i in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:3000/login && break; sleep 2; done
+          curl -sf -o /dev/null http://127.0.0.1:3000/login
+      - run: REPEATS=2 SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/m" PORCHLET="$GITHUB_WORKSPACE/porchlet" REPO="$GITHUB_WORKSPACE" .github/zz-verify-119/run.sh
