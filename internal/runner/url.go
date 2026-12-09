@@ -318,12 +318,13 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 					TookMs:  took.Milliseconds(),
 					Detail:  detail,
 				})
-				if merr != nil {
-					return
-				}
 				reqMu.Lock()
 				defer reqMu.Unlock()
 				if reqWriter == nil {
+					return
+				}
+				if merr != nil {
+					_, _ = fmt.Fprintf(reqWriter, "{\"err\":%q}\n", merr.Error())
 					return
 				}
 				_, _ = reqWriter.Write(line)

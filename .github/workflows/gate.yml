@@ -432,15 +432,49 @@ jobs:
         # Static, because the relay runs this binary in Alpine (ADR 0021).
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
       - name: Scan
-        # TEMP-PHASE-A: 5-iteration diagnostic capture with fresh Gitea per iteration.
+        # TEMP-PHASE-A: 10-iteration diagnostic capture (28m time guard) with fresh Gitea per iteration.
         run: |
           set +e
           img=$(.github/gate/pull.sh docker gitea/gitea@sha256:2edc102cbb636ae1ddac5fa0c715aa5b03079dee13ac6800b2cef6d4e912e718)
           if [ -z "$img" ]; then echo "failed to pull gitea"; exit 1; fi
-          mkdir -p "$RUNNER_TEMP/zap-gitea-diag"
+          zap_img="docker.io/zaproxy/zap-stable@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af"
+          docker pull -q "$zap_img" >/dev/null 2>&1 || true
+          mkdir -p "$RUNNER_TEMP/zap-gitea-diag/zap-classes"
+          {
+            echo "=== ZAP image: $zap_img ==="
+            docker run --rm --entrypoint /bin/sh "$zap_img" -c '
+              jar=$(find /zap /home/zap -name "ascanrules*.zap" 2>/dev/null | head -n1)
+              echo "jar=$jar"
+              [ -n "$jar" ] || exit 0
+              unzip -l "$jar" | grep -E "Ssti|ssti|UserAgent" || true
+              mkdir -p /tmp/cls
+              unzip -q -o "$jar" "*Ssti*" "*ssti*" "*UserAgent*" -d /tmp/cls 2>/dev/null || true
+              if command -v javap >/dev/null 2>&1; then
+                find /tmp/cls -name "*.class" | sort | xargs -r javap -p -c
+              else
+                echo "javap not in ZAP container"
+              fi
+            ' 2>&1 || true
+          } > "$RUNNER_TEMP/zap-gitea-diag/zap-classes.txt"
+          docker run --rm --entrypoint /bin/sh "$zap_img" -c '
+            jar=$(find /zap /home/zap -name "ascanrules*.zap" 2>/dev/null | head -n1)
+            [ -n "$jar" ] || exit 0
+            mkdir -p /tmp/cls
+            unzip -q -o "$jar" "*Ssti*" "*ssti*" "*UserAgent*" -d /tmp/cls 2>/dev/null || true
+            tar -cf - -C /tmp/cls .
+          ' 2>/dev/null | tar -xf - -C "$RUNNER_TEMP/zap-gitea-diag/zap-classes" 2>/dev/null || true
+          if command -v javap >/dev/null 2>&1; then
+            {
+              echo "=== Host javap -p -c ==="
+              find "$RUNNER_TEMP/zap-gitea-diag/zap-classes" -name "*.class" | sort | xargs -r javap -p -c
+            } >> "$RUNNER_TEMP/zap-gitea-diag/zap-classes.txt" 2>&1 || true
+          fi
+          echo "::group::ZAP ascanrules classes"
+          head -n 120 "$RUNNER_TEMP/zap-gitea-diag/zap-classes.txt" || true
+          echo "::endgroup::"
           loop_start=$(date +%s)
           any_fail=0
-          for iter in 1 2 3 4 5; do
+          for iter in $(seq 1 10); do
             elapsed=$(( $(date +%s) - loop_start ))
             if [ "$elapsed" -gt 1680 ]; then
               echo "Phase A time guard reached (${elapsed}s > 1680s); stopping before iter-$iter so upload-artifact runs"
@@ -463,6 +497,38 @@ jobs:
               docker rm -f gitea >/dev/null 2>&1 || true
               any_fail=1
               continue
+            fi
+            if [ "$iter" -eq 1 ]; then
+              probe_dir=$(mktemp -d)
+              {
+                echo "=== GET /user/login #1 ==="
+                curl -i -s "http://127.0.0.1:3001/user/login" | tee "$probe_dir/login1.txt"
+                echo ""
+                echo "=== GET /user/login #2 ==="
+                curl -i -s "http://127.0.0.1:3001/user/login" | tee "$probe_dir/login2.txt"
+                echo ""
+                echo "=== diff -u login1 login2 ==="
+                diff -u "$probe_dir/login1.txt" "$probe_dir/login2.txt" || true
+                echo "=== POST /user/login #1 ==="
+                curl -i -s -X POST "http://127.0.0.1:3001/user/login"
+                echo ""
+                echo "=== POST /user/login #2 ==="
+                curl -i -s -X POST "http://127.0.0.1:3001/user/login"
+                echo ""
+                echo "=== GET /user/forgot_password #1 ==="
+                curl -i -s "http://127.0.0.1:3001/user/forgot_password"
+                echo ""
+                echo "=== GET /user/forgot_password #2 ==="
+                curl -i -s "http://127.0.0.1:3001/user/forgot_password"
+                echo ""
+                echo "=== GET /explore/repos (90035 probe) #1 ==="
+                curl -i -s "http://127.0.0.1:3001/explore/repos?archived=1&clear-filter=on&fork=1&mirror=1&only_show_relevant=false&private=zj%7B%7Bprint+%222522%22+%223318%22%7D%7Dzj&q=&sort=newest&template=1"
+                echo ""
+                echo "=== GET /explore/repos (90035 probe) #2 ==="
+                curl -i -s "http://127.0.0.1:3001/explore/repos?archived=1&clear-filter=on&fork=1&mirror=1&only_show_relevant=false&private=zj%7B%7Bprint+%222522%22+%223318%22%7D%7Dzj&q=&sort=newest&template=1"
+                echo ""
+              } > "$RUNNER_TEMP/zap-gitea-diag/gitea-responses.txt" 2>&1
+              rm -rf "$probe_dir"
             fi
             SIEGEKIT_ZAP_DIAG_DIR="$idir/diag" "$RUNNER_TEMP/siegekit" scan --yes --authorized-host 127.0.0.1 --no-save --report-dir "$idir/report" --only zap-active http://127.0.0.1:3001/
             code=$?
