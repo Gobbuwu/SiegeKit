@@ -720,30 +720,36 @@ func (r Replay) obs() observation {
 	return observation{path: r.Path, first: r.A, control: r.Control, second: r.Again, noise: r.noise, noiseOK: r.noiseOK}
 }
 
+// aLike reports whether y passed the first sign of being A's answer: A's
+// status with A's bytes or form (sameShape), so that vs compares it.
+func (r Replay) aLike(y Answer) bool {
+	return ok2xx(r.A) && ok2xx(y) && r.A.Status == y.Status && (same(r.A, y) || sameShape(r.A, y))
+}
+
 // undetermined reports why the comparison of y with A's answer proved
-// nothing where it could have mattered, or "" (fresh review round 1 of PR
-// #105, M2 and M3): y got A's status with A's bytes or shape, and vs found
-// nothing either way.
-func (r Replay) undetermined(y Answer) string {
-	if !ok2xx(r.A) || !ok2xx(y) || r.A.Status != y.Status || (!same(r.A, y) && !sameShape(r.A, y)) || r.vs(y) != eNone {
-		return ""
+// nothing where it could have mattered, and the blocker that says so, or
+// "" (fresh review round 1 of PR #105, M2 and M3; ADR 0090): y got A's
+// status with A's bytes or shape, and vs found nothing either way.
+func (r Replay) undetermined(y Answer) (string, findings.Blocker) {
+	if !r.aLike(y) || r.vs(y) != eNone {
+		return "", ""
 	}
 	b := r.basis()
 	switch {
 	case r.stopped:
-		return "the check stopped before the control and A's read after it"
+		return "the check stopped before the control and A's read after it", findings.OutcomeUnseen
 	case !b.noID && !r.controlRead():
-		return "no control read on a deployed target"
+		return "no control read on a deployed target", findings.NoControl
 	case !b.noID && r.controlRead() && !clearAnswer(r.Control):
-		return "control not clear"
+		return "control not clear", findings.NoControl
 	case !b.noID && r.controlRead() && !r.controlUsable():
-		return "control shows A's answer"
+		return "control shows A's answer", findings.NoControl
 	case !r.noiseOK && !same(r.A, r.Again):
-		return "no second read of A's"
+		return "no second read of A's", findings.OutcomeUnseen
 	case !same(r.A, y) && unseen(r.A, y, r.noise):
-		return "a value none of A's reads showed"
+		return "a value none of A's reads showed", findings.OutcomeUnseen
 	}
-	return ""
+	return "", ""
 }
 
 // olderRule: a finding of another account or of no login reading A's data
@@ -940,32 +946,26 @@ func (r Result) Summary(h *HAR, loginName string, c Counts) string {
 	if skeletons > 0 {
 		notes = append(notes, fmt.Sprintf("%d Next.js router prefetch(es) (Next-Router-Prefetch: 1) not compared: every account gets the route's layout, and the page's own request is compared (issue #96)", skeletons))
 	}
-	var older, unsure, whys []string
-	why := map[string]int{}
+	var older []string
+	unsure, refuted := 0, 0
 	for _, rp := range r.Replays {
 		if rp.olderRule(loginName) {
 			older = appendOnce(older, rp.Method+" "+pathOf(rp.Path))
 		}
-		if w := rp.unsure(loginName); w != "" {
-			n := len(unsure)
-			if unsure = appendOnce(unsure, rp.Method+" "+shownRoute(rp.Path)); len(unsure) == n {
-				continue // a route already counted
-			}
-			if why[w] == 0 {
-				whys = append(whys, w)
-			}
-			why[w]++
+		switch e, ok := rp.candidate(loginName); {
+		case !ok || e.reported:
+		case e.blocker != "":
+			unsure++
+		default:
+			refuted++
 		}
 	}
 	if len(older) > 0 {
 		notes = append(notes, olderRuleNote("the findings", older))
 	}
-	if len(unsure) > 0 {
-		var counts []string
-		for _, w := range whys {
-			counts = append(counts, fmt.Sprintf("%d %s", why[w], w))
-		}
-		notes = append(notes, fmt.Sprintf("%d read(s) proved nothing either way, so no finding was made there (%s; the control is account A's request for an ID that does not exist); check them by hand: %s", len(unsure), strings.Join(counts, ", "), strings.Join(unsure, ", ")))
+	if unsure > 0 || refuted > 0 {
+		// Each is listed in the report with its cause (ADR 0090).
+		notes = append(notes, fmt.Sprintf("of the reads whose answer looked like account A's, %d proved nothing either way (check them by hand) and %d were refuted, so no finding was made there", unsure, refuted))
 	}
 	if h != nil {
 		for _, x := range []struct {
@@ -991,63 +991,88 @@ func (r Result) Summary(h *HAR, loginName string, c Counts) string {
 	return s
 }
 
-// shownRoute is p for the reads to check by hand: its query is kept so
-// two reads of one path with other IDs stay apart, but only a value that
-// is a number or a UUID is shown, and none under a key named like a
-// secret; every other value is "…" (findings carry no query, ADR 0035
-// item 9).
-func shownRoute(p string) string {
-	path, q, ok := strings.Cut(p, "?")
-	if !ok {
-		return path
-	}
-	pairs := strings.FieldsFunc(q, func(r rune) bool { return r == '&' || r == ';' })
-	for i, kv := range pairs {
-		k, v, eq := strings.Cut(kv, "=")
-		if !eq { // a bare value, such as a token, shows nothing
-			pairs[i] = "…"
-			continue
-		}
-		key := strings.ToLower(k)
-		if u, err := url.QueryUnescape(k); err == nil {
-			key = strings.ToLower(u)
-		}
-		secret := false
-		for _, w := range []string{"token", "key", "secret", "code", "sig", "pass", "pwd", "auth", "session", "sid", "otp", "mfa", "pin", "nonce"} {
-			secret = secret || strings.Contains(key, w)
-		}
-		if id := strings.Trim(v, "0123456789") == "" || (len(v) == 36 && reID.MatchString(v)); !id || secret || v == "" {
-			v = "…"
-		}
-		pairs[i] = k + "=" + v
-	}
-	return path + "?" + strings.Join(pairs, "&")
+// end is what became of a candidate (ADR 0090): a read that could have
+// shown another account or no login reading A's data, as decided by vs.
+// It is reported, refuted for a cause, or inconclusive for a blocker, with
+// a detail that names the request's method, who sent it and, when
+// inconclusive, why.
+type end struct {
+	reported bool
+	refuted  report.RefuteCause
+	blocker  findings.Blocker
+	detail   string
 }
 
-// unsure is why a replay that could have shown another account or no login
-// reading A's data proved nothing either way (undetermined), or "": B's or
-// C's read with no login refused and data in A's answer, or the read with
-// no login with A's login name in it.
-func (r Replay) unsure(loginName string) string {
-	if !r.holds() || r.Outsider() || r.CrossAccount() || r.NoLogin(loginName) {
-		return ""
+// candidate is what became of r, and false when r is no candidate: A's
+// answer holds data, and an answer passed the first sign of being A's
+// (aLike) where a finding could follow: C's or B's with the request with
+// no login refused, or no login's with A's login name in A's answer. Of
+// its senders' ends, a report counts first, then a read that proved
+// nothing, then a refutation, each in the order C, B, no login, as the
+// findings and the hand checks before it were read (ADR 0090).
+func (r Replay) candidate(loginName string) (end, bool) {
+	if !r.holds() {
+		return end{}, false
 	}
-	if refused(r.None) {
-		if r.CTested {
-			if why := r.undetermined(r.C); why != "" {
-				return why
+	var ends []end
+	for _, s := range []struct {
+		who   string
+		y     Answer
+		first bool
+	}{
+		{whoName(AsC), r.C, r.CTested && refused(r.None)},
+		{whoName(AsB), r.B, r.BTested && refused(r.None)},
+		{whoName(AsNoLogin), r.None, namesA(r.A.Body, loginName)},
+	} {
+		if !s.first || !r.aLike(s.y) {
+			continue
+		}
+		e := end{detail: r.Method + " as " + s.who}
+		switch r.vs(s.y) {
+		case eSame:
+			e.reported = true
+		case eChanged:
+			e.refuted = report.RefutedOtherData
+		default:
+			why, b := r.undetermined(s.y)
+			if why == "" {
+				// vs found no value that shows A's data outside A's noise,
+				// and nothing blocked the comparison: only on a route with
+				// no ID, where no value the app chose stayed the same
+				// between A's reads.
+				e.refuted = report.RefutedNoiseOnly
+			} else {
+				e.blocker, e.detail = b, e.detail+": "+why
 			}
 		}
-		if r.BTested {
-			if why := r.undetermined(r.B); why != "" {
-				return why
+		ends = append(ends, e)
+	}
+	for _, first := range []func(end) bool{
+		func(e end) bool { return e.reported },
+		func(e end) bool { return e.blocker != "" },
+		func(end) bool { return true },
+	} {
+		for _, e := range ends {
+			if first(e) {
+				return e, true
 			}
 		}
 	}
-	if namesA(r.A.Body, loginName) {
-		return r.undetermined(r.None)
+	return end{}, false
+}
+
+// RecordCandidates records in f each candidate of res that was not
+// reported: refuted or inconclusive, at its path (ADR 0090).
+func RecordCandidates(f *report.Finish, res Result, loginName string) {
+	for _, r := range res.Replays {
+		switch e, ok := r.candidate(loginName); {
+		case !ok || e.reported:
+		case e.blocker != "":
+			f.Inconclusive(e.blocker, r.Path, e.detail)
+		default:
+			f.Refute(e.refuted, r.Path, e.detail)
+		}
 	}
-	return ""
 }
 
 // olderRuleNote names the routes with no ID where the older data rule

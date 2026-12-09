@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
+	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 )
 
 // The cases of PR #105's first fresh review round, each through Findings
@@ -52,8 +55,15 @@ func TestNoUsableControlNamed(t *testing.T) {
 			t.Errorf("%s: findings %v", name, got)
 		}
 		s := res.Summary(nil, "alice@x.test", Count(res, "alice@x.test"))
-		if !strings.Contains(s, "1 read(s) proved nothing either way") || !strings.Contains(s, "GET "+pathOf(r.Path)) {
+		if !strings.Contains(s, "1 proved nothing either way (check them by hand) and 0 were refuted") {
 			t.Errorf("%s: summary %q", name, s)
+		}
+		f := report.NewFinish(ID, Family, "siegekit", "test")
+		RecordCandidates(f, res, "alice@x.test")
+		f.Ran(0)
+		p := f.Done()
+		if got := p.Inconclusive(); p.InconclusiveCount() != 1 || len(got) != 1 || got[0].Cause != string(findings.NoControl) || got[0].Path != pathOf(r.Path) || p.RefutedCount() != 0 {
+			t.Errorf("%s: inconclusive %+v, refuted %+v", name, got, p.Refuted())
 		}
 	}
 	// With a control that does not show A's values, the same read is A's.
@@ -69,8 +79,8 @@ func TestCUndeterminedKeepsB(t *testing.T) {
 	page := func(n string) Answer { return ok("<h1>Order 7 for alice</h1><p>lucky number " + n + "</p>") }
 	r := reviewReplay("/orders/7", page("7"), page("7"), page("5"), Answer{Status: 404, Body: []byte("not found")})
 	r.CTested, r.C = true, page("3")
-	if r.vs(r.C) != eNone || r.undetermined(r.C) != "a value none of A's reads showed" {
-		t.Fatalf("C: %v %q", r.vs(r.C), r.undetermined(r.C))
+	if why, b := r.undetermined(r.C); r.vs(r.C) != eNone || why != "a value none of A's reads showed" || b != findings.OutcomeUnseen {
+		t.Fatalf("C: %v %q %q", r.vs(r.C), why, b)
 	}
 	// C's session works elsewhere.
 	works := Replay{Request: Request{Method: "GET", Path: "/me", Header: http.Header{}}, CTested: true, A: ok(`{"n":"alice"}`), C: ok(`{"n":"carol"}`), None: Answer{Status: 401}}
@@ -211,15 +221,19 @@ func TestDeployedNoControl(t *testing.T) {
 			}
 			continue
 		}
-		if guessed || len(fs) != 0 || !strings.Contains(s, "(1 no control read on a deployed target;") || !strings.Contains(s, "GET /rest/basket/1") {
+		f := report.NewFinish(ID, Family, "siegekit", "test")
+		RecordCandidates(f, res, "alice@x.test")
+		f.Ran(0)
+		want := []report.Candidate{{Cause: "no-control", Path: "/rest/basket/1", Detail: "GET as account B: no control read on a deployed target"}}
+		if guessed || len(fs) != 0 || !strings.Contains(s, "1 proved nothing either way") || !reflect.DeepEqual(f.Done().Inconclusive(), want) {
 			t.Errorf("deployed: guessed %v, findings %+v, summary %q", guessed, fs, s)
 		}
 	}
 }
 
 // R2-8: each of B's three states reaches the read check's outcome: the
-// same data is a finding, other values are no finding and nothing to
-// check, and no evidence either way is named.
+// same data is a finding, other values are refuted, and no evidence
+// either way is inconclusive (ADR 0090).
 func TestReadThreeStates(t *testing.T) {
 	// The lucky number differs between A's two reads: it is noise.
 	order := func(owner, n string) Answer {
@@ -227,15 +241,15 @@ func TestReadThreeStates(t *testing.T) {
 	}
 	notFound := Answer{Status: 404, Body: []byte("not found")}
 	for _, c := range []struct {
-		name   string
-		b      Answer
-		want   evidence
-		find   bool
-		unsure string
+		name string
+		b    Answer
+		want evidence
+		find bool
+		end  end
 	}{
-		{"same", order("alice", "7"), eSame, true, ""},
-		{"changed", order("bob", "7"), eChanged, false, ""},
-		{"none", order("alice", "3"), eNone, false, "a value none of A's reads showed"},
+		{"same", order("alice", "7"), eSame, true, end{reported: true, detail: "GET as account B"}},
+		{"changed", order("bob", "7"), eChanged, false, end{}}, // another form: no candidate
+		{"none", order("alice", "3"), eNone, false, end{blocker: findings.OutcomeUnseen, detail: "GET as account B: a value none of A's reads showed"}},
 	} {
 		r := reviewReplay("/orders/7", order("alice", "7"), c.b, order("alice", "5"), notFound)
 		res := Result{Replays: []Replay{r}, ATried: 1, BTested: true}
@@ -245,8 +259,8 @@ func TestReadThreeStates(t *testing.T) {
 		if got := len(rules(res)) == 1; got != c.find {
 			t.Errorf("%s: finding %v", c.name, got)
 		}
-		if got := r.unsure("alice@x.test"); got != c.unsure {
-			t.Errorf("%s: unsure %q", c.name, got)
+		if got, ok := r.candidate("alice@x.test"); ok != (c.end != end{}) || got != c.end {
+			t.Errorf("%s: end %+v %v", c.name, got, ok)
 		}
 	}
 }
@@ -311,30 +325,26 @@ func TestControlEchoOtherCase(t *testing.T) {
 	}
 }
 
-// Round 3 review: the reads to check by hand keep their query, with only
-// numbers and UUIDs shown and nothing under a key named like a secret.
-func TestShownRoute(t *testing.T) {
-	for p, want := range map[string]string{
-		"/orders":                       "/orders",
-		"/orders?id=1":                  "/orders?id=1",
-		"/orders?id=2;q=shoes":          "/orders?id=2&q=…",
-		"/a?token=123&apiKey=5&code=77": "/a?token=…&apiKey=…&code=…",
-		"/b?sid=3f2b8c1e-5d4a-4c3b-9a2e-1b0c9d8e7f6a&pin=4829&pwd=1&mfa=6": "/b?sid=…&pin=…&pwd=…&mfa=…",
-		"/dl?3f2b8c1e5d4a4c3b9a2e1b0c9d8e7f6a&n=2":                         "/dl?…&n=2",
-		"/b?u=3f2b8c1e-5d4a-4c3b-9a2e-1b0c9d8e7f6a&h=abcdef0123456789abcd": "/b?u=3f2b8c1e-5d4a-4c3b-9a2e-1b0c9d8e7f6a&h=…",
-	} {
-		if got := shownRoute(p); got != want {
-			t.Errorf("%s: %q, want %q", p, got, want)
-		}
-	}
+// Round 3 review: reads to check by hand that differ only in their query
+// are listed once, with no query value, and counted each (ADR 0090, as
+// ADR 0087 names gaps).
+func TestCandidatePathsHaveNoQuery(t *testing.T) {
 	list := `{"data":[{"id":1,"message":"late order"}]}`
 	var rs []Replay
-	for _, q := range []string{"1", "2"} {
+	for _, q := range []string{"1&token=s3cr3t", "2;sid=abc"} {
 		rs = append(rs, reviewReplay("/api/orders?id="+q, ok(list), ok(list), ok(list), ok(list)))
 	}
 	res := Result{Replays: rs, ATried: 2, BTested: true}
-	if s := res.Summary(nil, "alice@x.test", Count(res, "alice@x.test")); !strings.Contains(s, "2 read(s) proved nothing either way, so no finding was made there (2 control shows A's answer;") || !strings.Contains(s, "GET /api/orders?id=1, GET /api/orders?id=2") {
+	if s := res.Summary(nil, "alice@x.test", Count(res, "alice@x.test")); !strings.Contains(s, "2 proved nothing either way (check them by hand) and 0 were refuted") {
 		t.Errorf("summary %q", s)
+	}
+	f := report.NewFinish(ID, Family, "siegekit", "test")
+	RecordCandidates(f, res, "alice@x.test")
+	f.Ran(0)
+	p := f.Done()
+	want := []report.Candidate{{Cause: string(findings.NoControl), Path: "/api/orders", Detail: "GET as account B: control shows A's answer"}}
+	if got := p.Inconclusive(); p.InconclusiveCount() != 2 || !reflect.DeepEqual(got, want) {
+		t.Errorf("inconclusive %d %+v", p.InconclusiveCount(), got)
 	}
 }
 
@@ -417,8 +427,8 @@ func TestStoppedControlNamed(t *testing.T) {
 	order := `{"id":7,"owner":"alice","total":12}`
 	r := reviewReplay("/api/orders/7", ok(order), ok(order), Answer{}, Answer{})
 	r.noise, r.noiseOK, r.stopped = nil, false, true
-	if got := r.undetermined(r.B); got != "the check stopped before the control and A's read after it" {
-		t.Errorf("reason %q", got)
+	if got, b := r.undetermined(r.B); got != "the check stopped before the control and A's read after it" || b != findings.OutcomeUnseen {
+		t.Errorf("reason %q %q", got, b)
 	}
 }
 
@@ -438,7 +448,6 @@ func FuzzContent(f *testing.F) {
 		bs.holdsData(x)
 		o.controlUsable()
 		controlPath(path)
-		shownRoute(path)
 		sameShape(x, y)
 	})
 }

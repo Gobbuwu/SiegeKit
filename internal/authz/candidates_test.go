@@ -1,0 +1,146 @@
+package authz
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/Gobbuwu/SiegeKit/internal/report"
+)
+
+// TestEveryCandidateEnds is the read check's sum (ADR 0090, Q4): over
+// every combination of answers, controls and second reads, a replay whose
+// answer passed the first sign of a finding ends exactly once, reported
+// (as Count counts it), refuted or inconclusive, and the counts the
+// report gets add up: candidates = reported + refuted + inconclusive.
+func TestEveryCandidateEnds(t *testing.T) {
+	const login = "alice@x.test"
+	order := `{"id":7,"owner":"alice@x.test","total":12}`
+	ticked := ok(`{"t":13}`) // A's only value, changed between A's reads
+	answers := []Answer{
+		ok(order),
+		ok(`{"id":7,"owner":"bob@x.test","total":3}`),    // A's form, other values
+		ok(`{"id":7,"owner":"alice@x.test","total":13}`), // A's form, a value A's noise may hold
+		ticked,
+		ok(`<p>alice@x.test</p>`),
+		{Status: 401, Body: []byte("log in")},
+		{Err: "connection reset"},
+	}
+	short := []Answer{ok(order), ok(`{"id":7,"owner":"alice@x.test","total":13}`), ok(`<p>alice@x.test</p>`), {Status: 401}}
+	firsts := []Answer{ok(order), ok(`<p>alice@x.test</p>`), ok(`{"t":12}`), ok(`{}`)}
+	var all []Replay
+	for _, path := range []string{"/api/orders/7", "/api/orders"} {
+		for _, a := range firsts {
+			for _, again := range []Answer{a, ok(`{"id":7,"owner":"alice@x.test","total":13}`), ticked, {Status: 500}} {
+				for _, control := range []Answer{{}, ok(`{"error":"none"}`), a} {
+					for _, b := range answers {
+						for _, c := range short {
+							for _, none := range short {
+								for _, tested := range [][2]bool{{true, true}, {true, false}, {false, true}, {false, false}} {
+									r := Replay{Request: Request{Method: "GET", Path: path, Header: http.Header{}}, A: a, B: b, C: c, None: none,
+										Again: again, Control: control, BTested: tested[0], CTested: tested[1]}
+									r.noise, r.noiseOK = contentNoise(r.A, r.Again)
+									all = append(all, r)
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	var candidates int
+	ends := map[string]int{}
+	for _, r := range all {
+		data := r.Outsider() || r.CrossAccount() || r.NoLogin(login)
+		e, cand := r.candidate(login)
+		if data && (!cand || !e.reported) {
+			t.Fatalf("a reported read is no reported candidate: %+v %+v", r, e)
+		}
+		if !cand {
+			continue
+		}
+		candidates++
+		set := 0
+		for _, b := range []bool{e.reported, e.refuted != "", e.blocker != ""} {
+			if b {
+				set++
+			}
+		}
+		if set != 1 || e.reported != data {
+			t.Fatalf("candidate ends %d ways (%+v), reported %v: %+v", set, e, data, r)
+		}
+		switch {
+		case e.reported:
+			ends["reported"]++
+		case e.refuted != "":
+			ends[string(e.refuted)]++
+		default:
+			ends[string(e.blocker)]++
+		}
+	}
+	// Every end is reached (the table above covers each branch).
+	for _, k := range []string{"reported", "other-data", "noise-only", "no-control", "outcome-unseen"} {
+		if ends[k] == 0 {
+			t.Errorf("no candidate ended %s: %v", k, ends)
+		}
+	}
+	res := Result{Replays: all}
+	c := Count(res, login)
+	f := report.NewFinish(ID, Family, "siegekit", "test")
+	RecordCandidates(f, res, login)
+	f.Ran(0)
+	p := f.Done()
+	if got := c.Cross + c.BOnly + c.NoLogin + p.RefutedCount() + p.InconclusiveCount(); got != candidates {
+		t.Errorf("reported %d + refuted %d + inconclusive %d = %d, candidates %d", c.Cross+c.BOnly+c.NoLogin, p.RefutedCount(), p.InconclusiveCount(), got, candidates)
+	}
+	t.Logf("%d replays, %d candidates: %v", len(all), candidates, ends)
+}
+
+// TestEveryWriteCandidateEnds is the write replay's sum (ADR 0090, Q4): a
+// sent replay that passed the first sign of a write taken is reported
+// (accepted or undetermined) or refuted, never both and never dropped.
+func TestEveryWriteCandidateEnds(t *testing.T) {
+	page := ok("<h1>Item 1</h1><p>alice</p>")
+	other := ok("<h1>Item 1</h1><p>bob</p>")
+	var all []WriteReplay
+	for _, method := range []string{"PUT", "POST"} {
+		for _, action := range []string{"", "a1b2"} {
+			for _, answer := range []Answer{ok(`{"ok":true}`), page, {Status: 403}, {Status: 302}} {
+				for _, mc := range []methodCheck{methodNotChecked, methodIgnored, methodOther, methodUnclear} {
+					for _, after := range []Answer{page, other} {
+						for _, blocked := range []bool{false, true} {
+							r := WriteReplay{Write: Write{Method: method, Path: "/items/1", Action: action, RecordedStatus: 200}, Who: AsB, Answer: answer, MethodCheck: mc,
+								Read: true, ReadPath: "/items/1", Before: page, Again: page, After: after, Settle: after, Blocked: blocked, Control: Answer{Status: 404}}
+							r.noise, r.Noisy = nil, false
+							all = append(all, r)
+						}
+					}
+				}
+			}
+		}
+	}
+	ends := map[report.RefuteCause]int{}
+	reported := 0
+	for _, r := range all {
+		_, rep := r.Severity()
+		c := r.refutedBy()
+		if rep && c != "" {
+			t.Fatalf("reported and refuted (%s): %+v", c, r)
+		}
+		if rep {
+			reported++
+		}
+		if c != "" {
+			ends[c]++
+		}
+	}
+	if ends[report.RefutedMethodIgnored] == 0 || ends[report.RefutedByRead] == 0 || reported == 0 {
+		t.Errorf("ends %v, reported %d", ends, reported)
+	}
+	f := report.NewFinish(WriteID, Family, "siegekit", "test")
+	RecordWriteCandidates(f, WriteResult{Replays: all})
+	f.Ran(0)
+	if got := f.Done().RefutedCount(); got != ends[report.RefutedMethodIgnored]+ends[report.RefutedByRead] {
+		t.Errorf("refuted %d, ends %v", got, ends)
+	}
+}

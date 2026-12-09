@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -520,7 +521,15 @@ func HostBlocked(f *report.Finish, b *egress.Block, fs []findings.Finding) []fin
 	for _, x := range fs {
 		if !slices.ContainsFunc(x.Answers, func(a findings.Answer) bool { return b.Matches(a.Status, a.Length) }) {
 			kept = append(kept, x)
+			continue
 		}
+		// Each dropped finding is a refuted candidate (ADR 0090), named
+		// by its URL's path alone and its rule.
+		p := "/"
+		if u, err := url.Parse(x.Location.URI); err == nil {
+			p = report.URLPath(u)
+		}
+		f.Refute(report.RefutedBlockPage, p, x.RuleID)
 	}
 	f.Drop(len(fs) - len(kept))
 	f.Keep(len(kept))

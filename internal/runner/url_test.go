@@ -544,4 +544,9 @@ func TestHostBlockedAccessControl(t *testing.T) {
 	if len(kept) != 1 || kept[0].Location.URI != "http://app.test/rest/basket/6" || pr.Findings() != 1 || !strings.Contains(pr.Reason(), "1 finding(s) read from answers like the block page dropped") {
 		t.Errorf("%+v %+v", pr, kept)
 	}
+	// The dropped finding is a refuted candidate, at its path alone (ADR
+	// 0090).
+	if got := pr.Refuted(); pr.RefutedCount() != 1 || len(got) != 1 || got[0] != (report.Candidate{Cause: "block-page", Path: "/rest/memories/", Detail: "cross-account-read"}) {
+		t.Errorf("refuted %+v", got)
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Gobbuwu/SiegeKit/internal/errkind"
+	"github.com/Gobbuwu/SiegeKit/internal/findings"
 )
 
 // Finish is the check finish (ADR 0077): the facts about how one check
@@ -47,6 +48,11 @@ type facts struct {
 	RefusedTo []string
 	Gaps      []Gap
 	GapCount  int
+	// Candidates the check tested further and did not report (ADR 0090).
+	Refuted           []Candidate
+	RefutedCount      int
+	Inconclusive      []Candidate
+	InconclusiveCount int
 	// Complete: the check compared what it was given with what it checked
 	// and found nothing left out (ADR 0067).
 	Complete      bool
@@ -143,6 +149,28 @@ func (f *Finish) AddGap(g Gap) {
 	}
 }
 
+// Refute records a candidate the check refuted for cause, at the request
+// path p (named as URLGapPath names it), listed as AddGap lists gaps (ADR
+// 0090).
+func (f *Finish) Refute(cause RefuteCause, p, detail string) {
+	addCandidate(&f.f.Refuted, &f.f.RefutedCount, Candidate{Cause: string(cause), Path: URLGapPath(p), Detail: detail})
+}
+
+// Inconclusive records a candidate that proved nothing either way, for
+// blocker, at the request path p, as Refute records one (ADR 0090).
+func (f *Finish) Inconclusive(b findings.Blocker, p, detail string) {
+	addCandidate(&f.f.Inconclusive, &f.f.InconclusiveCount, Candidate{Cause: string(b), Path: URLGapPath(p), Detail: detail})
+}
+
+// addCandidate counts c and lists it while fewer than MaxGaps are listed
+// and no candidate the same is.
+func addCandidate(list *[]Candidate, n *int, c Candidate) {
+	*n++
+	if len(*list) < MaxGaps && !slices.Contains(*list, c) {
+		*list = append(*list, c)
+	}
+}
+
 // AddGaps records gaps a check found apart from this finish: what
 // --source could not show (ADR 0077 item 6), what a cap left out, and
 // answers a check's session decided were too large (errkind.TooLarge from
@@ -211,6 +239,7 @@ func (f *Finish) Done() PluginResult {
 		Cause: o.Cause, Findings: o.Findings, Suppressed: o.Suppressed, RepoSettings: o.RepoSettings,
 		IgnoreMarkers: o.IgnoreMarkers, Requests: o.Requests, Refused: o.Refused, RefusedTo: o.RefusedTo,
 		Input: o.Input, Result: o.Result, Gaps: o.Gaps, GapCount: o.GapCount, Usage: o.Usage,
+		Refuted: o.Refuted, RefutedCount: o.RefutedCount, Inconclusive: o.Inconclusive, InconclusiveCount: o.InconclusiveCount,
 	}
 	switch {
 	case len(o.Stops) > 0:
@@ -296,6 +325,7 @@ func (o facts) reason(status Status, findings int) string {
 func (o facts) clone() facts {
 	o.Stops, o.Problems, o.Notes = slices.Clone(o.Stops), slices.Clone(o.Problems), slices.Clone(o.Notes)
 	o.RefusedTo, o.Gaps, o.RepoSettings = slices.Clone(o.RefusedTo), slices.Clone(o.Gaps), slices.Clone(o.RepoSettings)
+	o.Refuted, o.Inconclusive = slices.Clone(o.Refuted), slices.Clone(o.Inconclusive)
 	if o.Usage != nil {
 		u := *o.Usage
 		o.Usage = &u
@@ -400,7 +430,15 @@ type shown struct {
 	Gaps         []Gap        `json:"gaps,omitempty"`
 	GapCount     int          `json:"gapCount,omitempty"`
 	Completeness Completeness `json:"completeness,omitempty"`
-	Usage        *Usage       `json:"usage,omitempty"`
+	// Candidates the check tested further and did not report: refuted,
+	// with a RefuteCause, or inconclusive, with a findings.Blocker; at
+	// most MaxGaps of each are listed, and the counts count them all (ADR
+	// 0090).
+	Refuted           []Candidate `json:"refuted,omitempty"`
+	RefutedCount      int         `json:"refutedCount,omitempty"`
+	Inconclusive      []Candidate `json:"inconclusive,omitempty"`
+	InconclusiveCount int         `json:"inconclusiveCount,omitempty"`
+	Usage             *Usage      `json:"usage,omitempty"`
 	// Failed requests by kind (ADR 0076).
 	Failures *Failures `json:"failures,omitempty"`
 }
@@ -482,6 +520,35 @@ func (p PluginResult) Gaps() []Gap { return slices.Clone(p.s.Gaps) }
 
 // GapCount counts what the check could not read.
 func (p PluginResult) GapCount() int { return p.s.GapCount }
+
+// Refuted lists the candidates the check refuted, at most MaxGaps.
+func (p PluginResult) Refuted() []Candidate { return slices.Clone(p.s.Refuted) }
+
+// RefutedCount counts the candidates the check refuted.
+func (p PluginResult) RefutedCount() int { return p.s.RefutedCount }
+
+// Inconclusive lists the candidates that proved nothing either way, at
+// most MaxGaps.
+func (p PluginResult) Inconclusive() []Candidate { return slices.Clone(p.s.Inconclusive) }
+
+// InconclusiveCount counts the candidates that proved nothing either way.
+func (p PluginResult) InconclusiveCount() int { return p.s.InconclusiveCount }
+
+// CandidateNote says in one line how many candidates the check refuted
+// and how many proved nothing either way, or "" (ADR 0090).
+func (p PluginResult) CandidateNote() string {
+	var parts []string
+	if n := p.s.RefutedCount; n > 0 {
+		parts = append(parts, fmt.Sprintf("%d refuted", n))
+	}
+	if n := p.s.InconclusiveCount; n > 0 {
+		parts = append(parts, fmt.Sprintf("%d proved nothing either way (check them by hand)", n))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, ", ") + "; report.json lists each with its cause"
+}
 
 // Completeness is whether a check that ran showed it checked everything.
 func (p PluginResult) Completeness() Completeness { return p.s.Completeness }
