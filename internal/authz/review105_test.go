@@ -214,7 +214,7 @@ func TestDeployedNoControl(t *testing.T) {
 			continue
 		}
 		want := []report.Candidate{{Cause: "no-control", Path: "/rest/basket/1", Detail: "GET as account B: no control read on a deployed target"}}
-		if p := lineOf(res, "alice@x.test"); guessed || len(fs) != 0 || p.InconclusiveCount() != 1 || !reflect.DeepEqual(p.Inconclusive(), want) {
+		if p := lineOf(res, "alice@x.test"); guessed || len(fs) != 0 || p.InconclusiveCount() != 1 || !reflect.DeepEqual(bare(t, p.Inconclusive()), want) {
 			t.Errorf("deployed: guessed %v, findings %+v, inconclusive %+v", guessed, fs, p.Inconclusive())
 		}
 	}
@@ -330,7 +330,7 @@ func TestCandidatePathsHaveNoQuery(t *testing.T) {
 	res := Result{Replays: rs, ATried: 2, BTested: true}
 	p := lineOf(res, "alice@x.test")
 	want := []report.Candidate{{Cause: string(findings.NoControl), Path: "/api/orders", Detail: "GET as account B: control shows A's answer"}}
-	if got := p.Inconclusive(); p.InconclusiveCount() != 2 || !reflect.DeepEqual(got, want) {
+	if got := bare(t, p.Inconclusive()); p.InconclusiveCount() != 2 || !reflect.DeepEqual(got, want) {
 		t.Errorf("inconclusive %d %+v", p.InconclusiveCount(), got)
 	}
 	// A swept request is listed by its spec template: its filled value

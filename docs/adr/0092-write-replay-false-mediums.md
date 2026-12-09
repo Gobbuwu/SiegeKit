@@ -1,0 +1,51 @@
+# 0092. A write's evidence decides it, an object A deleted is not tested, and every refuted candidate keeps its fingerprint
+
+- Status: Accepted (coordinator, full control of 2026-12-01; build plan `issue-119/build-plan.md` approved 2026-12-09 17:57Z with the recommended answers Q1 to Q5)
+- Date: 2026-12-09
+- Amends: [0074](0074-server-actions-and-rsc-prefetch.md) (card 8: a DELETE's unclear method check no longer stops the decision; a Server Action's page can be read from a navigation request), [0090](0090-refuted-candidates-kept.md) (every refuted and inconclusive candidate of SiegeKit's own checks carries the rule and fingerprint its finding would have had), [0071](0071-host-block-detector.md) (a block-page drop keeps the finding's fingerprint), [0087](0087-url-check-caps-are-gaps.md) (new gap cause `object-gone`)
+- Serves: DoD 2: Known false positives closed (Porchlet's two #119 mediums), DoD 1.7 (a refuted or untested finding is listed and counted, never read as fixed)
+
+## Context
+
+A SiegeKit scan of Porchlet on main 5b8243f reported two `cross-account-write` mediums that Porchlet reported as false (issue #119). A temporary harness (`zz-verify-119.yml`, Porchlet 43d50c5 on a local Supabase stack, its own recorder, ubuntu-latest amd64, Docker rootful, run 48367127072) reproduced both on 2 of 2 fresh recordings and dumped every replay:
+
+1. **`DELETE /w/<ws>` as C, a method SiegeKit tried, not one A recorded.** C's DELETE and C's GETs of the URL got the same 9,854-byte not-found page. The method check compares C's own pages, which hold none of A's data, so it can never prove "the same page": `methodUnclear`, and `judge` stopped there. A's own reads of the same URL before and after were unchanged with A's data (the workspace ID is on A's page and not on the control's).
+2. **A file-delete Server Action as C.** (a) The recording reached the page by a client-side link: its only GET of the page was a Next.js navigation request (`Rsc: 1`, an `_rsc` query, no `Next-Router-Prefetch`), and `pageRead` skipped every RSC request, so A never read the page. (b) The file was gone: A's recording deleted it, and the upload that made it is a multipart Server Action whose body Playwright's HAR drops (0 bytes), so no copy could be made. C got the action's refusal value against A's recorded redirect, which card 8 leaves undetermined. With (a) fixed alone, A's unchanged read would refute the replay, which is unsound: deleting a missing file changes nothing either way.
+3. Both undetermined C replays also stopped B's replays of the two writes ("may have changed A's recorded object"), so B was not tested on them.
+4. `Finish.Refute` kept no rule or fingerprint, so a finding SiegeKit's own check refuted, or a finding dropped as read from a block page (the queued `DropBlockPage` item), showed as "fixed" in the run comparison.
+
+## Decision
+
+1. **A DELETE that A's read shows did nothing is refused** (Q1). When the method check is unclear, a DELETE is refused, cause `refused-by-read`, if A read the DELETE's own path and the read is unchanged with A's data (outside noise). PUT and PATCH stay undetermined: a replay of A's own values leaves A's read unchanged whether or not it was accepted.
+2. **A navigation request is a read of the page** (Q2). When the recording has no page load of a Server Action's page, A reads it from the first Next.js navigation request of it (`Rsc: 1`, no `Next-Router-Prefetch` or `Next-Router-Segment-Prefetch`), as a page: the router headers, `Accept` and the `_rsc` query are dropped.
+3. **A write on an object A's page no longer shows is not tested** (Q3). A Server Action write whose body names an ID (JSON, multipart or urlencoded fields named as IDs) that the recording showed in an answer of the action's page before the write, and that A's two reads before the replay don't show, is not sent. It is named in the write summary as not tested and listed as a gap with cause `object-gone` and a fingerprint, so the run comparison counts it as not checked again, never as fixed. An unchanged read never refutes a write on an object it does not show, as the copy rule (`ReadNamesCopy`) already said for copies.
+4. **Every refuted or inconclusive candidate keeps its finding's identity** (Q4). Write and read candidates carry the rule and fingerprint their finding would have had (`findingCWE`, `fingerprint`), and a block-page drop carries the dropped finding's. The run comparison matches them by rule and fingerprint (by check and fingerprint when there is no rule): a refuted one goes to `refuted`, an inconclusive one or a fingerprinted gap to `notRechecked`. When a check listed fewer refuted, inconclusive or gap entries than it counted (over 200), none of its disappeared findings counts as fixed.
+5. **Wording** (Q5). An undetermined write stays a medium to check by hand (ADR 0074 card 8, ADR 0089): the gate's flawed actions rely on it. Its title and text say "may be able to", not "can likely".
+
+## Evidence
+
+Porchlet runs: Porchlet 43d50c5 on a local Supabase stack, its own recorder, through SiegeKit (`scan --only access-control,access-control-write --replay-writes`), GitHub ubuntu-latest amd64, Docker rootful, a fresh recording each. Unit tests: Go 1.27.4, linux/amd64.
+
+| Claim | Backed by |
+|---|---|
+| Both #119 mediums reproduce on main | Run 48367127072 (main 5b8243f plus a dump): 2 of 2 recordings, 2 undetermined C replays each, 20 refuted |
+| They are gone with this change, and no write finding replaces them | Run 48370763239 (689bdb6 plus the dump): 2 of 2 recordings, `access-control-write` 0 findings, 0 undetermined, 18 refuted, 229 requests; `access-control` keeps the one expected low read (account B only) |
+| The rule for gone objects fires only on objects A's recording deleted | Same run: 3 writes, each as no login, C and B (9 replays), named in the summary and listed as `object-gone` gaps with fingerprints: the file delete, an invitation revoke and a member removal, each one A's recording carried out (its recorded redirect is `?notice=file-deleted`, `invite-revoked`, `member-removed`). On main the revoke and removal were refuted by A's unchanged read, which is unsound for the same reason; they are now untested, and say so |
+| A1: Porchlet's page shows a file's ID while the file exists | Same run: the rule found the file's ID in the recording's answers of the page before the delete |
+| The 4 server errors are not this change's | The same 4 (the upload replays, whose multipart bodies the HAR dropped) on main and on this branch |
+| Q1: a DELETE refused by A's unchanged read; a DELETE that took is still high; a PUT stays undetermined | `TestWriteCheckOutsiderDelete` (fails with the rule removed) |
+| Q2: the page is read from a navigation request, never from a prefetch | `TestWriteCheckNavigationRead` (fails with the rule removed) |
+| Q3: a gone object is a gap with a fingerprint and in the summary; one still shown is sent | `TestWriteCheckObjectGone` (fails with the rule removed) |
+| Q4: refuted candidates carry their finding's fingerprint; the comparison lists refuted, inconclusive, gaps and over-cap checks correctly | `TestEveryCandidateEnds` and `TestEveryWriteCandidateEnds` (fingerprints equal the findings'), `TestComparisonOwnCandidates` (each of its three rules fails when removed), `TestHostBlockedAccessControl` (the block-page drop's rule and fingerprint) |
+
+## Consequences
+
+- Porchlet's two mediums are gone. Three of its writes (9 replays) are named as not tested instead: B could not be sent on them either, as their objects are gone.
+- A DELETE the method check could not decide is refused when A's read shows its data unchanged. A real DELETE that the app accepts but does not carry out (a soft delete that leaves the page the same) is refused too; that is what the read showed.
+- An action on an object A's recording deleted is a named gap, not a finding. It is untested: a scan that needs it tested must record a flow that leaves the object in place.
+- Run comparisons stop calling SiegeKit's own refutations and block-page drops "fixed".
+
+## Alternatives considered
+
+- Q3 as an undetermined medium with the reason: honest, but the false alarm stays (coordinator chose the named gap).
+- Read the page from a prefetch too: a prefetch fetches only a segment, not the page A saw.

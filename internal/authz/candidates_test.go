@@ -180,3 +180,17 @@ func lineOf(res Result, loginName string) report.PluginResult {
 	f.Ran(0)
 	return f.Done()
 }
+
+// bare is cs without fingerprints, for tests that check what else a
+// candidate says (TestEveryCandidateEnds checks the fingerprints).
+func bare(t *testing.T, cs []report.Candidate) []report.Candidate {
+	t.Helper()
+	out := slices.Clone(cs)
+	for i := range out {
+		if out[i].Fingerprint == "" {
+			t.Errorf("a candidate with no fingerprint: %+v", out[i])
+		}
+		out[i].Fingerprint = ""
+	}
+	return out
+}

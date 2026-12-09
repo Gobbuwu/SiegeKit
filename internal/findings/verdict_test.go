@@ -110,6 +110,8 @@ func TestVerdictJSON(t *testing.T) {
 var setLater = map[string]string{
 	"authz/authz.go:Findings":           "Replay.verdict or ByHand after each append",
 	"authz/write.go:WriteFindings":      "the switch on the proof before append",
+	"authz/authz.go:fingerprint":        "never reported: only its fingerprint is read",
+	"authz/write.go:fingerprint":        "never reported: only its fingerprint is read",
 	"ratelimit/ratelimit.go:Findings":   "ByHand(NoControl) before return",
 	"publicmaps/publicmaps.go:Findings": "add sets Verdict on every finding",
 }

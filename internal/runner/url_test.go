@@ -546,7 +546,7 @@ func TestHostBlockedAccessControl(t *testing.T) {
 	}
 	// The dropped finding is a refuted candidate, at its path alone (ADR
 	// 0090).
-	if got := pr.Refuted(); pr.RefutedCount() != 1 || len(got) != 1 || got[0] != (report.Candidate{Cause: "block-page", Path: "/rest/memories/", Detail: "cross-account-read"}) {
+	if got := pr.Refuted(); pr.RefutedCount() != 1 || len(got) != 1 || got[0] != (report.Candidate{Cause: "block-page", Path: "/rest/memories/", Detail: "cross-account-read", Rule: "cross-account-read", Fingerprint: fs[1].Fingerprint}) || fs[1].Location.URI != "http://app.test/rest/memories/" {
 		t.Errorf("refuted %+v", got)
 	}
 }
