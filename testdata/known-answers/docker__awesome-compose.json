@@ -103,7 +103,13 @@
         "env-file-not-ignored postgresql-pgadmin/.env",
         "env-file-not-ignored wireguard/.env"
       ],
-      "count": 4
+      "count": 4,
+      "verdicts": {
+        "env-file-not-ignored pihole-cloudflared-DoH/.env": "confirmed",
+        "env-file-not-ignored plex/.env": "confirmed",
+        "env-file-not-ignored postgresql-pgadmin/.env": "confirmed",
+        "env-file-not-ignored wireguard/.env": "confirmed"
+      }
     },
     "gitleaks": {
       "status": "ran"
@@ -1696,7 +1702,25 @@
         "weak-password wordpress-mysql/compose.yaml:15",
         "weak-password wordpress-mysql/compose.yaml:27"
       ],
-      "count": 16
+      "count": 16,
+      "verdicts": {
+        "weak-password aspnet-mssql/compose.yaml:9": "confirmed",
+        "weak-password gitea-postgres/compose.yaml:19": "confirmed",
+        "weak-password gitea-postgres/compose.yaml:9": "confirmed",
+        "weak-password nextcloud-postgres/compose.yaml:17": "confirmed",
+        "weak-password nextcloud-postgres/compose.yaml:6": "confirmed",
+        "weak-password nextcloud-redis-mariadb/compose.yaml:17": "confirmed",
+        "weak-password nextcloud-redis-mariadb/compose.yaml:36": "confirmed",
+        "weak-password nextcloud-redis-mariadb/compose.yaml:37": "confirmed",
+        "weak-password prometheus-grafana/compose.yaml:21": "confirmed",
+        "weak-password wasmedge-kafka-mysql/compose.yml:27": "confirmed",
+        "weak-password wasmedge-kafka-mysql/compose.yml:36": "confirmed",
+        "weak-password wasmedge-mysql-nginx/backend/src/main.rs:23": "confirmed",
+        "weak-password wasmedge-mysql-nginx/compose.yml:17": "confirmed",
+        "weak-password wasmedge-mysql-nginx/compose.yml:25": "confirmed",
+        "weak-password wordpress-mysql/compose.yaml:15": "confirmed",
+        "weak-password wordpress-mysql/compose.yaml:27": "confirmed"
+      }
     }
   }
 }

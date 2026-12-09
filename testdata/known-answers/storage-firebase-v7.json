@@ -10,7 +10,10 @@
       ],
       "count": 1,
       "minRequests": 6,
-      "why": "write: if true with no read: written and deleted, not read back"
+      "why": "write: if true with no read: written and deleted, not read back",
+      "verdicts": {
+        "storage-public-write gs://demo-siegekit.appspot.com/": "confirmed"
+      }
     }
   }
 }

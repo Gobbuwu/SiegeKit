@@ -19,7 +19,8 @@
       }
     ],
     "helpUri": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Frame-Options",
-    "fingerprint": "e1db9b393ca209cf68ea5fe41d95b95a"
+    "fingerprint": "e1db9b393ca209cf68ea5fe41d95b95a",
+    "verdict": "tool"
   },
   {
     "ruleId": "10020",
@@ -41,7 +42,8 @@
       }
     ],
     "helpUri": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Frame-Options",
-    "fingerprint": "9448becdd348dce91ad1a2b8a0f4b7a5"
+    "fingerprint": "9448becdd348dce91ad1a2b8a0f4b7a5",
+    "verdict": "tool"
   },
   {
     "ruleId": "10020",
@@ -63,7 +65,8 @@
       }
     ],
     "helpUri": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Frame-Options",
-    "fingerprint": "a313e8ffc20de6ae4036bb87748685b6"
+    "fingerprint": "a313e8ffc20de6ae4036bb87748685b6",
+    "verdict": "tool"
   },
   {
     "ruleId": "10020",
@@ -85,7 +88,8 @@
       }
     ],
     "helpUri": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Frame-Options",
-    "fingerprint": "1e39c7b1dec14715e6a504039d547e31"
+    "fingerprint": "1e39c7b1dec14715e6a504039d547e31",
+    "verdict": "tool"
   },
   {
     "ruleId": "10038",
@@ -107,7 +111,8 @@
       }
     ],
     "helpUri": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CSP",
-    "fingerprint": "50c6ed60e540f6d3b16dbc272721aaf1"
+    "fingerprint": "50c6ed60e540f6d3b16dbc272721aaf1",
+    "verdict": "tool"
   },
   {
     "ruleId": "10038",
@@ -129,7 +134,8 @@
       }
     ],
     "helpUri": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CSP",
-    "fingerprint": "610cea89a21fbf47f95fd2b95c774f63"
+    "fingerprint": "610cea89a21fbf47f95fd2b95c774f63",
+    "verdict": "tool"
   },
   {
     "ruleId": "10038",
@@ -151,7 +157,8 @@
       }
     ],
     "helpUri": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CSP",
-    "fingerprint": "c9bdbe3bc57f3c984ae4216ac3b98a40"
+    "fingerprint": "c9bdbe3bc57f3c984ae4216ac3b98a40",
+    "verdict": "tool"
   },
   {
     "ruleId": "10038",
@@ -173,7 +180,8 @@
       }
     ],
     "helpUri": "https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CSP",
-    "fingerprint": "fbe05861bfdcf2175e7683c300bd31a8"
+    "fingerprint": "fbe05861bfdcf2175e7683c300bd31a8",
+    "verdict": "tool"
   },
   {
     "ruleId": "10010",
@@ -196,7 +204,8 @@
       }
     ],
     "helpUri": "https://owasp.org/www-community/HttpOnly",
-    "fingerprint": "0623d2f95c904acdbf5a3b9ae88d5237"
+    "fingerprint": "0623d2f95c904acdbf5a3b9ae88d5237",
+    "verdict": "tool"
   },
   {
     "ruleId": "10021",
@@ -218,7 +227,8 @@
       }
     ],
     "helpUri": "https://learn.microsoft.com/en-us/previous-versions/windows/internet-explorer/ie-developer/compatibility/gg622941(v=vs.85)",
-    "fingerprint": "50c6ed60e540f6d3b16dbc272721aaf1"
+    "fingerprint": "50c6ed60e540f6d3b16dbc272721aaf1",
+    "verdict": "tool"
   },
   {
     "ruleId": "10021",
@@ -240,7 +250,8 @@
       }
     ],
     "helpUri": "https://learn.microsoft.com/en-us/previous-versions/windows/internet-explorer/ie-developer/compatibility/gg622941(v=vs.85)",
-    "fingerprint": "610cea89a21fbf47f95fd2b95c774f63"
+    "fingerprint": "610cea89a21fbf47f95fd2b95c774f63",
+    "verdict": "tool"
   },
   {
     "ruleId": "10021",
@@ -262,7 +273,8 @@
       }
     ],
     "helpUri": "https://learn.microsoft.com/en-us/previous-versions/windows/internet-explorer/ie-developer/compatibility/gg622941(v=vs.85)",
-    "fingerprint": "c9bdbe3bc57f3c984ae4216ac3b98a40"
+    "fingerprint": "c9bdbe3bc57f3c984ae4216ac3b98a40",
+    "verdict": "tool"
   },
   {
     "ruleId": "10021",
@@ -284,7 +296,8 @@
       }
     ],
     "helpUri": "https://learn.microsoft.com/en-us/previous-versions/windows/internet-explorer/ie-developer/compatibility/gg622941(v=vs.85)",
-    "fingerprint": "fbe05861bfdcf2175e7683c300bd31a8"
+    "fingerprint": "fbe05861bfdcf2175e7683c300bd31a8",
+    "verdict": "tool"
   },
   {
     "ruleId": "10036",
@@ -307,7 +320,8 @@
       }
     ],
     "helpUri": "https://httpd.apache.org/docs/current/mod/core.html#servertokens",
-    "fingerprint": "be824f0144b5f899459e9ee8db3c56c0"
+    "fingerprint": "be824f0144b5f899459e9ee8db3c56c0",
+    "verdict": "tool"
   },
   {
     "ruleId": "10036",
@@ -330,7 +344,8 @@
       }
     ],
     "helpUri": "https://httpd.apache.org/docs/current/mod/core.html#servertokens",
-    "fingerprint": "3b90fcf051ca6a8b205181f4d3e71c45"
+    "fingerprint": "3b90fcf051ca6a8b205181f4d3e71c45",
+    "verdict": "tool"
   },
   {
     "ruleId": "10036",
@@ -353,7 +368,8 @@
       }
     ],
     "helpUri": "https://httpd.apache.org/docs/current/mod/core.html#servertokens",
-    "fingerprint": "0db542911a989ef3e9ad51fb281282d8"
+    "fingerprint": "0db542911a989ef3e9ad51fb281282d8",
+    "verdict": "tool"
   },
   {
     "ruleId": "10036",
@@ -376,7 +392,8 @@
       }
     ],
     "helpUri": "https://httpd.apache.org/docs/current/mod/core.html#servertokens",
-    "fingerprint": "319ce75d3a0299e689c7e76b07c0dbd9"
+    "fingerprint": "319ce75d3a0299e689c7e76b07c0dbd9",
+    "verdict": "tool"
   },
   {
     "ruleId": "10054",
@@ -399,7 +416,8 @@
       }
     ],
     "helpUri": "https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-cookie-same-site",
-    "fingerprint": "018973d7d0322c5478ce6c0b8c23ed02"
+    "fingerprint": "018973d7d0322c5478ce6c0b8c23ed02",
+    "verdict": "tool"
   },
   {
     "ruleId": "10112",
@@ -419,6 +437,7 @@
       }
     ],
     "helpUri": "https://www.zaproxy.org/docs/desktop/addons/authentication-helper/session-mgmt-id/",
-    "fingerprint": "2d5388ea655b5c2b9f3e33242ce05ff9"
+    "fingerprint": "2d5388ea655b5c2b9f3e33242ce05ff9",
+    "verdict": "tool"
   }
 ]

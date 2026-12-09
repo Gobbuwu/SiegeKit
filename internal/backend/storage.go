@@ -654,6 +654,7 @@ func StorageFindings(s *Storage, r StorageResult, keyFrom string) []findings.Fin
 			uri = strings.TrimSuffix(s.URL.Origin(), "/") + "/storage/v1/object/" + path.Clean(o.Bucket+"/"+o.Folder) + "/"
 		}
 		f := findings.Finding{
+			Verdict:  findings.Confirmed,
 			Severity: findings.Critical,
 			CWEs:     []string{"CWE-284", "CWE-862"},
 			Location: findings.Location{URI: uri},

@@ -68,5 +68,5 @@ func supabaseAuthConfig(rel string, data []byte) []findings.Finding {
 }
 
 func authConfigFinding(id, title string, sev findings.Severity, loc findings.Location, msg, cwe string) findings.Finding {
-	return findings.Finding{RuleID: id, Title: title, Message: msg, Severity: sev, CWEs: []string{cwe}, Location: loc}
+	return findings.Finding{RuleID: id, Title: title, Message: msg, Severity: sev, CWEs: []string{cwe}, Location: loc, Verdict: findings.Confirmed}
 }

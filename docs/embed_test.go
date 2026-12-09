@@ -33,6 +33,21 @@ func TestAgentsGuideListsEveryField(t *testing.T) {
 	}
 }
 
+// TestAgentsGuideListsEveryBlocker keeps the guide's list of the reasons a
+// finding is check-by-hand complete (ADR 0089).
+func TestAgentsGuideListsEveryBlocker(t *testing.T) {
+	for _, v := range []findings.Verdict{findings.Confirmed, findings.Tool, findings.CheckByHand} {
+		if !strings.Contains(docs.Agents, "`"+string(v)+"`") {
+			t.Errorf("verdict %q is not described in agents.md", v)
+		}
+	}
+	for _, b := range findings.Blockers {
+		if !strings.Contains(docs.Agents, "`"+string(b)+"`") {
+			t.Errorf("blocker %q is not described in agents.md", b)
+		}
+	}
+}
+
 // TestAgentsGuideListsEveryCause keeps the guide's list of skip causes
 // complete (ADR 0041).
 func TestAgentsGuideListsEveryCause(t *testing.T) {

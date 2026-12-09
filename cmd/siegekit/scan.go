@@ -522,6 +522,9 @@ func finish(run *report.Run, reportDir string, noSave bool, name string, thresho
 	}
 
 	fmt.Fprintf(stdout, "\n%s\n", run.Headline())
+	if v := run.VerdictSentence(); v != "" {
+		fmt.Fprintln(stdout, v)
+	}
 	if !run.Complete() {
 		fmt.Fprintln(stdout, "This run is incomplete: at least one check failed, timed out or was cut short.")
 	}

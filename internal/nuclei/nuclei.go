@@ -110,6 +110,7 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 
 func finding(res result, opt Options) findings.Finding {
 	f := findings.Finding{
+		Verdict:  findings.Tool,
 		RuleID:   res.TemplateID,
 		Title:    res.Info.Name,
 		Message:  fmt.Sprintf("%s at %s", firstNonEmpty(res.Info.Name, res.TemplateID), res.MatchedAt),

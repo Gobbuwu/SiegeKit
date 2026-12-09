@@ -20,7 +20,20 @@
         "no-login-write /rest/products/1/reviews"
       ],
       "count": 12,
-      "minRequests": 265
+      "minRequests": 265,
+      "verdicts": {
+        "cross-account-write /api/Addresss/7": "confirmed",
+        "cross-account-write /api/BasketItems/9": "confirmed",
+        "cross-account-write /api/Feedbacks/": "check-by-hand",
+        "cross-account-write /api/Feedbacks/9": "confirmed",
+        "cross-account-write /api/Products/1": "check-by-hand",
+        "cross-account-write /rest/basket/6/checkout": "confirmed",
+        "cross-account-write /rest/products/1/reviews": "confirmed",
+        "cross-account-write /rest/products/reviews": "check-by-hand",
+        "no-login-write /api/Feedbacks/": "check-by-hand",
+        "no-login-write /api/Products/1": "check-by-hand",
+        "no-login-write /rest/products/1/reviews": "confirmed"
+      }
     }
   }
 }

@@ -15,7 +15,10 @@
       ],
       "count": 1,
       "minRequests": 18,
-      "why": "20 sign-ups made 20 accounts and 20 activation emails; a sign-up's count is reported and changes no finding (ADR 0056 item 5)"
+      "why": "20 sign-ups made 20 accounts and 20 activation emails; a sign-up's count is reported and changes no finding (ADR 0056 item 5)",
+      "verdicts": {
+        "signup-not-limited /user/sign_up": "confirmed"
+      }
     }
   }
 }

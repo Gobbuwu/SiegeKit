@@ -187,6 +187,7 @@ func ToFindings(l *Log, opt Options) ([]findings.Finding, error) {
 				ruleID = rule.ID
 			}
 			f := findings.Finding{
+				Verdict:  findings.Tool,
 				RuleID:   ruleID,
 				Title:    title(rule, ruleID),
 				Message:  stripMount(res.Message.Text, opt.MountPath),

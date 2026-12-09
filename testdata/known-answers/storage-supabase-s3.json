@@ -11,7 +11,11 @@
       ],
       "count": 2,
       "minRequests": 12,
-      "why": "insert and delete without select: storage-api's delete needs a select policy as well, so it deletes nothing ([]) and both files stay, named (ADR 0058 item 6)"
+      "why": "insert and delete without select: storage-api's delete needs a select policy as well, so it deletes nothing ([]) and both files stay, named (ADR 0058 item 6)",
+      "verdicts": {
+        "storage-public-write /storage/v1/object/files/": "confirmed",
+        "storage-public-write /storage/v1/object/files/uploads/": "confirmed"
+      }
     }
   }
 }

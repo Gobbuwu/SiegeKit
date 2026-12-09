@@ -10,7 +10,10 @@
       ],
       "count": 1,
       "minRequests": 42,
-      "why": "Supabase Auth's burst of 30 is not reached by 21 logins; the right password redirects to /, a wrong one to /error?code=invalid_credentials"
+      "why": "Supabase Auth's burst of 30 is not reached by 21 logins; the right password redirects to /, a wrong one to /error?code=invalid_credentials",
+      "verdicts": {
+        "login-not-limited /login": "confirmed"
+      }
     }
   }
 }

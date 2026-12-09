@@ -388,7 +388,12 @@
         "weak-password artifacts/db-reset.js:27",
         "weak-password artifacts/db-reset.js:35"
       ],
-      "count": 3
+      "count": 3,
+      "verdicts": {
+        "weak-password artifacts/db-reset.js:18": "confirmed",
+        "weak-password artifacts/db-reset.js:27": "confirmed",
+        "weak-password artifacts/db-reset.js:35": "confirmed"
+      }
     }
   }
 }

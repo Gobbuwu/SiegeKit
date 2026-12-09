@@ -562,8 +562,9 @@ func Findings(l *Login, r Result, planned int) []findings.Finding {
 		return nil
 	}
 	f := findings.Finding{
-		RuleID: "login-not-limited",
-		Title:  fmt.Sprintf("No limit seen in %d failed logins", r.Attempts),
+		Verdict: findings.Confirmed,
+		RuleID:  "login-not-limited",
+		Title:   fmt.Sprintf("No limit seen in %d failed logins", r.Attempts),
 		Message: fmt.Sprintf("%d logins for the test account %q with a wrong password, one per second, all got the same answer (%s) with no slowdown, block, lockout or CAPTCHA, so an attacker can make at least %d guesses at this account's password. A login with the right password first %s, so these logins reached the app's login code. %s If the app has no limit, add one, for example a growing delay, a temporary lock or a CAPTCHA. SiegeKit does not see a limit per IP address or one across many accounts.",
 			r.Attempts, l.User, r.answer(), r.Attempts, r.Right, aboveN(r.Attempts)),
 		Severity: findings.Medium,
@@ -589,8 +590,9 @@ func SprayFindings(l *Login, r Result, planned int) []findings.Finding {
 		return nil
 	}
 	f := findings.Finding{
-		RuleID: "spray-not-limited",
-		Title:  fmt.Sprintf("No limit seen in %d failed logins across accounts", r.Attempts),
+		Verdict: findings.Confirmed,
+		RuleID:  "spray-not-limited",
+		Title:   fmt.Sprintf("No limit seen in %d failed logins across accounts", r.Attempts),
 		Message: fmt.Sprintf("The app limited failed logins for the one test account, but %d logins for %d different invented user names (siegekit-nobody-1 and on), one per second and all with the same wrong password, all got the same answer (%s) with no slowdown, block or CAPTCHA. So the limit seen is per account: an attacker who tries one common password on many accounts (password spraying) can make at least %d such guesses from one address. %s If the app has no such limit, also limit failed logins per client address, or across accounts.",
 			r.Attempts, r.Attempts, r.answer(), r.Attempts, aboveN(r.Attempts)),
 		Severity: findings.Medium,

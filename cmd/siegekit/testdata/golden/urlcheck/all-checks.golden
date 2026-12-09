@@ -44,6 +44,7 @@ access-control: replaying 1 request(s).
 access-control-write: replaying 4 write(s).
 
 8 issue(s) found by the 13 check(s) that ran.
+Of these, 4 confirmed by SiegeKit's own checks, 3 to check by hand, and 1 reported by a tool and not checked again by SiegeKit.
 
   login-throttle       ran        0 finding(s) (tested from POST http://localhost:3000/rest/user/login as "tester") (result: limited after 5 of 20 attempts: 429 Too Many Requests) (not proven complete) (7 request(s) answered by the target, 0 refused by SiegeKit)
   login-spray          ran        1 finding(s) (tested from POST http://localhost:3000/rest/user/login as siegekit-nobody-1 and on) (result: no limit seen in 20 attempts, all answered 401) (not proven complete) (20 request(s) answered by the target, 0 refused by SiegeKit)
@@ -81,10 +82,12 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "storage-write",
-          "ruleId": "storage-public-write"
+          "ruleId": "storage-public-write",
+          "verdict": "confirmed"
         }
       ],
-      "title": "Anyone can upload files to this storage bucket"
+      "title": "Anyone can upload files to this storage bucket",
+      "verdict": "confirmed"
     },
     {
       "cwes": [
@@ -102,10 +105,12 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "storage-write",
-          "ruleId": "storage-public-write"
+          "ruleId": "storage-public-write",
+          "verdict": "confirmed"
         }
       ],
-      "title": "Anyone can upload files to this storage bucket"
+      "title": "Anyone can upload files to this storage bucket",
+      "verdict": "confirmed"
     },
     {
       "cwes": [
@@ -122,10 +127,12 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "access-control",
-          "ruleId": "cross-account-read"
+          "ruleId": "cross-account-read",
+          "verdict": "confirmed"
         }
       ],
-      "title": "Another account can read this data"
+      "title": "Another account can read this data",
+      "verdict": "confirmed"
     },
     {
       "cwes": [
@@ -144,12 +151,15 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "zap-active",
-          "ruleId": "10020"
+          "ruleId": "10020",
+          "verdict": "tool"
         }
       ],
-      "title": "Missing Anti-clickjacking Header"
+      "title": "Missing Anti-clickjacking Header",
+      "verdict": "tool"
     },
     {
+      "blocker": "no-control",
       "cwes": [
         "CWE-307"
       ],
@@ -164,10 +174,13 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "code-limit",
-          "ruleId": "code-not-limited"
+          "ruleId": "code-not-limited",
+          "verdict": "check-by-hand"
         }
       ],
-      "title": "No limit seen in 20 wrong verification codes"
+      "step": "Sign in with a test account, enter wrong codes on this page by hand, and check that the app counts them (an error per code, then a block).",
+      "title": "No limit seen in 20 wrong verification codes",
+      "verdict": "check-by-hand"
     },
     {
       "cwes": [
@@ -184,12 +197,15 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "login-spray",
-          "ruleId": "spray-not-limited"
+          "ruleId": "spray-not-limited",
+          "verdict": "confirmed"
         }
       ],
-      "title": "No limit seen in 20 failed logins across accounts"
+      "title": "No limit seen in 20 failed logins across accounts",
+      "verdict": "confirmed"
     },
     {
+      "blocker": "maybe-by-design",
       "cwes": [
         "CWE-200"
       ],
@@ -204,12 +220,16 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "public-maps",
-          "ruleId": "public-api-spec"
+          "ruleId": "public-api-spec",
+          "verdict": "check-by-hand"
         }
       ],
-      "title": "API spec served to anyone"
+      "step": "Check whether this API is meant for the public; if not, stop serving its spec in production or put it behind a login.",
+      "title": "API spec served to anyone",
+      "verdict": "check-by-hand"
     },
     {
+      "blocker": "no-control",
       "cwes": [
         "CWE-770"
       ],
@@ -224,10 +244,13 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "rate-limit",
-          "ruleId": "rate-not-limited"
+          "ruleId": "rate-not-limited",
+          "verdict": "check-by-hand"
         }
       ],
-      "title": "No rate limit seen in 20 requests"
+      "step": "Open this URL in a browser and check that it is the endpoint you meant, not a page the app shows for every unknown URL; then check the app's rate-limit settings for it.",
+      "title": "No rate limit seen in 20 requests",
+      "verdict": "check-by-hand"
     }
   ],
   "mode": "local",

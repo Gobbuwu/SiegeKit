@@ -405,6 +405,7 @@ func (x *textIndex) inComment(pos int, code bool) bool {
 
 func weakFinding(rel string, h weakHit) findings.Finding {
 	f := findings.Finding{
+		Verdict:  findings.Confirmed,
 		RuleID:   "weak-password",
 		Title:    "Weak password written in a file",
 		Message:  fmt.Sprintf("%s sets %s to a weak password (%s): %s. Anyone who guesses it gets in. A setting for local development only is fine only if it never reaches a deployed system; otherwise use a long random password and read it from the environment or a secrets manager.", rel, h.key, h.reason, findings.MaskSecret(h.value)),

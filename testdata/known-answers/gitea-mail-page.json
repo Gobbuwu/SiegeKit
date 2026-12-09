@@ -15,7 +15,10 @@
       ],
       "count": 1,
       "minRequests": 40,
-      "why": "20 sign-ups through Gitea's form made 20 accounts and 20 activation emails, which show they reached Gitea (guard G1, ADR 0069)"
+      "why": "20 sign-ups through Gitea's form made 20 accounts and 20 activation emails, which show they reached Gitea (guard G1, ADR 0069)",
+      "verdicts": {
+        "signup-not-limited /user/sign_up": "confirmed"
+      }
     }
   }
 }

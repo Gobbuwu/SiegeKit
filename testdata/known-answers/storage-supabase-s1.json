@@ -11,7 +11,11 @@
       ],
       "count": 2,
       "minRequests": 12,
-      "why": "all to anon on bucket files: both locations in files are open and the files deleted"
+      "why": "all to anon on bucket files: both locations in files are open and the files deleted",
+      "verdicts": {
+        "storage-public-write /storage/v1/object/files/": "confirmed",
+        "storage-public-write /storage/v1/object/files/uploads/": "confirmed"
+      }
     }
   }
 }

@@ -13,6 +13,7 @@ served-secrets: scanning the start page, the pages it links and their files.
 public-maps: looking for served API specs and source maps.
 
 1 issue(s) found by the 2 check(s) that ran.
+Of these, 0 confirmed by SiegeKit's own checks, 1 to check by hand, and 0 reported by a tool and not checked again by SiegeKit.
 
   served-secrets       ran        0 finding(s) (tested from the start page http://localhost:3000/, the pages it links and their files) (result: scanned 1 file(s): 1 page) (not proven complete) (1 request(s) answered by the target, 0 refused by SiegeKit)
   public-maps          ran        1 finding(s) (tested from 11 spec path(s) on http://localhost:3000, and the source maps of the files the start page http://localhost:3000/ and its linked pages link) (result: found 1 API spec(s) at 11 path(s) tried, and 0 source map(s) for 0 script(s) and style(s)) (not proven complete) (11 request(s) answered by the target, 0 refused by SiegeKit)
@@ -24,6 +25,7 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
 {
   "findings": [
     {
+      "blocker": "maybe-by-design",
       "cwes": [
         "CWE-200"
       ],
@@ -38,10 +40,13 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "public-maps",
-          "ruleId": "public-api-spec"
+          "ruleId": "public-api-spec",
+          "verdict": "check-by-hand"
         }
       ],
-      "title": "API spec served to anyone"
+      "step": "Check whether this API is meant for the public; if not, stop serving its spec in production or put it behind a login.",
+      "title": "API spec served to anyone",
+      "verdict": "check-by-hand"
     }
   ],
   "mode": "local",

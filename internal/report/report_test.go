@@ -262,6 +262,21 @@ func TestURLGapPath(t *testing.T) {
 	}
 }
 
+func TestVerdictSentence(t *testing.T) {
+	tool := findings.Finding{RuleID: "t", Verdict: findings.Tool}
+	own := findings.Finding{RuleID: "o", Verdict: findings.Confirmed}
+	hand := findings.Finding{RuleID: "h", Verdict: findings.CheckByHand}
+	if got := run(Ran, tool, own, hand, own).VerdictSentence(); got != "Of these, 2 confirmed by SiegeKit's own checks, 1 to check by hand, and 1 reported by a tool and not checked again by SiegeKit." {
+		t.Errorf("counts: %q", got)
+	}
+	// No findings, or nothing ran: the headline already says it all.
+	for _, r := range []*Run{run(Ran), {Findings: []findings.Finding{own}}} {
+		if got := r.VerdictSentence(); got != "" {
+			t.Errorf("want no sentence, got %q", got)
+		}
+	}
+}
+
 // TestFoundBy: a check's line counts the run's findings that name it after
 // merging, and says how many results its tool reported before, when that
 // differs (Porchlet R1 note N3, ADR 0088).

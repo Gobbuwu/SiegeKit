@@ -10,7 +10,10 @@
       ],
       "count": 1,
       "minRequests": 4,
-      "why": "kind from --source (supabase/), bucket from its migration, key from SIEGEKIT_SUPABASE_KEY; on this machine, so no key check: 1 page fetch + upload, read, delete, read"
+      "why": "kind from --source (supabase/), bucket from its migration, key from SIEGEKIT_SUPABASE_KEY; on this machine, so no key check: 1 page fetch + upload, read, delete, read",
+      "verdicts": {
+        "storage-public-write /storage/v1/object/files/": "confirmed"
+      }
     }
   }
 }

@@ -10,7 +10,10 @@
       ],
       "count": 1,
       "minRequests": 9,
-      "why": "anon only under uploads/ in files: the root of files is refused, files/uploads/ (the chained pair of the app's code, tested right after the roots, ADR 0058 item 3) is open"
+      "why": "anon only under uploads/ in files: the root of files is refused, files/uploads/ (the chained pair of the app's code, tested right after the roots, ADR 0058 item 3) is open",
+      "verdicts": {
+        "storage-public-write /storage/v1/object/files/uploads/": "confirmed"
+      }
     }
   }
 }

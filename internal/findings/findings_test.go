@@ -20,9 +20,9 @@ func TestSeverityRoundTrip(t *testing.T) {
 }
 
 func TestDedupeAcrossToolsByCWE(t *testing.T) {
-	a := Finding{RuleID: "semgrep.sqli", Severity: Medium, CWEs: []string{"CWE-89"}, Location: Location{URI: "app.py", StartLine: 10}, Sources: []Source{{"semgrep", "semgrep.sqli"}}}
-	b := Finding{RuleID: "B608", Severity: High, CWEs: []string{"CWE-89"}, Location: Location{URI: "app.py", StartLine: 10}, Sources: []Source{{"bandit", "B608"}}}
-	c := Finding{RuleID: "B608", Severity: Low, CWEs: []string{"CWE-89"}, Location: Location{URI: "app.py", StartLine: 11}, Sources: []Source{{"bandit", "B608"}}}
+	a := Finding{RuleID: "semgrep.sqli", Severity: Medium, CWEs: []string{"CWE-89"}, Location: Location{URI: "app.py", StartLine: 10}, Sources: []Source{{Plugin: "semgrep", RuleID: "semgrep.sqli"}}}
+	b := Finding{RuleID: "B608", Severity: High, CWEs: []string{"CWE-89"}, Location: Location{URI: "app.py", StartLine: 10}, Sources: []Source{{Plugin: "bandit", RuleID: "B608"}}}
+	c := Finding{RuleID: "B608", Severity: Low, CWEs: []string{"CWE-89"}, Location: Location{URI: "app.py", StartLine: 11}, Sources: []Source{{Plugin: "bandit", RuleID: "B608"}}}
 	out := Dedupe([]Finding{a, b, c})
 	if len(out) != 2 {
 		t.Fatalf("want 2 findings, got %d", len(out))
@@ -36,8 +36,8 @@ func TestDedupeAcrossToolsByCWE(t *testing.T) {
 }
 
 func TestDedupeDoesNotAliasInput(t *testing.T) {
-	src := []Source{{"x", "r"}}
-	in := []Finding{{RuleID: "r", Sources: src}, {RuleID: "r", Sources: []Source{{"y", "r"}}}}
+	src := []Source{{Plugin: "x", RuleID: "r"}}
+	in := []Finding{{RuleID: "r", Sources: src}, {RuleID: "r", Sources: []Source{{Plugin: "y", RuleID: "r"}}}}
 	Dedupe(in)
 	if len(src) != 1 || len(in[0].Sources) != 1 {
 		t.Fatal("Dedupe modified its input")
@@ -117,9 +117,9 @@ func TestSafeHelpURI(t *testing.T) {
 }
 
 func TestDedupeKeepsHelpURI(t *testing.T) {
-	a := Finding{RuleID: "x", CWEs: []string{"CWE-89"}, Location: Location{URI: "a.py", StartLine: 1}, Sources: []Source{{"semgrep", "x"}}}
+	a := Finding{RuleID: "x", CWEs: []string{"CWE-89"}, Location: Location{URI: "a.py", StartLine: 1}, Sources: []Source{{Plugin: "semgrep", RuleID: "x"}}}
 	b := a
-	b.Sources = []Source{{"bandit", "B608"}}
+	b.Sources = []Source{{Plugin: "bandit", RuleID: "B608"}}
 	b.HelpURI = "https://example.com/b608"
 	if out := Dedupe([]Finding{a, b}); len(out) != 1 || out[0].HelpURI != b.HelpURI {
 		t.Fatalf("help link lost: %+v", out)

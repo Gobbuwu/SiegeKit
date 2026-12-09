@@ -12,6 +12,7 @@ login-throttle: sending 1 login with the right password, then 20 with a wrong on
 login-spray: sending 20 logins for invented user names, one per second.
 
 1 issue(s) found by the 2 check(s) that ran.
+Of these, 1 confirmed by SiegeKit's own checks, 0 to check by hand, and 0 reported by a tool and not checked again by SiegeKit.
 
   login-throttle       ran        0 finding(s) (tested from POST http://localhost:3000/rest/user/login as "tester") (result: limited after 5 of 20 attempts: 429 Too Many Requests) (not proven complete) (7 request(s) answered by the target, 0 refused by SiegeKit)
   login-spray          ran        1 finding(s) (tested from POST http://localhost:3000/rest/user/login as siegekit-nobody-1 and on) (result: no limit seen in 20 attempts, all answered 401) (not proven complete) (20 request(s) answered by the target, 0 refused by SiegeKit)
@@ -37,10 +38,12 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "login-spray",
-          "ruleId": "spray-not-limited"
+          "ruleId": "spray-not-limited",
+          "verdict": "confirmed"
         }
       ],
-      "title": "No limit seen in 20 failed logins across accounts"
+      "title": "No limit seen in 20 failed logins across accounts",
+      "verdict": "confirmed"
     }
   ],
   "mode": "local",

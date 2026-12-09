@@ -58,6 +58,7 @@ func runDotenv(ctx context.Context, root string, g *gaps) ([]findings.Finding, e
 			continue
 		}
 		out = append(out, findings.Finding{
+			Verdict:  findings.Confirmed,
 			RuleID:   "env-file-not-ignored",
 			Title:    "Environment file is not excluded by .gitignore",
 			Message:  rel + " is not listed in .gitignore, so \"git add .\" would commit it and any secrets in it. Add .env (or .env*) to .gitignore and keep only a template such as .env.example in git.",
@@ -69,6 +70,7 @@ func runDotenv(ctx context.Context, root string, g *gaps) ([]findings.Finding, e
 	}
 	if len(envFiles) == 0 && !ig.ignored(".env") {
 		out = append(out, findings.Finding{
+			Verdict:  findings.Confirmed,
 			RuleID:   "gitignore-missing-env",
 			Title:    ".gitignore does not exclude .env",
 			Message:  "The repository's .gitignore does not exclude .env. If you or a tool create one, \"git add .\" would commit it. Add .env (or .env*) to .gitignore.",

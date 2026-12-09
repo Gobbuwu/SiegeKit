@@ -2603,7 +2603,10 @@
       "findings": [
         "gitignore-missing-env .gitignore"
       ],
-      "count": 1
+      "count": 1,
+      "verdicts": {
+        "gitignore-missing-env .gitignore": "confirmed"
+      }
     },
     "gitleaks": {
       "status": "ran",
@@ -2688,7 +2691,16 @@
         "weak-password databases/cassandra/image/files/cassandra.yaml:987",
         "weak-password databases/cassandra/image/files/cassandra.yaml:989"
       ],
-      "count": 7
+      "count": 7,
+      "verdicts": {
+        "weak-password _archived/volumes/iscsi/chap-secret.yaml:9": "confirmed",
+        "weak-password _archived/volumes/storageos/storageos-secret.yaml:9": "confirmed",
+        "weak-password databases/cassandra/image/files/cassandra.yaml:897": "confirmed",
+        "weak-password databases/cassandra/image/files/cassandra.yaml:899": "confirmed",
+        "weak-password databases/cassandra/image/files/cassandra.yaml:913": "confirmed",
+        "weak-password databases/cassandra/image/files/cassandra.yaml:987": "confirmed",
+        "weak-password databases/cassandra/image/files/cassandra.yaml:989": "confirmed"
+      }
     }
   },
   "notMetYet": [

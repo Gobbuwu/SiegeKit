@@ -2,6 +2,11 @@
 
 Each row is a common security concern, the plugins planned to check it, and the milestone that delivers it. Rows were checked against the code on 2026-11-19; M1 rows are what the current version runs. "Manual" rows are not automated; see the [pre-deploy checklist](pre-deploy-checklist.md). Tools are listed in [THIRD_PARTY.md](../THIRD_PARTY.md). For coverage against the OWASP and CWE lists, see [standards mapping](standards-mapping.md).
 
+Every finding carries a verdict ([ADR 0089](adr/0089-typed-verdicts.md)). The table of verdicts by check and finding is in that ADR.
+- `confirmed`: SiegeKit's own check decided it on complete evidence, either an answer compared against a control or the effect itself, or a static rule evaluated in full.
+- `tool`: a wrapped tool's claim, not checked again by SiegeKit. Every finding of Gitleaks, Checkov, Bandit, gosec, Trivy, ZAP, Nuclei, ffuf and Schemathesis is `tool`.
+- `check-by-hand`: one of SiegeKit's own checks saw a sign it could not decide. The finding names why and the check a person makes.
+
 | Concern | Checked by | Milestone |
 | --- | --- | --- |
 | API keys, tokens, private keys in source code and **git history** | Gitleaks (files, M1); gitleaks-history (every commit on every branch, including secrets deleted later; added in M2 on 2026-11-19, because M1 scanned only the files); TruffleHog (optional) | M1, M2 |

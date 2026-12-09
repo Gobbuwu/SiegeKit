@@ -11,6 +11,7 @@ Limits: at most 100 requests per second, stop after 100 failed requests in a row
 login-throttle can lock the test account "tester". Type yes to run them: login-throttle: sending 1 login with the right password, then 20 with a wrong one, one per second.
 
 1 issue(s) found by the 1 check(s) that ran.
+Of these, 1 confirmed by SiegeKit's own checks, 0 to check by hand, and 0 reported by a tool and not checked again by SiegeKit.
 This run is incomplete: at least one check failed, timed out or was cut short.
 
   login-throttle       ran        1 finding(s) (tested from POST http://localhost:3000/rest/user/login as "tester") (result: no limit seen in 20 attempts, all answered 401; the right password 200) (not proven complete) (21 request(s) answered by the target, 0 refused by SiegeKit)
@@ -37,10 +38,12 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "login-throttle",
-          "ruleId": "login-not-limited"
+          "ruleId": "login-not-limited",
+          "verdict": "confirmed"
         }
       ],
-      "title": "No limit seen in 20 failed logins"
+      "title": "No limit seen in 20 failed logins",
+      "verdict": "confirmed"
     }
   ],
   "mode": "local",

@@ -143,6 +143,7 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 			msg += " The path is as written in the spec: SiegeKit could not read the API's base path from it."
 		}
 		f := findings.Finding{
+			Verdict:  findings.Tool,
 			RuleID:   k.code,
 			Title:    title,
 			Message:  msg,

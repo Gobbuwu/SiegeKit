@@ -10,7 +10,10 @@
       ],
       "count": 1,
       "minRequests": 6,
-      "why": "write only if the file is under 5 MB: the upload is allowed and the delete refused (403), so the file stays and is named"
+      "why": "write only if the file is under 5 MB: the upload is allowed and the delete refused (403), so the file stays and is named",
+      "verdicts": {
+        "storage-public-write gs://demo-siegekit.appspot.com/": "confirmed"
+      }
     }
   }
 }

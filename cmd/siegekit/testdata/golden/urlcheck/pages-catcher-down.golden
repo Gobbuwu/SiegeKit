@@ -12,6 +12,7 @@ Limits: at most 100 requests per second, stop after 100 failed requests in a row
 code-limit sends up to 20 wrong codes to http://localhost:3000/rest/2fa/verify. Type yes to run them: code-limit: sending up to 20 requests to the verification-code page (second factor), one per second.
 
 1 issue(s) found by the 1 check(s) that ran.
+Of these, 0 confirmed by SiegeKit's own checks, 1 to check by hand, and 0 reported by a tool and not checked again by SiegeKit.
 This run is incomplete: at least one check failed, timed out or was cut short.
 
   reset-limit          failed     0 finding(s) - the mail catcher http://localhost:8025 did not answer: connection refused; no request was sent to the password-reset page
@@ -25,6 +26,7 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
 {
   "findings": [
     {
+      "blocker": "no-control",
       "cwes": [
         "CWE-307"
       ],
@@ -39,10 +41,13 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "sources": [
         {
           "plugin": "code-limit",
-          "ruleId": "code-not-limited"
+          "ruleId": "code-not-limited",
+          "verdict": "check-by-hand"
         }
       ],
-      "title": "No limit seen in 20 wrong verification codes"
+      "step": "Sign in with a test account, enter wrong codes on this page by hand, and check that the app counts them (an error per code, then a block).",
+      "title": "No limit seen in 20 wrong verification codes",
+      "verdict": "check-by-hand"
     }
   ],
   "mode": "local",

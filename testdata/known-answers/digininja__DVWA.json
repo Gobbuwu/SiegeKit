@@ -36,7 +36,10 @@
       "findings": [
         "gitignore-missing-env .gitignore"
       ],
-      "count": 1
+      "count": 1,
+      "verdicts": {
+        "gitignore-missing-env .gitignore": "confirmed"
+      }
     },
     "gitleaks": {
       "status": "ran",
@@ -70,7 +73,12 @@
         "weak-password compose.yml:34",
         "weak-password vulnerabilities/sqli/test.php:4"
       ],
-      "count": 3
+      "count": 3,
+      "verdicts": {
+        "weak-password compose.yml:31": "confirmed",
+        "weak-password compose.yml:34": "confirmed",
+        "weak-password vulnerabilities/sqli/test.php:4": "confirmed"
+      }
     }
   }
 }

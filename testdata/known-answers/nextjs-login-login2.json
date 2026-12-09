@@ -10,7 +10,10 @@
       ],
       "count": 1,
       "minRequests": 42,
-      "why": "a wrong password re-renders the page (200) with the error; the right password redirects to /"
+      "why": "a wrong password re-renders the page (200) with the error; the right password redirects to /",
+      "verdicts": {
+        "login-not-limited /login2": "confirmed"
+      }
     }
   }
 }
