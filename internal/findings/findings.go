@@ -230,11 +230,22 @@ func (f *Finding) keyFor(id string) string {
 		sort.Strings(c)
 		what = "cwe:" + strings.Join(c, ",")
 	}
-	k := fmt.Sprintf("%s|%d|%s", f.Location.URI, f.Location.StartLine, what)
-	if f.Variant != "" {
-		k += "|" + f.Variant
+	return keyAt(f.Location.URI, f.Location.StartLine, what, f.Variant)
+}
+
+func keyAt(uri string, line int, what, variant string) string {
+	k := fmt.Sprintf("%s|%d|%s", uri, line, what)
+	if variant != "" {
+		k += "|" + variant
 	}
 	return k
+}
+
+// FingerprintAt is the fingerprint a finding at uri with no line, the one
+// CWE cwe and variant has: what a check's refuted or untested candidate
+// carries for the finding it would have reported (ADR 0092).
+func FingerprintAt(uri, cwe, variant string) string {
+	return fingerprint(keyAt(uri, 0, "cwe:"+cwe, variant))
 }
 
 // ComputeFingerprint sets f.Fingerprint from its key.

@@ -99,7 +99,7 @@ func TestComparison(t *testing.T) {
 		len(c.Fixed) != 1 || c.Fixed[0].RuleID != "a" || len(c.NotRechecked) != 1 || c.NotRechecked[0].RuleID != "b" || c.StillPresent != 1 {
 		t.Fatalf("comparison %+v", c)
 	}
-	if s := c.Summary(); s != "Since the last scan of this target (2026-11-18 01:02 UTC): 1 new, 1 fixed, 1 still present, 1 not checked again because their check could not run or did not complete." || len(c.NotRun) != 0 {
+	if s := c.Summary(); s != "Since the last scan of this target (2026-11-18 01:02 UTC): 1 new, 1 fixed, 1 still present, 1 not checked again because their check could not run, did not complete, or could not test them this time." || len(c.NotRun) != 0 {
 		t.Errorf("summary %q, not run %d", s, len(c.NotRun))
 	}
 	if c.VersionNote("0.1") != "" || !strings.Contains(c.VersionNote("0.2"), "SiegeKit 0.1, this one 0.2") {
@@ -282,7 +282,7 @@ func TestComparisonRefuted(t *testing.T) {
 	if len(c.Refuted) != 1 || c.Refuted[0].RuleID != "10104" || len(c.Fixed) != 1 || c.Fixed[0].RuleID != "40018" {
 		t.Fatalf("refuted %+v, fixed %+v", c.Refuted, c.Fixed)
 	}
-	if s := c.Summary(); !strings.Contains(s, "1 fixed") || !strings.Contains(s, "1 refuted by SiegeKit's re-check") {
+	if s := c.Summary(); !strings.Contains(s, "1 fixed") || !strings.Contains(s, "1 refuted by SiegeKit (listed") {
 		t.Errorf("summary %q", s)
 	}
 	// Another rule with the same fingerprint (ZAP's is the URL and the
@@ -298,5 +298,73 @@ func TestComparisonRefuted(t *testing.T) {
 	}
 	if e := Comparison("id2", &report.Run{}, &report.Run{}); e.Refuted == nil {
 		t.Error("nil refuted list")
+	}
+}
+
+// A finding of SiegeKit's own checks that is gone because the check
+// refuted it, could not test it (a gap at its fingerprint) or found it
+// inconclusive is refuted or not checked again, never fixed (ADR 0092).
+// The key is the check and the fingerprint, whatever the rule (B's
+// cross-account and b-only findings at one place share it); another
+// check's candidate with that fingerprint says nothing.
+func TestComparisonOwnCandidates(t *testing.T) {
+	const w = "access-control-write"
+	at := func(rule, plugin, uri string) findings.Finding {
+		x := findings.Finding{RuleID: rule, CWEs: []string{"CWE-639"}, Location: findings.Location{URI: uri}, Sources: []findings.Source{{Plugin: plugin, RuleID: rule}}}
+		x.ComputeFingerprint()
+		return x
+	}
+	refuted, bOnly := at("cross-account-write", w, "http://o/w/1"), at("b-only-write", w, "http://o/w/2")
+	gone, unsure, fixed := at("cross-account-write", w, "http://o/w/3"), at("cross-account-write", w, "http://o/w/4"), at("cross-account-write", w, "http://o/w/5")
+	other := at("cross-account-read", "access-control", "http://o/w/1") // the same fingerprint as refuted
+	block := at("cross-account-read", "access-control", "http://o/w/6")
+	bAsCross := at("cross-account-write", w, "http://o/w/2") // the candidate's fingerprint for B's replay
+	fw := report.NewFinish(w, "dast", "siegekit", "test")
+	fw.Refute(report.RefutedMethodIgnored, "/w/1", "DELETE as account C", refuted.Fingerprint)
+	fw.Refute(report.RefutedByRead, "/w/2", "POST as account B", bAsCross.Fingerprint)
+	fw.AddGap(report.Gap{Cause: report.GapObjectGone, Path: "/w/3", Detail: "POST as account C: not tested", Fingerprint: gone.Fingerprint})
+	fw.Inconclusive(findings.OutcomeUnseen, "/w/4", "POST as account C", unsure.Fingerprint)
+	fw.Ran(0)
+	fa := report.NewFinish("access-control", "dast", "siegekit", "test")
+	fa.DropBlockPage(block)
+	fa.Ran(0)
+	prev := &report.Run{Findings: []findings.Finding{refuted, bOnly, gone, unsure, fixed, other, block}}
+	c := Comparison("id1", prev, &report.Run{Plugins: []report.PluginResult{fw.Done(), fa.Done()}})
+	names := func(fs []findings.Finding) []string {
+		var out []string
+		for _, x := range fs {
+			out = append(out, x.RuleID+" "+x.Location.URI)
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got, want := names(c.Refuted), []string{"b-only-write http://o/w/2", "cross-account-read http://o/w/6", "cross-account-write http://o/w/1"}; !slices.Equal(got, want) {
+		t.Errorf("refuted %q, want %q", got, want)
+	}
+	if got, want := names(c.NotRechecked), []string{"cross-account-write http://o/w/3", "cross-account-write http://o/w/4"}; !slices.Equal(got, want) {
+		t.Errorf("not checked again %q, want %q", got, want)
+	}
+	if got, want := names(c.Fixed), []string{"cross-account-read http://o/w/1", "cross-account-write http://o/w/5"}; !slices.Equal(got, want) {
+		t.Errorf("fixed %q, want %q", got, want)
+	}
+	// Past the list's cap, a candidate is still listed when it stands for
+	// a finding no listed one does, and gaps with no fingerprint, or the
+	// same candidate twice, take nothing from a fixed finding; a finding
+	// with one candidate refuted and another open was not checked again
+	// in full.
+	full := report.NewFinish(w, "dast", "siegekit", "test")
+	for i := 0; i <= report.MaxGaps; i++ {
+		full.Refute(report.RefutedByRead, "/x/"+strconv.Itoa(i), "POST as account C", strconv.Itoa(i))
+		full.AddGap(report.Gap{Cause: report.GapOverLimit, Path: "/y/" + strconv.Itoa(i)})
+	}
+	full.Refute(report.RefutedByRead, "/w/1", "POST as account C", refuted.Fingerprint)
+	full.Refute(report.RefutedByRead, "/w/2", "POST as account C", unsure.Fingerprint)
+	full.Refute(report.RefutedByRead, "/w/2", "POST as account C", unsure.Fingerprint)
+	full.AddGap(report.Gap{Cause: report.GapObjectGone, Path: "/w/2", Detail: "POST as account B: not tested", Fingerprint: unsure.Fingerprint})
+	full.Ran(0)
+	c = Comparison("id2", &report.Run{Findings: []findings.Finding{refuted, unsure, fixed}}, &report.Run{Plugins: []report.PluginResult{full.Done()}})
+	if got := [][]string{names(c.Refuted), names(c.NotRechecked), names(c.Fixed)}; !slices.Equal(got[0], []string{"cross-account-write http://o/w/1"}) ||
+		!slices.Equal(got[1], []string{"cross-account-write http://o/w/4"}) || !slices.Equal(got[2], []string{"cross-account-write http://o/w/5"}) {
+		t.Errorf("over the list: refuted, not checked again, fixed %q", got)
 	}
 }

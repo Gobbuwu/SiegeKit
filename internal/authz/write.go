@@ -81,6 +81,11 @@ type Write struct {
 	// (Accepted).
 	PageRead       string
 	PageReadHeader http.Header
+	// Shown are the IDs a Server Action's body names at ID-named fields,
+	// outside its URL, that an answer of its page (PageRead's path) held
+	// in the recording before the action: the objects it acts on, as A's
+	// page showed them (issue #119).
+	Shown []string
 	// CSRF: the write carries an anti-forgery token from A's session, in
 	// a header or the body. A refusal of B's or the no-login replay may
 	// come from that token, not from access control (ADR 0049).
@@ -328,12 +333,7 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 					wr.RecordedRedirect = kv.Value
 				}
 			}
-			wr.RecordedBody = []byte(e.Response.Content.Text)
-			if e.Response.Content.Encoding == "base64" {
-				if d, err := base64.StdEncoding.DecodeString(e.Response.Content.Text); err == nil {
-					wr.RecordedBody = d
-				}
-			}
+			wr.RecordedBody = recordedAnswer(e)
 		}
 		if kind, name, fields, ok := graphQLOp(body); ok {
 			if kind != "mutation" {
@@ -432,6 +432,9 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 		if k.w.Method == http.MethodPost && k.w.Parent == "" {
 			k.w.PageRead, k.w.PageReadHeader = pageRead(k.w, reads)
 		}
+		if k.w.Action != "" && k.w.PageRead != "" {
+			k.w.Shown = shownIDs(k.w, t, f.Log.Entries[:k.index])
+		}
 		w.Writes = append(w.Writes, k.w)
 	}
 	tries, left := triesFor(w.Writes, reads, creates)
@@ -451,13 +454,7 @@ func seenBefore(entries []harWriteEntry, s string) bool {
 		if strings.Contains(e.Request.URL, s) || e.Request.PostData != nil && e.Request.PostData.Text != nil && strings.Contains(*e.Request.PostData.Text, s) {
 			return true
 		}
-		text := []byte(e.Response.Content.Text)
-		if e.Response.Content.Encoding == "base64" {
-			if d, err := base64.StdEncoding.DecodeString(e.Response.Content.Text); err == nil {
-				text = d
-			}
-		}
-		if bytes.Contains(text, b) {
+		if bytes.Contains(recordedAnswer(e), b) {
 			return true
 		}
 	}
@@ -918,6 +915,9 @@ type WriteReplay struct {
 	StepsSent int
 	// NotSent says why this identity was not sent, or "".
 	NotSent string
+	// Gone: not sent because A's page no longer shows an object the
+	// write names (goneFrom): no replay could show access (issue #119).
+	Gone bool
 	// CleanedUp: A deleted the copy after the replay.
 	CleanedUp bool
 	// CSRFSwapped: the replay carried a CSRF token fetched as its sender.
@@ -942,7 +942,21 @@ type WriteResult struct {
 }
 
 // Gaps names each request an answer to was too large to read (ADR 0087).
-func (r WriteResult) Gaps() []report.Gap { return tooLargeGaps(r.TooLarge) }
+//
+// A replay not sent because its object was gone (Gone) is a gap too, with
+// the fingerprint its finding would have had on origin, so a run
+// comparison lists that finding as not checked again (ADR 0092).
+func (r WriteResult) Gaps(origin string) []report.Gap {
+	gs := tooLargeGaps(r.TooLarge)
+	for _, rp := range r.Replays {
+		if rp.Gone {
+			g := report.URLGap(report.GapObjectGone, rp.Path, rp.Method+rp.op("")+" as "+whoName(rp.Who)+": not tested, account A's page no longer shows the object it names")
+			g.Fingerprint = rp.fingerprint(origin)
+			gs = append(gs, g)
+		}
+	}
+	return gs
+}
 
 // plainCreate: a POST whose path holds no ID and not A's login name, and
 // whose body has no ID-named key with an ID value. B sending it makes B's
@@ -1123,6 +1137,12 @@ func WriteCheck(ctx context.Context, sess *egress.Session, ws []Write, acc Accou
 				}
 				rp.Reads = 2
 				rp.noise, rp.Noisy = o.noise, !o.noiseOK
+				if id := rp.goneFrom(); id != "" {
+					rp.Gone = true
+					rp.NotSent = "account A's page " + pathOf(rp.ReadPath) + " no longer shows the object it names (ID " + id + "), which the recording showed there before the write: A's recording changed or deleted it and SiegeKit could not make a copy, so no replay could show access to it"
+					res.Replays = append(res.Replays, rp)
+					continue
+				}
 			}
 			h := without(sw.Header, session)
 			for k, vs := range sessionOf[who] {
@@ -1311,6 +1331,9 @@ func (r WriteReplay) judge() verdict {
 		return vUndetermined // the write was sent and its answer was a block page
 	}
 	if r.MethodCheck == methodUnclear {
+		if r.keptByRead() {
+			return vRefused
+		}
 		return vUndetermined
 	}
 	if !r.took() {
@@ -1549,6 +1572,21 @@ const (
 	methodUnclear
 )
 
+// keptByRead reports whether a DELETE whose method check proved nothing
+// left account A's object in place: A read the DELETE's own URL twice
+// before and after it, and the read showed no change, with a value that
+// shows A's data matched outside the noise (readUnchanged). The method
+// check compares the sender's own pages, and an outsider's page of A's
+// object holds none of A's data, so it can never prove the method was
+// ignored (issue #119: Porchlet's workspace page answers C's DELETE and
+// GETs with the same not-found page). A PUT or PATCH replays A's own
+// values, so an unchanged read says nothing about it and it stays
+// undetermined.
+func (r WriteReplay) keptByRead() bool {
+	return r.MethodCheck == methodUnclear && r.Method == http.MethodDelete && r.Read &&
+		pathOf(r.ReadPath) == pathOf(r.Sent) && r.read() == readUnchanged
+}
+
 // took reports whether the answer itself says the write was taken: a 2xx
 // answer that reports no refusal inside, or a redirect as A got, and not a
 // page that ignored the method.
@@ -1566,24 +1604,168 @@ func (r WriteReplay) took() bool {
 		r.RecordedStatus >= 300 && r.RecordedStatus < 400 && !toLogin(r.Location) && !echoed(r.Location, r.Sent, r.Body)
 }
 
+// shownIDs are the IDs w's body names at ID-named fields (a JSON body's,
+// a form's or a multipart form's), outside its path and query, that an
+// answer of the target at its page's path held in entries, the recording
+// before w: any method, as a Server Action's answer renders the page
+// (Porchlet's file list was in no GET's answer, only in the upload
+// action's, gate-free trace run 48373642232). An ID that is only in an
+// action's return value makes the write a named gap, never a refutation
+// or a finding.
+func shownIDs(w Write, t *target.URL, entries []harWriteEntry) []string {
+	inURL := map[string]bool{}
+	p, q, _ := strings.Cut(w.Path, "?")
+	for _, seg := range strings.Split(p, "/") {
+		if v, err := url.PathUnescape(seg); err == nil {
+			inURL[v] = true
+		}
+	}
+	if vals, err := url.ParseQuery(q); err == nil {
+		for _, vs := range vals {
+			for _, v := range vs {
+				inURL[v] = true
+			}
+		}
+	}
+	var answers [][]byte // each answer at the page's path, decoded once
+	for _, e := range entries {
+		u, err := url.Parse(e.Request.URL)
+		if err != nil || u.User != nil || u.EscapedPath() != pathOf(w.PageRead) {
+			continue
+		}
+		if o, err := target.Parse(u.Scheme + "://" + u.Host + "/"); err == nil && o.Origin() == t.Origin() {
+			answers = append(answers, recordedAnswer(e))
+		}
+	}
+	var out []string
+	for _, id := range bodyIDs(w) {
+		if !inURL[id] && !slices.Contains(out, id) && slices.ContainsFunc(answers, func(a []byte) bool { return bytes.Contains(a, []byte(id)) }) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// recordedAnswer is a recorded entry's answer body, decoded.
+func recordedAnswer(e harWriteEntry) []byte {
+	if e.Response.Content.Encoding == "base64" {
+		if d, err := base64.StdEncoding.DecodeString(e.Response.Content.Text); err == nil {
+			return d
+		}
+	}
+	return []byte(e.Response.Content.Text)
+}
+
+// bodyIDs are the ID-like values at ID-named fields (idKey, idValue) of
+// w's body: JSON, a form or a multipart form.
+func bodyIDs(w Write) []string {
+	var out []string
+	add := func(k, v string) {
+		if idKey(k) {
+			if id, ok := idValue(v); ok {
+				out = append(out, id)
+			}
+		}
+	}
+	if scope, _, ok := idScope(w.Body); ok {
+		walkIDKeys(scope, 0, func(_ map[string]any, _ string, v string) { out = append(out, v) })
+		return out
+	}
+	mt, params, _ := mime.ParseMediaType(w.Header.Get("Content-Type"))
+	switch mt {
+	case "multipart/form-data":
+		mr := multipart.NewReader(bytes.NewReader(w.Body), params["boundary"])
+		for {
+			part, err := mr.NextPart()
+			if err != nil {
+				break
+			}
+			if part.FileName() == "" {
+				if b, err := io.ReadAll(io.LimitReader(part, 129)); err == nil {
+					add(part.FormName(), string(b))
+				}
+			}
+		}
+	case "application/x-www-form-urlencoded":
+		vals, _ := url.ParseQuery(string(w.Body))
+		for k, vs := range vals {
+			for _, v := range vs {
+				add(k, v)
+			}
+		}
+	}
+	return out
+}
+
+// goneFrom is an ID of Shown that neither of A's two reads of the page
+// before this replay holds, or "": the object A's recording acted on is no
+// longer on the page that showed it, and no copy was made, so nothing the
+// replay does to it could show (issue #119: Porchlet's file delete, whose
+// file A's recording deleted; the upload that made it is a multipart
+// Server Action whose body the HAR file leaves out). Only when both reads
+// got a 2xx: another answer does not show the page.
+func (r WriteReplay) goneFrom() string {
+	if !r.Read || r.Recreated || !ok2xx(r.Before) || !ok2xx(r.Again) {
+		return ""
+	}
+	for _, id := range r.Shown {
+		if !bytes.Contains(r.Before.Body, []byte(id)) && !bytes.Contains(r.Again.Body, []byte(id)) {
+			return id
+		}
+	}
+	return ""
+}
+
 // pageRead is the page a Server Action posts to, for the state rule: the
 // POST's own URL, query included, as Next.js posts to the browser's URL
 // (a ?tab= can show another part of the page; the independent review of
 // PR #99), when A's recording read that path (with A's headers of the
-// first such GET).
+// first such GET). A page load counts, and so does a Next.js navigation
+// (RSC: 1 with no Next-Router-Prefetch), the request a client-side link
+// makes for the same page (issue #119: Porchlet's project page is reached
+// only by a link); A reads it as a page, without the router's headers. A
+// prefetch does not count: it is the route's skeleton and never changes.
 func pageRead(w Write, reads []recordedRead) (string, http.Header) {
+	var nav http.Header
 	for _, rd := range reads {
-		// A page, not an RSC request of it (a Next.js prefetch is the
-		// route's skeleton and never changes).
-		if rd.path == pathOf(w.Path) && ActionReason(rd.path) == "" && rd.header.Get("Rsc") == "" {
-			if ActionReason(w.Path) == "" {
-				return w.Path, rd.header
-			}
-			return rd.path, rd.header
+		if rd.path != pathOf(w.Path) || ActionReason(rd.path) != "" {
+			continue
 		}
+		switch {
+		case rd.header.Get("Rsc") == "":
+			return pageReadPath(w, rd.path), rd.header
+		case nav == nil && navigation(rd.header):
+			nav = pageHeader(rd.header)
+		}
+	}
+	if nav != nil {
+		return pageReadPath(w, pathOf(w.Path)), nav
 	}
 	return "", nil
 }
+
+// pageReadPath is the POST's own URL, or its path alone when its query
+// names an action (ADR 0048).
+func pageReadPath(w Write, p string) string {
+	if ActionReason(w.Path) == "" {
+		return w.Path
+	}
+	return p
+}
+
+// navigation reports whether h is a Next.js client-side navigation's
+// request for a page: RSC: 1 and no prefetch header.
+func navigation(h http.Header) bool {
+	return isRSC(h) && !isPrefetch(h) && h.Get("Next-Router-Segment-Prefetch") == ""
+}
+
+// routerHeaders are the Next.js router's request headers, with the
+// navigation's Accept: with them a GET gets the page's RSC payload,
+// without them its HTML.
+var routerHeaders = map[string]bool{"Rsc": true, "Next-Router-State-Tree": true, "Next-Router-Prefetch": true, "Next-Router-Segment-Prefetch": true, "Next-Url": true, "Next-Hmr-Refresh": true, "Accept": true}
+
+// pageHeader is a navigation's headers as a page load's.
+func pageHeader(h http.Header) http.Header { return without(h, routerHeaders) }
 
 // echoed reports whether a redirect only goes where the request asked: its
 // target is a value of the request's query or form body. Gitea's
@@ -1645,6 +1827,8 @@ func (r WriteReplay) refutedBy() report.RefuteCause {
 		return ""
 	case r.MethodCheck == methodIgnored:
 		return report.RefutedMethodIgnored
+	case r.keptByRead():
+		return report.RefutedByRead
 	case r.Action != "" && r.took() && r.outcomeMatch() != mOther:
 		return report.RefutedByRead
 	}
@@ -1652,13 +1836,15 @@ func (r WriteReplay) refutedBy() report.RefuteCause {
 }
 
 // RecordWriteCandidates records in f each replay of res that SiegeKit
-// refuted (refutedBy), at the recorded write's path (ADR 0090). Write
+// refuted (refutedBy), at the recorded write's path (ADR 0090), with the
+// fingerprint its finding would have had on origin (ADR 0092). Write
 // replays have no inconclusive candidates: an undetermined one is a
-// check-by-hand finding.
-func RecordWriteCandidates(f *report.Finish, res WriteResult) {
+// check-by-hand finding, and one not tested because its object was gone
+// is a gap (Gaps).
+func RecordWriteCandidates(f *report.Finish, origin string, res WriteResult) {
 	for _, r := range res.Replays {
 		if c := r.refutedBy(); c != "" {
-			f.Refute(c, r.Path, r.Method+r.op("")+" as "+whoName(r.Who))
+			f.Refute(c, r.Path, r.Method+r.op("")+" as "+whoName(r.Who), r.fingerprint(origin))
 		}
 	}
 }
@@ -1856,7 +2042,7 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 		}
 		rc, hasC := byC[r.Index]
 		_, cOK := rc.Severity()
-		alsoB := ""
+		alsoB, bAccepted := "", false
 		switch {
 		case r.Who == AsB && hasC && cOK && !(rc.judge() == vUndetermined && sev > mustSev(rc)):
 			continue // folded into C's finding below
@@ -1864,7 +2050,7 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 			for _, rb := range res.Replays {
 				if rb.Who == AsB && rb.Index == r.Index {
 					if bSev, bOK := rb.Severity(); bOK && !(r.judge() == vUndetermined && bSev > sev) {
-						alsoB = " Account B's replay " + rb.tookText() + " as well."
+						alsoB, bAccepted = " Account B's replay "+rb.tookText()+" as well.", rb.judge() == vAccepted
 						if bSev > sev && r.judge() == vAccepted { // B's proof lifts only a C replay that was accepted
 							// B's replay showed the change; C's did not.
 							sev, r = bSev, rb
@@ -1903,14 +2089,22 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 		if r.Recreated {
 			obj = "a copy of account A's object that SiegeKit made first with A's recorded create"
 		}
-		cwe := "CWE-862"
-		if hasID(r.Path) {
-			cwe = "CWE-639"
+		cwe := cweFor(r.Who == AsNoLogin, r.Path)
+		// An undetermined replay proved nothing either way: its finding
+		// says what may be, not what likely is (issue #119). B's accepted
+		// replay, folded in, shows another account can; whether any
+		// logged-in account can still rests on C's.
+		likely, title, noLoginTitle := "can likely", "Another account can change this data", "Data can be changed with no login"
+		if r.judge() == vUndetermined {
+			likely, title, noLoginTitle = "may be able to", "Another account may be able to change this data", "Data may be changeable with no login"
+			if bAccepted {
+				title = "Another account can change this data"
+			}
 		}
 		switch {
 		case alsoB != "" || r.Who == AsC:
-			f.RuleID, f.Title, f.CWEs = "cross-account-write", "Another account can change this data", []string{cwe}
-			f.Message = fmt.Sprintf("%s %s, %s as account C (%s, an account outside every space account A shares) on %s, %s (status %d). Any logged-in account can likely change or delete account A's data: broken access control (OWASP API1 and API5).%s %s", r.Method, label, how, SessionEnvC, obj, rc.tookText(), rc.Answer.Status, alsoB, proof)
+			f.RuleID, f.Title, f.CWEs = "cross-account-write", title, []string{cwe}
+			f.Message = fmt.Sprintf("%s %s, %s as account C (%s, an account outside every space account A shares) on %s, %s (status %d). Any logged-in account %s change or delete account A's data: broken access control (OWASP API1 and API5).%s %s", r.Method, label, how, SessionEnvC, obj, rc.tookText(), rc.Answer.Status, likely, alsoB, proof)
 		case r.Who == AsB && res.CTested && cWorks && hasC && rc.cRefused() && !res.noLoginChanged(r.Index):
 			f.Severity, f.RuleID, f.Title, f.CWEs = findings.Low, "b-only-write", "Only account B can change this data", []string{cwe}
 			f.Message = fmt.Sprintf("%s %s, %s as account B on %s, %s (status %d), while account C (%s, an account outside every space account A shares) was refused (status %d). B has access C lacks: expected if B is a member of a space A shares with it, such as a group, team, project or conversation; a flaw if B should not have it, such as a role or group the app trusts wrongly. Check it by hand. %s", r.Method, label, how, obj, took, r.Answer.Status, SessionEnvC, rc.Answer.Status, proof)
@@ -1936,10 +2130,10 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 					note = fmt.Sprintf(" Account C was not compared: its replay got no clear answer (%s).", answerText(rc.Answer))
 				}
 			}
-			f.RuleID, f.Title, f.CWEs = "cross-account-write", "Another account can change this data", []string{cwe}
-			f.Message = fmt.Sprintf("%s %s, %s as account B on %s, %s (status %d). Account B can likely change or delete account A's data: broken access control (OWASP API1 and API5). %s%s", r.Method, label, how, obj, took, r.Answer.Status, proof, note)
+			f.RuleID, f.Title, f.CWEs = "cross-account-write", title, []string{cwe}
+			f.Message = fmt.Sprintf("%s %s, %s as account B on %s, %s (status %d). Account B %s change or delete account A's data: broken access control (OWASP API1 and API5). %s%s", r.Method, label, how, obj, took, r.Answer.Status, likely, proof, note)
 		default:
-			f.RuleID, f.Title, f.CWEs = "no-login-write", "Data can be changed with no login", []string{"CWE-306"}
+			f.RuleID, f.Title, f.CWEs = "no-login-write", noLoginTitle, []string{cwe}
 			f.Message = fmt.Sprintf("%s %s, %s with no login on %s, %s (status %d). Anyone may be able to change this data: missing authentication (OWASP API2). %s", r.Method, label, how, obj, took, r.Answer.Status, proof)
 		}
 		// The verdict follows the proof above (ADR 0089): only A's read
@@ -1959,6 +2153,14 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 		out[i].ComputeFingerprint()
 	}
 	return out
+}
+
+// fingerprint is the fingerprint r's finding has, or would have had: a
+// refuted or untested replay carries it, so a run comparison tells it from
+// a fixed one (ADR 0092). The rules of one sender share it (the key holds
+// the weakness, not the rule).
+func (r WriteReplay) fingerprint(origin string) string {
+	return findings.FingerprintAt(origin+pathOf(r.Path), cweFor(r.Who == AsNoLogin, r.Path), actionVariant(r.Write))
 }
 
 // replayOf is the sent replay of write i as who, or nil.
@@ -1985,10 +2187,16 @@ func (r WriteResult) WriteSummary(w *Writes) string {
 			low++
 		}
 	}
-	var acceptedOps, undeterminedOps, recreatedAt, notSent, notSentUndetermined, recreateFailed []string
+	var acceptedOps, undeterminedOps, recreatedAt, notSent, notSentUndetermined, recreateFailed, gone []string
+	goneN := 0
 	for _, rp := range r.Replays {
 		if rp.NotSent != "" {
 			op := rp.Method + " " + rp.op(pathOf(rp.Path))
+			if rp.Gone {
+				goneN++
+				gone = appendOnce(gone, op)
+				continue
+			}
 			if c := r.replayOf(AsC, rp.Index); c != nil && c.judge() == vUndetermined {
 				notSentUndetermined = appendOnce(notSentUndetermined, op)
 			} else {
@@ -2072,8 +2280,12 @@ func (r WriteResult) WriteSummary(w *Writes) string {
 	if len(r.PlainCreates) > 0 {
 		notes = append(notes, "not sent as "+accountsName(r)+" because they make a new object that names no ID or login: "+strings.Join(r.PlainCreates, ", "))
 	}
+	if goneN > 0 {
+		notes = append(notes, fmt.Sprintf("%d replay(s) not tested, because account A's page no longer shows the object they name (A's recording changed or deleted it, and SiegeKit could not make a copy), listed under the gaps: %s", goneN, strings.Join(gone, ", ")))
+	}
 	if len(notSent) > 0 {
-		// Only B can be left out: no login goes first and C second.
+		// Only B can be left out for another sender's replay: no login
+		// goes first and C second.
 		notes = append(notes, "not sent as account B, because account C's replay was accepted on A's recorded object: "+strings.Join(notSent, ", "))
 	}
 	if len(notSentUndetermined) > 0 {

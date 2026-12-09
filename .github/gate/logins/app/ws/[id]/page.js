@@ -13,7 +13,7 @@ export default async function Workspace({ params }) {
   return (<main><h1>{w.name}</h1>
     <p>Topic: {w.topic || 'none'}</p><p>{w.archived ? 'Archived' : 'Active'}</p>
     <p>Members: {w.members.join(', ') || 'none'}</p><p>Notes: {w.notes.length}</p><p>Feedback: {w.feedback}</p>
-    <Link href={'/ws/' + id + '/notes'}>Notes</Link> <Link href={'/p/' + id}>Public page</Link> <Link href="/ws">Workspaces</Link>
+    <Link href={'/ws/' + id + '/notes'}>Notes</Link> <Link href={'/p/' + id}>Public page</Link> <Link href={'/f/' + id}>Files</Link> <Link href="/ws">Workspaces</Link>
     {owner && <>
       <ActionForm action={rename} id={id} name="rename" label="Rename" fields={['name']} />
       <ActionForm action={archive} id={id} name="archive" label={w.archived ? 'Restore' : 'Archive'} />

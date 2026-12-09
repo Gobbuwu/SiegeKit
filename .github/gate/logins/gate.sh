@@ -269,17 +269,26 @@ SH
   # DELETE of /y are undetermined mediums (low for B) to check by hand.
   # ADR 0074 item 15 (gate runs 46477317957 and 46768249191, the same list
   # on all 4 platforms): with the control's swapped IDs mapped back, the
-  # /ws, /y and /z pages hold no data A's control lacks, so C's DELETE of
-  # each is an undetermined medium (the method check proves nothing), and
-  # B's low read of /z merges into the medium at the same URL (the
-  # plugin's result still counts it: "1 only by account B (low)").
+  # /ws, /y and /z pages hold no data A's control lacks, so the method
+  # check proves nothing for C's DELETE of each. ADR 0092 (gate run
+  # 48375269246, the same list on all 4 platforms): A's read of /ws and /z
+  # shows A's data unchanged after C's DELETE, so those two are refuted
+  # (refused-by-read) and B's low read of /z stands alone; /y's per-render
+  # values leave A's read undetermined, so its DELETE stays a medium. The
+  # files page (/f, reached only by a link: A reads it from the recorded
+  # navigation request): pin-keep is flawed for any account that can see
+  # the workspace, so B's pin is low (b-only-write) and C's is refused;
+  # add-file is owner-only and refused; delete-scratch names a file A's
+  # recording deleted, so its 3 replays are object-gone gaps, not sent.
   local got want
   # Server Actions are named by their form (the recorder's map): a clean
   # build gives them new IDs.
   got=$(jq -c --slurpfile f "$W/a.har.forms.json" '[.findings[] | "\(.severity) \(.ruleId) \(.message | (capture("^(?<m>[A-Z]+) (?<p>[^ ]+)(?<a> \\(Server Action[^)]*\\))?") // {m: "UNPARSED", p: .[0:60]}) | "\(.m) \(.p)\(.a // "")" | gsub("[0-9a-f]{8}-[0-9a-f-]{27}"; "ID") | gsub("Server Action (?<x>[0-9a-f]{40,})"; "Server Action \($f[0][.x] // "UNKNOWN")"))"] | sort' "$W/report-ws/report.json")
-  want='["high cross-account-read GET /ws/ID/notes","high cross-account-write POST /p/ID (Server Action feedback)","high cross-account-write POST /ws/ID (Server Action note)","high cross-account-write POST /y/ID (Server Action y1)","high cross-account-write POST /y/ID (Server Action y3)","high cross-account-write POST /y/ID (Server Action y4)","high cross-account-write POST /z/ID (Server Action z8)","high no-login-write POST /p/ID (Server Action feedback)","medium cross-account-write DELETE /ws/ID,","medium cross-account-write DELETE /y/ID,","medium cross-account-write DELETE /z/ID,","medium cross-account-write POST /ws/ID (Server Action webhook)","medium cross-account-write POST /y/ID (Server Action y2)","medium cross-account-write POST /y/ID (Server Action y5)","medium cross-account-write POST /z/ID (Server Action z5)","medium cross-account-write POST /z/ID (Server Action z6)","medium cross-account-write POST /z/ID (Server Action z7)","medium cross-account-write POST /z/ID (Server Action z9)","medium no-login-write POST /y/ID (Server Action y1)","medium no-login-write POST /y/ID (Server Action y2)","medium no-login-write POST /y/ID (Server Action y3)","medium no-login-write POST /y/ID (Server Action y4)","medium no-login-write POST /y/ID (Server Action y5)"]'
+  want='["high cross-account-read GET /ws/ID/notes","high cross-account-write POST /p/ID (Server Action feedback)","high cross-account-write POST /ws/ID (Server Action note)","high cross-account-write POST /y/ID (Server Action y1)","high cross-account-write POST /y/ID (Server Action y3)","high cross-account-write POST /y/ID (Server Action y4)","high cross-account-write POST /z/ID (Server Action z8)","high no-login-write POST /p/ID (Server Action feedback)","low b-only-read GET /z/ID","low b-only-write POST /f/ID (Server Action pin-keep)","medium cross-account-write DELETE /y/ID,","medium cross-account-write POST /ws/ID (Server Action webhook)","medium cross-account-write POST /y/ID (Server Action y2)","medium cross-account-write POST /y/ID (Server Action y5)","medium cross-account-write POST /z/ID (Server Action z5)","medium cross-account-write POST /z/ID (Server Action z6)","medium cross-account-write POST /z/ID (Server Action z7)","medium cross-account-write POST /z/ID (Server Action z9)","medium no-login-write POST /y/ID (Server Action y1)","medium no-login-write POST /y/ID (Server Action y2)","medium no-login-write POST /y/ID (Server Action y3)","medium no-login-write POST /y/ID (Server Action y4)","medium no-login-write POST /y/ID (Server Action y5)"]'
   echo "  findings: $got"
   if [ "$got" != "$want" ]; then echo "  FAIL: not the known answers"; return 1; fi
+  jq -e '[.plugins[] | select(.id == "access-control-write") | ([(.refuted // [])[] | select(.cause == "refused-by-read" and .detail == "DELETE as account C" and (.path | test("^/(ws|z)/[0-9a-f-]{36}$")) and .fingerprint != null)] | length == 2) and ([(.gaps // [])[] | select(.cause == "object-gone" and (.path | test("^/f/[0-9a-f-]{36}$")) and .fingerprint != null)] | length == 3) and .gapCount == 3] | . == [true]' "$W/report-ws/report.json" >/dev/null ||
+    { echo "  FAIL: not C's DELETE of /ws and /z refuted by A's read, and the 3 object-gone gaps of /f"; jq -c '.plugins[] | select(.id == "access-control-write") | {refuted, gaps, gapCount}' "$W/report-ws/report.json"; return 1; }
   jq -e '[.plugins[] | select(.id == "access-control" and (.result | test("; [0-9]+ Next.js router prefetch\\(es\\) \\(Next-Router-Prefetch: 1\\) not compared")))] | length == 1' "$W/report-ws/report.json"
   # The two true read leaks card 9 lost (C's RSC read of /latest, B's read
   # of /y) are listed as reads that proved nothing (ADR 0074 item 14), with

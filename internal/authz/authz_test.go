@@ -315,7 +315,7 @@ func TestCheck(t *testing.T) {
 	}
 	// The logged-out whoami has A's form with other values: refuted, and
 	// listed (ADR 0090).
-	if p := lineOf(res, "alice@x.test"); p.RefutedCount() != 1 || p.InconclusiveCount() != 0 || !slices.Equal(p.Refuted(), []report.Candidate{{Cause: "other-data", Path: "/rest/user/whoami", Detail: "GET as no login"}}) {
+	if p := lineOf(res, "alice@x.test"); p.RefutedCount() != 1 || p.InconclusiveCount() != 0 || !slices.Equal(bare(t, p.Refuted()), []report.Candidate{{Cause: "other-data", Path: "/rest/user/whoami", Detail: "GET as no login"}}) {
 		t.Errorf("refuted %+v, inconclusive %+v", p.Refuted(), p.Inconclusive())
 	}
 	// Without --har-user, no-login reads are not reported.
@@ -719,7 +719,7 @@ func TestTooLargeAnswersAreGaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(wres.Gaps(), want) {
-		t.Errorf("write gaps %+v", wres.Gaps())
+	if !slices.Equal(wres.Gaps(""), want) {
+		t.Errorf("write gaps %+v", wres.Gaps(""))
 	}
 }

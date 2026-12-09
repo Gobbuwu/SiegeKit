@@ -519,7 +519,7 @@ func HostBlocked(f *report.Finish, b *egress.Block, fs []findings.Finding) []fin
 	kept := fs[:0:0]
 	for _, x := range fs {
 		if slices.ContainsFunc(x.Answers, func(a findings.Answer) bool { return b.Matches(a.Status, a.Length) }) {
-			f.DropBlockPage(x.Location.URI, x.RuleID)
+			f.DropBlockPage(x)
 			continue
 		}
 		kept = append(kept, x)

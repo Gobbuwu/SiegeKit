@@ -200,15 +200,41 @@ func Compare(prev, cur *report.Run) Diff {
 			ranInCur[p.ID] = true
 		}
 	}
-	refutedInCur := map[string]bool{}
+	// Candidates and gaps that stand where a finding was (ADR 0092): a
+	// refuted one makes it refuted; an inconclusive one, or a gap such as
+	// a write not tested, leaves it open (still). A tool's fingerprint can
+	// be shared by rules (ZAP's is the URL and the CWE), so its rule is
+	// part of the key; a candidate of SiegeKit's own checks has no rule,
+	// and its check's ID is the key's other half instead. A check lists
+	// every finding its candidates and gaps stand for, past MaxGaps too
+	// (report.listOnce). A finding with one candidate open and another
+	// refuted (C refused, B not tested) was not checked again in full, so
+	// open wins.
+	type key struct{ rule, check, fp string } // rule, or check when no rule
+	refutedInCur, openInCur := map[key]bool{}, map[key]bool{}
+	mark := func(m map[key]bool, check, rule, fp string) {
+		if fp == "" {
+			return
+		}
+		if rule != "" {
+			check = ""
+		}
+		m[key{rule, check, fp}] = true
+	}
 	for _, p := range cur.Plugins {
 		for _, c := range p.Refuted() {
-			if c.Fingerprint != "" {
-				// A tool's fingerprint can be shared by rules (ZAP's is
-				// the URL and the CWE), so the rule is part of the key.
-				refutedInCur[c.Rule+"\x00"+c.Fingerprint] = true
-			}
+			mark(refutedInCur, p.ID, c.Rule, c.Fingerprint)
 		}
+		for _, c := range p.Inconclusive() {
+			mark(openInCur, p.ID, c.Rule, c.Fingerprint)
+		}
+		for _, g := range p.Gaps() {
+			mark(openInCur, p.ID, "", g.Fingerprint)
+		}
+	}
+	in := func(m map[key]bool, f findings.Finding) bool {
+		return m[key{rule: f.RuleID, fp: f.Fingerprint}] ||
+			slices.ContainsFunc(f.Sources, func(s findings.Source) bool { return m[key{check: s.Plugin, fp: f.Fingerprint}] })
 	}
 	curKeys, prevKeys := keysOf(cur.Findings), keysOf(prev.Findings)
 	inCur, inPrev := set(curKeys), set(prevKeys)
@@ -224,7 +250,9 @@ func Compare(prev, cur *report.Run) Diff {
 			}
 		}
 		switch {
-		case recheck && refutedInCur[f.RuleID+"\x00"+f.Fingerprint]:
+		case recheck && in(openInCur, f):
+			d.Still = append(d.Still, f)
+		case recheck && in(refutedInCur, f):
 			d.Refuted = append(d.Refuted, f)
 		case recheck:
 			d.Fixed = append(d.Fixed, f)

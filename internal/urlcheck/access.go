@@ -111,7 +111,7 @@ var authzCheck = &Check{
 		} else {
 			fs = authz.Findings(s.Target.Origin(), res, s.HARUser)
 			f.SetResult(res.Summary(h, s.HARUser, authz.Count(res, s.HARUser)))
-			authz.RecordCandidates(f, res, s.HARUser)
+			authz.RecordCandidates(f, s.Target.Origin(), res, s.HARUser)
 			f.Ran(len(fs))
 		}
 		return f, s.end(ctx, u, f, fs), nil
@@ -182,14 +182,14 @@ var writeCheck = &Check{
 		if ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}
-		f.AddGaps(res.Gaps()...)
+		f.AddGaps(res.Gaps(s.Target.Origin())...)
 		var fs []findings.Finding
 		if err != nil && !egress.IsBlocked(err) {
 			f.Fail("", err.Error())
 		} else {
 			fs = authz.WriteFindings(s.Target.Origin(), res)
 			f.SetResult(res.WriteSummary(s.Writes))
-			authz.RecordWriteCandidates(f, res)
+			authz.RecordWriteCandidates(f, s.Target.Origin(), res)
 			f.Ran(len(fs))
 		}
 		return f, s.end(ctx, u, f, fs), nil
