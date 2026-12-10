@@ -17,6 +17,12 @@ if [ "$engine" != "podman" ] && [ "$engine" != "docker" ]; then
 	exit 2
 fi
 
+extra=()
+if [ "$engine" = "podman" ]; then
+	# Match Docker's read-only rootfs without implicit writable /run or /var/tmp (ADR 0039).
+	extra=(--read-only-tmpfs=false)
+fi
+
 # Explicit list of gate test-target folders (ADR 0080).
 fixtures=(.github/gate)
 # Shipped dependency files that must be in the blocking scan.
@@ -38,10 +44,11 @@ for wait_s in 1 2 4 0; do
 done
 [ "$pulled" -eq 1 ] || { echo "osv-scan: could not pull $IMG" >&2; exit 1; }
 
-# Verify the pinned image reports the expected version before scanning.
-ver=$("$engine" run --rm --network=none --user 65532:65532 --read-only \
+# Verify the pinned image reports the exact expected version before scanning.
+ver=$("$engine" run --rm --pull=never --network=none --user 65532:65532 \
+	--read-only "${extra[@]}" -e HOME=/tmp \
 	--cap-drop=ALL --security-opt=no-new-privileges "$IMG" --version 2>&1)
-if ! printf '%s\n' "$ver" | grep -Fq "osv-scanner version: $WANT_VERSION"; then
+if ! printf '%s\n' "$ver" | grep -Fxq "osv-scanner version: $WANT_VERSION"; then
 	echo "osv-scan: unexpected version output (want $WANT_VERSION): $ver" >&2
 	exit 1
 fi
@@ -57,6 +64,8 @@ for d in "${fixtures[@]}"; do
 	exclude+=(":(exclude,literal)$d")
 done
 
+# $work stays 0700 (private to the invoking user); JSON output is written by
+# redirecting stdout on the host so no world-writable bind mount is needed.
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/deps" "$work/fixtures" "$work/out"
@@ -71,24 +80,24 @@ for f in "${shipped[@]}"; do
 	[ -f "$work/deps/$f" ] || { echo "osv-scan: $f is not in the blocking dependency scan" >&2; exit 1; }
 done
 
-# Make the private temp directories readable/writable by the non-root container user (65532).
-chmod 0755 "$work"
 chmod -R a+rX "$work/deps" "$work/fixtures"
-chmod 0777 "$work/out"
 
 run_osv() {
-	local src=$1 out_name=$2
-	"$engine" run --rm --user 65532:65532 --read-only \
+	local src=$1 out_file=$2
+	"$engine" run --rm --pull=never --user 65532:65532 \
+		--read-only "${extra[@]}" \
 		--tmpfs /tmp:rw,nosuid,nodev,noexec,size=256m \
+		-e HOME=/tmp \
 		--cap-drop=ALL --security-opt=no-new-privileges \
-		-v "$src:/src:ro" -v "$work/out:/out:rw" \
-		"$IMG" scan source --recursive --no-resolve --no-call-analysis=all --allow-no-lockfiles \
-		--format=json --output-file="/out/$out_name" /src
+		-v "$src:/src:ro" \
+		"$IMG" scan source --recursive --no-resolve --no-call-analysis=all \
+		--format=json /src >"$out_file"
 }
 
-# Blocking scan on shipped files: any vulnerability (exit 1) or scanner error fails CI.
+# Blocking scan on shipped files: any vulnerability (exit 1), zero lockfiles
+# (exit 128), or scanner error fails CI.
 deps_code=0
-run_osv "$work/deps" "deps.json" || deps_code=$?
+run_osv "$work/deps" "$work/out/deps.json" || deps_code=$?
 echo "osv-scan deps: exit code $deps_code"
 [ -s "$work/out/deps.json" ] || { echo "osv-scan deps: missing report" >&2; exit 1; }
 if [ "$deps_code" -ne 0 ]; then
@@ -97,9 +106,9 @@ if [ "$deps_code" -ne 0 ]; then
 fi
 
 # Non-blocking scan on gate test fixtures: exit 0 (clean) or 1 (vulns found) allowed;
-# any other exit code (scanner/API/config failure) fails CI.
+# any other exit code (including 128 no-lockfiles) fails CI.
 fix_code=0
-run_osv "$work/fixtures" "fixtures.json" || fix_code=$?
+run_osv "$work/fixtures" "$work/out/fixtures.json" || fix_code=$?
 echo "osv-scan fixtures: exit code $fix_code"
 [ -s "$work/out/fixtures.json" ] || { echo "osv-scan fixtures: missing report" >&2; exit 1; }
 if [ "$fix_code" -ne 0 ] && [ "$fix_code" -ne 1 ]; then
@@ -108,15 +117,20 @@ if [ "$fix_code" -ne 0 ] && [ "$fix_code" -ne 1 ]; then
 fi
 
 n=$(jq '[.results[]?.packages[]?.groups[]?] | length' "$work/out/fixtures.json")
+if [ "$fix_code" -eq 1 ] && [ "$n" -eq 0 ]; then
+	echo "osv-scan fixtures: exit 1 but 0 advisory groups parsed" >&2
+	exit 1
+fi
 echo "osv-scan: $n advisory group(s) in the gate's test targets (not failing; ADR 0080)"
 if [ "$n" -gt 0 ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
 	jq -r 'def d: gsub("%";"%25") | gsub("\r";"%0D") | gsub("\n";"%0A");
 		def p: d | gsub(":";"%3A") | gsub(",";"%2C");
 		.results[]? as $r |
-		($r.source.path | ltrimstr("/src/")) as $path |
+		(($r.source.path // "") | ltrimstr("/src/")) as $path |
 		$r.packages[]? as $pkg |
 		$pkg.groups[]? as $g |
 		($g.ids[0] // "unknown") as $id |
-		"::warning file=\($path | p),line=1,title=\("test target advisory " + $id | p)::\($pkg.package.name + "@" + $pkg.package.version + " (" + $id + ") (never shipped, does not fail CI; ADR 0080)" | d)"' \
+		(($pkg.package.name // "unknown") + "@" + ($pkg.package.version // $pkg.package.commit // "unknown")) as $coord |
+		"::warning file=\($path | p),line=1,title=\("test target advisory " + $id | p)::\($coord + " (" + $id + ") (never shipped, does not fail CI; ADR 0080)" | d)"' \
 		"$work/out/fixtures.json"
 fi
