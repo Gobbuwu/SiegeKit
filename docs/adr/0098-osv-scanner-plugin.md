@@ -24,7 +24,8 @@ Four tool-specific constraints shape how OSV-Scanner fits into SiegeKit's offlin
    - Pass `--offline --local-db-path {data} --no-call-analysis=all --allow-no-lockfiles` plus `--x-disable-plugins` for `sbom`, `cpp/conanlock`, `os/apk`, and `os/dpkg` so offline scans never invoke `go` on a read-only rootfs, exit `0` with an empty report on lockfile-less repositories, and do not fail on ecosystems deferred to M3.
 2. **Offline database update (`internal/runner/data.go`):**
    - When updating `osv-scanner`, `updateOne` writes a read-only `osv-scanner-custom.json` inside `sandbox.Spec.InputDir` (`/siegekit/input`) listing synthetic stub packages (`siegekit-offline-db-stub@0.0.0`) for the 15 verified HTTP-200 source/lockfile ecosystems (~301 MiB total): `CRAN`, `GitHub Actions`, `Go`, `Hackage`, `Hex`, `Maven`, `NuGet`, `OSS-Fuzz`, `Packagist`, `Pub`, `PyPI`, `RubyGems`, `SwiftURL`, `crates.io`, and `npm` (excluding `ConanCenter`, which has no offline zip, and deferring OS/distro/GIT feeds to M3).
-   - Forward `m.Run.Env` into `sandbox.Spec.Env` during updates, and after a successful update walk the staging directory (skipping symlinks) to normalize directories to `0755` and regular files to `0644` inside the `0700` data root.
+   - Forward `m.Run.Env` into `sandbox.Spec.Env` during updates.
+   - Because `osv-scalibr` creates subdirectories mode `0750` and rootless engines (Podman) map container UIDs to subordinate host UIDs (preventing host-side `chmod` or `os.RemoveAll`), `sandbox.withWaiter` passes `--open-data=<DataMount>` to `siegekit-waiter` on writable plugin data updates (`s.DataWritable && s.Entrypoint == ""`). After reaping the tool inside the container's user namespace, `siegekit-waiter` walks `<DataMount>` (skipping the mountpoint itself and symlinks) and sets subdirectories to `0777` and regular files to `0644` inside the `0700` host data root (mounted `,readonly` in scans).
 3. **JSON parser (`internal/osv`, `output.parser: "osv-json"`):**
    - Enforce `MaxSize`, single top-level JSON object with required `"results"` field, and no trailing tokens (threat model T7).
    - Emit one finding per `groups` entry (falling back to one per `vulnerabilities` entry when `groups` is absent), setting `Verdict: findings.Tool`, `StartLine: 1`, and relative URI via `sarif.RelURI`.
@@ -33,13 +34,15 @@ Four tool-specific constraints shape how OSV-Scanner fits into SiegeKit's offlin
    - Add `FuzzOSV` to `.github/workflows/ci.yml`.
 4. **Self-scan update (`.github/self-scan.sh`):**
    - Switch `deps`, `code`, and `fixtures` from `--only trivy` / `--skip trivy` to `--only sca` / `--skip sca` and require both `trivy` and `osv-scanner` to report `status == "ran"` in `deps` and `fixtures`.
+5. **Go 1.27.5 security patch (ADR 0008 vulnerability exception):**
+   - Bump `GO_VERSION` in `.github/workflows/ci.yml` and `.github/workflows/gate.yml` and `waiterbin.GoVersion` from `1.27.4` to `1.27.5` (with regenerated `waiterbin/bin/*`) to resolve `GO-2026-7037`..`GO-2026-7049` published to `vuln.go.dev` on 2026-12-10, and enforce workflow/`waiterbin.GoVersion` alignment in `docs/workflows_test.go`.
 
 ## Evidence
 
 | Claim | Backed by |
 | --- | --- |
 | `osv.ToFindings` promotes `CVE-...` to primary `RuleID`, validates/sorts/caps `Aliases`, maps CVSS & string severities, extracts CWEs/fixed versions/HTTPS HelpURIs, appends `trivy.DevNote` for dev-only groups, rejects malformed/oversize/trailing input, and sets `findings.Tool` | `TestToFindings`, `TestNothingFound`, `TestRejects`, `TestAliases`, `FuzzOSV` (`internal/osv/osv_test.go`), `TestEveryFindingHasAVerdict` (`internal/findings`), and `TestRecordedToolOutput/osv-scanner` (`internal/runner/golden_test.go`). |
-| Offline update writes only the 15 source/lockfile ecosystems via `InputDir`, forwards `Run.Env`, and normalizes `0750`/`0600` permissions while skipping symlinks | `TestUpdateOSVScanner` (`internal/runner/data_test.go`). |
+| Offline update writes only the 15 source/lockfile ecosystems via `InputDir`, forwards `Run.Env`, and `siegekit-waiter --open-data` opens container-created subdirectories/files inside the container userns while skipping symlinks | `TestUpdateOSVScanner` (`internal/runner/data_test.go`), `TestWithWaiter` (`internal/sandbox/waiter_test.go`), `TestOpenDataTree` (`internal/waiter/waiter_test.go`), and `TestEmbeddedMatchesSource` (`internal/waiterbin`). |
 | Live container version check, waiter counters, planted vulnerable lockfile detection, self-scan, and 20-repo 4-leg gate parity | Verified in PR 2 CI (`TestPinnedImageVersions`, `TestContainerWaiterInEveryImage`, `TestBuiltinPluginsFindPlantedIssues`, `.github/self-scan.sh`, `FuzzOSV`) and 20-repo `Real-repo gate` across Podman/Docker × amd64/arm64 (recorded in `docs/milestones/M2.md`). |
 
 ## Consequences

@@ -176,22 +176,13 @@ func TestUpdateOSVScanner(t *testing.T) {
 				gotEcosystems = append(gotEcosystems, p.Package.Ecosystem)
 			}
 		}
-		// Simulate osv-scalibr creating a 0750 subdir and 0600 db file plus a symlink.
 		sub := filepath.Join(s.DataDir, "osv-scalibr")
-		if err := os.MkdirAll(sub, 0o750); err != nil {
+		if err := os.MkdirAll(sub, 0o755); err != nil {
 			return nil, err
 		}
-		if err := os.Chmod(sub, 0o750); err != nil {
+		if err := os.WriteFile(filepath.Join(sub, "npm.zip"), []byte("zip"), 0o644); err != nil {
 			return nil, err
 		}
-		dbFile := filepath.Join(sub, "npm.zip")
-		if err := os.WriteFile(dbFile, []byte("zip"), 0o600); err != nil {
-			return nil, err
-		}
-		if err := os.Chmod(dbFile, 0o600); err != nil {
-			return nil, err
-		}
-		_ = os.Symlink(filepath.Join(root, "outside"), filepath.Join(sub, "link"))
 		return &sandbox.Result{Status: sandbox.Completed}, nil
 	}}
 	res, err := Update(context.Background(), write, []*manifest.Manifest{&cp}, root, t.TempDir(), sandbox.Egress{})
@@ -210,11 +201,7 @@ func TestUpdateOSVScanner(t *testing.T) {
 	if slices.Contains(gotEcosystems, "ConanCenter") {
 		t.Errorf("ConanCenter must not be in stub ecosystems")
 	}
-	sub := filepath.Join(root, "osv-scanner", "osv-scalibr")
-	if st, err := os.Stat(sub); err != nil || st.Mode().Perm() != 0o755 {
-		t.Errorf("subdir mode = %v (%v), want 0755", st, err)
-	}
-	if st, err := os.Stat(filepath.Join(sub, "npm.zip")); err != nil || st.Mode().Perm() != 0o644 {
-		t.Errorf("file mode = %v (%v), want 0644", st, err)
+	if b, err := os.ReadFile(filepath.Join(root, "osv-scanner", "osv-scalibr", "npm.zip")); err != nil || string(b) != "zip" {
+		t.Errorf("stored db: %q %v", b, err)
 	}
 }

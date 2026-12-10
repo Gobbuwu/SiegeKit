@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
   GOVULNCHECK_VERSION: "v1.9.0"
   # staticcheck 2026.2.2 and deadcode from golang.org/x/tools v0.52.0,
   # pinned by module version (checked against sum.golang.org by go run).

@@ -169,9 +169,6 @@ func updateOne(ctx context.Context, ex Executor, m *manifest.Manifest, root, wor
 	case res.Status == sandbox.Failed || res.ExitCode != 0:
 		return fmt.Errorf("update failed (exit code %d): %s", res.ExitCode, lastLine(res.Stderr))
 	}
-	if err := makeTreeReadable(fresh); err != nil {
-		return err
-	}
 	size, files, err := treeSize(fresh)
 	if err != nil {
 		return err
@@ -308,25 +305,4 @@ func writeOSVUpdateStub(work string) (string, error) {
 		return "", err
 	}
 	return dir, nil
-}
-
-// makeTreeReadable normalizes permissions on downloaded data directories and
-// regular files (skipping symlinks) so any non-root container user can read
-// them during read-only scans (osv-scalibr creates subdirectories mode 0750).
-func makeTreeReadable(dir string) error {
-	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		if d.IsDir() {
-			return os.Chmod(p, 0o755) // #nosec G302 -- inside 0700 data root, readable by read-only scan containers
-		}
-		if d.Type().IsRegular() {
-			return os.Chmod(p, 0o644) // #nosec G302 -- inside 0700 data root, readable by read-only scan containers
-		}
-		return nil
-	})
 }

@@ -41,6 +41,49 @@ func TestStatValue(t *testing.T) {
 	}
 }
 
+func TestOpenDataTree(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(root, "osv-scalibr")
+	if err := os.Mkdir(sub, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sub, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(sub, "npm.zip")
+	if err := os.WriteFile(db, []byte("zip"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(db, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(sub, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := openDataTree(root); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(root); err != nil || st.Mode().Perm() != 0o700 {
+		t.Errorf("root mode changed: %v %v", st, err)
+	}
+	if st, err := os.Stat(sub); err != nil || st.Mode().Perm() != 0o777 {
+		t.Errorf("subdir mode = %v (%v), want 0777", st, err)
+	}
+	if st, err := os.Stat(db); err != nil || st.Mode().Perm() != 0o644 {
+		t.Errorf("file mode = %v (%v), want 0644", st, err)
+	}
+	if st, err := os.Stat(outside); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("symlink target mode changed: %v %v", st, err)
+	}
+}
+
 // FuzzStatus feeds hostile status files to the parser: the tool can write
 // the file, so it is untrusted (threat model T30).
 func FuzzStatus(f *testing.F) {

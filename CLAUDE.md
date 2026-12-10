@@ -9,7 +9,7 @@ SiegeKit is a free, local security test runner (Go, Linux and macOS first, Windo
 2. Fix the root cause and the whole class of failure, not one instance. Trace any failure without a known cause until it is understood. Never re-run or patch "until it works".
 3. Ask the maintainer before any step that can't be undone: merges, settings, releases, installs, messages outside the repo.
 
-## Commands (what CI runs; Go 1.27.4)
+## Commands (what CI runs; Go 1.27.5)
 ```sh
 test -z "$(gofmt -l .)"
 go vet ./...
@@ -18,7 +18,7 @@ go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 go run golang.org/x/tools/cmd/deadcode@v0.52.0 ./...
 go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 go build -o /tmp/siegekit ./cmd/siegekit && .github/self-scan.sh /tmp/siegekit /tmp/self-report   # self-scan (ADR 0080): any finding in code or shipped deps fails CI
-GOTOOLCHAIN=go1.27.4 go generate ./internal/waiterbin   # after changing internal/waiter or cmd/siegekit-waiter
+GOTOOLCHAIN=go1.27.5 go generate ./internal/waiterbin   # after changing internal/waiter or cmd/siegekit-waiter
 ```
 Real-app tests run in `.github/workflows/gate.yml` (Juice Shop, Gitea and others). Its path filter must cover every path that changes scan behaviour.
 

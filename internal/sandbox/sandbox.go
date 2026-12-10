@@ -769,7 +769,15 @@ func withWaiter(args []string, s Spec, entry []string, dir string) ([]string, er
 	out = append(out,
 		"--mount", "type=bind,source="+dir+",target="+WaiterMount+",readonly",
 		"--entrypoint", WaiterMount+"/"+waiterFile,
-		s.Image, OutMount+"/"+StatusFile)
+		s.Image)
+	if s.DataWritable && s.DataMount != "" && s.Entrypoint == "" {
+		// Plugin data updates may create subdirectories (e.g. osv-scalibr 0750,
+		// grype 6/) owned by a rootless engine's subordinate UID; the waiter
+		// opens them inside the container's user namespace before exiting so
+		// the host user can measure and replace them (ADR 0098).
+		out = append(out, "--open-data="+s.DataMount)
+	}
+	out = append(out, OutMount+"/"+StatusFile)
 	for _, e := range entry {
 		if e != "" {
 			out = append(out, e)

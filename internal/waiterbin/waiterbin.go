@@ -20,7 +20,7 @@ import (
 
 // GoVersion is the Go release the embedded programs are built with: CI's
 // (GO_VERSION in .github/workflows/ci.yml).
-const GoVersion = "go1.27.4"
+const GoVersion = "go1.27.5"
 
 //go:embed bin/waiter-linux-amd64 bin/waiter-linux-arm64
 var bins embed.FS

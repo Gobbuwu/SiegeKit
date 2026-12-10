@@ -118,8 +118,13 @@ func TestEgressReachesOnlyNetworkContainers(t *testing.T) {
 		t.Fatalf("update: exit %d %s %s", code, out.String(), errb.String())
 	}
 	want := sandbox.Egress{CAFile: ca, Proxy: "http://proxy.example:3128"}
-	if len(specs) != 1 || specs[0].Network != "egress" || specs[0].Egress != want {
+	if len(specs) != 2 {
 		t.Fatalf("update specs %+v", specs)
+	}
+	for _, s := range specs {
+		if s.Network != "egress" || s.Egress != want || s.TargetDir != "" {
+			t.Fatalf("update spec %+v", s)
+		}
 	}
 
 	target := t.TempDir()

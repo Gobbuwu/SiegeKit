@@ -137,4 +137,35 @@ func TestWithWaiter(t *testing.T) {
 	if _, err := withWaiter(args, s, nil, "relative"); err == nil {
 		t.Error("want a refusal of a relative waiter directory")
 	}
+	// A writable plugin data update (no custom entrypoint) passes --open-data
+	// so the waiter opens subdirectories created by the tool inside the userns.
+	u := spec(t, "update")
+	u.TargetDir, u.Network = "", "egress"
+	u.DataDir, u.DataMount, u.DataWritable = t.TempDir(), "/data/osv", true
+	uargs, err := u.EngineArgs("n", 1000, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ugot, err := withWaiter(uargs, u, []string{"/osv-scanner"}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ui := slices.Index(ugot, u.Image)
+	uwant := []string{u.Image, "--open-data=/data/osv", OutMount + "/" + StatusFile, "/osv-scanner", "update"}
+	if ui < 0 || !slices.Equal(ugot[ui:], uwant) {
+		t.Fatalf("update after image: %q, want %q", ugot[ui:], uwant)
+	}
+	// Custom entrypoint (e.g. go mod download) does not pass --open-data.
+	u.Entrypoint = "go"
+	uargs2, err := u.EngineArgs("n", 1000, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ugot2, err := withWaiter(uargs2, u, []string{"go"}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(ugot2, "--open-data=/data/osv") {
+		t.Fatalf("custom entrypoint must not pass --open-data: %q", ugot2)
+	}
 }

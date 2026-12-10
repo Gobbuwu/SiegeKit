@@ -107,16 +107,12 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 	if len(data) > MaxSize {
 		return nil, fmt.Errorf("osv-scanner report larger than %d bytes", MaxSize)
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
 	var top map[string]json.RawMessage
-	if err := dec.Decode(&top); err != nil {
+	if err := json.Unmarshal(data, &top); err != nil {
 		return nil, fmt.Errorf("decode OSV-Scanner report: %w", err)
 	}
 	if top == nil {
 		return nil, errors.New("decode OSV-Scanner report: expected JSON object")
-	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("decode OSV-Scanner report: unexpected data after JSON object")
 	}
 	rawResults, ok := top["results"]
 	if !ok {

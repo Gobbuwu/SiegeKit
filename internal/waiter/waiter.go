@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -90,8 +91,13 @@ func Main(args []string) int {
 	if len(args) >= 1 && args[0] == ShimArg {
 		return shim(args[1:])
 	}
+	var openData string
+	if len(args) >= 1 && strings.HasPrefix(args[0], "--open-data=") {
+		openData = strings.TrimPrefix(args[0], "--open-data=")
+		args = args[1:]
+	}
 	if len(args) < 2 || args[0] == "" || args[1] == "" {
-		fmt.Fprintln(os.Stderr, "siegekit-waiter: usage: siegekit-waiter STATUS-FILE PROGRAM [ARG...]")
+		fmt.Fprintln(os.Stderr, "siegekit-waiter: usage: siegekit-waiter [--open-data=DIR] STATUS-FILE PROGRAM [ARG...]")
 		return 127
 	}
 	statusPath, argv := args[0], args[1:]
@@ -149,11 +155,39 @@ func Main(args []string) int {
 	if cg.err == nil {
 		cg.final(&st)
 	}
+	if openData != "" {
+		if err := openDataTree(openData); err != nil {
+			st.Errors = append(st.Errors, "open data: "+err.Error())
+		}
+	}
 	if err := writeStatus(out, st); err != nil {
 		// SiegeKit treats a missing status as counters not read.
 		fmt.Fprintf(os.Stderr, "siegekit-waiter: write status: %v\n", err)
 	}
 	return st.Exit
+}
+
+// openDataTree opens subdirectories and regular files created inside a
+// writable plugin data mount (skipping the mountpoint itself and symlinks) so
+// the host user and read-only scan containers can read and replace them even
+// under a rootless engine's user-namespace UID mapping (ADR 0098). The host
+// data root is private (0700) and scan containers mount data read-only.
+func openDataTree(root string) error {
+	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == root || d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			return os.Chmod(p, 0o777) // #nosec G302 -- inside 0700 host data root; mounted read-only in scans; lets host UID measure and replace subuid trees
+		}
+		if d.Type().IsRegular() {
+			return os.Chmod(p, 0o644) // #nosec G302 -- readable by read-only scan containers
+		}
+		return nil
+	})
 }
 
 // reap waits for every child (as the container's first process the waiter
