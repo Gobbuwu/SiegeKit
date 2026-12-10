@@ -107,6 +107,8 @@ func OutcomeOf(r Request) Outcome {
 			return Refused
 		case ErrReset:
 			return Reset
+		case ErrNotSent:
+			return NotSent
 		}
 		return NoAnswer
 	case r.Status == 0:

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"syscall"
 )
 
@@ -22,9 +23,12 @@ var (
 // for any other failure, such as a connection closed without an answer.
 func Of(err error) error {
 	var ne net.Error
+	var se *os.SyscallError
 	switch {
 	case err == nil:
 		return nil
+	case errors.As(err, &se) && se.Syscall == "bind":
+		return ErrNotSent
 	case errors.Is(err, ErrTimeout), errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
 		return ErrTimeout
 	case errors.Is(err, ErrRefused), errors.Is(err, syscall.ECONNREFUSED):

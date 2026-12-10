@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -58,6 +59,8 @@ func TestParsePage(t *testing.T) {
 type formApp struct {
 	mu      sync.Mutex
 	wrong   int
+	perIP   bool
+	wrongIP map[string]int
 	limit   int
 	served  int
 	posts   []*http.Request
@@ -98,14 +101,25 @@ func (a *formApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "csrf", http.StatusForbidden)
 		return
 	}
+	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	wrong := a.wrong
+	if a.perIP {
+		wrong = a.wrongIP[ip]
+	}
 	switch {
 	case r.FormValue("password") == right:
 		http.SetCookie(w, &http.Cookie{Name: "sb-auth-token", Value: "x"})
 		http.Redirect(w, r, "/", http.StatusSeeOther)
-	case a.limit > 0 && a.wrong >= a.limit:
+	case a.limit > 0 && wrong >= a.limit:
 		http.Redirect(w, r, "/error?code=over_request_rate_limit", http.StatusSeeOther)
 	default:
 		a.wrong++
+		if a.perIP {
+			if a.wrongIP == nil {
+				a.wrongIP = map[string]int{}
+			}
+			a.wrongIP[ip]++
+		}
 		http.Redirect(w, r, "/error?code=invalid_credentials", http.StatusSeeOther)
 	}
 }
@@ -171,7 +185,7 @@ func TestFormLogin(t *testing.T) {
 		t.Error(s)
 	}
 	// Supabase's limit shows only in the redirect.
-	a = &formApp{limit: 3}
+	a = &formApp{limit: 3, perIP: true}
 	tu, cfg = serveForm(t, a)
 	l, _ = ParsePage(tu.Origin()+"/login", "tester@shop.test", "email={user}&password={password}", tu)
 	r, err = Check(context.Background(), sess(t, cfg), l, 10, right)
@@ -182,7 +196,7 @@ func TestFormLogin(t *testing.T) {
 	// first answer is the limited one, and that is a limit, not a normal
 	// answer that later changes (measured with Supabase Auth, 2026-11-23).
 	sr, err := Spray(context.Background(), sess(t, cfg), l, 10, r)
-	if err != nil || !sr.Limited || sr.Attempts != 1 || !strings.Contains(sr.Signal, "the answer that showed login-throttle's limit (answered 303 to /error?code=over_request_rate_limit)") || len(SprayFindings(l, sr, 10)) != 0 {
+	if err != nil || !sr.Limited || sr.SharedLimit || sr.Attempts != 1 || !strings.Contains(sr.Signal, "the answer that showed login-throttle's limit (answered 303 to /error?code=over_request_rate_limit)") || len(SprayFindings(l, sr, 10)) != 0 {
 		t.Fatalf("%+v %v", sr, err)
 	}
 	// Spraying sends the form too, for invented names, with no right login.
@@ -260,10 +274,12 @@ func TestFormPageChanges(t *testing.T) {
 // cookie carries there, shown once, tells them apart. The limit counts
 // every login from the address, as Rails' rate_limit does.
 type flashApp struct {
-	mu     sync.Mutex
-	posts  int
-	limit  int
-	follow int
+	mu      sync.Mutex
+	posts   int
+	perIP   bool
+	postsIP map[string]int
+	limit   int
+	follow  int
 }
 
 func (a *flashApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -285,9 +301,18 @@ func (a *flashApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.posts++
+		posts := a.posts
+		if a.perIP {
+			ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+			if a.postsIP == nil {
+				a.postsIP = map[string]int{}
+			}
+			a.postsIP[ip]++
+			posts = a.postsIP[ip]
+		}
 		flash := "bad"
 		switch {
-		case a.limit > 0 && a.posts > a.limit:
+		case a.limit > 0 && posts > a.limit:
 			flash = "limit"
 		case r.FormValue("password") == right:
 			http.Redirect(w, r, "/", http.StatusFound)
@@ -318,7 +343,7 @@ func TestFormFlashLimit(t *testing.T) {
 	if err != nil || r.Limited || answered() != 2+3*5 || a.follow != 5 || r.Redirect != tu.Origin()+"/session/new" {
 		t.Fatalf("no limit: %+v %v, %d follows", r, err, a.follow)
 	}
-	a.posts, a.follow, a.limit = 0, 0, 4
+	a.posts, a.postsIP, a.follow, a.limit, a.perIP = 0, nil, 0, 4, true
 	r, err = Check(context.Background(), sess(t, cfg), l, 8, right)
 	if err != nil || !r.Limited || r.Attempts != 4 || r.Signal != `the page it redirected to has the limit word "too many"` || Findings(l, r, 8) != nil {
 		t.Fatalf("limit: %+v %v", r, err)

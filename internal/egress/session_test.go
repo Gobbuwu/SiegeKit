@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -169,5 +171,111 @@ func TestSessionPace(t *testing.T) {
 	}
 	if err := r.Pace(ctx, time.Hour); !errors.Is(err, context.Canceled) {
 		t.Errorf("canceled Pace: %v", err)
+	}
+}
+
+func TestSessionFromLocalAddr(t *testing.T) {
+	// Hooks test: works on all OSes (including darwin). Verify FromLocalAddr
+	// sets cfg.LocalAddr on the derived session, shares state (Tally/Pace),
+	// and does not mutate the parent session.
+	var seenLocal []netip.Addr
+	clock := time.Unix(2000, 0)
+	var waits []time.Duration
+	s := NewSession(Config{}, Hooks{
+		Now: func() time.Time { return clock },
+		Sleep: func(_ context.Context, d time.Duration) error {
+			waits = append(waits, d)
+			clock = clock.Add(d)
+			return nil
+		},
+		Send: func(_ context.Context, cfg Config, _ string, _ string, _ http.Header, _ []byte, _ int64) (*Answer, error) {
+			seenLocal = append(seenLocal, cfg.LocalAddr)
+			return &Answer{Status: 200}, nil
+		},
+	})
+	probeAddr := netip.MustParseAddr("127.0.0.2")
+	derived := s.FromLocalAddr(probeAddr)
+	if err := s.Pace(context.Background(), time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, o, err := s.Send(context.Background(), http.MethodGet, "/", nil, nil, 10); err != nil || o != errkind.Answered {
+		t.Fatalf("parent Send: outcome=%v err=%v", o, err)
+	}
+	clock = clock.Add(250 * time.Millisecond)
+	if err := derived.Pace(context.Background(), time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, o, err := derived.Send(context.Background(), http.MethodGet, "/", nil, nil, 10); err != nil || o != errkind.Answered {
+		t.Fatalf("derived Send: outcome=%v err=%v", o, err)
+	}
+	if len(seenLocal) != 2 || seenLocal[0].IsValid() || seenLocal[1] != probeAddr {
+		t.Fatalf("seen LocalAddr = %v, want [invalid %s]", seenLocal, probeAddr)
+	}
+	if s.Config().LocalAddr.IsValid() {
+		t.Fatalf("parent LocalAddr mutated: %v", s.Config().LocalAddr)
+	}
+	if len(waits) != 1 || waits[0] != 750*time.Millisecond {
+		t.Fatalf("shared Pace waits = %v, want [750ms]", waits)
+	}
+	var wantTally errkind.Tally
+	wantTally[errkind.Answered] = 2
+	if s.Tally() != wantTally || derived.Tally() != wantTally {
+		t.Fatalf("tally mismatch: parent=%v derived=%v want=%v", s.Tally(), derived.Tally(), wantTally)
+	}
+
+	// Real TCP loopback test (linux/windows have 127.0.0.2 on loopback).
+	var mu sync.Mutex
+	var peers []string
+	cfg := sessionTarget(t, func(w http.ResponseWriter, r *http.Request) {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			t.Errorf("SplitHostPort(%q): %v", r.RemoteAddr, err)
+			return
+		}
+		mu.Lock()
+		peers = append(peers, host)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	})
+	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
+		realSess := NewSession(cfg, Hooks{})
+		if _, o, err := realSess.FromLocalAddr(probeAddr).Send(context.Background(), http.MethodGet, "/", nil, nil, 100); err != nil || o != errkind.Answered {
+			t.Fatalf("real FromLocalAddr Send: outcome=%v err=%v", o, err)
+		}
+		mu.Lock()
+		gotPeers := append([]string(nil), peers...)
+		mu.Unlock()
+		if len(gotPeers) != 1 || gotPeers[0] != "127.0.0.2" {
+			t.Fatalf("server observed RemoteAddr IP = %v, want [127.0.0.2]", gotPeers)
+		}
+		if realSess.Config().LocalAddr.IsValid() {
+			t.Fatalf("realSess LocalAddr mutated: %v", realSess.Config().LocalAddr)
+		}
+		var realWant errkind.Tally
+		realWant[errkind.Answered] = 1
+		if realSess.Tally() != realWant {
+			t.Fatalf("realSess tally = %v, want %v", realSess.Tally(), realWant)
+		}
+	}
+
+	// Local bind failure on an unassignable local IP (TEST-NET-3) must
+	// classify as errkind.NotSent with errkind.ErrNotSent on all OSes.
+	badSess := NewSession(cfg, Hooks{})
+	_, o, err := badSess.FromLocalAddr(netip.MustParseAddr("203.0.113.1")).Send(context.Background(), http.MethodGet, "/", nil, nil, 100)
+	if o != errkind.NotSent || !errors.Is(err, errkind.ErrNotSent) {
+		t.Fatalf("unassignable LocalAddr: outcome=%v err=%v, want NotSent + ErrNotSent", o, err)
+	}
+	var badWant errkind.Tally
+	badWant[errkind.NotSent] = 1
+	if badSess.Tally() != badWant {
+		t.Fatalf("badSess tally = %v, want %v", badSess.Tally(), badWant)
+	}
+
+	// Pinned address family mismatch must also classify as NotSent.
+	v6cfg := cfg
+	v6cfg.Addrs = []netip.Addr{netip.MustParseAddr("::1")}
+	mismatchSess := NewSession(v6cfg, Hooks{})
+	if _, o, err := mismatchSess.FromLocalAddr(probeAddr).Send(context.Background(), http.MethodGet, "/", nil, nil, 100); o != errkind.NotSent || !errors.Is(err, errkind.ErrNotSent) {
+		t.Fatalf("family mismatch: outcome=%v err=%v, want NotSent + ErrNotSent", o, err)
 	}
 }
