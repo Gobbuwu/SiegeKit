@@ -129,6 +129,49 @@ const sample = `{
               "database_specific": {"severity": "UNKNOWN"}
             }
           ]
+        },
+        {
+          "package": {"name": "actions/checkout", "commit": "abc123def456", "ecosystem": "GitHub Actions"},
+          "groups": [
+            {
+              "ids": ["GHSA-cccc-0001-0002"],
+              "max_severity": "9.1"
+            }
+          ],
+          "vulnerabilities": [
+            {
+              "id": "GHSA-cccc-0001-0002",
+              "summary": "Critical action flaw",
+              "affected": [
+                {
+                  "package": {"name": "actions/checkout", "ecosystem": "GitHub Actions"},
+                  "ranges": [
+                    {"type": "GIT", "events": [{"fixed": "4.2.0"}, {"fixed": "4.1.1"}, {"fixed": "4.2.0"}]}
+                  ]
+                }
+              ],
+              "references": [
+                {"type": "WEB", "url": "https://github.com/actions/checkout/security/advisories/GHSA-cccc-0001-0002"}
+              ]
+            }
+          ]
+        },
+        {
+          "package": {"name": "mid-pkg", "version": "1.0.0", "ecosystem": "PyPI"},
+          "groups": [
+            {
+              "ids": ["GHSA-mmmm-0001-0002"],
+              "max_severity": "5.5"
+            },
+            {
+              "ids": ["GHSA-nan0-0001-0002"],
+              "max_severity": "NaN"
+            }
+          ],
+          "vulnerabilities": [
+            {"id": "GHSA-mmmm-0001-0002"},
+            {"id": "GHSA-nan0-0001-0002", "database_specific": {"severity": "HIGH"}}
+          ]
         }
       ]
     }
@@ -140,7 +183,7 @@ func TestToFindings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fs) != 5 {
+	if len(fs) != 8 {
 		t.Fatalf("%d findings: %+v", len(fs), fs)
 	}
 	type want struct {
@@ -181,6 +224,21 @@ func TestToFindings(t *testing.T) {
 			title: "GHSA-0000-0000-0001", uri: "requirements.txt", line: 1,
 			sev: findings.Info, dev: false, cwes: "", help: "",
 		},
+		{
+			rule: "GHSA-cccc-0001-0002", aliases: nil,
+			title: "Critical action flaw", uri: "requirements.txt", line: 1,
+			sev: findings.Critical, dev: false, cwes: "", help: "https://github.com/actions/checkout/security/advisories/GHSA-cccc-0001-0002",
+		},
+		{
+			rule: "GHSA-mmmm-0001-0002", aliases: nil,
+			title: "GHSA-mmmm-0001-0002", uri: "requirements.txt", line: 1,
+			sev: findings.Medium, dev: false, cwes: "", help: "",
+		},
+		{
+			rule: "GHSA-nan0-0001-0002", aliases: nil,
+			title: "GHSA-nan0-0001-0002", uri: "requirements.txt", line: 1,
+			sev: findings.High, dev: false, cwes: "", help: "",
+		},
 	} {
 		f := fs[i]
 		if f.RuleID != w.rule || !slices.Equal(f.Aliases, w.aliases) || f.Title != w.title ||
@@ -194,6 +252,9 @@ func TestToFindings(t *testing.T) {
 	}
 	if !strings.Contains(fs[0].Message, "Fixed Version: 4.17.21") || !strings.Contains(fs[0].Message, "Package: lodash") {
 		t.Errorf("message missing package/fixed info: %q", fs[0].Message)
+	}
+	if !strings.Contains(fs[5].Message, "Installed Version: abc123def456") || !strings.Contains(fs[5].Message, "Fixed Version: 4.1.1, 4.2.0") {
+		t.Errorf("commit/fixed message mismatch: %q", fs[5].Message)
 	}
 }
 
@@ -244,6 +305,10 @@ func TestAliases(t *testing.T) {
 			ids: []string{"GHSA-6q48-6c7w-9gw2"}, aliases: []string{"CVE-2026-144304", "PYSEC-2026-1"},
 			wantID: "CVE-2026-144304", wantAl: []string{"GHSA-6q48-6c7w-9gw2", "PYSEC-2026-1"},
 		},
+		"multi CVE in ids deterministic": {
+			ids: []string{"CVE-2024-9999", "CVE-2024-0001"}, aliases: []string{"GHSA-aaaa-bbbb-cccc"},
+			wantID: "CVE-2024-0001", wantAl: []string{"CVE-2024-9999", "GHSA-aaaa-bbbb-cccc"},
+		},
 		"drop invalid": {
 			ids: []string{"GHSA-a", "bad id", ""}, aliases: []string{"GHSA-a", "x", "GHSA-<i>", "GHSA-a\n"},
 			wantID: "GHSA-a", wantAl: nil,
@@ -260,18 +325,27 @@ func TestAliases(t *testing.T) {
 	}
 }
 
-const fuzzSeed = `{"results":[{"source":{"path":"/target/p","type":"lockfile"},"packages":[{"package":{"name":"a","version":"1","ecosystem":"npm"},"groups":[{"ids":["GHSA-1"],"aliases":["CVE-2024-1","GHSA-1"],"max_severity":"9.1"}],"vulnerabilities":[{"id":"GHSA-1","summary":"s","aliases":["CVE-2024-1"],"affected":[{"ranges":[{"type":"SEMVER","events":[{"fixed":"2"}]}]}],"references":[{"type":"ADVISORY","url":"https://osv.dev/1"}],"database_specific":{"cwe_ids":["CWE-1"],"severity":"HIGH"}}],"dependency_groups":["dev"]}]}]}`
+const fuzzSeed = `{"results":[{"source":{"path":"/target/p","type":"lockfile"},"packages":[{"package":{"name":"a","version":"1","ecosystem":"npm"},"groups":[{"ids":["GHSA-1111-2222-3333"],"aliases":["CVE-2024-0001","GHSA-1111-2222-3333"],"max_severity":"9.1"}],"vulnerabilities":[{"id":"GHSA-1111-2222-3333","summary":"s","aliases":["CVE-2024-0001"],"affected":[{"ranges":[{"type":"SEMVER","events":[{"fixed":"2"}]}]}],"references":[{"type":"ADVISORY","url":"https://osv.dev/1"}],"database_specific":{"cwe_ids":["CWE-1"],"severity":"HIGH"}}],"dependency_groups":["dev"]}]}]}`
 
 func FuzzOSV(f *testing.F) {
 	f.Add([]byte(fuzzSeed))
+	f.Add([]byte(sample))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		fs, err := ToFindings(bytes.NewReader(b), Options{Plugin: "osv-scanner", Family: "sca", MountPath: "/target"})
 		if err != nil {
 			return
 		}
 		for _, x := range fs {
-			if x.RuleID == "" || x.Fingerprint == "" || x.Location.StartLine < 1 || x.Verdict != findings.Tool {
+			if x.RuleID == "" || !reAlias.MatchString(x.RuleID) || x.Fingerprint == "" || x.Location.StartLine < 1 || x.Verdict != findings.Tool {
 				t.Fatalf("finding %+v", x)
+			}
+			if x.HelpURI != "" && findings.SafeHelpURI(x.HelpURI) == "" {
+				t.Fatalf("unsafe helpUri %q", x.HelpURI)
+			}
+			for _, c := range x.CWEs {
+				if !reCWE.MatchString(c) {
+					t.Fatalf("invalid CWE %q", c)
+				}
 			}
 			if !slices.Equal(x.Aliases, findings.SortAliases(slices.Clone(x.Aliases))) || slices.Contains(x.Aliases, x.RuleID) {
 				t.Fatalf("aliases %q of %s", x.Aliases, x.RuleID)

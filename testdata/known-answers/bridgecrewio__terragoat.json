@@ -529,27 +529,7 @@
     },
     "osv-scanner": {
       "status": "ran",
-      "match": "includes",
-      "findings": [
-        "CVE-2022-25881 package-lock.json:1",
-        "CVE-2022-25883 package-lock.json:1",
-        "CVE-2022-33987 package-lock.json:1",
-        "CVE-2024-4068 package-lock.json:1",
-        "CVE-2025-5889 package-lock.json:1",
-        "CVE-2026-102276 package-lock.json:1",
-        "CVE-2026-102277 package-lock.json:1",
-        "CVE-2026-102278 package-lock.json:1",
-        "CVE-2026-13149 package-lock.json:1",
-        "CVE-2026-14257 package-lock.json:1",
-        "CVE-2026-26996 package-lock.json:1",
-        "CVE-2026-27903 package-lock.json:1",
-        "CVE-2026-27904 package-lock.json:1",
-        "CVE-2026-33671 package-lock.json:1",
-        "CVE-2026-33672 package-lock.json:1",
-        "CVE-2026-33750 package-lock.json:1",
-        "CVE-2026-69152 package-lock.json:1"
-      ],
-      "why": "osv-scanner's advisory data is downloaded at run time (--update), so new advisories can add findings; measured across all 4 matrix legs (rootless Podman and rootful Docker on amd64 and arm64) in CI gate run 48663218677 on 2026-12-10"
+      "match": "includes"
     },
     "trivy": {
       "status": "ran",

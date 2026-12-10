@@ -119,7 +119,7 @@ func TestRemoveLeftovers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := removeLeftovers(root, "trivy"); err != nil {
+	if err := removeLeftovers(root, "trivy", os.RemoveAll); err != nil {
 		t.Fatal(err)
 	}
 	entries, _ := os.ReadDir(root)
@@ -153,9 +153,17 @@ func TestUpdateOSVScanner(t *testing.T) {
 			t.Errorf("unsafe osv update spec %+v", s)
 		}
 		gotEnv = s.Env["TEST_UPDATE_ENV"]
-		b, err := os.ReadFile(filepath.Join(s.InputDir, "osv-scanner-custom.json"))
+		stubPath := filepath.Join(s.InputDir, "osv-scanner-custom.json")
+		st, err := os.Stat(stubPath)
 		if err != nil {
 			t.Fatalf("missing osv-scanner-custom.json in InputDir: %v", err)
+		}
+		if st.Mode().Perm() != 0o644 {
+			t.Errorf("osv-scanner-custom.json mode = %v, want 0644", st.Mode().Perm())
+		}
+		b, err := os.ReadFile(stubPath)
+		if err != nil {
+			t.Fatalf("read osv-scanner-custom.json: %v", err)
 		}
 		var doc struct {
 			Results []struct {
@@ -203,5 +211,47 @@ func TestUpdateOSVScanner(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(root, "osv-scanner", "osv-scalibr", "npm.zip")); err != nil || string(b) != "zip" {
 		t.Errorf("stored db: %q %v", b, err)
+	}
+}
+
+func TestRemoveLeftoversUsesWaiterOnPermissionDenied(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can delete any file")
+	}
+	m := builtin(t, "osv-scanner")
+	root := filepath.Join(t.TempDir(), "data")
+	leftover := filepath.Join(root, ".osv-scanner-new-abc")
+	locked := filepath.Join(leftover, "osv-scalibr")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "npm.zip"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(locked, 0o755)
+	var opened int
+	f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+		if s.OpenDataOnly {
+			opened++
+			if s.Network != "none" || !s.DataWritable || s.TargetDir != "" || s.DataDir != leftover || s.DataMount != m.Data.Mount {
+				t.Errorf("bad OpenDataOnly spec %+v", s)
+			}
+			_ = os.Chmod(locked, 0o777)
+			return &sandbox.Result{Status: sandbox.Completed}, nil
+		}
+		return &sandbox.Result{Status: sandbox.Completed}, os.WriteFile(filepath.Join(s.DataDir, "db"), []byte("ok"), 0o644)
+	}}
+	res, err := Update(context.Background(), f, []*manifest.Manifest{m}, root, t.TempDir(), sandbox.Egress{})
+	if err != nil || len(res) != 1 || res[0].Err != nil {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if opened != 1 {
+		t.Errorf("expected 1 OpenDataOnly cleanup container, got %d", opened)
+	}
+	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+		t.Errorf("leftover still present: %v", err)
 	}
 }

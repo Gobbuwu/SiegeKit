@@ -8,19 +8,20 @@ import (
 )
 
 func TestParseStatus(t *testing.T) {
-	good := `{"version":1,"exit":0,"cgroup":"v2","memoryKills":1,"processesRefused":0,"memoryPeak":10,"processesPeak":3,"samples":2}`
+	good := `{"version":1,"exit":0,"cgroup":"v2","memoryKills":1,"processesRefused":0,"memoryPeak":10,"processesPeak":3,"samples":2,"openDataError":"chmod denied"}`
 	st, err := ParseStatus([]byte(good))
-	if err != nil || st.MemoryKills != 1 || st.Cgroup != "v2" {
+	if err != nil || st.MemoryKills != 1 || st.Cgroup != "v2" || st.OpenDataError != "chmod denied" {
 		t.Fatalf("%+v %v", st, err)
 	}
 	for name, bad := range map[string]string{
-		"empty":         ``,
-		"other version": `{"version":2,"exit":0}`,
-		"unknown field": `{"version":1,"exit":0,"oomKilled":false}`,
-		"negative":      `{"version":1,"exit":0,"memoryKills":-1}`,
-		"exit range":    `{"version":1,"exit":300}`,
-		"too large":     `{"version":1,"exit":0,"errors":["` + strings.Repeat("x", MaxStatusSize) + `"]}`,
-		"two values":    good + good,
+		"empty":          ``,
+		"other version":  `{"version":2,"exit":0}`,
+		"unknown field":  `{"version":1,"exit":0,"oomKilled":false}`,
+		"negative":       `{"version":1,"exit":0,"memoryKills":-1}`,
+		"exit range":     `{"version":1,"exit":300}`,
+		"too large":      `{"version":1,"exit":0,"errors":["` + strings.Repeat("x", MaxStatusSize) + `"]}`,
+		"big open error": `{"version":1,"exit":1,"openDataError":"` + strings.Repeat("x", 3000) + `"}`,
+		"two values":     good + good,
 	} {
 		if _, err := ParseStatus([]byte(bad)); err == nil {
 			t.Errorf("%s: accepted %.80q", name, bad)
@@ -67,6 +68,26 @@ func TestOpenDataTree(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(sub, "link")); err != nil {
 		t.Fatal(err)
 	}
+	outDir := t.TempDir()
+	outDirFile := filepath.Join(outDir, "nested-secret")
+	if err := os.WriteFile(outDirFile, []byte("secret2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outDir, filepath.Join(sub, "dirlink")); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(sub, "locked")
+	if err := os.Mkdir(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lockedFile := filepath.Join(locked, "data.bin")
+	if err := os.WriteFile(lockedFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(locked, 0o755)
 	if err := openDataTree(root); err != nil {
 		t.Fatal(err)
 	}
@@ -79,8 +100,17 @@ func TestOpenDataTree(t *testing.T) {
 	if st, err := os.Stat(db); err != nil || st.Mode().Perm() != 0o644 {
 		t.Errorf("file mode = %v (%v), want 0644", st, err)
 	}
+	if st, err := os.Stat(locked); err != nil || st.Mode().Perm() != 0o777 {
+		t.Errorf("locked subdir mode = %v (%v), want 0777", st, err)
+	}
+	if st, err := os.Stat(lockedFile); err != nil || st.Mode().Perm() != 0o644 {
+		t.Errorf("locked file mode = %v (%v), want 0644", st, err)
+	}
 	if st, err := os.Stat(outside); err != nil || st.Mode().Perm() != 0o600 {
 		t.Errorf("symlink target mode changed: %v %v", st, err)
+	}
+	if st, err := os.Stat(outDirFile); err != nil || st.Mode().Perm() != 0o600 {
+		t.Errorf("dir-symlink target file mode changed: %v %v", st, err)
 	}
 }
 

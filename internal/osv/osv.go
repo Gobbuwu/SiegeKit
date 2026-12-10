@@ -54,6 +54,7 @@ type pkgVulns struct {
 	Package struct {
 		Name      string `json:"name"`
 		Version   string `json:"version"`
+		Commit    string `json:"commit"`
 		Ecosystem string `json:"ecosystem"`
 	} `json:"package"`
 	Groups           []group  `json:"groups"`
@@ -131,8 +132,9 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 		for _, p := range res.Packages {
 			dev := isDevOnly(p.DependencyGroups)
 			if len(p.Groups) > 0 {
+				vulnIdx := indexVulns(p.Vulnerabilities)
 				for _, g := range p.Groups {
-					matched := groupVulns(g, p.Vulnerabilities)
+					matched := groupVulns(g, p.Vulnerabilities, vulnIdx)
 					allAliases := slices.Clone(g.Aliases)
 					for _, v := range matched {
 						allAliases = append(allAliases, v.ID)
@@ -166,7 +168,11 @@ func buildFinding(opt Options, uri string, p pkgVulns, ruleID string, aliases []
 	}
 	help := helpURI(vs)
 	fixed := fixedVersions(p.Package.Name, vs)
-	msg := message(p.Package.Name, p.Package.Version, ruleID, sev, fixed, help)
+	ver := p.Package.Version
+	if ver == "" {
+		ver = p.Package.Commit
+	}
+	msg := message(p.Package.Name, ver, ruleID, sev, fixed, help)
 	if dev {
 		msg += trivy.DevNote
 	}
@@ -187,40 +193,55 @@ func buildFinding(opt Options, uri string, p pkgVulns, ruleID string, aliases []
 	return f
 }
 
-// pickIDs selects the primary RuleID (promoting any valid CVE ID) and returns
-// the remaining valid, deduplicated, sorted aliases capped at findings.MaxAliases.
+// pickIDs selects the primary RuleID (promoting any valid CVE ID, sorted
+// deterministically) and returns the remaining valid, deduplicated, sorted
+// aliases capped at findings.MaxAliases.
 func pickIDs(ids, aliases []string) (string, []string) {
 	var validIDs, validAliases []string
+	seenIDs := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
-		if reAlias.MatchString(id) && !slices.Contains(validIDs, id) {
+		if !reAlias.MatchString(id) {
+			continue
+		}
+		if _, ok := seenIDs[id]; !ok {
+			seenIDs[id] = struct{}{}
 			validIDs = append(validIDs, id)
 		}
 	}
+	seenAliases := make(map[string]struct{}, len(aliases))
 	for _, id := range aliases {
 		id = strings.TrimSpace(id)
-		if reAlias.MatchString(id) && !slices.Contains(validAliases, id) {
+		if !reAlias.MatchString(id) {
+			continue
+		}
+		if _, ok := seenAliases[id]; !ok {
+			seenAliases[id] = struct{}{}
 			validAliases = append(validAliases, id)
 		}
 	}
 
 	var primary string
+	var idCVEs []string
 	for _, id := range validIDs {
 		if reCVE.MatchString(id) {
-			primary = id
-			break
+			idCVEs = append(idCVEs, id)
 		}
 	}
+	if len(idCVEs) > 0 {
+		sort.Strings(idCVEs)
+		primary = idCVEs[0]
+	}
 	if primary == "" {
-		var cves []string
+		var aliasCVEs []string
 		for _, id := range validAliases {
 			if reCVE.MatchString(id) {
-				cves = append(cves, id)
+				aliasCVEs = append(aliasCVEs, id)
 			}
 		}
-		if len(cves) > 0 {
-			sort.Strings(cves)
-			primary = cves[0]
+		if len(aliasCVEs) > 0 {
+			sort.Strings(aliasCVEs)
+			primary = aliasCVEs[0]
 		}
 	}
 	if primary == "" && len(validIDs) > 0 {
@@ -233,31 +254,62 @@ func pickIDs(ids, aliases []string) (string, []string) {
 		return "", nil
 	}
 
+	seenRest := make(map[string]struct{}, len(validIDs)+len(validAliases))
+	seenRest[primary] = struct{}{}
 	var rest []string
-	for _, id := range slices.Concat(validIDs, validAliases) {
-		if id != primary && !slices.Contains(rest, id) {
+	for _, id := range validIDs {
+		if _, ok := seenRest[id]; !ok {
+			seenRest[id] = struct{}{}
+			rest = append(rest, id)
+		}
+	}
+	for _, id := range validAliases {
+		if _, ok := seenRest[id]; !ok {
+			seenRest[id] = struct{}{}
 			rest = append(rest, id)
 		}
 	}
 	return primary, findings.SortAliases(rest)
 }
 
-func groupVulns(g group, vs []vuln) []vuln {
+func indexVulns(vs []vuln) map[string][]int {
 	if len(vs) == 0 {
 		return nil
 	}
-	idSet := map[string]bool{}
+	idx := make(map[string][]int, len(vs))
+	for i, v := range vs {
+		idx[v.ID] = append(idx[v.ID], i)
+	}
+	return idx
+}
+
+func groupVulns(g group, vs []vuln, idx map[string][]int) []vuln {
+	if len(vs) == 0 || len(idx) == 0 {
+		return nil
+	}
+	var idxs []int
+	seen := make(map[int]struct{})
+	add := func(id string) {
+		for _, i := range idx[id] {
+			if _, ok := seen[i]; !ok {
+				seen[i] = struct{}{}
+				idxs = append(idxs, i)
+			}
+		}
+	}
 	for _, id := range g.IDs {
-		idSet[id] = true
+		add(id)
 	}
 	for _, id := range g.Aliases {
-		idSet[id] = true
+		add(id)
 	}
-	var matched []vuln
-	for _, v := range vs {
-		if idSet[v.ID] {
-			matched = append(matched, v)
-		}
+	if len(idxs) == 0 {
+		return nil
+	}
+	sort.Ints(idxs)
+	matched := make([]vuln, len(idxs))
+	for i, pos := range idxs {
+		matched[i] = vs[pos]
 	}
 	return matched
 }
@@ -310,10 +362,15 @@ func firstSummary(vs []vuln) string {
 
 func cwes(vs []vuln) []string {
 	var out []string
+	seen := make(map[string]struct{})
 	for _, v := range vs {
 		for _, id := range v.DatabaseSpecific.CWEIDs {
 			id = strings.TrimSpace(id)
-			if reCWE.MatchString(id) && !slices.Contains(out, id) {
+			if !reCWE.MatchString(id) {
+				continue
+			}
+			if _, ok := seen[id]; !ok {
+				seen[id] = struct{}{}
 				out = append(out, id)
 			}
 		}
@@ -343,6 +400,8 @@ func helpURI(vs []vuln) string {
 
 func fixedVersions(pkgName string, vs []vuln) string {
 	var matched, fallback []string
+	seenMatched := make(map[string]struct{})
+	seenFallback := make(map[string]struct{})
 	for _, v := range vs {
 		for _, aff := range v.Affected {
 			for _, r := range aff.Ranges {
@@ -352,10 +411,12 @@ func fixedVersions(pkgName string, vs []vuln) string {
 						continue
 					}
 					if pkgName != "" && strings.EqualFold(aff.Package.Name, pkgName) {
-						if !slices.Contains(matched, fix) {
+						if _, ok := seenMatched[fix]; !ok {
+							seenMatched[fix] = struct{}{}
 							matched = append(matched, fix)
 						}
-					} else if !slices.Contains(fallback, fix) {
+					} else if _, ok := seenFallback[fix]; !ok {
+						seenFallback[fix] = struct{}{}
 						fallback = append(fallback, fix)
 					}
 				}

@@ -68,6 +68,10 @@ type Status struct {
 	// Errors lists counters that could not be read. Any error means the
 	// counters cannot prove the run was not cut short.
 	Errors []string `json:"errors,omitempty"`
+	// OpenDataError records a failure opening permissions in a writable
+	// plugin data directory (ADR 0098). Kept separate from Errors so it is
+	// not misreported as StopCountersUnread.
+	OpenDataError string `json:"openDataError,omitempty"`
 }
 
 // Command-line protocol: waiter STATUS-FILE PROGRAM [ARG...]. The waiter
@@ -90,6 +94,14 @@ var forwarded = []os.Signal{syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, sys
 func Main(args []string) int {
 	if len(args) >= 1 && args[0] == ShimArg {
 		return shim(args[1:])
+	}
+	if len(args) >= 1 && strings.HasPrefix(args[0], "--open-data-only=") {
+		dir := strings.TrimPrefix(args[0], "--open-data-only=")
+		if dir == "" || len(args) != 2 || args[1] == "" {
+			fmt.Fprintln(os.Stderr, "siegekit-waiter: usage: siegekit-waiter --open-data-only=DIR STATUS-FILE")
+			return 127
+		}
+		return runOpenDataOnly(dir, args[1])
 	}
 	var openData string
 	if len(args) >= 1 && strings.HasPrefix(args[0], "--open-data=") {
@@ -157,11 +169,42 @@ func Main(args []string) int {
 	}
 	if openData != "" {
 		if err := openDataTree(openData); err != nil {
-			st.Errors = append(st.Errors, "open data: "+err.Error())
+			st.OpenDataError = clipOpenDataError(err)
 		}
 	}
 	if err := writeStatus(out, st); err != nil {
 		// SiegeKit treats a missing status as counters not read.
+		fmt.Fprintf(os.Stderr, "siegekit-waiter: write status: %v\n", err)
+	}
+	return st.Exit
+}
+
+const maxOpenDataError = 2048
+
+func clipOpenDataError(err error) string {
+	msg := err.Error()
+	if len(msg) > maxOpenDataError {
+		return msg[:maxOpenDataError]
+	}
+	return msg
+}
+
+// runOpenDataOnly opens permissions inside dir without spawning a tool binary,
+// used to recover leftover subuid trees left by interrupted updates (ADR 0098).
+func runOpenDataOnly(dir, statusPath string) int {
+	runtime.GOMAXPROCS(1)
+	out, err := os.OpenFile(statusPath, os.O_RDWR|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o644) // #nosec G302 G304 -- SiegeKit reads it as another user; the path is SiegeKit's own
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "siegekit-waiter: create status file: %v\n", err)
+		return 127
+	}
+	defer out.Close()
+	st := Status{Version: StatusVersion}
+	if err := openDataTree(dir); err != nil {
+		st.Exit = 1
+		st.OpenDataError = clipOpenDataError(err)
+	}
+	if err := writeStatus(out, st); err != nil {
 		fmt.Fprintf(os.Stderr, "siegekit-waiter: write status: %v\n", err)
 	}
 	return st.Exit
@@ -300,7 +343,7 @@ func ParseStatus(b []byte) (Status, error) {
 	if st.Version != StatusVersion {
 		return st, fmt.Errorf("status file version %d, want %d", st.Version, StatusVersion)
 	}
-	if st.MemoryKills < 0 || st.ProcessesRefused < 0 || st.MemoryPeak < 0 || st.ProcessesPeak < 0 || st.Exit < 0 || st.Exit > 255 || len(st.Errors) > 32 {
+	if st.MemoryKills < 0 || st.ProcessesRefused < 0 || st.MemoryPeak < 0 || st.ProcessesPeak < 0 || st.Exit < 0 || st.Exit > 255 || len(st.Errors) > 32 || len(st.OpenDataError) > maxOpenDataError {
 		return st, errors.New("status file: value out of range")
 	}
 	return st, nil

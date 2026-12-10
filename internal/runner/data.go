@@ -118,12 +118,15 @@ func Update(ctx context.Context, ex Executor, selected []*manifest.Manifest, roo
 }
 
 func updateOne(ctx context.Context, ex Executor, m *manifest.Manifest, root, work string, egress sandbox.Egress) error {
-	if err := removeLeftovers(root, m.ID); err != nil {
-		return err
-	}
 	image, ok := ImageFor(m)
 	if !ok {
 		return fmt.Errorf("no container image for linux/%s", runtime.GOARCH)
+	}
+	rm := func(dir string) error {
+		return removeDataTree(ctx, ex, image, m.Data.Mount, work, dir)
+	}
+	if err := removeLeftovers(root, m.ID, rm); err != nil {
+		return err
 	}
 	cpus := min(m.Resources.CPUs, runtime.NumCPU())
 	args := make([]string, len(m.Data.UpdateArgs))
@@ -138,7 +141,7 @@ func updateOne(ctx context.Context, ex Executor, m *manifest.Manifest, root, wor
 	keep := false
 	defer func() {
 		if !keep {
-			os.RemoveAll(fresh) // #nosec G104 -- best effort; removeLeftovers retries next time
+			_ = rm(fresh) // best effort; removeLeftovers retries next time
 		}
 	}()
 	out, err := os.MkdirTemp(work, m.ID+"-")
@@ -201,14 +204,39 @@ func updateOne(ctx context.Context, ex Executor, m *manifest.Manifest, root, wor
 	keep = true
 	if old != "" {
 		// A failure leaves the old copy behind; the next update removes it.
-		os.RemoveAll(old) // #nosec G104 -- cleaned up by removeLeftovers
+		_ = rm(old)
 	}
 	return writeStamp(root, m.ID, time.Now().UTC())
 }
 
+// removeDataTree removes a plugin data directory, falling back to an
+// OpenDataOnly waiter container when an interrupted update under a rootless
+// engine left subordinate-UID subdirectories the host user cannot unlink
+// directly (ADR 0098).
+func removeDataTree(ctx context.Context, ex Executor, image, mount, work, dir string) error {
+	err := os.RemoveAll(dir)
+	if err == nil || !errors.Is(err, fs.ErrPermission) || ex == nil || image == "" || mount == "" || work == "" || ctx.Err() != nil {
+		return err
+	}
+	out, merr := os.MkdirTemp(work, "open-data-")
+	if merr != nil {
+		return err
+	}
+	defer os.RemoveAll(out)
+	_, _ = ex.Run(ctx, sandbox.Spec{
+		Image: image, OutDir: out, Network: "none",
+		DataDir: dir, DataMount: mount, DataWritable: true, OpenDataOnly: true,
+		CPUs: 1, MemoryMiB: 128, Timeout: 60 * time.Second,
+	})
+	return os.RemoveAll(dir)
+}
+
 // removeLeftovers deletes the new and old data directories that an
 // interrupted or partly failed update left in root, which can be large.
-func removeLeftovers(root, id string) error {
+func removeLeftovers(root, id string, rm func(string) error) error {
+	if rm == nil {
+		rm = os.RemoveAll
+	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return err
@@ -216,7 +244,7 @@ func removeLeftovers(root, id string) error {
 	for _, e := range entries {
 		n := e.Name()
 		if e.IsDir() && (strings.HasPrefix(n, "."+id+"-new-") || strings.HasPrefix(n, "."+id+"-old-")) {
-			if err := os.RemoveAll(filepath.Join(root, n)); err != nil {
+			if err := rm(filepath.Join(root, n)); err != nil {
 				return fmt.Errorf("remove leftover %s: %w", n, err)
 			}
 		}
@@ -301,7 +329,11 @@ func writeOSVUpdateStub(work string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "osv-scanner-custom.json"), b, 0o644); err != nil { // #nosec G306 -- non-secret stub inside 0700 work dir
+	stubPath := filepath.Join(dir, "osv-scanner-custom.json")
+	if err := os.WriteFile(stubPath, b, 0o644); err != nil { // #nosec G306 -- non-secret stub inside 0700 work dir
+		return "", err
+	}
+	if err := os.Chmod(stubPath, 0o644); err != nil { // #nosec G302 -- readable by container user even under a restrictive host umask
 		return "", err
 	}
 	return dir, nil

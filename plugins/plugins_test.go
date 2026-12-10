@@ -51,6 +51,9 @@ func TestBuiltin(t *testing.T) {
 					t.Errorf("%s: gosec must run with -concurrency 1", m.ID)
 				}
 			}
+			if m.ID == "osv-scanner" {
+				checkOSVScanner(t, m)
+			}
 		case "active":
 			// Attack scans never run on deployed targets (ADR 0023, 0025).
 			if m.Network != "target-only" || !slices.Equal(m.Targets, []string{"url"}) || *m.Destructive != m.LocalOnly {
@@ -204,6 +207,31 @@ func checkZAP(t *testing.T, m *manifest.Manifest) {
 	}
 	if heap <= 0 || heap > m.Resources.MemoryMiB/2 {
 		t.Errorf("%s: Java heap %d MiB must be set and at most half of %d MiB", m.ID, heap, m.Resources.MemoryMiB)
+	}
+}
+
+// checkOSVScanner holds ADR 0098: recursive offline scanning without network
+// resolution or Go call analysis, disabling extractors whose databases are not
+// downloaded, and allowing lockfile-less repositories to exit 0.
+func checkOSVScanner(t *testing.T, m *manifest.Manifest) {
+	t.Helper()
+	args := strings.Join(m.Run.Args, " ")
+	for _, want := range []string{
+		"--recursive",
+		"--no-resolve",
+		"--offline",
+		"--local-db-path {data}",
+		"--no-call-analysis=all",
+		"--allow-no-lockfiles",
+		"--x-disable-plugins directory",
+		"--x-disable-plugins sbom",
+		"--x-disable-plugins cpp/conanlock",
+		"--x-disable-plugins os/apk",
+		"--x-disable-plugins os/dpkg",
+	} {
+		if !strings.Contains(args, want) {
+			t.Errorf("%s: args lack %q", m.ID, want)
+		}
 	}
 }
 

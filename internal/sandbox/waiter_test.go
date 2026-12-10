@@ -168,4 +168,21 @@ func TestWithWaiter(t *testing.T) {
 	if slices.Contains(ugot2, "--open-data=/data/osv") {
 		t.Fatalf("custom entrypoint must not pass --open-data: %q", ugot2)
 	}
+	// OpenDataOnly runs only the waiter's openDataTree pass with no tool binary.
+	o := spec(t)
+	o.Args, o.TargetDir, o.Network = nil, "", "none"
+	o.DataDir, o.DataMount, o.DataWritable, o.OpenDataOnly = t.TempDir(), "/data/osv", true, true
+	oargs, err := o.EngineArgs("n", 1000, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ogot, err := withWaiter(oargs, o, nil, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oi := slices.Index(ogot, o.Image)
+	owant := []string{o.Image, "--open-data-only=/data/osv", OutMount + "/" + StatusFile}
+	if oi < 0 || !slices.Equal(ogot[oi:], owant) {
+		t.Fatalf("open-data-only after image: %q, want %q", ogot[oi:], owant)
+	}
 }

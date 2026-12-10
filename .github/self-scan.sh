@@ -26,7 +26,7 @@ set -euo pipefail
 # apps. An explicit list, so nothing that ships can be left out by matching
 # a pattern; a change to it is reviewed like code (ADR 0080).
 fixtures=(.github/gate)
-# Files that ship and must be in the blocking Trivy scan.
+# Files that ship and must be in the blocking SCA scan.
 shipped=(go.mod go.sum)
 
 [ "$#" -eq 2 ] || { echo "usage: $0 SIEGEKIT OUTDIR" >&2; exit 2; }

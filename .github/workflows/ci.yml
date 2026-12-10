@@ -76,10 +76,11 @@ jobs:
         env:
           EXPECT_ARCH: ${{ matrix.arch }}
         # Any finding in SiegeKit's code or shipped dependencies fails CI
-        # (owner decision, 2026-11-19): every check but Trivy on the whole
-        # tree, Trivy on everything but the gate's test targets. Advisories in
-        # the test targets are warnings, never a failure (ADR 0080). Fake keys
-        # in test data carry gitleaks:allow, which reports count.
+        # (owner decision, 2026-11-19): every check outside the sca family on
+        # the whole tree, and the sca family on everything but the gate's test
+        # targets. Advisories in the test targets are warnings, never a failure
+        # (ADR 0080). Fake keys in test data carry gitleaks:allow, which reports
+        # count.
         run: |
           go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
           .github/self-scan.sh "$RUNNER_TEMP/siegekit" "$RUNNER_TEMP/self-report"

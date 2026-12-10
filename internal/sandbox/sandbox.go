@@ -91,6 +91,10 @@ type Spec struct {
 	DataDir      string // host directory with the tool's data; empty for none
 	DataMount    string // where DataDir is mounted; read-only unless DataWritable
 	DataWritable bool   // only for update runs
+	// OpenDataOnly runs only the waiter's open-data pass on DataDir with no
+	// tool binary, to recover unreadable subdirectories left behind by an
+	// interrupted update under a rootless engine (ADR 0098).
+	OpenDataOnly bool
 	// Files are pinned downloads (ADR 0024), each a host directory mounted
 	// read-only under FilesMount.
 	Files       []FileMount
@@ -298,7 +302,11 @@ func (s *Spec) validate() error {
 	if !reImage.MatchString(s.Image) {
 		return fmt.Errorf("image %q is not pinned by @sha256 digest", s.Image)
 	}
-	if len(s.Args) == 0 {
+	if s.OpenDataOnly {
+		if len(s.Args) != 0 || s.Network != "none" || s.TargetDir != "" || !s.DataWritable || s.DataDir == "" || s.Entrypoint != "" {
+			return errors.New("open-data-only requires network \"none\", writable data, no target, no entrypoint and no arguments")
+		}
+	} else if len(s.Args) == 0 {
 		return errors.New("no arguments")
 	}
 	if s.StdoutFile != "" && !reStdoutFile.MatchString(s.StdoutFile) {
@@ -569,10 +577,13 @@ func (e *Engine) Run(ctx context.Context, s Spec) (*Result, error) {
 	if err := requirePrivateParent(s.OutDir); err != nil {
 		return nil, err
 	}
-	entry := []string{s.Entrypoint}
-	if s.Entrypoint == "" {
-		if entry, err = e.entrypoint(ctx, s.Image); err != nil {
-			return nil, err
+	var entry []string
+	if !s.OpenDataOnly {
+		entry = []string{s.Entrypoint}
+		if s.Entrypoint == "" {
+			if entry, err = e.entrypoint(ctx, s.Image); err != nil {
+				return nil, err
+			}
 		}
 	}
 	wdir, err := installWaiter(filepath.Dir(s.OutDir))
@@ -684,6 +695,13 @@ func (e *Engine) Run(ctx context.Context, s Spec) (*Result, error) {
 		if len(usage.Errors) > 0 {
 			res.stopped(StopCountersUnread, "SiegeKit could not read the kernel's counters for this run, so it cannot tell whether the run was cut short: "+strings.Join(usage.Errors, "; "))
 		}
+		if usage.OpenDataError != "" {
+			if res.ExitCode == 0 {
+				res.ExitCode = 1
+			}
+			res.Status = Failed
+			res.Stderr = strings.TrimRight(res.Stderr, "\n") + "\nopen data directory: " + usage.OpenDataError
+		}
 	}
 
 	limit := s.OutputLimit
@@ -770,6 +788,9 @@ func withWaiter(args []string, s Spec, entry []string, dir string) ([]string, er
 		"--mount", "type=bind,source="+dir+",target="+WaiterMount+",readonly",
 		"--entrypoint", WaiterMount+"/"+waiterFile,
 		s.Image)
+	if s.OpenDataOnly {
+		return append(out, "--open-data-only="+s.DataMount, OutMount+"/"+StatusFile), nil
+	}
 	if s.DataWritable && s.DataMount != "" && s.Entrypoint == "" {
 		// Plugin data updates may create subdirectories (e.g. osv-scalibr 0750,
 		// grype 6/) owned by a rootless engine's subordinate UID; the waiter

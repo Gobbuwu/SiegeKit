@@ -240,6 +240,16 @@ func TestWorkflowSupplyChain(t *testing.T) {
 				t.Errorf("%s: env.GO_VERSION = %q, want %q to match waiterbin.GoVersion", wf, got, strings.TrimPrefix(waiterbin.GoVersion, "go"))
 			}
 		}
+		wantCmd := "GOTOOLCHAIN=" + waiterbin.GoVersion
+		for _, doc := range []string{"CONTRIBUTING.md", "CLAUDE.md"} {
+			b, err := os.ReadFile(filepath.Join("..", doc))
+			if err != nil {
+				t.Fatalf("read %s: %v", doc, err)
+			}
+			if !strings.Contains(string(b), wantCmd) {
+				t.Errorf("%s missing %q", doc, wantCmd)
+			}
+		}
 	})
 }
 
