@@ -40,56 +40,84 @@ func darwinTempRoot() (string, error) {
 	if tmpRaw := osTempDir(); tmpRaw != "" {
 		tmp := resolveClean(tmpRaw)
 		if isWithin(home, tmp) {
-			return filepath.Clean(tmpRaw), nil
+			return tmp, nil
 		}
 	}
-	root := filepath.Join(filepath.Clean(homeRaw), ".local", "share", "siegekit", "tmp")
-	if xdg := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(xdg) && isWithin(home, resolveClean(xdg)) {
-		root = filepath.Join(filepath.Clean(xdg), "siegekit", "tmp")
+	target := filepath.Join(home, ".local", "share", "siegekit", "tmp")
+	if xdg := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(xdg) {
+		xdgResolved := resolveClean(xdg)
+		if isWithin(home, xdgResolved) {
+			target = filepath.Join(xdgResolved, "siegekit", "tmp")
+		}
 	}
-	if err := ensurePrivateDir(root); err != nil {
+	if err := ensureSafeHierarchy(home, target); err != nil {
 		return "", err
 	}
-	return root, nil
+	return target, nil
 }
 
+// resolveClean cleans p and resolves its deepest existing ancestor so a
+// symlink above a not-yet-created suffix cannot bypass containment checks.
 func resolveClean(p string) string {
 	p = filepath.Clean(p)
-	if real, err := filepath.EvalSymlinks(p); err == nil {
-		return real
+	cur := p
+	var suffix []string
+	for {
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			if len(suffix) == 0 {
+				return real
+			}
+			parts := make([]string, 0, 1+len(suffix))
+			parts = append(parts, real)
+			for i := len(suffix) - 1; i >= 0; i-- {
+				parts = append(parts, suffix[i])
+			}
+			return filepath.Join(parts...)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
 	}
-	return p
 }
 
 func isWithin(base, target string) bool {
 	rel, err := filepath.Rel(base, target)
-	if err != nil {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func ensurePrivateDir(dir string) error {
-	if st, err := os.Lstat(dir); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("temp root %q must not be a symlink", dir)
+func ensureSafeHierarchy(home, target string) error {
+	rel, err := filepath.Rel(home, target)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("temp root %q escapes home %q", target, home)
+	}
+	cur := home
+	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+		if seg == "" || seg == "." {
+			continue
 		}
-		if !st.IsDir() {
-			return fmt.Errorf("temp root %q is not a directory", dir)
+		cur = filepath.Join(cur, seg)
+		st, err := os.Lstat(cur)
+		if os.IsNotExist(err) {
+			if err := os.Mkdir(cur, 0o700); err != nil && !os.IsExist(err) {
+				return err
+			}
+			st, err = os.Lstat(cur)
 		}
-	} else if !os.IsNotExist(err) {
-		return err
-	} else {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return err
-		}
-		st, err := os.Lstat(dir)
 		if err != nil {
 			return err
 		}
-		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
-			return fmt.Errorf("temp root %q must be a real directory", dir)
+		if st.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("temp root %q must not traverse symlink %q", target, cur)
+		}
+		if !st.IsDir() {
+			return fmt.Errorf("temp root %q is not a directory at %q", target, cur)
 		}
 	}
-	return os.Chmod(dir, 0o700) // #nosec G302 -- private owner-only temp root under $HOME
+	if !isWithin(home, resolveClean(cur)) {
+		return fmt.Errorf("temp root %q resolves outside home %q", cur, home)
+	}
+	return os.Chmod(cur, 0o700) // #nosec G302 -- private owner-only temp root under $HOME
 }

@@ -44,6 +44,7 @@ func TestMkdirTemp(t *testing.T) {
 		goos = "linux"
 		userHomeDir = func() (string, error) { return home, nil }
 		osTempDir = func() string { return osTmp }
+		t.Setenv("TMPDIR", osTmp)
 
 		dir, err := MkdirTemp("", "linux-run-")
 		if err != nil {
@@ -57,7 +58,7 @@ func TestMkdirTemp(t *testing.T) {
 
 	t.Run("darwin relocates outside TMPDIR into home .local/share/siegekit/tmp with 0700", func(t *testing.T) {
 		restore()
-		root := t.TempDir()
+		root := resolveClean(t.TempDir())
 		home := filepath.Join(root, "Users", "alice")
 		outside := filepath.Join(root, "var", "folders", "xx", "T")
 		if err := os.MkdirAll(home, 0o755); err != nil {
@@ -91,7 +92,7 @@ func TestMkdirTemp(t *testing.T) {
 
 	t.Run("darwin uses XDG_DATA_HOME/siegekit/tmp when inside home", func(t *testing.T) {
 		restore()
-		root := t.TempDir()
+		root := resolveClean(t.TempDir())
 		home := filepath.Join(root, "Users", "alice")
 		xdg := filepath.Join(home, "xdg-data")
 		outside := filepath.Join(root, "var", "folders", "T")
@@ -120,7 +121,7 @@ func TestMkdirTemp(t *testing.T) {
 
 	t.Run("darwin ignores XDG_DATA_HOME outside home and prefix-trick siblings", func(t *testing.T) {
 		restore()
-		root := t.TempDir()
+		root := resolveClean(t.TempDir())
 		home := filepath.Join(root, "Users", "bob")
 		sibling := filepath.Join(root, "Users", "bobby", "T") // prefix attack /Users/bob vs /Users/bobby
 		outsideXDG := filepath.Join(root, "var", "folders", "xdg")
@@ -148,7 +149,7 @@ func TestMkdirTemp(t *testing.T) {
 
 	t.Run("darwin respects TMPDIR already inside home even with trailing slash", func(t *testing.T) {
 		restore()
-		root := t.TempDir()
+		root := resolveClean(t.TempDir())
 		home := filepath.Join(root, "Users", "alice")
 		inside := filepath.Join(home, "sk-tmp")
 		if err := os.MkdirAll(inside, 0o755); err != nil {
@@ -193,6 +194,93 @@ func TestMkdirTemp(t *testing.T) {
 			t.Fatalf("expected symlink refusal, got %q", dir)
 		} else if !strings.Contains(err.Error(), "symlink") {
 			t.Fatalf("unexpected error for symlink: %v", err)
+		}
+	})
+
+	t.Run("darwin refuses symlink at intermediate parent under home", func(t *testing.T) {
+		restore()
+		root := t.TempDir()
+		home := filepath.Join(root, "Users", "alice")
+		evil := filepath.Join(root, "evil")
+		share := filepath.Join(home, ".local", "share")
+		for _, p := range []string{evil, share} {
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(evil, filepath.Join(share, "siegekit")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		goos = "darwin"
+		userHomeDir = func() (string, error) { return home, nil }
+		osTempDir = func() string { return filepath.Join(root, "var", "folders", "T") }
+		t.Setenv("XDG_DATA_HOME", "")
+
+		if dir, err := MkdirTemp("", "siegekit-run-"); err == nil {
+			os.RemoveAll(dir)
+			t.Fatalf("expected intermediate symlink refusal, got %q", dir)
+		} else if !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("unexpected error for intermediate symlink: %v", err)
+		}
+	})
+
+	t.Run("darwin ignores non-existent XDG_DATA_HOME beneath escaping symlink", func(t *testing.T) {
+		restore()
+		root := t.TempDir()
+		home := filepath.Join(root, "Users", "alice")
+		outside := filepath.Join(root, "outside")
+		for _, p := range []string{home, outside} {
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(outside, filepath.Join(home, "link")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		goos = "darwin"
+		userHomeDir = func() (string, error) { return home, nil }
+		osTempDir = func() string { return filepath.Join(root, "var", "folders", "T") }
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, "link", "nonexistent-xdg"))
+
+		dir, err := MkdirTemp("", "siegekit-run-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(dir)
+
+		wantParent := resolveClean(filepath.Join(home, ".local", "share", "siegekit", "tmp"))
+		if filepath.Dir(dir) != wantParent {
+			t.Fatalf("dir = %q, want parent %q (must ignore escaping XDG link)", dir, wantParent)
+		}
+	})
+
+	t.Run("darwin resolves symlinked home ancestor for non-existent XDG_DATA_HOME", func(t *testing.T) {
+		restore()
+		root := t.TempDir()
+		realHome := filepath.Join(root, "Volumes", "Data", "alice")
+		linkHome := filepath.Join(root, "Users", "alice")
+		for _, p := range []string{realHome, filepath.Dir(linkHome)} {
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(realHome, linkHome); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		goos = "darwin"
+		userHomeDir = func() (string, error) { return linkHome, nil }
+		osTempDir = func() string { return filepath.Join(root, "var", "folders", "T") }
+		t.Setenv("XDG_DATA_HOME", filepath.Join(linkHome, "custom-xdg"))
+
+		dir, err := MkdirTemp("", "siegekit-run-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(dir)
+
+		wantParent := resolveClean(filepath.Join(realHome, "custom-xdg", "siegekit", "tmp"))
+		if filepath.Dir(dir) != wantParent {
+			t.Fatalf("dir = %q, want parent %q", dir, wantParent)
 		}
 	})
 
