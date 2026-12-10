@@ -140,3 +140,6 @@ jobs:
       - name: Vulnerability check
         if: matrix.engine == 'podman'
         run: go run golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION} ./...
+      - name: OSV-Scanner
+        if: matrix.engine == 'podman'
+        run: .github/osv-scan.sh

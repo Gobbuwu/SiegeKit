@@ -1,0 +1,333 @@
+package docs_test
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"go.yaml.in/yaml/v3"
+)
+
+var rePinned = regexp.MustCompile(`@[0-9a-f]{40}$`)
+
+var scorecardAllowedActions = []string{
+	"actions/checkout",
+	"actions/upload-artifact",
+	"github/codeql-action/upload-sarif",
+	"ossf/scorecard-action",
+	"step-security/harden-runner",
+}
+
+// TestWorkflowSupplyChain enforces ADR 0008 and ADR 0097 across every GitHub
+// Actions workflow using go.yaml.in/yaml/v3: full 40-hex commit SHA pins,
+// read-only top-level permissions, persist-credentials: false on checkout,
+// OpenSSF Scorecard API workflow constraints, and OSV-Scanner CI wiring with
+// the ADR 0080 split.
+func TestWorkflowSupplyChain(t *testing.T) {
+	ymlPaths, err := filepath.Glob(filepath.Join("..", ".github", "workflows", "*.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	yamlPaths, err := filepath.Glob(filepath.Join("..", ".github", "workflows", "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := append(ymlPaths, yamlPaths...)
+	slices.Sort(paths)
+
+	var names []string
+	docs := map[string]*yaml.Node{}
+	for _, p := range paths {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var root yaml.Node
+		if err := yaml.Unmarshal(b, &root); err != nil {
+			t.Fatalf("parse %s: %v", p, err)
+		}
+		if root.Kind != yaml.DocumentNode || len(root.Content) != 1 || root.Content[0].Kind != yaml.MappingNode {
+			t.Fatalf("%s: expected top-level YAML mapping", p)
+		}
+		name := filepath.Base(p)
+		names = append(names, name)
+		docs[name] = root.Content[0]
+	}
+	for _, want := range []string{"ci.yml", "dco.yml", "gate.yml", "scorecard.yml"} {
+		if !slices.Contains(names, want) {
+			t.Fatalf("missing workflow %s (found %v)", want, names)
+		}
+	}
+
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			checkWorkflowNode(t, docs[name])
+		})
+	}
+
+	t.Run("scorecard.yml contract", func(t *testing.T) {
+		m := docs["scorecard.yml"]
+		// OpenSSF Scorecard publish API rejects env:, defaults:, run:, container:, services: anywhere.
+		walkKeys(m, func(k string, line int) {
+			switch k {
+			case "env", "defaults", "run", "container", "services":
+				t.Errorf("scorecard.yml line %d: forbidden key %q (rejected by Scorecard publish API)", line, k)
+			}
+		})
+
+		on := mapVal(m, "on")
+		if on == nil || on.Kind != yaml.MappingNode {
+			t.Fatal("scorecard.yml: missing on mapping")
+		}
+		if _, ok := mapKey(on, "branch_protection_rule"); !ok {
+			t.Error("scorecard.yml: missing on.branch_protection_rule")
+		}
+		sched := mapVal(on, "schedule")
+		if sched == nil || sched.Kind != yaml.SequenceNode || len(sched.Content) == 0 || scalarVal(mapVal(sched.Content[0], "cron")) == "" {
+			t.Error("scorecard.yml: missing on.schedule cron entry")
+		}
+		pushBranches := mapVal(mapVal(on, "push"), "branches")
+		if !seqContains(pushBranches, "main") {
+			t.Error("scorecard.yml: on.push.branches must include main")
+		}
+
+		analysis := mapVal(mapVal(m, "jobs"), "analysis")
+		if analysis == nil {
+			t.Fatal("scorecard.yml: missing jobs.analysis")
+		}
+		if got := scalarVal(mapVal(analysis, "runs-on")); got != "ubuntu-latest" {
+			t.Errorf("scorecard.yml: jobs.analysis.runs-on = %q, want ubuntu-latest", got)
+		}
+		perms := mapVal(analysis, "permissions")
+		for k, want := range map[string]string{
+			"contents":        "read",
+			"security-events": "write",
+			"id-token":        "write",
+		} {
+			if got := scalarVal(mapVal(perms, k)); got != want {
+				t.Errorf("scorecard.yml: jobs.analysis.permissions.%s = %q, want %q", k, got, want)
+			}
+		}
+
+		steps := mapVal(analysis, "steps")
+		if steps == nil || steps.Kind != yaml.SequenceNode || len(steps.Content) == 0 {
+			t.Fatal("scorecard.yml: missing jobs.analysis.steps")
+		}
+		wantPins := map[string]string{
+			"actions/checkout":                  "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+			"ossf/scorecard-action":             "ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5",
+			"actions/upload-artifact":           "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+			"github/codeql-action/upload-sarif": "github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934",
+		}
+		seen := map[string]bool{}
+		for _, step := range steps.Content {
+			uses := scalarVal(mapVal(step, "uses"))
+			if uses == "" {
+				t.Errorf("scorecard.yml line %d: step missing uses:", step.Line)
+				continue
+			}
+			action, _, _ := strings.Cut(uses, "@")
+			if !slices.Contains(scorecardAllowedActions, action) {
+				t.Errorf("scorecard.yml line %d: action %q is not in Scorecard publish API allowlist", step.Line, action)
+			}
+			if want, ok := wantPins[action]; ok && uses != want {
+				t.Errorf("scorecard.yml line %d: uses %q, want %q", step.Line, uses, want)
+			}
+			seen[action] = true
+			switch action {
+			case "ossf/scorecard-action":
+				with := mapVal(step, "with")
+				for k, want := range map[string]string{
+					"results_file":          "results.sarif",
+					"results_format":        "sarif",
+					"publish_results":       "true",
+					"fail_on_publish_error": "true",
+				} {
+					if got := scalarVal(mapVal(with, k)); got != want {
+						t.Errorf("scorecard.yml: scorecard-action with.%s = %q, want %q", k, got, want)
+					}
+				}
+			case "actions/upload-artifact", "github/codeql-action/upload-sarif":
+				ifCond := scalarVal(mapVal(step, "if"))
+				if !strings.Contains(ifCond, "!cancelled()") && ifCond != "always()" {
+					t.Errorf("scorecard.yml line %d: %s must run on publish failure (if: ${{ !cancelled() }} or always()), got %q", step.Line, action, ifCond)
+				}
+			}
+		}
+		for action := range wantPins {
+			if !seen[action] {
+				t.Errorf("scorecard.yml: missing step using %s", action)
+			}
+		}
+	})
+
+	t.Run("ci.yml and osv-scan.sh contract", func(t *testing.T) {
+		ci := docs["ci.yml"]
+		testJob := mapVal(mapVal(ci, "jobs"), "test")
+		if testJob == nil {
+			t.Fatal("ci.yml: missing jobs.test")
+		}
+		wantJobName := `Test (${{ matrix.os }}${{ matrix.engine && format(', {0}', matrix.engine) || '' }})`
+		if got := scalarVal(mapVal(testJob, "name")); got != wantJobName {
+			t.Errorf("ci.yml: jobs.test.name = %q, want %q", got, wantJobName)
+		}
+		foundOSV := false
+		if steps := mapVal(testJob, "steps"); steps != nil {
+			for _, step := range steps.Content {
+				if scalarVal(mapVal(step, "name")) == "OSV-Scanner" {
+					foundOSV = true
+					if got := scalarVal(mapVal(step, "if")); got != "matrix.engine == 'podman'" {
+						t.Errorf("ci.yml: OSV-Scanner step if = %q, want matrix.engine == 'podman'", got)
+					}
+					if got := strings.TrimSpace(scalarVal(mapVal(step, "run"))); got != ".github/osv-scan.sh" {
+						t.Errorf("ci.yml: OSV-Scanner step run = %q, want .github/osv-scan.sh", got)
+					}
+				}
+			}
+		}
+		if !foundOSV {
+			t.Error("ci.yml: jobs.test missing OSV-Scanner step")
+		}
+
+		b, err := os.ReadFile(filepath.Join("..", ".github", "osv-scan.sh"))
+		if err != nil {
+			t.Fatalf("read .github/osv-scan.sh: %v", err)
+		}
+		script := strings.ReplaceAll(string(b), "\r\n", "\n")
+		for _, want := range []string{
+			"ghcr.io/google/osv-scanner@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde",
+			"fixtures=(.github/gate)",
+			"shipped=(go.mod go.sum)",
+			"--no-call-analysis=all",
+			"grep -Fxq",
+			"--pull=never",
+			"--read-only-tmpfs=false",
+			"-e HOME=/tmp",
+			"--tmpfs /dev/shm:rw,nosuid,nodev,noexec,size=64m",
+			`if ! ver=$("$engine" run`,
+			`jq -e 'type == "object" and has("results")`,
+		} {
+			if !strings.Contains(script, want) {
+				t.Errorf(".github/osv-scan.sh missing %q", want)
+			}
+		}
+		for _, forbid := range []string{
+			"--allow-no-lockfiles",
+			`chmod 0755 "$work"`,
+			"chmod 0777",
+		} {
+			if strings.Contains(script, forbid) {
+				t.Errorf(".github/osv-scan.sh must not contain %q", forbid)
+			}
+		}
+	})
+}
+
+func checkWorkflowNode(t *testing.T, m *yaml.Node) {
+	t.Helper()
+	perms := mapVal(m, "permissions")
+	if perms == nil || perms.Kind != yaml.MappingNode {
+		t.Error("workflow must declare top-level permissions mapping")
+	} else {
+		sawContentsRead := false
+		for i := 0; i+1 < len(perms.Content); i += 2 {
+			k, v := perms.Content[i].Value, perms.Content[i+1].Value
+			if strings.Contains(strings.ToLower(v), "write") {
+				t.Errorf("line %d: workflow-level write permission forbidden (%s: %s)", perms.Content[i].Line, k, v)
+			}
+			if k == "contents" && v == "read" {
+				sawContentsRead = true
+			}
+		}
+		if !sawContentsRead {
+			t.Error("workflow top-level permissions must include contents: read")
+		}
+	}
+
+	jobs := mapVal(m, "jobs")
+	if jobs == nil || jobs.Kind != yaml.MappingNode {
+		t.Error("workflow missing jobs mapping")
+		return
+	}
+	for i := 0; i+1 < len(jobs.Content); i += 2 {
+		job := jobs.Content[i+1]
+		if uses := scalarVal(mapVal(job, "uses")); uses != "" && !rePinned.MatchString(uses) {
+			t.Errorf("line %d: job uses %q is not pinned to a 40-hex commit SHA (ADR 0008)", job.Line, uses)
+		}
+		steps := mapVal(job, "steps")
+		if steps == nil || steps.Kind != yaml.SequenceNode {
+			continue
+		}
+		for _, step := range steps.Content {
+			uses := scalarVal(mapVal(step, "uses"))
+			if uses == "" {
+				continue
+			}
+			if !rePinned.MatchString(uses) {
+				t.Errorf("line %d: uses %q is not pinned to a 40-hex commit SHA (ADR 0008)", step.Line, uses)
+			}
+			if strings.HasPrefix(uses, "actions/checkout@") {
+				with := mapVal(step, "with")
+				if got := scalarVal(mapVal(with, "persist-credentials")); got != "false" {
+					t.Errorf("line %d: actions/checkout step must set with.persist-credentials: false (got %q)", step.Line, got)
+				}
+			}
+		}
+	}
+}
+
+func mapKey(m *yaml.Node, key string) (*yaml.Node, bool) {
+	if m == nil || m.Kind != yaml.MappingNode {
+		return nil, false
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1], true
+		}
+	}
+	return nil, false
+}
+
+func mapVal(m *yaml.Node, key string) *yaml.Node {
+	v, _ := mapKey(m, key)
+	return v
+}
+
+func scalarVal(n *yaml.Node) string {
+	if n == nil || n.Kind != yaml.ScalarNode {
+		return ""
+	}
+	return n.Value
+}
+
+func seqContains(n *yaml.Node, want string) bool {
+	if n == nil || n.Kind != yaml.SequenceNode {
+		return false
+	}
+	for _, c := range n.Content {
+		if c.Kind == yaml.ScalarNode && c.Value == want {
+			return true
+		}
+	}
+	return false
+}
+
+func walkKeys(n *yaml.Node, fn func(key string, line int)) {
+	if n == nil {
+		return
+	}
+	switch n.Kind {
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			fn(n.Content[i].Value, n.Content[i].Line)
+			walkKeys(n.Content[i+1], fn)
+		}
+	case yaml.SequenceNode, yaml.DocumentNode:
+		for _, c := range n.Content {
+			walkKeys(c, fn)
+		}
+	}
+}
