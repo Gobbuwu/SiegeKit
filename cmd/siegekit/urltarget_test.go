@@ -429,6 +429,29 @@ func TestScanURLRunsActivePlugins(t *testing.T) {
 	if f := r.Findings[1]; f.RuleID != "public-api-spec" || f.Location.URI != "http://localhost:3000/openapi.json" || f.Severity != findings.Low {
 		t.Errorf("finding %+v", f)
 	}
+	// URL scans also write ledger.json (mode 0600) passing ValidateLedger.
+	lst, err := os.Stat(filepath.Join("siegekit-report", "ledger.json"))
+	if err != nil || lst.Mode().Perm() != 0o600 {
+		t.Fatalf("ledger.json stat: %v %v", lst, err)
+	}
+	lb, err := os.ReadFile(filepath.Join("siegekit-report", "ledger.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ledger report.Ledger
+	if err := json.Unmarshal(lb, &ledger); err != nil {
+		t.Fatalf("decode ledger.json: %v", err)
+	}
+	if errs := report.ValidateLedger(&r, &ledger); len(errs) > 0 {
+		t.Errorf("ValidateLedger: %v", errs)
+	}
+	if !strings.Contains(out.String(), "Route coverage ledger (ledger.json):") {
+		t.Errorf("stdout missing ledger summary: %s", out.String())
+	}
+	hb, err := os.ReadFile(filepath.Join("siegekit-report", "report.html"))
+	if err != nil || !strings.Contains(string(hb), "Route coverage ledger (ledger.json):") {
+		t.Errorf("report.html missing ledger summary: %v", err)
+	}
 }
 
 // TestScanURLDestructiveNeedsConfirmation checks that the attack scan on a

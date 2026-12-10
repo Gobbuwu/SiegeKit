@@ -100,8 +100,8 @@ Flags:
                     ZAP's attack scan alone can take 30 minutes
   --fail-on LEVEL   exit 3 if a finding is at or above LEVEL
                     (critical, high, medium, low, info; default high)
-  --report-dir DIR  where to write report.html, report.json and report.sarif
-                    (default ./siegekit-report)
+  --report-dir DIR  where to write report.html, report.json, report.sarif
+                    and, on URL scans, ledger.json (default ./siegekit-report)
   --no-save         do not keep a copy of the run for later comparison
   --update          refresh downloaded tool data first (network access)
   --yes             install missing dependencies without asking (for CI)
@@ -525,6 +525,9 @@ func finish(run *report.Run, reportDir string, noSave bool, name string, thresho
 	if v := run.VerdictSentence(); v != "" {
 		fmt.Fprintln(stdout, v)
 	}
+	if ls := run.LedgerSummaryLine(); ls != "" {
+		fmt.Fprintln(stdout, ls)
+	}
 	if !run.Complete() {
 		fmt.Fprintln(stdout, "This run is incomplete: at least one check failed, timed out or was cut short.")
 	}
@@ -781,15 +784,22 @@ func writeReports(dir string, run *report.Run) ([]string, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	var paths []string
-	for _, r := range []struct {
+	writers := []struct {
 		name  string
 		write func(io.Writer, *report.Run) error
 	}{
 		{"report.html", report.WriteHTML},
 		{"report.json", report.WriteJSON},
 		{"report.sarif", report.WriteSARIF},
-	} {
+	}
+	if run.Ledger != nil {
+		writers = append(writers, struct {
+			name  string
+			write func(io.Writer, *report.Run) error
+		}{"ledger.json", report.WriteLedger})
+	}
+	var paths []string
+	for _, r := range writers {
 		p := filepath.Join(dir, r.name)
 		f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600) // #nosec G304 -- the report directory the user chose; symlinks refused
 		if err != nil {

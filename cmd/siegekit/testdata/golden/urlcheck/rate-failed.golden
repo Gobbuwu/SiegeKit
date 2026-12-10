@@ -10,11 +10,12 @@ Limits: at most 100 requests per second, stop after 100 failed requests in a row
 rate-limit: sending up to 20 requests, one per second.
 
 No checks completed. Nothing was tested.
+Route coverage ledger (ledger.json): 1 route(s) (0 finding, 0 inconclusive, 0 refuted, 0 tested, 1 untested).
 This run is incomplete: at least one check failed, timed out or was cut short.
 
   rate-limit           failed     0 finding(s) - connection reset by peer (tested from GET http://localhost:3000/rest/products/search?q=apple) (3 request(s) answered by the target, 0 refused by SiegeKit)
 
-Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
 --- stderr
 --- report.json

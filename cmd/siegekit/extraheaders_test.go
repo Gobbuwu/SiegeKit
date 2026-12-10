@@ -157,6 +157,9 @@ func TestScanURLExtraHeaders(t *testing.T) {
 	if err != nil || !strings.Contains(string(r), "[hidden: SIEGEKIT_EXTRA_HEADERS value]") {
 		t.Errorf("report does not show the hidden value: %v\n%s", err, r)
 	}
+	if _, err := os.Stat(filepath.Join(reports, "ledger.json")); err != nil {
+		t.Errorf("ledger.json missing: %v", err)
+	}
 	// The value is nowhere: output, reports, the saved run, the audit log.
 	if strings.Contains(all, testBypass) {
 		t.Errorf("output holds the value:\n%s", all)
@@ -174,7 +177,7 @@ func TestScanURLExtraHeaders(t *testing.T) {
 			return nil
 		})
 	}
-	if n < 5 {
+	if n < 6 {
 		t.Errorf("only %d files searched", n)
 	}
 }

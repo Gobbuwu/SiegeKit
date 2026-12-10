@@ -13,11 +13,12 @@ Limits: at most 100 requests per second, stop after 100 failed requests in a row
   access-control-write not run - it replays account sessions, so a person must type in a terminal that they are test accounts; run this command yourself (an AI assistant should ask you to). No flag skips this
 
 No checks completed. Nothing was tested.
+Route coverage ledger (ledger.json): 6 route(s) (0 finding, 0 inconclusive, 0 refuted, 0 tested, 6 untested).
 
   access-control       skipped    0 finding(s) - it replays account sessions, so a person must type in a terminal that they are test accounts; run this command yourself (an AI assistant should ask you to). No flag skips this
   access-control-write skipped    0 finding(s) - it replays account sessions, so a person must type in a terminal that they are test accounts; run this command yourself (an AI assistant should ask you to). No flag skips this
 
-Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
 --- stderr
 --- report.json

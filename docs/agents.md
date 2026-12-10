@@ -78,7 +78,7 @@ Exit code 3 wins over 4, so always read `report.json` too.
 
 ## Reading the results
 
-Each scan writes `report.json`, `report.sarif` (SARIF 2.1.0) and `report.html` to the report directory. Read `report.json`. Its format version is `schemaVersion`, currently 1. New fields can appear without a version change, and a field is removed or changes meaning only with a new version.
+Each scan writes `report.json`, `report.sarif` (SARIF 2.1.0) and `report.html` to the report directory; URL scans also write `ledger.json`. Read `report.json`. Its format version is `schemaVersion`, currently 1. New fields can appear without a version change, and a field is removed or changes meaning only with a new version.
 
 Top level:
 - `schemaVersion`, `siegekitVersion`, `target`, `mode`, `started`, `finished`.
@@ -139,6 +139,14 @@ Each finding:
   - `check-by-hand`: SiegeKit's own check saw a sign it could not decide. `blocker` says why: `no-control` (nothing ruled out an answer every request gets), `outcome-unseen` (SiegeKit could not see what the request did), `maybe-by-design` (the access may be allowed on purpose) or `pattern-only` (the decision rests on a name rule). `step` is the check a person makes. Do not call such a finding a confirmed flaw; ask the person or do the step.
 - `helpUri`: the tool's page about the rule, when it has one. It explains the issue and the fix.
 - `fingerprint`: a stable ID for the same issue across runs. Use it to check that a fix removed the finding. A dependency finding's fingerprint comes from its main ID, which can change when its advisory gets a CVE: treat a dependency finding as the same when one of its IDs (`ruleId` or `aliases`) matches at the same `location`. The `comparison` already does this.
+
+### Per-route ledger (`ledger.json`)
+
+Every URL scan also writes `ledger.json` (format version `schemaVersion`, currently 1; mode `0600`) listing each HTTP route SiegeKit enumerated or a tool reported, keyed by `(method, path)` using the canonical spec/code route template when known or the path without query, fragment or matrix parameters (`URLGapPath`). Directory scans do not write `ledger.json`.
+
+- Top level: `schemaVersion`, `target`, `totalRoutes`, `truncated` (true when more than 2,000 routes were found; `finding` and `inconclusive` routes are kept before truncating others), `summary` (`finding`, `inconclusive`, `refuted`, `tested`, `untested` counts across all routes), and `routes`.
+- Each route in `routes`: `method` (empty when a wrapped tool did not name one), `path`, `sources` (`har`, `openapi`, `code`, `flag`, `start-page`, `tool`), `status` (`finding`, `inconclusive`, `refuted`, `tested`, `untested`), and `checks`.
+- Each entry in `checks`: `check`, `status`, and, when set, `verdict`, `blocker`, `cause` (a check skip `cause`, a `stop` reason, a gap cause, a refute cause, or a route-level cause: `action-get`, `lockout-write`, `no-id`, `url-param`, `unreadable-param`, `not-recorded`, `over-limit`, `check-failed`), `detail`, and `fingerprint`. `tested` means the check ran on the route without a finding or inconclusive result; it never means the route is "secure".
 
 ## A fix loop that works
 

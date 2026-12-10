@@ -10,12 +10,13 @@ Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
 Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
 
 No checks completed. Nothing was tested.
+Route coverage ledger (ledger.json): 2 route(s) (0 finding, 0 inconclusive, 0 refuted, 0 tested, 2 untested).
 This run is incomplete: at least one check failed, timed out or was cut short.
 
   reset-limit          failed     0 finding(s) - the mail catcher http://localhost:8025 did not answer: connection refused; no request was sent to the password-reset page
   signup-limit         failed     0 finding(s) - the mail catcher http://localhost:8025 did not answer: connection refused; no request was sent to the sign-up page
 
-Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
 --- stderr
 --- report.json

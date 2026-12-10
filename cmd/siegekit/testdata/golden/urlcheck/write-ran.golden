@@ -19,11 +19,12 @@ access-control: replaying 1 request(s).
 access-control-write: replaying 4 write(s).
 
 No issues found by the 2 check(s) that ran. This does not mean the application is secure.
+Route coverage ledger (ledger.json): 6 route(s) (0 finding, 0 inconclusive, 0 refuted, 5 tested, 1 untested).
 
   access-control       ran        0 finding(s) (tested from a.har, 1 request(s) recorded as account A; account B from SIEGEKIT_SESSION_B; account C from SIEGEKIT_SESSION_C) (result: replayed 1 request(s) from the HAR file: accounts B and C not tested (SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C not set), no-login reads not reported (no --har-user), 0 with secret fields for no login; 3 not GET or HEAD not replayed) (not proven complete) (2 request(s) answered by the target, 0 refused by SiegeKit)
   access-control-write ran        0 finding(s) (tested from a.har, 2 write(s) recorded as account A, 2 tried on A's objects; account B from SIEGEKIT_SESSION_B; account C from SIEGEKIT_SESSION_C) (result: replayed 0 write(s) from the HAR file with no login (SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C not set: accounts B and C are not tested) (0 replay(s)): 0 high, 0 medium; none was accepted; 1 not replayed because they could log in, log out or lock an account out: POST /logout) (not proven complete) (6 request(s) answered by the target, 0 refused by SiegeKit)
 
-Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
 --- stderr
 --- report.json

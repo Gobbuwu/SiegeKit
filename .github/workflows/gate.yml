@@ -390,6 +390,7 @@ jobs:
           set +e
           go run ./internal/knownanswers/check -answers testdata/known-answers/juice-shop-url.json -report "$RUNNER_TEMP/report/report.json" -observed "$RUNNER_TEMP/observed.json"
           code=$?
+          go run ./internal/report/checkledger -report "$RUNNER_TEMP/report/report.json" -ledger "$RUNNER_TEMP/report/ledger.json" || code=1
           set -e
           echo "::group::Answer of this run"
           cat "$RUNNER_TEMP/observed.json"
@@ -463,6 +464,7 @@ jobs:
           set +e
           go run ./internal/knownanswers/check -answers testdata/known-answers/gitea-url.json -report "$RUNNER_TEMP/report/report.json" -observed "$RUNNER_TEMP/observed.json"
           code=$?
+          go run ./internal/report/checkledger -report "$RUNNER_TEMP/report/report.json" -ledger "$RUNNER_TEMP/report/ledger.json" || code=1
           set -e
           echo "::group::Answer of this run"
           cat "$RUNNER_TEMP/observed.json"
@@ -617,6 +619,7 @@ jobs:
           code=$?
           set -e
           test -s "$d/audit.log"
+          test -s "$RUNNER_TEMP/report/ledger.json"
           jq -e 'select(.extraHeaders == ["X-Vercel-Protection-Bypass"])' "$d/audit.log"
           ls "$d"/runs/*.json
           # grep exits 1 when no file holds it.
@@ -628,6 +631,7 @@ jobs:
           set +e
           go run ./internal/knownanswers/check -answers testdata/known-answers/juice-shop-url.json -report "$RUNNER_TEMP/report/report.json" -observed "$RUNNER_TEMP/observed.json"
           code=$?
+          go run ./internal/report/checkledger -report "$RUNNER_TEMP/report/report.json" -ledger "$RUNNER_TEMP/report/ledger.json" || code=1
           set -e
           echo "::group::Answer of this run"
           cat "$RUNNER_TEMP/observed.json"
@@ -819,6 +823,7 @@ jobs:
           test "$blocked" -eq 3
           jq -e '[.plugins[] | select(.id == "access-control" and .status == "failed" and .stop == "host-blocked" and .requests == 50 and .findings == 4 and (.reason | contains("during this check: after it, the start page answered 403")) and (.reason | contains("; 1 finding(s) read from answers like the block page dropped; the 4 finding(s) reported before the stop are kept")) and ([.refuted[]? | select(.cause == "block-page" and .detail == "cross-account-read")] | length == 1))] | length == 1' "$r"
           jq -e --arg b "/rest/basket/$A_BASKET" --arg u "/api/Users/$A_USER" '[.findings[] | .ruleId + " " + (.location.uri | ltrimstr("http://127.0.0.1:3000"))] | sort == (["cross-account-read " + $b, "cross-account-read " + $u, "cross-account-read /api/Users", "cross-account-read /api/Complaints"] | sort)' "$r"
+          go run ./internal/report/checkledger -report "$r" -ledger "$RUNNER_TEMP/c/ledger.json"
       - name: D. Block from ffuf's 1,000th request, on a host that gzips
         run: |
           set -euo pipefail
@@ -998,6 +1003,7 @@ jobs:
           set +e
           go run ./internal/knownanswers/check -answers "testdata/known-answers/${{ matrix.app }}-writes.json" -report "$RUNNER_TEMP/report/report.json" -observed "$RUNNER_TEMP/observed.json"
           code=$?
+          go run ./internal/report/checkledger -report "$RUNNER_TEMP/report/report.json" -ledger "$RUNNER_TEMP/report/ledger.json" || code=1
           set -e
           echo "::group::Answer of this run"
           cat "$RUNNER_TEMP/observed.json"
@@ -1169,6 +1175,8 @@ jobs:
           go run ./internal/knownanswers/check -answers testdata/known-answers/gitea-mail.json -report "$RUNNER_TEMP/report/report.json" -observed "$RUNNER_TEMP/observed.json"
           code=$?
           go run ./internal/knownanswers/check -answers testdata/known-answers/gitea-mail-page.json -report "$RUNNER_TEMP/report-page/report.json" -observed "$RUNNER_TEMP/observed-page.json" || code=1
+          go run ./internal/report/checkledger -report "$RUNNER_TEMP/report/report.json" -ledger "$RUNNER_TEMP/report/ledger.json" || code=1
+          go run ./internal/report/checkledger -report "$RUNNER_TEMP/report-page/report.json" -ledger "$RUNNER_TEMP/report-page/ledger.json" || code=1
           set -e
           echo "::group::Answers of this run"
           cat "$RUNNER_TEMP/observed.json" "$RUNNER_TEMP/observed-page.json"
@@ -1281,6 +1289,7 @@ jobs:
           set +e
           go run ./internal/knownanswers/check -answers testdata/known-answers/juice-shop-pages.json -report "$RUNNER_TEMP/report/report.json" -observed "$RUNNER_TEMP/observed.json"
           code=$?
+          go run ./internal/report/checkledger -report "$RUNNER_TEMP/report/report.json" -ledger "$RUNNER_TEMP/report/ledger.json" || code=1
           set -e
           echo "::group::Answer of this run"
           cat "$RUNNER_TEMP/observed.json"

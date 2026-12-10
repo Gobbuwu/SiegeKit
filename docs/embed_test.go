@@ -69,3 +69,36 @@ func TestEmbeddedGuideIsCurrent(t *testing.T) {
 		t.Fatalf("embedded guide differs from agents.md: %v", err)
 	}
 }
+
+// TestAgentsGuideListsEveryLedgerField keeps docs/agents.md in step with
+// ledger.json fields, route statuses, route sources, and untested causes.
+func TestAgentsGuideListsEveryLedgerField(t *testing.T) {
+	var b bytes.Buffer
+	if err := report.WriteLedger(&b, &report.Run{Ledger: &report.Ledger{SchemaVersion: report.LedgerSchemaVersion}}); err != nil || !strings.Contains(b.String(), `"schemaVersion": 1`) {
+		t.Fatalf("ledger.json has no schemaVersion 1: %v", err)
+	}
+	for _, v := range []any{report.Ledger{}, report.LedgerSummary{}, report.RouteEntry{}, report.RouteCheckEntry{}} {
+		rt := reflect.TypeOf(v)
+		for i := range rt.NumField() {
+			name, _, _ := strings.Cut(rt.Field(i).Tag.Get("json"), ",")
+			if name != "" && name != "-" && !strings.Contains(docs.Agents, "`"+name+"`") {
+				t.Errorf("%s.%s (%q) is not described in agents.md", rt.Name(), rt.Field(i).Name, name)
+			}
+		}
+	}
+	for _, st := range report.RouteStatuses {
+		if !strings.Contains(docs.Agents, "`"+string(st)+"`") {
+			t.Errorf("route status %q is not described in agents.md", st)
+		}
+	}
+	for _, src := range report.RouteSources {
+		if !strings.Contains(docs.Agents, "`"+string(src)+"`") {
+			t.Errorf("route source %q is not described in agents.md", src)
+		}
+	}
+	for _, c := range report.UntestedCauses {
+		if !strings.Contains(docs.Agents, "`"+string(c)+"`") {
+			t.Errorf("untested cause %q is not described in agents.md", c)
+		}
+	}
+}

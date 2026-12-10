@@ -182,6 +182,18 @@ type Writes struct {
 	Transport int
 	// TriesOverLimit counts tries left out past MaxTries.
 	TriesOverLimit int
+	// Skipped records writes left out (such as lockout words) for ledger.json.
+	Skipped []SkippedRoute
+}
+
+func (w *Writes) addSkipped(method, p string, cause report.UntestedCause, detail string) {
+	if len(w.Skipped) >= report.MaxLedgerRoutes {
+		return
+	}
+	sr := SkippedRoute{Method: method, Path: report.URLGapPath(p), Cause: cause, Detail: detail}
+	if !slices.Contains(w.Skipped, sr) {
+		w.Skipped = append(w.Skipped, sr)
+	}
 }
 
 // Recorded and Tried count the writes from the recording and those
@@ -302,6 +314,7 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 		}
 		if why := lockoutReason(method, p); why != "" {
 			w.Lockout++
+			w.addSkipped(method, p, report.UntestedLockoutWrite, why)
 			name := method + " " + strings.SplitN(p, "?", 2)[0]
 			if !containsString(w.LockoutPaths, name) {
 				w.LockoutPaths = append(w.LockoutPaths, name)
@@ -344,6 +357,7 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 			// (Wiki.js: authentication.login, measured 2026-11-21).
 			if why := lockoutReason(method, pathOf(p)+"/"+strings.Join(fields, "/")+"/"+name); why != "" {
 				w.Lockout++
+				w.addSkipped(method, pathOf(p), report.UntestedLockoutWrite, why)
 				label := method + " " + pathOf(p) + " (GraphQL " + name + ")"
 				if !containsString(w.LockoutPaths, label) {
 					w.LockoutPaths = append(w.LockoutPaths, label)
@@ -358,6 +372,7 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 			for _, m := range call.methods {
 				if why := lockoutReason(method, pathOf(p)+"/"+m); why != "" {
 					w.Lockout++
+					w.addSkipped(method, pathOf(p), report.UntestedLockoutWrite, why)
 					label := method + " " + opLabel(pathOf(p), "", m)
 					if !containsString(w.LockoutPaths, label) {
 						w.LockoutPaths = append(w.LockoutPaths, label)

@@ -94,6 +94,7 @@ Each significant design decision is recorded as a short ADR before code is writt
 | [0090](0090-refuted-candidates-kept.md) | Refuted and inconclusive candidates are kept in the report and counted, each with a fixed cause | Accepted |
 | [0091](0091-recheck-tool-findings.md) | SiegeKit re-checks a wrapped tool's URL findings next to a control: confirmed, refuted or left as the tool's claim | Accepted |
 | [0093](0093-zap-gitea-recheck-and-ssti.md) | Re-checking ZAP 90035 template probes and tolerating timing-sensitive refuted heuristics on Gitea (amends 0038, 0039, 0091) | Accepted |
+| [0094](0094-per-route-ledger.md) | Per-route HTTP coverage ledger (`ledger.json`) written on URL scans (amends 0007, 0009, 0067, 0087, 0089, 0090) | Accepted |
 
 ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 

@@ -13,13 +13,14 @@ code-limit sends up to 20 wrong codes to http://localhost:3000/rest/2fa/verify. 
 
 1 issue(s) found by the 1 check(s) that ran.
 Of these, 0 confirmed by SiegeKit's own checks, 1 to check by hand, and 0 reported by a tool and not checked again by SiegeKit.
+Route coverage ledger (ledger.json): 3 route(s) (1 finding, 0 inconclusive, 0 refuted, 0 tested, 2 untested).
 This run is incomplete: at least one check failed, timed out or was cut short.
 
   reset-limit          failed     0 finding(s) - the mail catcher http://localhost:8025 did not answer: connection refused; no request was sent to the password-reset page
   signup-limit         failed     0 finding(s) - the mail catcher http://localhost:8025 did not answer: connection refused; no request was sent to the sign-up page
   code-limit           ran        1 finding(s) (tested from POST http://localhost:3000/rest/2fa/verify (from --code-url)) (result: no limit seen in 20 requests, all answered 200 with no rate-limit header) (not proven complete) (20 request(s) answered by the target, 0 refused by SiegeKit)
 
-Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
 --- stderr
 --- report.json

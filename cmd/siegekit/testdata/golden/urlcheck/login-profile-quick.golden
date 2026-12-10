@@ -18,6 +18,7 @@ Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
 Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
 
 No checks completed. Nothing was tested.
+Route coverage ledger (ledger.json): 1 route(s) (0 finding, 0 inconclusive, 0 refuted, 0 tested, 1 untested).
 
   login-throttle       skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
   login-spray          skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
@@ -30,7 +31,7 @@ No checks completed. Nothing was tested.
   access-control       skipped    0 finding(s) - no HAR file was given: pass --har (a browser recording made as test account A) and set SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C to accounts B's and C's session headers to test access between accounts
   access-control-write skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
 
-Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
 --- stderr
 --- report.json

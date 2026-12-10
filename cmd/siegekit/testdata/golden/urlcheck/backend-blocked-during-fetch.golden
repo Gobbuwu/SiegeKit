@@ -10,12 +10,13 @@ Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
 Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 (and http://127.0.0.1:<port> for backend-live) (and http://127.0.0.1:<port> for storage-write) is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
 
 No checks completed. Nothing was tested.
+Route coverage ledger (ledger.json): 0 route(s) (0 finding, 0 inconclusive, 0 refuted, 0 tested, 0 untested).
 This run is incomplete: at least one check failed, timed out or was cut short.
 
   backend-live         failed     0 finding(s) - stopped by SiegeKit: the host stopped serving the app during this check: after it, the start page answered 403 (text/plain, 25000 bytes); at the run's first check it answered 200 (cut short: host-blocked) (2 request(s) answered by the target, 0 refused by SiegeKit)
   storage-write        failed     0 finding(s) - stopped by SiegeKit: the host stopped serving the app during this check: after it, the start page answered 403 (text/plain, 25000 bytes); at the run's first check it answered 200 (cut short: host-blocked)
 
-Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
 --- stderr
 --- report.json

@@ -15,11 +15,12 @@ storage-write will upload one 36-byte text file ("SiegeKit write test. Safe to d
 Where the rules allow the upload but refuse the delete, the file stays, and SiegeKit lists it for you to delete. An upload and a delete can also start the app's own storage triggers, such as functions that resize images, record uploads or send messages; SiegeKit does not see or delete what they create. Type "write test files" to upload them:   storage-write        not run - not confirmed: "write test files" was not typed
 
 No issues found by the 1 check(s) that ran. This does not mean the application is secure.
+Route coverage ledger (ledger.json): 0 route(s) (0 finding, 0 inconclusive, 0 refuted, 0 tested, 0 untested).
 
   backend-live         ran        0 finding(s) (tested from Supabase https://abcdefghijklmnop.supabase.co/; 1 name(s) from the app's scripts, 1 from --source; public key from 002-main.js) (result: 1 tables tested: 0 readable, 1 empty or protected by row-level security) (not proven complete) (3 request(s) answered by the target, 0 refused by SiegeKit)
   storage-write        skipped    0 finding(s) - not confirmed: "write test files" was not typed (tested from Supabase Storage https://abcdefghijklmnop.supabase.co; 1 bucket(s) and 1 folder(s) from the app's scripts, 0 name(s) from --source; public key from 002-main.js)
 
-Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
 --- stderr
 --- report.json

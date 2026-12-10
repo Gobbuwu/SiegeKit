@@ -12,13 +12,14 @@ Limits: at most 100 requests per second, stop after 100 failed requests in a row
 reset-limit sends up to 20 password-reset requests to http://localhost:3000/rest/user/reset-password, so the app may send up to 20 emails or texts to the address in them. signup-limit creates up to 20 accounts at http://localhost:3000/api/Users and may send up to 20 emails or texts. code-limit sends up to 20 wrong codes to http://localhost:3000/rest/2fa/verify. Type yes to run them: reset-limit: sending up to 20 requests to the password-reset page, one per second.
 
 No issues found by the 1 check(s) that ran. This does not mean the application is secure.
+Route coverage ledger (ledger.json): 3 route(s) (0 finding, 0 inconclusive, 0 refuted, 1 tested, 2 untested).
 This run is incomplete: at least one check failed, timed out or was cut short.
 
   reset-limit          ran        0 finding(s) (tested from POST http://localhost:3000/rest/user/reset-password (from --reset-url)) (result: no limit seen in 20 requests, all answered 200 with no rate-limit header; 20 answered below 400, so the app may have sent up to 20 emails or texts) (not proven complete) (20 request(s) answered by the target, 0 refused by SiegeKit)
   signup-limit         failed     0 finding(s) - stopped by SiegeKit: the host stopped serving the app before this check: the start page answered 403 (text/plain, 25000 bytes); at the run's first check it answered 200 (cut short: host-blocked)
   code-limit           failed     0 finding(s) - stopped by SiegeKit: the host stopped serving the app before this check: the start page answered 403 (text/plain, 25000 bytes); at the run's first check it answered 200 (cut short: host-blocked)
 
-Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
 --- stderr
 --- report.json

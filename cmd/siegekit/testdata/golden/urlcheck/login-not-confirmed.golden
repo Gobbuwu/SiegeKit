@@ -12,11 +12,12 @@ login-throttle can lock the test account "tester". login-spray may send up to 20
   login-spray          not run - not confirmed: "yes" was not typed
 
 No checks completed. Nothing was tested.
+Route coverage ledger (ledger.json): 1 route(s) (0 finding, 0 inconclusive, 0 refuted, 0 tested, 1 untested).
 
   login-throttle       skipped    0 finding(s) - not confirmed: "yes" was not typed
   login-spray          skipped    0 finding(s) - not confirmed: "yes" was not typed
 
-Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
 --- stderr
 --- report.json

@@ -263,6 +263,9 @@ type Run struct {
 	// Environment names where the run happened (ADR 0038): results from one
 	// container engine, mode or cgroup version do not carry over to another.
 	Environment *Environment `json:"environment,omitempty"`
+	// Ledger holds the per-route coverage ledger for URL scans (never
+	// serialized into report.json; written separately to ledger.json).
+	Ledger *Ledger `json:"-"`
 	// NotTested is the HTML report's list of what was not tested; the
 	// writer of the reports sets it (NotTested).
 	NotTested []string `json:"-"`
@@ -636,15 +639,16 @@ func WriteHTML(w io.Writer, r *Run) error {
 		versionNote = r.Comparison.VersionNote(r.SiegeKitVersion)
 	}
 	return page.Execute(w, map[string]any{
-		"Run":         r,
-		"New":         isNew,
-		"VersionNote": versionNote,
-		"Headline":    r.Headline(),
-		"Verdicts":    r.VerdictSentence(),
-		"Complete":    r.Complete(),
-		"Gaps":        r.GapCount(),
-		"Plugins":     plugins,
-		"NotTested":   r.NotTested,
+		"Run":           r,
+		"New":           isNew,
+		"VersionNote":   versionNote,
+		"Headline":      r.Headline(),
+		"Verdicts":      r.VerdictSentence(),
+		"LedgerSummary": r.LedgerSummaryLine(),
+		"Complete":      r.Complete(),
+		"Gaps":          r.GapCount(),
+		"Plugins":       plugins,
+		"NotTested":     r.NotTested,
 		"Counts": []struct {
 			Name string
 			N    int
@@ -695,6 +699,7 @@ code,pre{font:13px ui-monospace,monospace;white-space:pre-wrap;word-break:break-
 <ul>{{range .NotRun}}<li>[{{.Severity}}] {{.Title}} · <code>{{.Location.URI}}{{if .Location.StartLine}}:{{.Location.StartLine}}{{end}}</code></li>{{end}}</ul>{{end}}
 {{end}}
 <h2>What was tested</h2>
+{{with .LedgerSummary}}<p>{{.}}</p>{{end}}
 <table>
 <tr><th>Check</th><th>Family</th><th>Tool</th><th>Status</th><th>Findings</th></tr>
 {{range .Plugins}}<tr><td>{{.ID}}</td><td>{{.Family}}</td><td>{{.Tool}} {{.Version}}</td><td>{{.Status}}{{if .Reason}}: {{.Reason}}{{end}}{{with .IgnoreNote}}<br>Repository ignores: {{.}}{{end}}{{with .Input}}<br>Tested from: {{.}}{{end}}{{with .Result}}<br>Result: {{.}}{{end}}{{with .Stop}}<br>Cut short: {{.}}{{end}}{{if not .Failures.Empty}}<br>Failures: {{.Failures}}{{end}}{{with .GapNote}}<br>Gaps: {{.}}{{end}}{{with .CandidateNote}}<br>Not reported: {{.}}{{end}}{{if eq .Completeness "not-proven"}}<br>Not proven complete: the tool gives no count of what it read.{{end}}{{if or .Requests .Refused}}<br>Requests answered by the target: {{.Requests}}. Refused by SiegeKit: {{.Refused}}{{if .RefusedTo}} ({{range $i, $d := .RefusedTo}}{{if $i}}, {{end}}<code>{{$d}}</code>{{end}}){{end}}.{{end}}</td><td>{{$.Run.FoundBy .ID}}{{with $.Run.MergedNote .}} ({{.}}){{end}}</td></tr>

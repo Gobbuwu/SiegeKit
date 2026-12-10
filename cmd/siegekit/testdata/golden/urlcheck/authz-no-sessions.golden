@@ -12,10 +12,11 @@ access-control replays requests with the sessions of account A (the HAR file's s
 access-control: replaying 2 request(s).
 
 No issues found by the 1 check(s) that ran. This does not mean the application is secure.
+Route coverage ledger (ledger.json): 2 route(s) (0 finding, 0 inconclusive, 0 refuted, 2 tested, 0 untested).
 
   access-control       ran        0 finding(s) (tested from a.har, 1 request(s) recorded as account A; 1 route(s) from the OpenAPI spec http://localhost:3000/openapi.json) (result: replayed 1 request(s) (0 from the HAR file, 1 from the OpenAPI spec): accounts B and C not tested (SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C not set), no-login reads not reported (no --har-user), 0 with secret fields for no login) (not proven complete) (2 request(s) answered by the target, 0 refused by SiegeKit)
 
-Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
 --- stderr
 --- report.json
