@@ -596,6 +596,7 @@ func run(ctx context.Context, sess *egress.Session, l *Login, attempts int, righ
 			if w := ratelimit.NewWord(at.nextWords, pageWords); at.next != nil && w != "" {
 				r.Limited, r.Signal = true, "the page the first wrong login redirected to has "+ratelimit.Said(w)+", already at the first login (perhaps from an earlier run)"
 				r.limit = r.normal
+				r.normal = nil
 				return r, nil
 			}
 			if right != "" && shapeOf(a) == rightShape {
@@ -711,6 +712,7 @@ func SprayFindings(l *Login, r Result, planned int) []findings.Finding {
 			CWEs:     []string{"CWE-770"},
 			Location: findings.Location{URI: cmp.Or(r.URL, l.URL)},
 			Family:   Family,
+			Variant:  "shared-login-limit",
 		}
 		f.Sources = []findings.Source{{Plugin: SprayID, RuleID: f.RuleID}}
 		f.ComputeFingerprint()

@@ -123,10 +123,15 @@ func TestSpraySharedLimit_FormRedirect(t *testing.T) {
 	if !strings.Contains(f.Step, "NAT") || !strings.Contains(f.Step, "reverse proxy") || !strings.Contains(f.Step, "shared") {
 		t.Errorf("Step missing proxy/shared guidance: %q", f.Step)
 	}
-	// Fingerprint must differ from spray-not-limited at the same URL.
+	// Fingerprint must differ from spray-not-limited and rate-not-limited at the same URL.
 	unlim := SprayFindings(l, Result{Attempts: DefaultAttempts, Baseline: 303, Redirect: "/error?code=invalid_credentials", URL: f.Location.URI}, DefaultAttempts)
 	if len(unlim) != 1 || unlim[0].Fingerprint == f.Fingerprint {
 		t.Errorf("fingerprint collision with spray-not-limited: shared=%s unlim=%+v", f.Fingerprint, unlim)
+	}
+	rateF := findings.Finding{RuleID: "rate-not-limited", CWEs: []string{"CWE-770"}, Location: f.Location, Family: Family}
+	rateF.ComputeFingerprint()
+	if rateF.Fingerprint == f.Fingerprint {
+		t.Errorf("fingerprint collision with rate-not-limited on CWE-770 at %s: %s", f.Location.URI, f.Fingerprint)
 	}
 }
 
@@ -430,5 +435,62 @@ func TestSpraySharedLimit_RealLoopback(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSpraySharedLimit_FlashAlreadyLimited(t *testing.T) {
+	// Reproduces a flash/redirect login already limited on Check's first
+	// wrong-password login (attempt 1 sets limit words on the redirected page).
+	tu := mustTarget(t, "http://127.0.0.1:3100/")
+	l, err := ParsePage("http://127.0.0.1:3100/session/new", "tester@shop.test", "email_address={user}&password={password}", tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+
+	var cookieVal string
+	var posts int
+	s := sharedHookSession(cfg, func(_ egress.Config, method, path string, body []byte) (*egress.Answer, error) {
+		switch {
+		case method == http.MethodGet && path == "/session/new":
+			msg := ""
+			if cookieVal != "" {
+				msg = map[string]string{"limit": "Too many attempts, try again later."}[cookieVal]
+				cookieVal = ""
+			}
+			body := fmt.Sprintf(`<p>%s</p><form action="/session" method="post"><input name="email_address"><input type="password" name="password"><input type="submit" value="Sign in"></form>`, msg)
+			return &egress.Answer{Status: 200, Header: http.Header{}, Body: []byte(body)}, nil
+		case method == http.MethodPost && path == "/session":
+			posts++
+			if posts == 1 && strings.Contains(string(body), right) {
+				return &egress.Answer{Status: 302, Header: http.Header{"Location": {"/"}}}, nil
+			}
+			// Every wrong-password attempt from attempt 1 onward triggers flash=limit.
+			cookieVal = "limit"
+			return &egress.Answer{
+				Status: 302,
+				Header: http.Header{
+					"Location":   {tu.Origin() + "/session/new"},
+					"Set-Cookie": {"flash=limit; Path=/"},
+				},
+			}, nil
+		default:
+			return answer(404, ""), nil
+		}
+	})
+
+	cr, err := Check(context.Background(), s, l, 8, right)
+	if err != nil || !cr.Limited || cr.Attempts != 1 {
+		t.Fatalf("Check: %+v %v", cr, err)
+	}
+	sr, err := Spray(context.Background(), s, l, 8, cr)
+	if err != nil {
+		t.Fatalf("Spray: %v", err)
+	}
+	if !sr.Limited || !sr.SharedLimit || sr.SharedAddr != "127.0.0.2" {
+		t.Fatalf("expected SharedLimit=true for already-limited flash redirect, got %+v", sr)
+	}
+	if fs := SprayFindings(l, sr, 8); len(fs) != 1 || fs[0].RuleID != "shared-login-limit" {
+		t.Fatalf("SprayFindings: %+v", fs)
 	}
 }
