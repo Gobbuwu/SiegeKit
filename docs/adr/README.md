@@ -95,6 +95,7 @@ Each significant design decision is recorded as a short ADR before code is writt
 | [0091](0091-recheck-tool-findings.md) | SiegeKit re-checks a wrapped tool's URL findings next to a control: confirmed, refuted or left as the tool's claim | Accepted |
 | [0093](0093-zap-gitea-recheck-and-ssti.md) | Re-checking ZAP 90035 template probes and tolerating timing-sensitive refuted heuristics on Gitea (amends 0038, 0039, 0091) | Accepted |
 | [0094](0094-per-route-ledger.md) | Per-route HTTP coverage ledger (`ledger.json`) written on URL scans (amends 0007, 0009, 0067, 0087, 0089, 0090) | Accepted |
+| [0095](0095-macos-tmpdir.md) | Container temporary directories on macOS live under `$HOME` (`$XDG_DATA_HOME/siegekit/tmp` or `~/.local/share/siegekit/tmp`, mode `0700`) so Colima/Lima/Podman Machine VMs can mount them (amends 0006, 0060, 0066) | Accepted |
 
 ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 

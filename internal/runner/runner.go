@@ -234,7 +234,7 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 	}
 	// MkdirTemp creates the directory with mode 0700, which the sandbox
 	// requires of the parent of each output directory.
-	work, err := os.MkdirTemp(opt.WorkDir, "siegekit-run-")
+	work, err := sandbox.MkdirTemp(opt.WorkDir, "siegekit-run-")
 	if err != nil {
 		return nil, err
 	}

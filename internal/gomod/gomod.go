@@ -307,7 +307,7 @@ func Download(ctx context.Context, ex Executor, t *Tree, j Job) error {
 // eachDir stages t in a private directory and calls run with a spec for
 // each module directory until run returns false or an error.
 func eachDir(ctx context.Context, ex Executor, t *Tree, j Job, run func(rel string, s sandbox.Spec) (bool, error)) error {
-	work, err := os.MkdirTemp("", "siegekit-gomod-")
+	work, err := sandbox.MkdirTemp("", "siegekit-gomod-")
 	if err != nil {
 		return err
 	}
