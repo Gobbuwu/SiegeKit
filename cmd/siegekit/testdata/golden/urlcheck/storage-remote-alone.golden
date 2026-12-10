@@ -14,10 +14,11 @@ Where the rules allow the upload but refuse the delete, the file stays, and Sieg
 
 2 issue(s) found by the 1 check(s) that ran.
 Of these, 2 confirmed by SiegeKit's own checks, 0 to check by hand, and 0 reported by a tool and not checked again by SiegeKit.
+Route coverage ledger (ledger.json): 0 route(s) (0 finding, 0 inconclusive, 0 refuted, 0 tested, 0 untested).
 
   storage-write        ran        2 finding(s) (tested from Supabase Storage https://abcdefghijklmnop.supabase.co; 1 bucket(s) and 1 folder(s) from the app's scripts; public key from 002-main.js) (result: 2 location(s) tested: 2 accepted an upload with no login, 2 read back; every test file was deleted) (not proven complete) (10 request(s) answered by the target, 0 refused by SiegeKit)
 
-Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
 --- stderr
 --- report.json

@@ -19,11 +19,12 @@ OpenAPI spec: http://localhost:3000/openapi.json.
 access-control: replaying 1 request(s).
 
 No issues found by the 1 check(s) that ran. This does not mean the application is secure.
+Route coverage ledger (ledger.json): 6 route(s) (0 finding, 0 inconclusive, 0 refuted, 1 tested, 5 untested).
 
   access-control       ran        0 finding(s) (tested from a.har, 1 request(s) recorded as account A; account B from SIEGEKIT_SESSION_B; account C from SIEGEKIT_SESSION_C) (result: replayed 1 request(s) from the HAR file: accounts B and C not tested (SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C not set), no-login reads not reported (no --har-user), 0 with secret fields for no login; 3 not GET or HEAD not replayed) (not proven complete) (2 request(s) answered by the target, 0 refused by SiegeKit)
   access-control-write skipped    0 finding(s) - not confirmed: "change test data" was not typed
 
-Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
 --- stderr
 --- report.json

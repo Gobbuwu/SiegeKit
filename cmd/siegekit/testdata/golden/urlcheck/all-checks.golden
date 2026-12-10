@@ -45,6 +45,7 @@ access-control-write: replaying 4 write(s).
 
 8 issue(s) found by the 13 check(s) that ran.
 Of these, 4 confirmed by SiegeKit's own checks, 3 to check by hand, and 1 reported by a tool and not checked again by SiegeKit.
+Route coverage ledger (ledger.json): 15 route(s) (6 finding, 0 inconclusive, 0 refuted, 8 tested, 1 untested).
 
   login-throttle       ran        0 finding(s) (tested from POST http://localhost:3000/rest/user/login as "tester") (result: limited after 5 of 20 attempts: 429 Too Many Requests) (not proven complete) (7 request(s) answered by the target, 0 refused by SiegeKit)
   login-spray          ran        1 finding(s) (tested from POST http://localhost:3000/rest/user/login as siegekit-nobody-1 and on) (result: no limit seen in 20 attempts, all answered 401) (not proven complete) (20 request(s) answered by the target, 0 refused by SiegeKit)
@@ -60,7 +61,7 @@ Of these, 4 confirmed by SiegeKit's own checks, 3 to check by hand, and 1 report
   access-control-write ran        0 finding(s) (tested from a.har, 2 write(s) recorded as account A, 2 tried on A's objects; account B from SIEGEKIT_SESSION_B; account C from SIEGEKIT_SESSION_C) (result: replayed 0 write(s) from the HAR file with no login (SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C not set: accounts B and C are not tested) (0 replay(s)): 0 high, 0 medium; none was accepted; 1 not replayed because they could log in, log out or lock an account out: POST /logout) (not proven complete) (6 request(s) answered by the target, 0 refused by SiegeKit)
   zap-active           ran        1 finding(s) (tested from 4 recorded request(s) from a.har) (not proven complete) (3 request(s) answered by the target, 0 refused by SiegeKit)
 
-Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
 --- stderr
 --- report.json

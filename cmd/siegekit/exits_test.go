@@ -72,9 +72,9 @@ func TestScanURLHostBlockedMasksCredentials(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// report.html, report.json, report.sarif and the saved run.
-	if checked != 4 {
-		t.Errorf("%d report or saved-run file(s) checked, want 4", checked)
+	// report.html, report.json, report.sarif, ledger.json and the saved run.
+	if checked != 5 {
+		t.Errorf("%d report or saved-run file(s) checked, want 5", checked)
 	}
 }
 

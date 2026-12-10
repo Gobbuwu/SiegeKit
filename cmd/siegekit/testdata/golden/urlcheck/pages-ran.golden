@@ -15,12 +15,13 @@ code-limit: sending up to 20 requests to the verification-code page (second fact
 
 1 issue(s) found by the 3 check(s) that ran.
 Of these, 0 confirmed by SiegeKit's own checks, 1 to check by hand, and 0 reported by a tool and not checked again by SiegeKit.
+Route coverage ledger (ledger.json): 3 route(s) (1 finding, 0 inconclusive, 0 refuted, 2 tested, 0 untested).
 
   reset-limit          ran        0 finding(s) (tested from POST http://localhost:3000/rest/user/reset-password (from --reset-url)) (result: no limit seen in 20 requests, all answered 200 with no rate-limit header; 20 answered below 400, so the app may have sent up to 20 emails or texts) (not proven complete) (20 request(s) answered by the target, 0 refused by SiegeKit)
   signup-limit         ran        0 finding(s) (tested from POST http://localhost:3000/api/Users (from --signup-url)) (result: no limit seen in 20 requests, all answered 200 with no rate-limit header; 20 answered below 400, so up to 20 accounts may have been made, named siegekit-new-...) (not proven complete) (20 request(s) answered by the target, 0 refused by SiegeKit)
   code-limit           ran        1 finding(s) (tested from POST http://localhost:3000/rest/2fa/verify (from --code-url)) (result: no limit seen in 20 requests, all answered 200 with no rate-limit header) (not proven complete) (20 request(s) answered by the target, 0 refused by SiegeKit)
 
-Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
 --- stderr
 --- report.json

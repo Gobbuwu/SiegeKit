@@ -13,12 +13,13 @@ served-secrets: scanning the start page, the pages it links and their files.
 public-maps: looking for served API specs and source maps.
 
 No checks completed. Nothing was tested.
+Route coverage ledger (ledger.json): 1 route(s) (0 finding, 0 inconclusive, 0 refuted, 0 tested, 1 untested).
 This run is incomplete: at least one check failed, timed out or was cut short.
 
   served-secrets       failed     0 finding(s) - stopped by SiegeKit: the host stopped serving the app during this check: after it, the start page answered 403 (text/plain, 25000 bytes); at the run's first check it answered 200 (tested from the start page http://localhost:3000/, the pages it links and their files) (result: scanned 1 file(s): 1 page) (cut short: host-blocked) (1 request(s) answered by the target, 0 refused by SiegeKit)
   public-maps          failed     0 finding(s) - stopped by SiegeKit: the host stopped serving the app before this check: the start page answered 403 (text/plain, 25000 bytes); at the run's first check it answered 200 (tested from 11 spec path(s) on http://localhost:3000, and the source maps of the files the start page http://localhost:3000/ and its linked pages link) (cut short: host-blocked)
 
-Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
 --- stderr
 --- report.json

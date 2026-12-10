@@ -13,11 +13,12 @@ access-control replays requests with the sessions of account A (the HAR file's s
 access-control: replaying 1 request(s).
 
 No issues found by the 1 check(s) that ran. This does not mean the application is secure.
+Route coverage ledger (ledger.json): 1 route(s) (0 finding, 0 inconclusive, 0 refuted, 1 tested, 0 untested).
 
   access-control       ran        0 finding(s) (tested from a.har, 1 request(s) recorded as account A) (result: replayed 1 request(s) from the HAR file: accounts B and C not tested (SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C not set), no-login reads not reported (no --har-user), 0 with secret fields for no login; 3 not GET or HEAD not replayed) (not proven complete) (2 request(s) answered by the target, 0 refused by SiegeKit)
   access-control-write skipped    0 finding(s) - off unless asked for, because it changes data: pass --replay-writes with --har (recorded as test account A) to replay its POST, PUT, PATCH and DELETE requests as account B and with no login
 
-Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif
+Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
 --- stderr
 --- report.json

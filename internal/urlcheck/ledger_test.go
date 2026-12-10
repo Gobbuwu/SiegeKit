@@ -85,16 +85,31 @@ func TestScanLedgerEventsEnumeratesSourcesAndStatuses(t *testing.T) {
 		Collect: func(context.Context, *egress.Session, float64, string, []string) (served.Result, error) {
 			return served.Result{Files: []served.File{{URL: "http://127.0.0.1:3000/", Kind: served.Page}}}, nil
 		},
+		Send: fakeSend,
 	}, func(id string) bool {
 		return id == login.ID || id == ratelimit.ID || id == authz.ID || id == authz.WriteID
 	})
 	s.Spec = spec
-	s.Watch = egress.NewWatch(egress.Config{Target: u})
+	watchHost(t, s)
 	s.Prepare(context.Background(), nil)
 
 	results, fs, err := s.Run(context.Background(), io.Discard)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, id := range []string{login.ID, ratelimit.ID, authz.ID, authz.WriteID} {
+		var found bool
+		for _, r := range results {
+			if r.ID == id {
+				found = true
+				if r.Status() != report.Ran {
+					t.Fatalf("check %s status = %s (%s), want ran", id, r.Status(), r.Reason())
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("check %s missing from results", id)
+		}
 	}
 	run := &report.Run{Target: u.String(), Plugins: results, Findings: fs}
 	l := report.BuildLedger(run, u.Origin(), s.LedgerEvents())
