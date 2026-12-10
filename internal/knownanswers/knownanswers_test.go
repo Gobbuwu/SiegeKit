@@ -618,3 +618,187 @@ func TestCompareRefutedFindings(t *testing.T) {
 		t.Errorf("AnswerFrom: %+v", got)
 	}
 }
+
+func TestValidateUnstableRefutedAndMinRefuted(t *testing.T) {
+	for name, body := range map[string]string{
+		"negative minRefuted":      `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran","minRefuted":-1}}}`,
+		"minRefuted above refuted": `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran","refuted":5,"minRefuted":6}}}`,
+		"unstableRefuted no why":   `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran","unstableRefuted":["10104 /login"]}}}`,
+		"malformed no path":        `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran","why":"w","unstableRefuted":["10104"]}}}`,
+		"malformed no rule":        `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran","why":"w","unstableRefuted":[" /login"]}}}`,
+		"malformed empty":          `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran","why":"w","unstableRefuted":[""]}}}`,
+		"duplicate":                `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran","why":"w","unstableRefuted":["10104 /login","10104 /login"]}}}`,
+		"overlap refutedFindings":  `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran","why":"w","refutedFindings":["10104 /login"],"unstableRefuted":["10104 /login"]}}}`,
+		"overlap findings":         `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran","match":"exact","why":"w","findings":["10104 /login"],"unstableRefuted":["10104 /login"]}}}`,
+		"overlap unstable":         `{"fixture":"f","measured":"m","checks":{"a":{"status":"ran","why":"w","unstable":["10104 /login"],"unstableRefuted":["10104 /login"]}}}`,
+		"skipped unstableRefuted":  `{"fixture":"f","measured":"m","checks":{"a":{"status":"skipped","reason":"r","cause":"no-files","why":"w","unstableRefuted":["10104 /login"]}}}`,
+		"skipped minRefuted":       `{"fixture":"f","measured":"m","checks":{"a":{"status":"skipped","reason":"r","cause":"no-files","minRefuted":1}}}`,
+	} {
+		p := filepath.Join(t.TempDir(), "a.json")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(p); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+
+	// Count > 0 alongside UnstableRefuted is allowed.
+	p := filepath.Join(t.TempDir(), "ok.json")
+	okBody := `{"fixture":"f","measured":"m","checks":{"zap-active":{"status":"ran","match":"exact","findings":["10058 /user/login"],"count":1,"unstableRefuted":["10104 /user/login"],"minRefuted":30,"why":"timing variance"}}}`
+	if err := os.WriteFile(p, []byte(okBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p); err != nil {
+		t.Errorf("count > 0 with unstableRefuted rejected: %v", err)
+	}
+}
+
+func TestCompareUnstableRefutedAndMinRefuted(t *testing.T) {
+	tool := func(rule, uri string) findings.Finding {
+		x := findings.Finding{RuleID: rule, Location: findings.Location{URI: uri}, Sources: []findings.Source{{Plugin: "zap-active", RuleID: rule}}, Verdict: findings.Tool}
+		x.ComputeFingerprint()
+		return x
+	}
+	runWith := func(refuted []string, extra []findings.Finding, requests int) *report.Run {
+		f := report.NewFinish("zap-active", "dast", "zap", "2.17.0")
+		for _, k := range refuted {
+			rule, path, _ := strings.Cut(k, " ")
+			f.RefuteFinding(report.RefutedSameAsControl, tool(rule, "http://127.0.0.1:3000"+path), "same")
+		}
+		fs := append([]findings.Finding{tool("10058", "http://127.0.0.1:3000/user/login")}, extra...)
+		f.Ran(len(fs))
+		f.AddRequests(requests)
+		return &report.Run{
+			Environment: &report.Environment{Engine: &report.Engine{Name: "podman"}},
+			Plugins:     []report.PluginResult{f.Done()},
+			Findings:    findings.Dedupe(fs),
+		}
+	}
+	base := &Answers{
+		Fixture:  "gitea",
+		Measured: "test",
+		Checks: map[string]Check{
+			"zap-active": {
+				Status:          "ran",
+				Match:           Exact,
+				Findings:        []string{"10058 /user/login"},
+				Count:           1,
+				UnstableRefuted: []string{"10104 /user/login", "40018 /user/login"},
+				MinRefuted:      2,
+				Why:             "footer.tmpl timing variance",
+				ByEngine: map[string]Check{
+					"docker": {Status: "ran", Match: Exact, Findings: []string{"10058 /user/login"}, Count: 1},
+				},
+			},
+		},
+	}
+
+	// Absent from got.RefutedFindings passes and emits informational res.Unstable.
+	r := runWith([]string{"10104 /explore", "10104 /"}, nil, 100)
+	res := Compare(base, r, "podman")
+	if len(res.Failures) > 0 {
+		t.Errorf("absent unstableRefuted failed: %v", res.Failures)
+	}
+	if len(res.Unstable) == 0 || !strings.Contains(res.Unstable[0], "zap-active") {
+		t.Errorf("expected informational res.Unstable, got %v", res.Unstable)
+	}
+
+	// ByEngine inherits UnstableRefuted (when nil) and MinRefuted.
+	resDocker := Compare(base, runWith([]string{"10104 /explore", "10104 /"}, nil, 100), "docker")
+	if len(resDocker.Failures) > 0 || len(resDocker.Unstable) == 0 {
+		t.Errorf("ByEngine inherit: failures=%v unstable=%v", resDocker.Failures, resDocker.Unstable)
+	}
+	resDockerLow := Compare(base, runWith([]string{"10104 /explore"}, nil, 100), "docker")
+	if !slices.Contains(resDockerLow.Failures, "zap-active: 1 refuted candidate(s), a complete run refutes at least 2") {
+		t.Errorf("ByEngine inherited MinRefuted did not fail: %v", resDockerLow.Failures)
+	}
+
+	// UnstableRefuted leaking into got.Findings fails.
+	rLeak := runWith([]string{"10104 /explore", "40018 /user/login"}, []findings.Finding{tool("10104", "http://127.0.0.1:3000/user/login")}, 100)
+	resLeak := Compare(base, rLeak, "podman")
+	if !slices.Contains(resLeak.Failures, "zap-active: 10104 /user/login is a finding again, known answer is unstable-refuted (ADR 0093)") {
+		t.Errorf("leaked unstableRefuted failures = %v", resLeak.Failures)
+	}
+
+	// Below MinRefuted fails.
+	rLow := runWith([]string{"10104 /user/login"}, nil, 100)
+	resLow := Compare(base, rLow, "podman")
+	if !slices.Contains(resLow.Failures, "zap-active: 1 refuted candidate(s), a complete run refutes at least 2") {
+		t.Errorf("low refuted failures = %v", resLow.Failures)
+	}
+}
+
+func TestAnswerFromUnstableRefutedAndMinRefuted(t *testing.T) {
+	tool := func(rule, uri string) findings.Finding {
+		x := findings.Finding{RuleID: rule, Location: findings.Location{URI: uri}, Sources: []findings.Source{{Plugin: "zap-active", RuleID: rule}}, Verdict: findings.Tool}
+		x.ComputeFingerprint()
+		return x
+	}
+	f := report.NewFinish("zap-active", "dast", "zap", "2.17.0")
+	f.RefuteFinding(report.RefutedSameAsControl, tool("10104", "http://127.0.0.1:3000/assets"), "same")
+	f.RefuteFinding(report.RefutedSameAsControl, tool("10104", "http://127.0.0.1:3000/user/login"), "same")
+	f.Ran(1)
+	f.AddRequests(100)
+	skip := report.NewFinish("bandit", "sast", "bandit", "1")
+	skip.Skip(report.CauseNoFiles, "no files matching *.py")
+	r := &report.Run{
+		Environment: &report.Environment{Engine: &report.Engine{Name: "docker"}},
+		Plugins:     []report.PluginResult{f.Done(), skip.Done()},
+		Findings:    findings.Dedupe([]findings.Finding{tool("10058", "http://127.0.0.1:3000/user/login")}),
+	}
+	old := &Answers{
+		Fixture:  "gitea",
+		Measured: "m",
+		Checks: map[string]Check{
+			"zap-active": {
+				Status:          "ran",
+				Match:           Exact,
+				Findings:        []string{"10058 /user/login"},
+				Count:           1,
+				RefutedFindings: []string{"10104 /assets"},
+				UnstableRefuted: []string{"10104 /user/login"},
+				MinRefuted:      2,
+				Why:             "footer.tmpl timing variance",
+			},
+			"bandit": {
+				Status:          "skipped",
+				Reason:          "no files matching",
+				Cause:           "no-files",
+				UnstableRefuted: []string{"B101 a.py:1"},
+				MinRefuted:      3,
+				Why:             "stale",
+			},
+		},
+	}
+
+	a := AnswerFrom("gitea", "m", r, old)
+	z := a.Checks["zap-active"]
+	if !slices.Equal(z.UnstableRefuted, []string{"10104 /user/login"}) || z.MinRefuted != 2 {
+		t.Errorf("AnswerFrom did not preserve UnstableRefuted/MinRefuted: %+v", z)
+	}
+	if !slices.Equal(z.RefutedFindings, []string{"10104 /assets"}) {
+		t.Errorf("AnswerFrom did not strip UnstableRefuted from RefutedFindings: %+v", z.RefutedFindings)
+	}
+	b := a.Checks["bandit"]
+	if b.UnstableRefuted != nil || b.MinRefuted != 0 {
+		t.Errorf("AnswerFrom did not clear UnstableRefuted/MinRefuted on skipped check: %+v", b)
+	}
+
+	// Clean round-trip through JSON, Load, and Compare.
+	raw, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "rt.json")
+	if err := os.WriteFile(p, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	back, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load round-trip: %v", err)
+	}
+	if res := Compare(back, r, "docker"); len(res.Failures) > 0 {
+		t.Errorf("Compare round-trip failures: %v", res.Failures)
+	}
+}

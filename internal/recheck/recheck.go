@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -170,6 +171,8 @@ func (r *run) check(ctx context.Context, rp *findings.Replay) result {
 		return r.userAgent(ctx, rp, path)
 	case findings.ConditionPair:
 		return r.pair(ctx, rp, path)
+	case findings.TemplateEval:
+		return r.templateEval(ctx, rp, path)
 	}
 	return r.evidence(ctx, rp, path)
 }
@@ -374,6 +377,244 @@ func (r *run) evidence(ctx context.Context, rp *findings.Replay, path string) re
 	return keep(fmt.Sprintf("SiegeKit re-checked this finding and could not tell (ADR 0091): of 2 answers to the tool's request sent again, %d held the evidence, and of 2 to the control, %d.", inA, inC))
 }
 
+type templateOp int
+
+const (
+	opConcat templateOp = iota
+	opAdd
+	opMul
+)
+
+type templateProbe struct {
+	op           templateOp
+	aStart, aEnd int
+	bStart, bEnd int
+	origA, origB string
+	attack       string
+}
+
+var templateProbePatterns = []struct {
+	op templateOp
+	re *regexp.Regexp
+}{
+	{opConcat, regexp.MustCompile(`zj.*?\{\{print "(\d+)" "(\d+)"\}\}.*?zj`)},
+	{opAdd, regexp.MustCompile(`zj.*?\{\{(\d+)\|add:(\d+)\}\}.*?zj`)},
+	{opMul, regexp.MustCompile(`zj.*?\{@math key="(\d+)" method="multiply" operand="(\d+)"/\}.*?zj`)},
+	{opMul, regexp.MustCompile(`zj.*?(\d+)\s*\*\s*(\d+).*?zj`)},
+}
+
+var reNonAlnum = regexp.MustCompile(`[^A-Za-z0-9]+`)
+
+func parseTemplateProbe(attack string) (templateProbe, bool) {
+	for _, pat := range templateProbePatterns {
+		idx := pat.re.FindStringSubmatchIndex(attack)
+		if idx == nil {
+			continue
+		}
+		aStart, aEnd := idx[2], idx[3]
+		bStart, bEnd := idx[4], idx[5]
+		origA, origB := attack[aStart:aEnd], attack[bStart:bEnd]
+		if len(origA) == 0 || len(origA) > 9 || len(origB) == 0 || len(origB) > 9 {
+			return templateProbe{}, false
+		}
+		if _, err := strconv.ParseInt(origA, 10, 64); err != nil {
+			return templateProbe{}, false
+		}
+		if _, err := strconv.ParseInt(origB, 10, 64); err != nil {
+			return templateProbe{}, false
+		}
+		return templateProbe{
+			op:     pat.op,
+			aStart: aStart, aEnd: aEnd,
+			bStart: bStart, bEnd: bEnd,
+			origA: origA, origB: origB,
+			attack: attack,
+		}, true
+	}
+	return templateProbe{}, false
+}
+
+func (p templateProbe) witness(poolA, poolB []string) (string, []string, bool) {
+	suffix := ""
+	if p.op == opAdd {
+		suffix = "0"
+	}
+	var wa, wb string
+	for _, c := range poolA {
+		v := c + suffix
+		if v != p.origA && v != p.origB {
+			wa = v
+			break
+		}
+	}
+	for _, c := range poolB {
+		v := c + suffix
+		if v != p.origA && v != p.origB && v != wa {
+			wb = v
+			break
+		}
+	}
+	if wa == "" || wb == "" {
+		return "", nil, false
+	}
+	exp, ok := p.expected(wa, wb)
+	if !ok {
+		return "", nil, false
+	}
+	atk := p.attack[:p.aStart] + wa + p.attack[p.aEnd:p.bStart] + wb + p.attack[p.bEnd:]
+	return atk, exp, true
+}
+
+func (p templateProbe) expected(wa, wb string) ([]string, bool) {
+	if p.op == opConcat {
+		return []string{wa + wb}, true
+	}
+	a, err := strconv.ParseInt(wa, 10, 64)
+	if err != nil {
+		return nil, false
+	}
+	b, err := strconv.ParseInt(wb, 10, 64)
+	if err != nil {
+		return nil, false
+	}
+	var val int64
+	switch p.op {
+	case opAdd:
+		val = a + b
+	case opMul:
+		val = a * b
+	}
+	plain := strconv.FormatInt(val, 10)
+	us := formatThousands(plain, ",")
+	de := formatThousands(plain, ".")
+	out := []string{plain}
+	if !slices.Contains(out, us) {
+		out = append(out, us)
+	}
+	if !slices.Contains(out, de) {
+		out = append(out, de)
+	}
+	return out, true
+}
+
+func formatThousands(digits, sep string) string {
+	if len(digits) <= 3 {
+		return digits
+	}
+	var parts []string
+	for len(digits) > 3 {
+		parts = append(parts, digits[len(digits)-3:])
+		digits = digits[:len(digits)-3]
+	}
+	parts = append(parts, digits)
+	slices.Reverse(parts)
+	return strings.Join(parts, sep)
+}
+
+func stripNonAlnum(s string) string {
+	return reNonAlnum.ReplaceAllString(s, "")
+}
+
+func answerText(a answer) string {
+	var b strings.Builder
+	b.Write(a.a.Body)
+	b.WriteByte('\n')
+	for _, k := range slices.Sorted(maps.Keys(a.header)) {
+		for _, v := range a.header[k] {
+			b.WriteString(k)
+			b.WriteString(": ")
+			b.WriteString(v)
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+func evalMatched(text, attack string, expected []string) bool {
+	if len(expected) == 0 {
+		return false
+	}
+	if raw := stripNonAlnum(attack); raw != "" {
+		text = strings.ReplaceAll(text, raw, "")
+	}
+	quoted := make([]string, len(expected))
+	for i, e := range expected {
+		quoted[i] = regexp.QuoteMeta(e)
+	}
+	re, err := regexp.Compile(`(?s)zj.*?(?:` + strings.Join(quoted, "|") + `).*?zj`)
+	if err != nil {
+		return false
+	}
+	return re.MatchString(text)
+}
+
+// templateEval re-checks ZAP 90035 (SSTI) render-test probes by sending two
+// independent witness inputs that avoid URL-encoding hex collisions, followed
+// by a harmless control when both witnesses evaluate (ADR 0093).
+func (r *run) templateEval(ctx context.Context, rp *findings.Replay, path string) result {
+	probe, ok := parseTemplateProbe(rp.Attack)
+	if !ok {
+		return keep("SiegeKit could not re-check this finding: the template probe could not be read.")
+	}
+	old, enc, ok := placed(rp, path, rp.Attack)
+	if !ok {
+		return keep("SiegeKit could not re-check this finding: the attack is not in the tool's request exactly once.")
+	}
+	agent := rp.Header.Get("User-Agent")
+	atk1, exp1, ok1 := probe.witness([]string{"7319", "8647", "9157", "4783"}, []string{"8647", "7319", "9157", "4783"})
+	atk2, exp2, ok2 := probe.witness([]string{"6143", "9421", "5839", "4397"}, []string{"9421", "6143", "5839", "4397"})
+	if !ok1 || !ok2 {
+		return keep("SiegeKit could not re-check this finding: failed to construct independent template witness inputs.")
+	}
+	p1, b1 := swap(path, rp.Body, enc(old), enc(atk1))
+	p2, b2 := swap(path, rp.Body, enc(old), enc(atk2))
+
+	r1, why, ok := r.send(ctx, rp, agent, p1, b1)
+	if !ok {
+		return keep("SiegeKit could not re-check this finding: its first witness request " + why + ".")
+	}
+	if r1.o == errkind.ServerError {
+		return keep("SiegeKit could not re-check this finding: its first witness request returned a server error.")
+	}
+	r2, why, ok := r.send(ctx, rp, agent, p2, b2)
+	if !ok {
+		return keep("SiegeKit could not re-check this finding: its second witness request " + why + ".")
+	}
+	if r2.o == errkind.ServerError {
+		return keep("SiegeKit could not re-check this finding: its second witness request returned a server error.")
+	}
+
+	m1 := evalMatched(answerText(r1), atk1, exp1)
+	m2 := evalMatched(answerText(r2), atk2, exp2)
+	if !m1 && !m2 {
+		return result{
+			o:     refuted,
+			cause: report.RefutedNoEffect,
+			why:   fmt.Sprintf("SiegeKit sent %s %s with two independent template witness inputs and neither produced evaluated output.", rp.Method, report.URLGapPath(path)),
+		}
+	}
+	if m1 && m2 {
+		ctl := control(old)
+		cp, cb := swap(path, rp.Body, enc(old), enc(ctl))
+		c, why, ok := r.send(ctx, rp, agent, cp, cb)
+		if !ok {
+			return keep("SiegeKit could not re-check this finding: its control request " + why + ".")
+		}
+		if c.o == errkind.ServerError {
+			return keep("SiegeKit could not re-check this finding: its control request returned a server error.")
+		}
+		ct := answerText(c)
+		if !evalMatched(ct, ctl, exp1) && !evalMatched(ct, ctl, exp2) {
+			return result{
+				o:   confirmed,
+				why: fmt.Sprintf("SiegeKit confirmed this finding (ADR 0093): it sent %s %s with two independent template witness inputs and both produced evaluated output, while the harmless control %q did not.", rp.Method, report.URLGapPath(path), ctl),
+			}
+		}
+		return keep(fmt.Sprintf("SiegeKit re-checked this finding and could not tell (ADR 0093): the harmless control %q also matched the template output pattern.", ctl))
+	}
+	return keep("SiegeKit re-checked this finding and could not tell (ADR 0093): only one of two template witness inputs produced evaluated output.")
+}
+
 // control is a harmless value as long as v, and not v.
 func control(v string) string {
 	const letters = "siegekitcontrol"
@@ -408,9 +649,16 @@ func holds(a answer, ev string) bool {
 }
 
 // encoders are the ways a tool may have written a value into a request:
-// a query or form value, a path segment, as it is (a header or plain
-// body), a JSON string's content.
-var encoders = []func(string) string{url.QueryEscape, url.PathEscape, func(s string) string { return s }, jsonText}
+// a query or form value (Go QueryEscape and Java URLEncoder literal '*'),
+// a path segment, as it is (a header or plain body), a JSON string's
+// content.
+var encoders = []func(string) string{
+	url.QueryEscape,
+	func(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "%2A", "*") },
+	url.PathEscape,
+	func(s string) string { return s },
+	jsonText,
+}
 
 // jsonText is s as it is written inside a JSON string, with no HTML
 // escaping.

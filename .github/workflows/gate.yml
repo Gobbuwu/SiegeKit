@@ -401,11 +401,10 @@ jobs:
 
 
   zap-gitea:
-    # ADR 0091: zap-active on Gitea 1.24.6 by URL (the writes job's image),
-    # with SiegeKit's re-check of ZAP's findings. ZAP reports boolean SQL
-    # injection (40018) on Gitea's login and sign-up and the User Agent
-    # Fuzzer (10104) on its pages, false on all (measured 2026-12-09, DoD 2):
-    # the known answer requires them refuted.
+    # ADR 0091 / ADR 0093: zap-active on Gitea 1.24.6 by URL (the writes job's
+    # image), with SiegeKit's re-check of ZAP's findings. Timing-sensitive
+    # refuted candidates (10104, 40018) are tracked in unstableRefuted and
+    # minRefuted; 90035 collisions are refuted via TemplateEval.
     name: Re-check ZAP's findings on Gitea (${{ matrix.engine }}${{ matrix.os == 'ubuntu-24.04-arm' && ', arm64' || '' }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
@@ -469,6 +468,15 @@ jobs:
           cat "$RUNNER_TEMP/observed.json"
           echo "::endgroup::"
           exit $code
+      - name: Upload failure artifacts
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zap-gitea-failure-${{ matrix.engine }}-${{ matrix.os }}
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/observed.json
+            ${{ runner.temp }}/report/report.json
       - name: Gitea log
         if: failure()
         run: docker logs gitea 2>&1 | tail -50

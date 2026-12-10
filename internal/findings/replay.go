@@ -19,6 +19,9 @@ const (
 	// shows the weakness, such as a database error or the attack
 	// reflected in a page.
 	Evidence Technique = "evidence"
+	// TemplateEval: a template expression evaluated its inputs into the
+	// answer (ZAP 90035, ADR 0093).
+	TemplateEval Technique = "template-eval"
 )
 
 // Replay is what a wrapped tool sent for a URL finding, kept so SiegeKit
