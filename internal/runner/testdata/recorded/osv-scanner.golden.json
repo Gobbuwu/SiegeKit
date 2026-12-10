@@ -1,0 +1,29 @@
+[
+  {
+    "ruleId": "CVE-2019-14234",
+    "title": "SQL injection in Django",
+    "message": "Package: django\nInstalled Version: 2.2.0\nVulnerability CVE-2019-14234\nSeverity: CRITICAL\nFixed Version: 2.2.4\nLink: [CVE-2019-14234](https://nvd.nist.gov/vuln/detail/CVE-2019-14234)",
+    "severity": "critical",
+    "cwes": [
+      "CWE-89"
+    ],
+    "location": {
+      "uri": "requirements.txt",
+      "startLine": 1
+    },
+    "family": "sca",
+    "sources": [
+      {
+        "plugin": "osv-scanner",
+        "ruleId": "CVE-2019-14234"
+      }
+    ],
+    "helpUri": "https://nvd.nist.gov/vuln/detail/CVE-2019-14234",
+    "aliases": [
+      "GHSA-fvgf-6h6h-3322",
+      "PYSEC-2019-14"
+    ],
+    "fingerprint": "00aacc29211120a314d50cbe7f19a30e",
+    "verdict": "tool"
+  }
+]

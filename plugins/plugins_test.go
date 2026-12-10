@@ -18,7 +18,7 @@ func TestBuiltin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"bandit", "checkov", "ffuf", "gitleaks", "gitleaks-history", "gosec", "nuclei", "nuclei-default-login", "nuclei-intrusive", "schemathesis", "trivy", "zap", "zap-active"}
+	want := []string{"bandit", "checkov", "ffuf", "gitleaks", "gitleaks-history", "gosec", "nuclei", "nuclei-default-login", "nuclei-intrusive", "osv-scanner", "schemathesis", "trivy", "zap", "zap-active"}
 	if len(ms) != len(want) {
 		t.Fatalf("got %d plugins, want %v", len(ms), want)
 	}

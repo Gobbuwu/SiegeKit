@@ -135,6 +135,7 @@ func TestRejections(t *testing.T) {
 		"sarif parser on json":   func(m map[string]any) { m["output"].(map[string]any)["format"] = "json" },
 		"nuclei parser on sarif": func(m map[string]any) { m["output"].(map[string]any)["parser"] = "nuclei-jsonl" },
 		"ffuf parser on sarif":   func(m map[string]any) { m["output"].(map[string]any)["parser"] = "ffuf-json" },
+		"osv parser on sarif":    func(m map[string]any) { m["output"].(map[string]any)["parser"] = "osv-json" },
 		"wordlist placeholder without wordlist": func(m map[string]any) {
 			m["run"].(map[string]any)["args"] = []string{"-w", "{wordlist}"}
 		},
@@ -289,6 +290,15 @@ func TestAcceptsDataSection(t *testing.T) {
 	m := validJSON(t)
 	m["data"] = dataSection("/tmp/tool/db")
 	m["run"].(map[string]any)["args"] = []string{"scan", "--db", "{data}", "{target}"}
+	if _, err := Parse(mustMarshal(t, m)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAcceptsOSVJSONParser(t *testing.T) {
+	m := validJSON(t)
+	m["output"].(map[string]any)["format"] = "json"
+	m["output"].(map[string]any)["parser"] = "osv-json"
 	if _, err := Parse(mustMarshal(t, m)); err != nil {
 		t.Fatal(err)
 	}

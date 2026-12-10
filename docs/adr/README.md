@@ -98,6 +98,7 @@ Each significant design decision is recorded as a short ADR before code is writt
 | [0095](0095-macos-tmpdir.md) | Container temporary directories on macOS live under `$HOME` (`$XDG_DATA_HOME/siegekit/tmp` or `~/.local/share/siegekit/tmp`, mode `0700`) so Colima/Lima/Podman Machine VMs can mount them (amends 0006, 0060, 0066) | Accepted |
 | [0096](0096-shared-login-limit.md) | Detecting shared login rate limits by probing from a second loopback address (`127.0.0.2`) when `login-spray` hits an immediate limit (`shared-login-limit`, amends 0030, 0055, 0062, 0089) | Accepted |
 | [0097](0097-ci-osv-and-scorecard.md) | CI supply-chain checks: OSV-Scanner (digest-pinned OCI image with ADR 0080 split) and OpenSSF Scorecard workflow (amends 0008) | Accepted |
+| [0098](0098-osv-scanner-plugin.md) | OSV-Scanner built-in plugin: offline 15-ecosystem DB update via `InputDir`, `osv-json` parser promoting `CVE-...` to primary `RuleID`, and `--only sca` self-scan (amends 0014, 0080, 0083) | Accepted |
 
 ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 

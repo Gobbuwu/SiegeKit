@@ -105,6 +105,9 @@ var emptySARIF = fakeExec(func(s sandbox.Spec) (*sandbox.Result, error) {
 	if err := os.WriteFile(filepath.Join(s.OutDir, "trivy.json"), []byte(`{"SchemaVersion":2,"ArtifactName":"/target"}`), 0o644); err != nil {
 		return nil, err
 	}
+	if err := os.WriteFile(filepath.Join(s.OutDir, "osv.json"), []byte(`{"results":[]}`), 0o644); err != nil {
+		return nil, err
+	}
 	if err := os.WriteFile(filepath.Join(s.OutDir, "bandit.json"), []byte(`{"results":[]}`), 0o644); err != nil {
 		return nil, err
 	}
@@ -133,8 +136,8 @@ func TestScan(t *testing.T) {
 	reports := filepath.Join(t.TempDir(), "rep")
 	useExecutor(t, emptySARIF, nil)
 	var out, errb bytes.Buffer
-	// Without a terminal nothing is installed: trivy is skipped and says why.
-	if code := run([]string{"scan", target, "--no-save", "--report-dir", reports}, &out, &errb); code != exitOK || !strings.Contains(out.String(), "trivy data is not installed (no terminal to ask; use --yes)") {
+	// Without a terminal nothing is installed: trivy and osv-scanner are skipped and say why.
+	if code := run([]string{"scan", target, "--no-save", "--report-dir", reports}, &out, &errb); code != exitOK || !strings.Contains(out.String(), "trivy data is not installed (no terminal to ask; use --yes)") || !strings.Contains(out.String(), "osv-scanner data is not installed (no terminal to ask; use --yes)") {
 		t.Fatalf("exit %d: %s %s", code, out.String(), errb.String())
 	}
 	// --require-all turns that into an incomplete run.
@@ -145,7 +148,7 @@ func TestScan(t *testing.T) {
 	if code := run([]string{"scan", "--yes", "--update", target, "--report-dir", reports}, &out, &errb); code != exitOK {
 		t.Fatalf("exit %d: %s %s", code, out.String(), errb.String())
 	}
-	if !strings.Contains(out.String(), "No issues found by the 7 check(s) that ran.") || !strings.Contains(out.String(), "Saved run") {
+	if !strings.Contains(out.String(), "No issues found by the 8 check(s) that ran.") || !strings.Contains(out.String(), "Saved run") {
 		t.Errorf("output: %s", out.String())
 	}
 	for _, name := range []string{"report.html", "report.json", "report.sarif"} {
@@ -217,10 +220,13 @@ func TestUpdate(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", data)
 	useExecutor(t, emptySARIF, nil)
 	var out, errb bytes.Buffer
-	if code := run([]string{"update"}, &out, &errb); code != exitOK || !strings.Contains(out.String(), "trivy      updated") {
+	if code := run([]string{"update"}, &out, &errb); code != exitOK || !strings.Contains(out.String(), "trivy      updated") || !strings.Contains(out.String(), "osv-scanner updated") {
 		t.Fatalf("exit %d: %s %s", code, out.String(), errb.String())
 	}
 	if _, err := os.Stat(filepath.Join(data, "siegekit", "data", "trivy", "db")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(data, "siegekit", "data", "osv-scanner", "db")); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{{"update", "--only", "gitleaks"}, {"update", "--only", "nope"}} {
@@ -276,17 +282,17 @@ func TestScanDependencyConsent(t *testing.T) {
 				"trivy was found on your system at /usr/local/bin/trivy, but SiegeKit uses its own sandboxed, pinned copy.",
 				"bandit               ran", "gitleaks             skipped    0 finding(s) - you declined gitleaks 8.30.1 container image",
 				"trivy                skipped    0 finding(s) - you declined trivy 0.76.2 container image",
-				"Skipped because a dependency is not installed: checkov, gitleaks, gitleaks-history, gosec, trivy.", "3. gitleaks 8.30.1 container image (42 MiB download), needed by: gitleaks, gitleaks-history\n  4. gosec"},
+				"Skipped because a dependency is not installed: checkov, gitleaks, gitleaks-history, gosec, osv-scanner, trivy.", "3. gitleaks 8.30.1 container image (42 MiB download), needed by: gitleaks, gitleaks-history\n  4. gosec"},
 		},
 		{
-			name: "invalid answers then none", answer: "9\nx\nq\n",
+			name: "invalid answers then none", answer: "99\nx\nq\n",
 			eng: &fakeEngine{run: emptySARIF, have: map[string]bool{}}, code: exitOK,
 			want: []string{"Please answer a, n, or numbers from the list.", "you declined bandit"},
 		},
 		{
 			name: "images installed, data accepted", answer: "a\n",
 			eng: &fakeEngine{run: emptySARIF}, code: exitOK,
-			want:    []string{"Already installed (not downloaded again): bandit 1.9.4 container image", "1. trivy data (size not known in advance), needed by: trivy", "trivy                ran"},
+			want:    []string{"Already installed (not downloaded again): bandit 1.9.4 container image", "1. osv-scanner data (size not known in advance), needed by: osv-scanner", "2. trivy data (size not known in advance), needed by: trivy", "osv-scanner          ran", "trivy                ran"},
 			wantNot: []string{"was found on your system", "Skipped because"},
 		},
 		{

@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,6 +16,27 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
 )
+
+// osvEcosystems are the 15 source/lockfile ecosystems SiegeKit downloads for
+// offline OSV-Scanner runs (ADR 0098). OS/distro and GIT feeds are deferred
+// to M3, and ConanCenter has no offline zip on OSV's bucket.
+var osvEcosystems = []string{
+	"CRAN",
+	"GitHub Actions",
+	"Go",
+	"Hackage",
+	"Hex",
+	"Maven",
+	"NuGet",
+	"OSS-Fuzz",
+	"Packagist",
+	"Pub",
+	"PyPI",
+	"RubyGems",
+	"SwiftURL",
+	"crates.io",
+	"npm",
+}
 
 // MaxDataSize caps what one data update may leave on disk.
 const MaxDataSize int64 = 8 << 30
@@ -123,8 +145,15 @@ func updateOne(ctx context.Context, ex Executor, m *manifest.Manifest, root, wor
 	if err != nil {
 		return err
 	}
+	var inputDir string
+	if m.ID == "osv-scanner" {
+		inputDir, err = writeOSVUpdateStub(work)
+		if err != nil {
+			return err
+		}
+	}
 	res, err := ex.Run(ctx, sandbox.Spec{
-		Image: image, Args: args, OutDir: out, Network: "egress", Egress: egress,
+		Image: image, Args: args, Env: m.Run.Env, OutDir: out, InputDir: inputDir, Network: "egress", Egress: egress,
 		DataDir: fresh, DataMount: m.Data.Mount, DataWritable: true,
 		CPUs: cpus, MemoryMiB: m.Resources.MemoryMiB,
 		// Downloads are staged in /tmp (Trivy keeps two copies of its
@@ -139,6 +168,9 @@ func updateOne(ctx context.Context, ex Executor, m *manifest.Manifest, root, wor
 		return fmt.Errorf("stopped after %d seconds", m.Resources.TimeoutSeconds)
 	case res.Status == sandbox.Failed || res.ExitCode != 0:
 		return fmt.Errorf("update failed (exit code %d): %s", res.ExitCode, lastLine(res.Stderr))
+	}
+	if err := makeTreeReadable(fresh); err != nil {
+		return err
 	}
 	size, files, err := treeSize(fresh)
 	if err != nil {
@@ -229,4 +261,72 @@ func treeSize(dir string) (size int64, files int, err error) {
 		return nil
 	})
 	return size, files, err
+}
+
+// writeOSVUpdateStub creates a read-only input directory holding an
+// osv-scanner-custom.json lockfile with one synthetic package per supported
+// source/lockfile ecosystem so osv-scanner downloads only those offline DBs
+// (ADR 0098).
+func writeOSVUpdateStub(work string) (string, error) {
+	dir, err := os.MkdirTemp(work, "osv-input-")
+	if err != nil {
+		return "", err
+	}
+	if err := os.Chmod(dir, 0o755); err != nil { // #nosec G302 -- read-only input dir inside 0700 work dir, readable by container user
+		return "", err
+	}
+	type pkg struct {
+		Name      string `json:"name"`
+		Version   string `json:"version"`
+		Ecosystem string `json:"ecosystem"`
+	}
+	type pkgEntry struct {
+		Package pkg `json:"package"`
+	}
+	type resultEntry struct {
+		Source struct {
+			Path string `json:"path"`
+			Type string `json:"type"`
+		} `json:"source"`
+		Packages []pkgEntry `json:"packages"`
+	}
+	var entry resultEntry
+	entry.Source.Path = "stub"
+	entry.Source.Type = "lockfile"
+	for _, eco := range osvEcosystems {
+		entry.Packages = append(entry.Packages, pkgEntry{
+			Package: pkg{Name: "siegekit-offline-db-stub", Version: "0.0.0", Ecosystem: eco},
+		})
+	}
+	b, err := json.Marshal(struct {
+		Results []resultEntry `json:"results"`
+	}{Results: []resultEntry{entry}})
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "osv-scanner-custom.json"), b, 0o644); err != nil { // #nosec G306 -- non-secret stub inside 0700 work dir
+		return "", err
+	}
+	return dir, nil
+}
+
+// makeTreeReadable normalizes permissions on downloaded data directories and
+// regular files (skipping symlinks) so any non-root container user can read
+// them during read-only scans (osv-scalibr creates subdirectories mode 0750).
+func makeTreeReadable(dir string) error {
+	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			return os.Chmod(p, 0o755) // #nosec G302 -- inside 0700 data root, readable by read-only scan containers
+		}
+		if d.Type().IsRegular() {
+			return os.Chmod(p, 0o644) // #nosec G302 -- inside 0700 data root, readable by read-only scan containers
+		}
+		return nil
+	})
 }

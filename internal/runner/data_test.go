@@ -2,8 +2,10 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -127,5 +129,92 @@ func TestRemoveLeftovers(t *testing.T) {
 	}
 	if strings.Join(names, ",") != ".other-new-1,trivy" {
 		t.Errorf("left %v", names)
+	}
+}
+
+func TestUpdateOSVScanner(t *testing.T) {
+	m := builtin(t, "osv-scanner")
+	// Add a test env var on a copy to verify updateOne forwards m.Run.Env.
+	cp := *m
+	runCopy := *m.Run
+	runCopy.Env = map[string]string{"TEST_UPDATE_ENV": "1"}
+	cp.Run = &runCopy
+
+	root := filepath.Join(t.TempDir(), "data")
+	wantEcosystems := []string{
+		"CRAN", "GitHub Actions", "Go", "Hackage", "Hex", "Maven", "NuGet",
+		"OSS-Fuzz", "Packagist", "Pub", "PyPI", "RubyGems", "SwiftURL",
+		"crates.io", "npm",
+	}
+	var gotEnv string
+	var gotEcosystems []string
+	write := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+		if s.Network != "egress" || s.TargetDir != "" || !s.DataWritable || s.DataMount != "/data/osv" || s.InputDir == "" {
+			t.Errorf("unsafe osv update spec %+v", s)
+		}
+		gotEnv = s.Env["TEST_UPDATE_ENV"]
+		b, err := os.ReadFile(filepath.Join(s.InputDir, "osv-scanner-custom.json"))
+		if err != nil {
+			t.Fatalf("missing osv-scanner-custom.json in InputDir: %v", err)
+		}
+		var doc struct {
+			Results []struct {
+				Packages []struct {
+					Package struct {
+						Name      string `json:"name"`
+						Version   string `json:"version"`
+						Ecosystem string `json:"ecosystem"`
+					} `json:"package"`
+				} `json:"packages"`
+			} `json:"results"`
+		}
+		if err := json.Unmarshal(b, &doc); err != nil {
+			t.Fatalf("bad stub json: %v", err)
+		}
+		for _, r := range doc.Results {
+			for _, p := range r.Packages {
+				gotEcosystems = append(gotEcosystems, p.Package.Ecosystem)
+			}
+		}
+		// Simulate osv-scalibr creating a 0750 subdir and 0600 db file plus a symlink.
+		sub := filepath.Join(s.DataDir, "osv-scalibr")
+		if err := os.MkdirAll(sub, 0o750); err != nil {
+			return nil, err
+		}
+		if err := os.Chmod(sub, 0o750); err != nil {
+			return nil, err
+		}
+		dbFile := filepath.Join(sub, "npm.zip")
+		if err := os.WriteFile(dbFile, []byte("zip"), 0o600); err != nil {
+			return nil, err
+		}
+		if err := os.Chmod(dbFile, 0o600); err != nil {
+			return nil, err
+		}
+		_ = os.Symlink(filepath.Join(root, "outside"), filepath.Join(sub, "link"))
+		return &sandbox.Result{Status: sandbox.Completed}, nil
+	}}
+	res, err := Update(context.Background(), write, []*manifest.Manifest{&cp}, root, t.TempDir(), sandbox.Egress{})
+	if err != nil || len(res) != 1 || res[0].Err != nil {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if gotEnv != "1" {
+		t.Errorf("m.Run.Env not passed to updateOne: %q", gotEnv)
+	}
+	slices.Sort(gotEcosystems)
+	wantSorted := slices.Clone(wantEcosystems)
+	slices.Sort(wantSorted)
+	if !slices.Equal(gotEcosystems, wantSorted) {
+		t.Errorf("stub ecosystems = %v, want %v", gotEcosystems, wantSorted)
+	}
+	if slices.Contains(gotEcosystems, "ConanCenter") {
+		t.Errorf("ConanCenter must not be in stub ecosystems")
+	}
+	sub := filepath.Join(root, "osv-scanner", "osv-scalibr")
+	if st, err := os.Stat(sub); err != nil || st.Mode().Perm() != 0o755 {
+		t.Errorf("subdir mode = %v (%v), want 0755", st, err)
+	}
+	if st, err := os.Stat(filepath.Join(sub, "npm.zip")); err != nil || st.Mode().Perm() != 0o644 {
+		t.Errorf("file mode = %v (%v), want 0644", st, err)
 	}
 }

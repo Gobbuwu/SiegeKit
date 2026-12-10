@@ -435,7 +435,8 @@
             "nuclei-jsonl",
             "ffuf-json",
             "schemathesis-json",
-            "trivy-json"
+            "trivy-json",
+            "osv-json"
           ]
         },
         "file": {

@@ -324,6 +324,10 @@
       "reason": "no files matching *.go",
       "cause": "no-files"
     },
+    "osv-scanner": {
+      "status": "ran",
+      "match": "includes"
+    },
     "trivy": {
       "status": "ran"
     },

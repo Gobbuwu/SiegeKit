@@ -141,6 +141,10 @@
       ],
       "count": 88
     },
+    "osv-scanner": {
+      "status": "ran",
+      "match": "includes"
+    },
     "trivy": {
       "status": "ran",
       "match": "includes",
