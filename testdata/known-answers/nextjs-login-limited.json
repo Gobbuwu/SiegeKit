@@ -9,8 +9,16 @@
     },
     "login-spray": {
       "status": "ran",
-      "minRequests": 2,
-      "why": "the address is still limited when spraying starts: its first answer is the limited one login-throttle saw, read as the limit (ADR 0062)"
+      "match": "exact",
+      "findings": [
+        "shared-login-limit /login"
+      ],
+      "count": 1,
+      "minRequests": 6,
+      "why": "Next.js calls Supabase Auth from the server (127.0.0.1 -> gateway.js -> X-Forwarded-For: 127.0.0.1), so both login-spray's first attempt from 127.0.0.1 and its follow-up probe from 127.0.0.2 get /error?code=over_request_rate_limit, triggering shared-login-limit (ADR 0096)",
+      "verdicts": {
+        "shared-login-limit /login": "check-by-hand"
+      }
     }
   }
 }

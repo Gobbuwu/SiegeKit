@@ -3,6 +3,7 @@ package egress
 import (
 	"context"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/errkind"
@@ -75,6 +76,14 @@ func (s *Session) ReadOnly() *Session {
 	ro := *s
 	ro.cfg.ReadOnly = true
 	return &ro
+}
+
+// FromLocalAddr is the session bound to local IP address addr: its
+// requests are paced and tallied with s's (ADR 0096).
+func (s *Session) FromLocalAddr(addr netip.Addr) *Session {
+	la := *s
+	la.cfg.LocalAddr = addr
+	return &la
 }
 
 // Config is the session's configuration, for what a check reads from it

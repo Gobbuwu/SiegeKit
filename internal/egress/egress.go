@@ -80,6 +80,9 @@ type Config struct {
 	// again in its place (ADR 0091), labelled as the proxy labels the
 	// tool's own (Label). Empty for SiegeKit's own requests.
 	Agent string
+	// LocalAddr binds outgoing TCP connections from the host to that local
+	// IP address (ADR 0096). Ignored when Dial is set.
+	LocalAddr netip.Addr
 
 	// Dial and RootCAs replace the network and system roots in tests.
 	Dial    func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -181,7 +184,7 @@ func New(cfg Config) (*Proxy, error) {
 	}
 	dial := cfg.Dial
 	if dial == nil {
-		dial = (&net.Dialer{}).DialContext
+		dial = defaultDialer(cfg, 0).DialContext
 	}
 	waited := cfg
 	waited.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -229,12 +232,20 @@ func (p *Proxy) StopReason() string {
 	return p.stopReason
 }
 
+func defaultDialer(cfg Config, timeout time.Duration) *net.Dialer {
+	d := &net.Dialer{Timeout: timeout}
+	if cfg.LocalAddr.IsValid() {
+		d.LocalAddr = &net.TCPAddr{IP: cfg.LocalAddr.AsSlice()}
+	}
+	return d
+}
+
 // newTransport sends every upstream request to a pinned address of the
 // target, whatever the request named.
 func newTransport(cfg Config) *http.Transport {
 	dial := cfg.Dial
 	if dial == nil {
-		dial = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+		dial = defaultDialer(cfg, 10*time.Second).DialContext
 	}
 	port := strconv.Itoa(cfg.Target.Port)
 	return &http.Transport{
@@ -243,12 +254,20 @@ func newTransport(cfg Config) *http.Transport {
 		// request named.
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var last error
+			tried := false
 			for _, a := range cfg.Addrs {
+				if cfg.LocalAddr.IsValid() && a.Is4() != cfg.LocalAddr.Is4() {
+					continue
+				}
+				tried = true
 				c, err := dial(ctx, "tcp", net.JoinHostPort(a.String(), port))
 				if err == nil {
 					return c, nil
 				}
 				last = err
+			}
+			if !tried && len(cfg.Addrs) > 0 && cfg.LocalAddr.IsValid() {
+				return nil, notSent{fmt.Errorf("no pinned address matches local address %s", cfg.LocalAddr)}
 			}
 			return nil, last
 		},

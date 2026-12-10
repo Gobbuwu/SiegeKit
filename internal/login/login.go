@@ -14,7 +14,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -207,6 +209,13 @@ type Result struct {
 	// limit is the answer that showed the limit, and normal the baseline's
 	// (Spray reads them, ADR 0062).
 	limit, normal *answerKind
+	// SharedLimit is true when login-spray saw an immediate limit and a
+	// follow-up probe from a second local address (SharedAddr) also got
+	// the limited answer (SharedSignal), suggesting a shared or global
+	// bucket rather than a per-client-address limit (ADR 0096).
+	SharedLimit  bool
+	SharedAddr   string
+	SharedSignal string
 }
 
 // answerKind is what tells a limited answer from a normal one without a
@@ -275,7 +284,111 @@ func SprayUser(l *Login, i int) string {
 // with Supabase Auth, 2026-11-23), so that answer counts as a limit.
 func Spray(ctx context.Context, sess *egress.Session, l *Login, attempts int, after Result) (Result, error) {
 	password := wrongPassword()
-	return run(ctx, sess, l, attempts, "", func(i int) (string, string) { return SprayUser(l, i+1), password }, after.limit, after.normal)
+	r, err := run(ctx, sess, l, attempts, "", func(i int) (string, string) { return SprayUser(l, i+1), password }, after.limit, after.normal)
+	if err != nil || !after.Limited || !r.Limited || r.Attempts > 1 {
+		return r, err
+	}
+	if perr := probeSharedLimit(ctx, sess, l, password, after, &r); perr != nil {
+		return r, perr
+	}
+	return r, nil
+}
+
+// probeAddr returns a second IPv4 loopback address to probe from when addrs
+// targets IPv4 loopback, distinct from addrs (ADR 0096).
+func probeAddr(addrs []netip.Addr) (netip.Addr, bool) {
+	hasLoopback4 := false
+	for _, a := range addrs {
+		if a.Is4() && a.IsLoopback() {
+			hasLoopback4 = true
+			break
+		}
+	}
+	if !hasLoopback4 {
+		return netip.Addr{}, false
+	}
+	second := netip.MustParseAddr("127.0.0.2")
+	if slices.Contains(addrs, second) {
+		return netip.MustParseAddr("127.0.0.3"), true
+	}
+	return second, true
+}
+
+// describeAnswer summarizes a POST login answer and any limit words on the
+// page it redirected to.
+func describeAnswer(at *attempt) string {
+	said := ""
+	if len(at.nextWords) > 0 {
+		said = ", and the page it redirected to has " + ratelimit.Said(at.nextWords...)
+	}
+	return fmt.Sprintf("%s%s", shapeOf(at.a), said)
+}
+
+// probeSharedLimit sends one login for an invented user from a second loopback
+// source address after login-spray hit an immediate limit on attempt 1. If the
+// second address also receives the limited answer, the limit may be shared
+// across all users (ADR 0096). Local bind failures (for example on macOS lo0)
+// and other non-cancellation transport errors degrade gracefully without
+// failing login-spray or reporting a finding.
+func probeSharedLimit(ctx context.Context, sess *egress.Session, l *Login, password string, after Result, r *Result) error {
+	addr, ok := probeAddr(sess.Config().Addrs)
+	if !ok {
+		return nil
+	}
+	if err := sess.Pace(ctx, Interval); err != nil {
+		return err
+	}
+	at, err := l.try(ctx, sess.FromLocalAddr(addr), SprayUser(l, 2), password, true)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
+	var shared bool
+	var desc string
+	switch {
+	case at.page != nil && limitStatus(at.page) != "":
+		shared, desc = true, "the login page "+limitStatus(at.page)
+	case at.a == nil:
+		if at.page != nil && at.page.Status >= 500 {
+			return nil
+		}
+		if at.page != nil && at.page.Status != http.StatusOK && r.Attempts == 0 {
+			shared, desc = true, fmt.Sprintf("the login page answered %d", at.page.Status)
+		} else {
+			return nil
+		}
+	default:
+		if s := limitStatus(at.a); s != "" {
+			shared, desc = true, s
+		} else if at.a.Status >= 500 {
+			return nil
+		} else {
+			lim := cmp.Or(r.limit, after.limit)
+			k := kindOf(at)
+			var pageWords []string
+			if at.page != nil {
+				pageWords = at.words
+			}
+			switch {
+			case lim != nil && *k == *lim && (after.normal == nil || *after.normal != *lim):
+				shared, desc = true, describeAnswer(at)
+			case at.next != nil && len(at.nextWords) > 0 && (after.normal == nil || after.normal.next == "") && ratelimit.NewWord(at.nextWords, pageWords) != "":
+				shared, desc = true, describeAnswer(at)
+			default:
+				r.Signal += fmt.Sprintf("; a login from %s was not limited (%s), so the limit is per client address", addr, shapeOf(at.a))
+				return nil
+			}
+		}
+	}
+	if shared {
+		r.SharedLimit = true
+		r.SharedAddr = addr.String()
+		r.SharedSignal = desc
+		r.Signal += fmt.Sprintf("; a login from %s for another invented name got the same limited answer (%s), so the limit may be shared across all users", addr, desc)
+	}
+	return nil
 }
 
 // Check sends one login with the account's right password, then attempts
@@ -483,6 +596,7 @@ func run(ctx context.Context, sess *egress.Session, l *Login, attempts int, righ
 			if w := ratelimit.NewWord(at.nextWords, pageWords); at.next != nil && w != "" {
 				r.Limited, r.Signal = true, "the page the first wrong login redirected to has "+ratelimit.Said(w)+", already at the first login (perhaps from an earlier run)"
 				r.limit = r.normal
+				r.normal = nil
 				return r, nil
 			}
 			if right != "" && shapeOf(a) == rightShape {
@@ -586,6 +700,24 @@ func aboveN(n int) string {
 // was seen in at least DefaultAttempts logins, medium like a login with no
 // limit (owner 2026-11-22), and worded like it (issue #79).
 func SprayFindings(l *Login, r Result, planned int) []findings.Finding {
+	if r.SharedLimit {
+		f := findings.Finding{
+			Verdict:  findings.CheckByHand,
+			Blocker:  findings.OutcomeUnseen,
+			Step:     "Check whether the login rate limiter sees a single shared address for every user (for example, a server-side call to an auth service such as Supabase Auth, or a global bucket), rather than a local container NAT or reverse proxy collapsing " + r.SharedAddr + " and 127.0.0.1 into one address. If the limit is shared across all users, key it by the real client address or per account so one attacker cannot lock everyone out.",
+			RuleID:   "shared-login-limit",
+			Title:    "Login rate limit may be shared across all users",
+			Message:  fmt.Sprintf("After login-throttle tripped a limit on %q, a login for an invented user name (%s) was immediately limited, and a follow-up login for %s from a second local address (%s) also got the limited answer (%s). If the app keys its login limit on a shared server address (such as a server-side call to an auth service) or a global counter, one attacker can lock out every user from logging in (CWE-770). A container bridge or reverse proxy can also collapse both local addresses to one, so check which client address the limiter sees.", l.User, SprayUser(l, 1), SprayUser(l, 2), r.SharedAddr, r.SharedSignal),
+			Severity: findings.Medium,
+			CWEs:     []string{"CWE-770"},
+			Location: findings.Location{URI: cmp.Or(r.URL, l.URL)},
+			Family:   Family,
+			Variant:  "shared-login-limit",
+		}
+		f.Sources = []findings.Source{{Plugin: SprayID, RuleID: f.RuleID}}
+		f.ComputeFingerprint()
+		return []findings.Finding{f}
+	}
 	if r.Limited || r.Attempts < planned || planned < DefaultAttempts {
 		return nil
 	}

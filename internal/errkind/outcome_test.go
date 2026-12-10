@@ -53,6 +53,7 @@ func TestOutcomeOf(t *testing.T) {
 		{Request{Err: context.Canceled, ToolClosed: true}, ToolGaveUp},
 		// Not sent, or a body the tool stopped sending, is the tool's.
 		{Request{NotSent: true}, NotSent},
+		{Request{Err: &os.SyscallError{Syscall: "bind", Err: syscall.EADDRNOTAVAIL}}, NotSent},
 		{Request{Err: fmt.Errorf("read: %w", syscall.ECONNRESET), ToolClosed: true}, Reset},
 		{Request{Err: fmt.Errorf("read: %w", syscall.ECONNRESET), BodyFailed: true}, ToolGaveUp},
 	} {

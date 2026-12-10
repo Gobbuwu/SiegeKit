@@ -127,7 +127,7 @@ SCANS=(
   "login|--only login-throttle --login-page $APP/login --login-attempts 20|21"
   "login2|--only login-throttle --login-page $APP/login2 --login-attempts 20|21"
   "ignored|--only login-throttle --login-url $APP/login --login-attempts 5|0"
-  "limited|--only login-throttle,login-spray --login-page $APP/login --login-attempts 40|32"
+  "limited|--only login-throttle,login-spray --login-page $APP/login --login-attempts 40|33"
 )
 
 scan() {
