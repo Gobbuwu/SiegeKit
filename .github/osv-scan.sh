@@ -45,9 +45,15 @@ done
 [ "$pulled" -eq 1 ] || { echo "osv-scan: could not pull $IMG" >&2; exit 1; }
 
 # Verify the pinned image reports the exact expected version before scanning.
-ver=$("$engine" run --rm --pull=never --network=none --user 65532:65532 \
-	--read-only "${extra[@]}" -e HOME=/tmp \
-	--cap-drop=ALL --security-opt=no-new-privileges "$IMG" --version 2>&1)
+if ! ver=$("$engine" run --rm --pull=never --network=none --user 65532:65532 \
+	--read-only "${extra[@]}" \
+	--tmpfs /tmp:rw,nosuid,nodev,noexec,size=16m \
+	--tmpfs /dev/shm:rw,nosuid,nodev,noexec,size=64m \
+	-e HOME=/tmp \
+	--cap-drop=ALL --security-opt=no-new-privileges "$IMG" --version 2>&1); then
+	echo "osv-scan: --version failed: $ver" >&2
+	exit 1
+fi
 if ! printf '%s\n' "$ver" | grep -Fxq "osv-scanner version: $WANT_VERSION"; then
 	echo "osv-scan: unexpected version output (want $WANT_VERSION): $ver" >&2
 	exit 1
@@ -87,6 +93,7 @@ run_osv() {
 	"$engine" run --rm --pull=never --user 65532:65532 \
 		--read-only "${extra[@]}" \
 		--tmpfs /tmp:rw,nosuid,nodev,noexec,size=256m \
+		--tmpfs /dev/shm:rw,nosuid,nodev,noexec,size=64m \
 		-e HOME=/tmp \
 		--cap-drop=ALL --security-opt=no-new-privileges \
 		-v "$src:/src:ro" \
@@ -101,9 +108,11 @@ run_osv "$work/deps" "$work/out/deps.json" || deps_code=$?
 echo "osv-scan deps: exit code $deps_code"
 [ -s "$work/out/deps.json" ] || { echo "osv-scan deps: missing report" >&2; exit 1; }
 if [ "$deps_code" -ne 0 ]; then
-	jq . "$work/out/deps.json"
+	jq . "$work/out/deps.json" || true
 	exit 1
 fi
+jq -e 'type == "object" and has("results") and ((.results | type == "array") or .results == null) and ([.results[]?.packages[]?.groups[]?] | length == 0)' "$work/out/deps.json" >/dev/null ||
+	{ echo "osv-scan deps: invalid or non-empty report on exit 0" >&2; jq . "$work/out/deps.json" || true; exit 1; }
 
 # Non-blocking scan on gate test fixtures: exit 0 (clean) or 1 (vulns found) allowed;
 # any other exit code (including 128 no-lockfiles) fails CI.
@@ -115,6 +124,8 @@ if [ "$fix_code" -ne 0 ] && [ "$fix_code" -ne 1 ]; then
 	echo "osv-scan fixtures: scanner failed with exit code $fix_code" >&2
 	exit 1
 fi
+jq -e 'type == "object" and has("results") and ((.results | type == "array") or .results == null)' "$work/out/fixtures.json" >/dev/null ||
+	{ echo "osv-scan fixtures: invalid JSON report" >&2; exit 1; }
 
 n=$(jq '[.results[]?.packages[]?.groups[]?] | length' "$work/out/fixtures.json")
 if [ "$fix_code" -eq 1 ] && [ "$n" -eq 0 ]; then

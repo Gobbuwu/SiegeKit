@@ -206,6 +206,9 @@ func TestWorkflowSupplyChain(t *testing.T) {
 			"--pull=never",
 			"--read-only-tmpfs=false",
 			"-e HOME=/tmp",
+			"--tmpfs /dev/shm:rw,nosuid,nodev,noexec,size=64m",
+			`if ! ver=$("$engine" run`,
+			`jq -e 'type == "object" and has("results")`,
 		} {
 			if !strings.Contains(script, want) {
 				t.Errorf(".github/osv-scan.sh missing %q", want)
@@ -251,6 +254,9 @@ func checkWorkflowNode(t *testing.T, m *yaml.Node) {
 	}
 	for i := 0; i+1 < len(jobs.Content); i += 2 {
 		job := jobs.Content[i+1]
+		if uses := scalarVal(mapVal(job, "uses")); uses != "" && !rePinned.MatchString(uses) {
+			t.Errorf("line %d: job uses %q is not pinned to a 40-hex commit SHA (ADR 0008)", job.Line, uses)
+		}
 		steps := mapVal(job, "steps")
 		if steps == nil || steps.Kind != yaml.SequenceNode {
 			continue

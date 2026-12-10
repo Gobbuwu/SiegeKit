@@ -34,6 +34,14 @@ Two existing project constraints shape how these checks run:
 3. **Workflow supply-chain contract test (`docs/workflows_test.go`):**
    - `TestWorkflowSupplyChain` runs in `go test ./docs/...` on Windows, macOS, and Linux, verifying every workflow's 40-hex SHA pins, read-only top-level permissions, `persist-credentials: false`, Scorecard API constraints, and `.github/osv-scan.sh` wiring.
 
+## Evidence
+
+| Claim | Backed by |
+| --- | --- |
+| Every workflow (`ci.yml`, `dco.yml`, `gate.yml`, `scorecard.yml`) pins all job/step actions by 40-hex commit SHA, sets read-only top-level permissions, sets `persist-credentials: false`, obeys Scorecard publish API restrictions, and wires `.github/osv-scan.sh` | `TestWorkflowSupplyChain` (`docs/workflows_test.go`, parsed via `go.yaml.in/yaml/v3`), verified RED before implementation and GREEN on Windows 11 host (`go test ./docs/...`, `GOOS=linux go vet`, `staticcheck`, `deadcode`, `govulncheck`, 2026-12-10). |
+| Pinned OCI digest and GitHub Action commit SHAs are multi-arch and aged ≥7 days (ADR 0008) | Verified 2026-12-10 against GHCR manifest index (`ghcr.io/google/osv-scanner@sha256:a70ffff...`, created 2026-11-09, `linux/amd64` + `linux/arm64`) and GitHub tag commits (`actions/checkout` v7.0.1, `ossf/scorecard-action` v2.6.0 2026-11-19, `actions/upload-artifact` v7.0.2 2026-10-07, `github/codeql-action` v4.39.5 2026-11-24). |
+| Live Linux Podman amd64/arm64 execution of `.github/osv-scan.sh`, Checkov `CKV2_GHA_1` check on `scorecard.yml`, rootful Docker execution of `.github/osv-scan.sh`, and post-merge `main` Scorecard API publish | Unverified locally on Windows 11 host; verified in PR #137 CI (Podman amd64/arm64 + Checkov) and post-merge `main` Scorecard run; Docker execution of `.github/osv-scan.sh` remains unverified until run under Docker. |
+
 ## Consequences
 
 - Every pull request and push to `main` runs OSV-Scanner on both `amd64` and `arm64` against shipped dependencies without breaking on gate test fixtures.
