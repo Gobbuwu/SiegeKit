@@ -172,19 +172,25 @@ func Main(args []string) int {
 // the host user and read-only scan containers can read and replace them even
 // under a rootless engine's user-namespace UID mapping (ADR 0098). The host
 // data root is private (0700) and scan containers mount data read-only.
+// Using os.OpenRoot ensures chmod cannot escape root via a symlink (gosec G122).
 func openDataTree(root string) error {
-	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return fs.WalkDir(r.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if p == root || d.Type()&os.ModeSymlink != 0 {
+		if p == "." || d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
 		if d.IsDir() {
-			return os.Chmod(p, 0o777) // #nosec G302 -- inside 0700 host data root; mounted read-only in scans; lets host UID measure and replace subuid trees
+			return r.Chmod(p, 0o777) // #nosec G302 -- inside 0700 host data root; mounted read-only in scans; lets host UID measure and replace subuid trees
 		}
 		if d.Type().IsRegular() {
-			return os.Chmod(p, 0o644) // #nosec G302 -- readable by read-only scan containers
+			return r.Chmod(p, 0o644) // #nosec G302 -- readable by read-only scan containers
 		}
 		return nil
 	})

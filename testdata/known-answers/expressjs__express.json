@@ -36,8 +36,7 @@
       "cause": "no-files"
     },
     "osv-scanner": {
-      "status": "ran",
-      "match": "includes"
+      "status": "ran"
     },
     "trivy": {
       "status": "ran"

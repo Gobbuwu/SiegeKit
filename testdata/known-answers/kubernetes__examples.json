@@ -2677,8 +2677,7 @@
       "count": 9
     },
     "osv-scanner": {
-      "status": "ran",
-      "match": "includes"
+      "status": "ran"
     },
     "trivy": {
       "status": "ran"
