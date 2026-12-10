@@ -15,6 +15,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/ratelimit"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/runner"
+	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
 	"github.com/Gobbuwu/SiegeKit/internal/served"
 )
 
@@ -69,7 +70,7 @@ func (s *Scan) chargeStartPage() errkind.Tally {
 // only GET and HEAD.
 func (s *Scan) collect(ctx context.Context, cfg egress.Config) *collected {
 	c := &collected{}
-	if c.work, c.err = os.MkdirTemp("", "siegekit-served-"); c.err != nil {
+	if c.work, c.err = sandbox.MkdirTemp("", "siegekit-served-"); c.err != nil {
 		return c
 	}
 	// The tool runs as another user when SiegeKit runs as root (ADR 0021),

@@ -409,7 +409,10 @@ func TestURLChecksGolden(t *testing.T) {
 			args := append([]string{"scan", "--no-save"}, sc.set(t, g)...)
 			stdinIsTerminal = func() bool { return sc.tty }
 			stdin = strings.NewReader(sc.input)
-			tmp := t.TempDir() // every temporary file the scan makes must be gone at its end
+			tmp := filepath.Join(data, "tmp") // inside HOME so darwin MkdirTemp uses it; every temp file must be gone at end
+			if err := os.MkdirAll(tmp, 0o700); err != nil {
+				t.Fatal(err)
+			}
 			t.Setenv("TMPDIR", tmp)
 			var out, errb bytes.Buffer
 			code := run(args, &out, &errb)

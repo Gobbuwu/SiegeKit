@@ -40,7 +40,7 @@ var relayStarted = func(string) {}
 // is a static SiegeKit binary that runs the relay (ADR 0021), normally the
 // running one (os.Executable).
 func RunTargetOnly(ctx context.Context, e *sandbox.Engine, s sandbox.Spec, cfg egress.Config, parent, relayBin string) (out *ActiveResult, err error) {
-	dir, err := os.MkdirTemp(parent, "egress-")
+	dir, err := sandbox.MkdirTemp(parent, "egress-")
 	if err != nil {
 		return nil, err
 	}

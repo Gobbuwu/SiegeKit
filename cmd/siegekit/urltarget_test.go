@@ -194,6 +194,7 @@ func useActive(t *testing.T) *fakeActive {
 func useData(t *testing.T) string {
 	t.Helper()
 	data := t.TempDir()
+	t.Setenv("HOME", data)
 	t.Setenv("XDG_DATA_HOME", data)
 	all, err := plugins.Builtin()
 	if err != nil {

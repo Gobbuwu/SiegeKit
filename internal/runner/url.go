@@ -101,7 +101,7 @@ func RunURL(ctx context.Context, run ActiveRunner, selected []*manifest.Manifest
 	if opt.Target == nil || len(opt.Addrs) == 0 {
 		return nil, errors.New("target and pinned addresses are required")
 	}
-	work, err := os.MkdirTemp(opt.WorkDir, "siegekit-run-")
+	work, err := sandbox.MkdirTemp(opt.WorkDir, "siegekit-run-")
 	if err != nil {
 		return nil, err
 	}

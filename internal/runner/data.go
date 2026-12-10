@@ -77,7 +77,7 @@ func Update(ctx context.Context, ex Executor, selected []*manifest.Manifest, roo
 	if err := os.Chmod(root, 0o700); err != nil { // #nosec G302 -- a directory: owner-only is the strictest useful mode
 		return nil, err
 	}
-	work, err := os.MkdirTemp(workDir, "siegekit-update-")
+	work, err := sandbox.MkdirTemp(workDir, "siegekit-update-")
 	if err != nil {
 		return nil, err
 	}
