@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -146,6 +147,17 @@ type HAR struct {
 	// request zap-active did not get, over MaxRecorded. Paths carry no
 	// query (ADR 0087).
 	Gaps, RecordedGaps []report.Gap
+	// Skipped records routes left out by policy or missing parameters for
+	// ledger.json, using canonical templates or query-stripped paths.
+	Skipped []SkippedRoute
+}
+
+// SkippedRoute is a route left out of replay with a typed cause.
+type SkippedRoute struct {
+	Method string
+	Path   string
+	Cause  report.UntestedCause
+	Detail string
 }
 
 // leftOut names the request to p as a gap of access-control's, for the
@@ -268,6 +280,7 @@ func ParseHAR(data []byte, t *target.URL) (*HAR, error) {
 		seen[method+" "+p] = true
 		if ActionReason(p) != "" {
 			h.addAction(p)
+			h.addSkipped(method, p, report.UntestedActionGet, ActionReason(p))
 			continue
 		}
 		if len(h.Requests) == MaxRequests {
@@ -293,6 +306,16 @@ func (h *HAR) addAction(p string) {
 	if len(h.ActionPaths) < maxActionPaths {
 		pathOnly, _, _ := strings.Cut(p, "?")
 		h.ActionPaths = append(h.ActionPaths, pathOnly)
+	}
+}
+
+func (h *HAR) addSkipped(method, p string, cause report.UntestedCause, detail string) {
+	if len(h.Skipped) >= report.MaxLedgerRoutes {
+		return
+	}
+	sr := SkippedRoute{Method: method, Path: report.URLGapPath(p), Cause: cause, Detail: detail}
+	if !slices.Contains(h.Skipped, sr) {
+		h.Skipped = append(h.Skipped, sr)
 	}
 }
 
@@ -390,6 +413,7 @@ func (h *HAR) AddSpecRoutes(routes []string, base string) {
 		seen["GET "+p] = true
 		if ActionReason(p) != "" {
 			h.addAction(p)
+			h.addSkipped(http.MethodGet, p, report.UntestedActionGet, ActionReason(p))
 			continue
 		}
 		if len(h.Requests) == MaxRequests {

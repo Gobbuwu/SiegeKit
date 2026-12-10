@@ -48,8 +48,8 @@ Flags:
                     ZAP's attack scan alone can take 30 minutes
   --fail-on LEVEL   exit 3 if a finding is at or above LEVEL
                     (critical, high, medium, low, info; default high)
-  --report-dir DIR  where to write report.html, report.json and report.sarif
-                    (default ./siegekit-report)
+  --report-dir DIR  where to write report.html, report.json, report.sarif
+                    and, on URL scans, ledger.json (default ./siegekit-report)
   --no-save         do not keep a copy of the run for later comparison
   --update          refresh downloaded tool data first (network access)
   --yes             install missing dependencies without asking (for CI)

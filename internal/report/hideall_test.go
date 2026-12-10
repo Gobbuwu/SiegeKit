@@ -33,9 +33,10 @@ func TestHideEveryField(t *testing.T) {
 		t.Error("the facts still hold the secret")
 	}
 	for name, write := range map[string]func(*bytes.Buffer, *Run) error{
-		"json":  func(b *bytes.Buffer, r *Run) error { return WriteJSON(b, r) },
-		"sarif": func(b *bytes.Buffer, r *Run) error { return WriteSARIF(b, r) },
-		"html":  func(b *bytes.Buffer, r *Run) error { return WriteHTML(b, r) },
+		"json":   func(b *bytes.Buffer, r *Run) error { return WriteJSON(b, r) },
+		"sarif":  func(b *bytes.Buffer, r *Run) error { return WriteSARIF(b, r) },
+		"html":   func(b *bytes.Buffer, r *Run) error { return WriteHTML(b, r) },
+		"ledger": func(b *bytes.Buffer, r *Run) error { return WriteLedger(b, r) },
 	} {
 		var b bytes.Buffer
 		if err := write(&b, r); err != nil {

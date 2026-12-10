@@ -154,6 +154,9 @@ func TestScan(t *testing.T) {
 			t.Errorf("%s: %v %v", name, st, err)
 		}
 	}
+	if _, err := os.Stat(filepath.Join(reports, "ledger.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("directory scan must not write ledger.json, got err=%v", err)
+	}
 	var r struct{ Findings []any }
 	b, _ := os.ReadFile(filepath.Join(reports, "report.json"))
 	if err := json.Unmarshal(b, &r); err != nil || r.Findings == nil {

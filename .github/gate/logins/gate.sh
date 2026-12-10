@@ -166,6 +166,9 @@ check() {
   if ! (cd "$REPO" && go run ./internal/knownanswers/check -answers "testdata/known-answers/nextjs-$kind-$name.json" -report "$rep/report.json" -observed "$W/observed/nextjs-$kind-$name.json"); then
     cat "$W/observed/nextjs-$kind-$name.json"; fail=1
   fi
+  if ! (cd "$REPO" && go run ./internal/report/checkledger -report "$rep/report.json" -ledger "$rep/ledger.json"); then
+    fail=1
+  fi
   return $fail
 }
 
@@ -294,6 +297,7 @@ SH
   # of /y) are listed as reads that proved nothing (ADR 0074 item 14), with
   # a blocker (ADR 0090).
   jq -e '[.plugins[] | select(.id == "access-control" and .inconclusiveCount >= 2 and ([.inconclusive[] | select(.path == "/latest" and (.cause == "no-control" or .cause == "outcome-unseen"))] | length >= 1) and ([.inconclusive[] | select((.path | test("^/y/[0-9a-f-]{36}$")) and (.cause == "no-control" or .cause == "outcome-unseen"))] | length >= 1))] | length == 1' "$W/report-ws/report.json"
+  (cd "$REPO" && go run ./internal/report/checkledger -report "$W/report-ws/report.json" -ledger "$W/report-ws/ledger.json")
 }
 
 # The anti-CSRF and linked-page case (ADR 0088, Porchlet issues #83 and

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Gobbuwu/SiegeKit/internal/report"
 	yaml "go.yaml.in/yaml/v3"
 )
 
@@ -328,6 +329,7 @@ func (h *HAR) AddSweepRoutes(routes []SpecRoute, base string) {
 			seen["GET "+full] = true
 			if ActionReason(full) != "" {
 				h.addAction(full)
+				h.addSkipped(http.MethodGet, base+rt.Path, report.UntestedActionGet, ActionReason(full))
 				continue
 			}
 			if h.FromSweep >= MaxSweep {
@@ -397,6 +399,7 @@ func hasSession(hd http.Header, accounts []http.Header) bool {
 func (h *HAR) fillRoute(rt SpecRoute, base string) []string {
 	if rt.Unreadable {
 		h.SweepUnreadable++
+		h.addSkipped(http.MethodGet, base+rt.Path, report.UntestedUnreadableParam, "unreadable parameter")
 		return nil
 	}
 	p := base + rt.Path
@@ -424,6 +427,7 @@ func (h *HAR) fillRoute(rt SpecRoute, base string) []string {
 		}
 		if len(vals) == 0 {
 			h.SweepNoID++
+			h.addSkipped(http.MethodGet, base+rt.Path, report.UntestedNoID, "no recorded ID for "+pm.Name)
 			return nil
 		}
 		pathParams = append(pathParams, seg{pm.Name, vals})
@@ -445,6 +449,7 @@ func (h *HAR) fillRoute(rt SpecRoute, base string) []string {
 			}
 			if len(vals) == 0 {
 				h.SweepNoID++
+				h.addSkipped(http.MethodGet, base+rt.Path, report.UntestedNoID, "no recorded ID for "+pm.Name)
 				return nil
 			}
 			idQuery = append(idQuery, seg{pm.Name, vals})
@@ -457,6 +462,7 @@ func (h *HAR) fillRoute(rt SpecRoute, base string) []string {
 			// w3schools.com): a read of the target must not make it
 			// contact others.
 			h.SweepURL++
+			h.addSkipped(http.MethodGet, base+rt.Path, report.UntestedURLParam, "parameter "+pm.Name+" asks for a URL")
 			return nil
 		}
 		q.Set(pm.Name, v)

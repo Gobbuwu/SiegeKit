@@ -1053,6 +1053,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			run.Findings = []findings.Finding{}
 		}
 	}
+	run.Ledger = report.BuildLedger(run, u.Origin(), urls.LedgerEvents())
 	// An app that echoes request headers puts the value in tool output.
 	run.Hide(extraValues(o.extraHeaders), "[hidden: "+egress.ExtraHeadersEnv+" value]")
 	return finish(run, o.reportDir, o.noSave, u.Host, o.threshold, o.requireAll, o.requireComplete, stdout, stderr)
