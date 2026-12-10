@@ -139,3 +139,23 @@ func TestScanLedgerEventsEnumeratesSourcesAndStatuses(t *testing.T) {
 	}
 	_ = checks.Check{}
 }
+
+func TestCheckDispositionUsesStopReasonAndStartPageUsesTargetPath(t *testing.T) {
+	fin := report.NewFinish(served.ID, "dast", "siegekit", "1.0.0")
+	fin.Stop(report.StopHostBlocked, "host blocked")
+	st, cause := checkDisposition(fin.Done())
+	if st != report.RouteUntested || cause != string(report.StopHostBlocked) {
+		t.Fatalf("checkDisposition(stopped) = (%q, %q), want (untested, %q)", st, cause, report.StopHostBlocked)
+	}
+
+	u, err := target.Parse("http://127.0.0.1:3000/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newScan(t, Inputs{Target: u}, Deps{}, "served-secrets")
+	s.results = map[string]report.PluginResult{served.ID: fin.Done()}
+	evs := s.LedgerEvents()
+	if len(evs) != 1 || evs[0].Path != "/app" {
+		t.Fatalf("startPageLedgerEvents fallback = %#v, want path /app", evs)
+	}
+}

@@ -177,26 +177,30 @@ func BuildLedger(run *Run, targetOrigin string, events []RouteEvent) *Ledger {
 	routes := map[routeKey]*routeAccum{}
 	matchMap := map[string]routeKey{} // check + "\x00" + concretePath -> canonical routeKey
 
-	ensure := func(method, path string, src RouteSource) *routeAccum {
-		k := routeKey{method: strings.ToUpper(strings.TrimSpace(method)), path: cleanRoutePath(path)}
-		acc, ok := routes[k]
+	ensure := func(method, path string, src RouteSource) (*routeAccum, bool) {
+		clean, ok := cleanRoutePath(path)
 		if !ok {
+			return nil, false
+		}
+		k := routeKey{method: strings.ToUpper(strings.TrimSpace(method)), path: clean}
+		acc, exists := routes[k]
+		if !exists {
 			acc = &routeAccum{key: k, sources: map[RouteSource]bool{}}
 			routes[k] = acc
 		}
 		if src != "" {
 			acc.sources[src] = true
 		}
-		return acc
+		return acc, true
 	}
 
-	addCheck := func(acc *routeAccum, ce RouteCheckEntry) {
-		if ce.Check == "" {
+	addCheck := func(acc *routeAccum, ce RouteCheckEntry, replaceTested bool) {
+		if acc == nil || ce.Check == "" {
 			return
 		}
 		// Upgrade or replace a placeholder tested/untested entry for the same
-		// check when a stronger disposition arrives, or avoid keeping both
-		// tested and untested for the same check unless distinct.
+		// check when a stronger disposition arrives, or let a concrete gap from
+		// pr.Gaps() supersede an event-level RouteTested placeholder.
 		if ce.Status.rank() >= RouteRefuted.rank() {
 			acc.checks = slices.DeleteFunc(acc.checks, func(x RouteCheckEntry) bool {
 				return x.Check == ce.Check && (x.Status == RouteTested || x.Status == RouteUntested)
@@ -215,10 +219,19 @@ func BuildLedger(run *Run, targetOrigin string, events []RouteEvent) *Ledger {
 			})
 		}
 		if ce.Status == RouteUntested {
+			minRank := RouteTested.rank()
+			if replaceTested {
+				minRank = RouteRefuted.rank()
+			}
 			if slices.ContainsFunc(acc.checks, func(x RouteCheckEntry) bool {
-				return x.Check == ce.Check && x.Status.rank() >= RouteTested.rank()
+				return x.Check == ce.Check && x.Status.rank() >= minRank
 			}) {
 				return
+			}
+			if replaceTested {
+				acc.checks = slices.DeleteFunc(acc.checks, func(x RouteCheckEntry) bool {
+					return x.Check == ce.Check && x.Status == RouteTested
+				})
 			}
 		}
 		if !slices.Contains(acc.checks, ce) {
@@ -230,9 +243,14 @@ func BuildLedger(run *Run, targetOrigin string, events []RouteEvent) *Ledger {
 		if ev.Path == "" {
 			continue
 		}
-		acc := ensure(ev.Method, ev.Path, ev.Source)
+		acc, ok := ensure(ev.Method, ev.Path, ev.Source)
+		if !ok {
+			continue
+		}
 		if ev.MatchPath != "" && ev.Check != "" {
-			matchMap[ev.Check+"\x00"+cleanRoutePath(ev.MatchPath)] = acc.key
+			if matchClean, ok := cleanRoutePath(ev.MatchPath); ok {
+				matchMap[ev.Check+"\x00"+matchClean] = acc.key
+			}
 		}
 		if ev.Check != "" && ev.Status != "" {
 			addCheck(acc, RouteCheckEntry{
@@ -241,8 +259,42 @@ func BuildLedger(run *Run, targetOrigin string, events []RouteEvent) *Ledger {
 				Cause:       ev.Cause,
 				Detail:      ev.Detail,
 				Fingerprint: ev.Fingerprint,
-			})
+			}, false)
 		}
+	}
+
+	resolveCheckRoute := func(checkID, p, detail string) *routeAccum {
+		if rk, matched := matchMap[checkID+"\x00"+p]; matched {
+			if acc := routes[rk]; acc != nil {
+				return acc
+			}
+		}
+		if m := methodFromDetail(detail); m != "" {
+			acc, _ := ensure(m, p, defaultSourceForPlugin(checkID))
+			return acc
+		}
+		if existing := findSingleCheckRoute(routes, checkID, p); existing != nil {
+			return existing
+		}
+		switch checkID {
+		case "access-control":
+			if acc := routes[routeKey{http.MethodGet, p}]; acc != nil {
+				return acc
+			}
+			if acc := routes[routeKey{http.MethodHead, p}]; acc != nil {
+				return acc
+			}
+			if strings.HasPrefix(detail, "a route from ") || strings.HasPrefix(detail, "a swept route") {
+				acc, _ := ensure(http.MethodGet, p, SourceOpenAPI)
+				return acc
+			}
+		case "access-control-write":
+			if acc := findSingleWriteRoute(routes, p); acc != nil {
+				return acc
+			}
+		}
+		acc, _ := ensure("", p, defaultSourceForPlugin(checkID))
+		return acc
 	}
 
 	// Reconcile target-origin findings.
@@ -263,7 +315,7 @@ func BuildLedger(run *Run, targetOrigin string, events []RouteEvent) *Ledger {
 			} else if existing := findSingleCheckRoute(routes, src.Plugin, p); existing != nil {
 				acc = existing
 			} else {
-				acc = ensure("", p, defaultSourceForPlugin(src.Plugin))
+				acc, _ = ensure("", p, defaultSourceForPlugin(src.Plugin))
 			}
 			addCheck(acc, RouteCheckEntry{
 				Check:       src.Plugin,
@@ -272,7 +324,7 @@ func BuildLedger(run *Run, targetOrigin string, events []RouteEvent) *Ledger {
 				Blocker:     blockerForSource(f, v),
 				Detail:      src.RuleID,
 				Fingerprint: f.Fingerprint,
-			})
+			}, false)
 		}
 	}
 
@@ -282,71 +334,54 @@ func BuildLedger(run *Run, targetOrigin string, events []RouteEvent) *Ledger {
 	for _, pr := range run.Plugins {
 		pluginByID[pr.ID] = pr
 		for _, c := range pr.Inconclusive() {
-			p := cleanRoutePath(c.Path)
-			m := methodFromDetail(c.Detail)
-			var acc *routeAccum
-			if m != "" {
-				acc = ensure(m, p, defaultSourceForPlugin(pr.ID))
-			} else if existing := findSingleCheckRoute(routes, pr.ID, p); existing != nil {
-				acc = existing
-			} else {
-				acc = ensure("", p, defaultSourceForPlugin(pr.ID))
+			p, ok := cleanCandidatePath(c.Path, targetOrigin)
+			if !ok {
+				continue
 			}
+			acc := resolveCheckRoute(pr.ID, p, c.Detail)
 			addCheck(acc, RouteCheckEntry{
 				Check:       pr.ID,
 				Status:      RouteInconclusive,
 				Blocker:     findings.Blocker(c.Cause),
 				Detail:      c.Detail,
 				Fingerprint: c.Fingerprint,
-			})
+			}, false)
 		}
 		for _, c := range pr.Refuted() {
-			p := cleanRoutePath(c.Path)
-			m := methodFromDetail(c.Detail)
-			var acc *routeAccum
-			if m != "" {
-				acc = ensure(m, p, defaultSourceForPlugin(pr.ID))
-			} else if existing := findSingleCheckRoute(routes, pr.ID, p); existing != nil {
-				acc = existing
-			} else {
-				acc = ensure("", p, defaultSourceForPlugin(pr.ID))
+			p, ok := cleanCandidatePath(c.Path, targetOrigin)
+			if !ok {
+				continue
 			}
+			acc := resolveCheckRoute(pr.ID, p, c.Detail)
 			addCheck(acc, RouteCheckEntry{
 				Check:       pr.ID,
 				Status:      RouteRefuted,
 				Cause:       c.Cause,
 				Detail:      c.Detail,
 				Fingerprint: c.Fingerprint,
-			})
+			}, false)
 		}
 		for _, g := range pr.Gaps() {
 			p, ok := gapRoutePath(g.Path, targetOrigin)
 			if !ok {
 				continue
 			}
-			m := methodFromDetail(g.Detail)
-			var acc *routeAccum
-			if m != "" {
-				acc = ensure(m, p, defaultSourceForPlugin(pr.ID))
-			} else if existing := findSingleCheckRoute(routes, pr.ID, p); existing != nil {
-				acc = existing
-			} else {
-				acc = ensure("", p, defaultSourceForPlugin(pr.ID))
-			}
-			// Only mark untested when the check did not already produce a stronger disposition on this route.
+			acc := resolveCheckRoute(pr.ID, p, g.Detail)
 			addCheck(acc, RouteCheckEntry{
 				Check:       pr.ID,
 				Status:      RouteUntested,
 				Cause:       string(g.Cause),
 				Detail:      g.Detail,
 				Fingerprint: g.Fingerprint,
-			})
+			}, true)
 		}
 	}
 
 	// Enrich GET/HEAD and write routes with applicable-but-untested authz
 	// checks when those checks were selected in run.Plugins.
-	enrichAuthzChecks(routes, pluginByID, addCheck)
+	enrichAuthzChecks(routes, pluginByID, func(acc *routeAccum, ce RouteCheckEntry) {
+		addCheck(acc, ce, false)
+	})
 
 	entries := make([]RouteEntry, 0, len(routes))
 	var summary LedgerSummary
@@ -397,11 +432,7 @@ func enrichAuthzChecks(routes map[routeKey]*routeAccum, plugins map[string]Plugi
 			}
 			if cause := unrunCause(az); cause != "" {
 				addCheck(acc, RouteCheckEntry{Check: "access-control", Status: RouteUntested, Cause: cause})
-			} else if az.Status() == Ran && acc.sources[SourceOpenAPI] && strings.Contains(acc.key.path, "{") {
-				// Parameterized OpenAPI route not swept/replayed
-				addCheck(acc, RouteCheckEntry{Check: "access-control", Status: RouteUntested, Cause: string(UntestedNotRecorded)})
-			} else if az.Status() == Ran && acc.sources[SourceStartPage] && !acc.sources[SourceHAR] && !acc.sources[SourceOpenAPI] && !acc.sources[SourceCode] {
-				// Start-page link not in HAR/OpenAPI
+			} else if az.Status() == Ran && (acc.sources[SourceOpenAPI] || acc.sources[SourceCode] || acc.sources[SourceStartPage]) {
 				addCheck(acc, RouteCheckEntry{Check: "access-control", Status: RouteUntested, Cause: string(UntestedNotRecorded)})
 			}
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
@@ -419,14 +450,12 @@ func enrichAuthzChecks(routes map[routeKey]*routeAccum, plugins map[string]Plugi
 
 func unrunCause(pr PluginResult) string {
 	switch pr.Status() {
-	case Skipped:
+	case Skipped, Failed, TimedOut:
 		if pr.Cause() != "" {
 			return string(pr.Cause())
 		}
-		return string(UntestedCheckFailed)
-	case Failed, TimedOut:
-		if pr.Cause() != "" {
-			return string(pr.Cause())
+		if pr.Stop() != "" {
+			return string(pr.Stop())
 		}
 		return string(UntestedCheckFailed)
 	}
@@ -513,6 +542,19 @@ func findSingleCheckRoute(routes map[routeKey]*routeAccum, check, path string) *
 	return found
 }
 
+func findSingleWriteRoute(routes map[routeKey]*routeAccum, path string) *routeAccum {
+	var found *routeAccum
+	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		if acc := routes[routeKey{m, path}]; acc != nil {
+			if found != nil {
+				return nil
+			}
+			found = acc
+		}
+	}
+	return found
+}
+
 func blockerForSource(f findings.Finding, v findings.Verdict) findings.Blocker {
 	if v == findings.CheckByHand {
 		return f.Blocker
@@ -533,17 +575,70 @@ func defaultSourceForPlugin(plugin string) RouteSource {
 	}
 }
 
-func cleanRoutePath(p string) string {
-	p = strings.TrimSpace(p)
-	if strings.HasPrefix(p, "http://") || strings.HasPrefix(p, "https://") {
-		if u, err := url.Parse(p); err == nil {
-			return URLPath(u)
+func hasHTTPScheme(s string) bool {
+	if len(s) >= 7 && strings.EqualFold(s[:7], "http://") {
+		return true
+	}
+	return len(s) >= 8 && strings.EqualFold(s[:8], "https://")
+}
+
+func hasControlChars(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
 		}
+	}
+	return false
+}
+
+func stripControlChars(s string) string {
+	if !hasControlChars(s) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x20 && s[i] != 0x7f {
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+func cleanRoutePath(p string) (string, bool) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", false
+	}
+	if hasHTTPScheme(p) {
+		u, err := url.Parse(p)
+		if err != nil {
+			return "", false
+		}
+		p = URLPath(u)
+	}
+	if strings.HasPrefix(p, "//") || strings.Contains(p, "://") {
+		return "", false
 	}
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
-	return URLGapPath(p)
+	p = stripControlChars(URLGapPath(p))
+	if p == "" || strings.HasPrefix(p, "//") || strings.Contains(p, "://") {
+		return "", false
+	}
+	return p, true
+}
+
+func cleanCandidatePath(p, targetOrigin string) (string, bool) {
+	if hasHTTPScheme(strings.TrimSpace(p)) {
+		p, ok := originPath(p, targetOrigin)
+		if !ok {
+			return "", false
+		}
+		return cleanRoutePath(p)
+	}
+	return cleanRoutePath(p)
 }
 
 func originPath(uri, targetOrigin string) (string, bool) {
@@ -555,17 +650,22 @@ func originPath(uri, targetOrigin string) (string, bool) {
 	if orig != strings.ToLower(targetOrigin) {
 		return "", false
 	}
-	return URLPath(u), true
+	p := stripControlChars(URLPath(u))
+	if strings.HasPrefix(p, "//") {
+		return "", false
+	}
+	return p, true
 }
 
 func gapRoutePath(p, targetOrigin string) (string, bool) {
-	if strings.HasPrefix(p, "http://") || strings.HasPrefix(p, "https://") {
+	p = strings.TrimSpace(p)
+	if hasHTTPScheme(p) {
 		return originPath(p, targetOrigin)
 	}
-	if !strings.HasPrefix(p, "/") {
+	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") {
 		return "", false
 	}
-	return URLGapPath(p), true
+	return cleanRoutePath(p)
 }
 
 var detailMethods = []string{

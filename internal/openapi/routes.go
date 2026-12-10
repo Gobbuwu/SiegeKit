@@ -100,9 +100,18 @@ func Routes(b []byte, format string) []Route {
 }
 
 func validRoutePath(p string) bool {
-	return strings.HasPrefix(p, "/") &&
-		!strings.HasPrefix(p, "//") &&
-		!strings.ContainsAny(p, "?#\\ \t\r\n\x00")
+	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") {
+		return false
+	}
+	if strings.ContainsAny(p, "?#;\\ ") {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		if p[i] < 0x20 || p[i] == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 func joinBase(base, p string) string {

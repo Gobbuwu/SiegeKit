@@ -32,7 +32,11 @@ func TestRoutesJSONAndYAML(t *testing.T) {
       "summary": "ignored non-method key"
     },
     "//bad-host": {"get": {}},
-    "/bad?q=1": {"get": {}}
+    "/bad?q=1": {"get": {}},
+    "/bad;jsessionid=secret": {"get": {}},
+    "/bad\u001b[31m": {"get": {}},
+    "/bad\u0007": {"get": {}},
+    "/bad\u007f": {"get": {}}
   }
 }`,
 			want: []Route{

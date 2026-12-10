@@ -146,7 +146,7 @@ Every URL scan also writes `ledger.json` (format version `schemaVersion`, curren
 
 - Top level: `schemaVersion`, `target`, `totalRoutes`, `truncated` (true when more than 2,000 routes were found; `finding` and `inconclusive` routes are kept before truncating others), `summary` (`finding`, `inconclusive`, `refuted`, `tested`, `untested` counts across all routes), and `routes`.
 - Each route in `routes`: `method` (empty when a wrapped tool did not name one), `path`, `sources` (`har`, `openapi`, `code`, `flag`, `start-page`, `tool`), `status` (`finding`, `inconclusive`, `refuted`, `tested`, `untested`), and `checks`.
-- Each entry in `checks`: `check`, `status`, and, when set, `verdict`, `blocker`, `cause` (a check skip `cause`, a gap cause, a refute cause, or a route-level cause: `action-get`, `lockout-write`, `no-id`, `url-param`, `unreadable-param`, `not-recorded`, `over-limit`, `check-failed`), `detail`, and `fingerprint`. `tested` means the check ran on the route without a finding or inconclusive result; it never means the route is "secure".
+- Each entry in `checks`: `check`, `status`, and, when set, `verdict`, `blocker`, `cause` (a check skip `cause`, a `stop` reason, a gap cause, a refute cause, or a route-level cause: `action-get`, `lockout-write`, `no-id`, `url-param`, `unreadable-param`, `not-recorded`, `over-limit`, `check-failed`), `detail`, and `fingerprint`. `tested` means the check ran on the route without a finding or inconclusive result; it never means the route is "secure".
 
 ## A fix loop that works
 

@@ -89,7 +89,11 @@ func (s *Scan) startPageLedgerEvents() []report.RouteEvent {
 		return events
 	}
 	if hasServed || hasMaps {
-		emitPage("/")
+		startPath := "/"
+		if s.Target != nil && s.Target.Path != "" {
+			startPath = s.Target.Path
+		}
+		emitPage(startPath)
 	}
 	return events
 }
@@ -222,6 +226,9 @@ func checkDisposition(pr report.PluginResult) (report.RouteStatus, string) {
 	}
 	if pr.Cause() != "" {
 		return report.RouteUntested, string(pr.Cause())
+	}
+	if pr.Stop() != "" {
+		return report.RouteUntested, string(pr.Stop())
 	}
 	return report.RouteUntested, string(report.UntestedCheckFailed)
 }

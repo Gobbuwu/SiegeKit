@@ -40,6 +40,15 @@ func ValidateLedger(run *Run, l *Ledger) []string {
 		if r.Path == "" || !strings.HasPrefix(r.Path, "/") {
 			errs = append(errs, fmt.Sprintf("routes[%d].path %q must start with /", i, r.Path))
 		}
+		if strings.HasPrefix(r.Path, "//") {
+			errs = append(errs, fmt.Sprintf("routes[%d].path %q must not start with //", i, r.Path))
+		}
+		if strings.Contains(r.Path, "://") {
+			errs = append(errs, fmt.Sprintf("routes[%d].path %q must not contain URL scheme", i, r.Path))
+		}
+		if hasControlChars(r.Path) {
+			errs = append(errs, fmt.Sprintf("routes[%d].path %q must not contain control characters", i, r.Path))
+		}
 		if strings.ContainsAny(r.Path, "?#;") {
 			errs = append(errs, fmt.Sprintf("routes[%d].path %q must not contain query, fragment, or path parameter", i, r.Path))
 		}
@@ -137,12 +146,18 @@ func ValidateLedger(run *Run, l *Ledger) []string {
 		}
 		for _, pr := range run.Plugins {
 			for _, c := range pr.Inconclusive() {
+				if _, ok := cleanCandidatePath(c.Path, l.Target); !ok {
+					continue
+				}
 				if c.Fingerprint != "" && !inconclusiveFPs[c.Fingerprint] {
 					errs = append(errs, fmt.Sprintf("inconclusive candidate %s (%s) missing from ledger", c.Path, c.Fingerprint))
 				}
 			}
 			if !l.Truncated {
 				for _, c := range pr.Refuted() {
+					if _, ok := cleanCandidatePath(c.Path, l.Target); !ok {
+						continue
+					}
 					if c.Fingerprint != "" && !refutedFPs[c.Fingerprint] {
 						errs = append(errs, fmt.Sprintf("refuted candidate %s (%s) missing from ledger", c.Path, c.Fingerprint))
 					}
