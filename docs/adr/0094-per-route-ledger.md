@@ -36,13 +36,13 @@ Cloudflare's `security-audit` skill builds a coverage ledger alongside its findi
 | Claim | Backed by |
 |---|---|
 | Multi-method OpenAPI JSON/YAML extraction with `BasePath` and `MaxRoutes` cap | `TestRoutesJSONAndYAML`, `TestRoutesCapsLargeSpec` (`internal/openapi/routes_test.go`) |
-| Route merging, status precedence, priority truncation at `MaxLedgerRoutes`, summary wording, and invariant validation | `TestBuildLedgerMergesAndRanksRoutes`, `TestBuildLedgerTruncationPreservesFindingsAndInconclusive`, `TestLedgerSummaryLineAndJSON`, `TestValidateLedgerCatchesBrokenInvariants` (`internal/report/ledger_test.go`) |
+| Route merging, status precedence, priority truncation at `MaxLedgerRoutes`, gap replacement of placeholders, methodless/swept route resolution, path sanitization, and invariant validation | `TestBuildLedgerMergesAndRanksRoutes`, `TestBuildLedgerTruncationPreservesFindingsAndInconclusive`, `TestLedgerSummaryLineAndJSON`, `TestValidateLedgerCatchesBrokenInvariants`, `TestBuildLedgerReplacesPlaceholderTestedWithGaps`, `TestBuildLedgerResolvesMethodlessAndSweptGapsWithoutDuplicates`, `TestBuildLedgerSanitizesMalformedAndControlPaths`, `TestBuildLedgerEnrichesAllOpenAPIAndCodeRoutesWithNotRecorded` (`internal/report/ledger_test.go`) |
 | `Run.Hide` redacts all `Ledger` fields | `TestHideEveryField` (`internal/report/hideall_test.go`) |
 | Skipped HAR/sweep/write routes record canonical templates and typed causes without queries | `TestHARRecordsSkippedRoutes`, `TestWritesRecordsSkippedLockoutRoutes` (`internal/authz/ledger_test.go`) |
-| End-to-end `urlcheck` route enumeration across OpenAPI, code, HAR, flags, and start-page | `TestScanLedgerEventsEnumeratesSourcesAndStatuses` (`internal/urlcheck/ledger_test.go`) |
+| End-to-end `urlcheck` route enumeration, stop causes, and start-page path fallback | `TestScanLedgerEventsEnumeratesSourcesAndStatuses`, `TestCheckDispositionUsesStopReasonAndStartPageUsesTargetPath` (`internal/urlcheck/ledger_test.go`) |
 | CLI directory scan omits `ledger.json`; URL scan writes mode `0600` `ledger.json` passing `ValidateLedger`; `SIEGEKIT_EXTRA_HEADERS` redacted | `TestScan`, `TestScanURL`, `TestScanURLHidesExtraHeaders` (`cmd/siegekit`) |
 | `docs/agents.md` documents every `ledger.json` field, status, source, and untested cause | `TestAgentsGuideListsEveryLedgerField` (`docs/embed_test.go`) |
-| Full Linux CI and URL gate jobs (`checkledger`) | Pending CI and gate runs on PR |
+| Full Linux & macOS CI + URL gate jobs (`checkledger`) | PR `#134`: CI run `48517007141` (`5/5` green on `d267b60`) and Real-repo gate run `48517007126` (`132/132` green on `d267b60`) |
 
 ## Consequences
 
