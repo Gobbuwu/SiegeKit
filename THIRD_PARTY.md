@@ -23,6 +23,8 @@ These are the publishers' official images on Docker Hub or the GitHub Container 
 | [checkov](plugins/checkov/plugin.json) | `docker.io/bridgecrew/checkov@sha256:122602cf32cc72286155d39f1f234b7b594818f7b8d7fdf490701620e521368b` | `3.4.5` |
 | [trivy](plugins/trivy/plugin.json) | `docker.io/aquasec/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb` | `0.76.2` (released 2026-11-05, after the [March 2026 compromise](https://www.docker.com/blog/trivy-supply-chain-compromise-what-docker-hub-users-should-know/) of Docker Hub tags 0.69.4 to 0.69.6) |
 | [osv-scanner](plugins/osv-scanner/plugin.json) | `ghcr.io/google/osv-scanner@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde` (published by Google; multi-arch `linux/amd64` and `linux/arm64`) | `v2.7.1` (published 2026-11-09, resolved 2026-12-10; [ADR 0098](docs/adr/0098-osv-scanner-plugin.md)) |
+| [syft](plugins/syft/plugin.json) | `docker.io/anchore/syft@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a` (published by Anchore; multi-arch `linux/amd64` and `linux/arm64`) | `v1.57.2` (resolved 2026-12-10; [ADR 0099](docs/adr/0099-syft-and-grype.md)) |
+| [grype](plugins/grype/plugin.json) | `docker.io/anchore/grype@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c` (published by Anchore; multi-arch `linux/amd64` and `linux/arm64`) | `v0.122.1` (resolved 2026-12-10; [ADR 0099](docs/adr/0099-syft-and-grype.md)) |
 | [bandit](plugins/bandit/plugin.json) | `ghcr.io/pycqa/bandit/bandit@sha256:b405a808f5d50156aee921a77fb17c044d69d90ecef6499447a037678967c936` | `latest` (the publisher tags no versions; CI checks that the image reports 1.9.4) |
 | [gosec](plugins/gosec/plugin.json) | `ghcr.io/securego/gosec@sha256:7bcf1edbab3e80d8006a28d53e7031a9c9775be8eec30679e4adc1f51d272121` | `2.30.0` (released 2026-10-23; the binary in this image reports version "dev", so the version rests on the tag the digest was resolved from) |
 | relay for active tests ([ADR 0021](docs/adr/0021-built-in-relay.md)) | `docker.io/library/alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf` (Docker Official Image; used only as a root file system for SiegeKit's own relay binary; busybox GPL-2.0, musl MIT, other packages under their own licenses) | `3.24.4` (published 2026-11-08) |
@@ -67,7 +69,7 @@ These run only in SiegeKit's own CI. They are not shipped or downloaded by Siege
 | Supabase Storage, storage gate (ADR 0059) | `docker.io/supabase/storage-api@sha256:8a211c1024d661aafee98178d26a2da8d1f43d0b9cddb76b0d6445bee70acdaa` | `v1.94.2` | ISC (`/app/package.json` in the image) |
 | Supabase's database, storage gate (ADR 0059) | `docker.io/supabase/postgres@sha256:d15ecf03474e4f5437002f3951f758b8fbfb182c3be311a998873c768ff53d37` | `15.19.0.019` (PostgreSQL 15.19) | PostgreSQL itself: PostgreSQL License; the image has no license file of its own (unverified beyond that) |
 
-Trivy's and OSV-Scanner's vulnerability databases are not pinned: `siegekit update` lets each tool download its offline database from its publisher (ADR 0014, ADR 0098).
+Trivy's, OSV-Scanner's, and Grype's vulnerability databases are not pinned: `siegekit update` lets each tool download its offline database from its publisher (ADR 0014, ADR 0098, ADR 0099).
 
 ## All tools
 
@@ -79,8 +81,8 @@ Trivy's and OSV-Scanner's vulnerability databases are not pinned: `siegekit upda
 | [Bandit](https://github.com/PyCQA/bandit) | SAST, Python | 1.9.4 | Apache-2.0 | Pinned (M1) |
 | [gosec](https://github.com/securego/gosec) | SAST, Go | 2.30.0 | Apache-2.0 | Pinned (M1) |
 | [OSV-Scanner](https://github.com/google/osv-scanner) | Dependency vulnerabilities | 2.7.1 | Apache-2.0 | Pinned (M2.8, ADR 0098) |
-| [Syft](https://github.com/anchore/syft) | SBOM | 1.57.2 | Apache-2.0 | Planned (M2; moved from M1 on 2026-11-19) |
-| [Grype](https://github.com/anchore/grype) | Vulnerabilities, images | 0.122.1 | Apache-2.0 | Planned (M2; moved from M1 on 2026-11-19) |
+| [Syft](https://github.com/anchore/syft) | SBOM | 1.57.2 | Apache-2.0 | Pinned (M2.8, ADR 0099) |
+| [Grype](https://github.com/anchore/grype) | Vulnerabilities, dependencies | 0.122.1 | Apache-2.0 | Pinned (M2.8, ADR 0099) |
 | [Trivy](https://github.com/aquasecurity/trivy) | Images, IaC, dependencies | 0.76.2 | Apache-2.0 | Pinned (M1, dependencies) |
 | [Gitleaks](https://github.com/gitleaks/gitleaks) | Secrets | 8.30.1 | MIT | Pinned (M1) |
 | [TruffleHog](https://github.com/trufflesecurity/trufflehog) | Secrets with verification | 3.99.9 | AGPL-3.0 | Optional |

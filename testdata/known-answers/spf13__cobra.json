@@ -50,7 +50,13 @@
       ],
       "count": 12
     },
+    "grype": {
+      "status": "ran"
+    },
     "osv-scanner": {
+      "status": "ran"
+    },
+    "syft": {
       "status": "ran"
     },
     "trivy": {

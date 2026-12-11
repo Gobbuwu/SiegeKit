@@ -37,6 +37,7 @@ func TestHideEveryField(t *testing.T) {
 		"sarif":  func(b *bytes.Buffer, r *Run) error { return WriteSARIF(b, r) },
 		"html":   func(b *bytes.Buffer, r *Run) error { return WriteHTML(b, r) },
 		"ledger": func(b *bytes.Buffer, r *Run) error { return WriteLedger(b, r) },
+		"sbom":   func(b *bytes.Buffer, r *Run) error { return WriteSBOM(b, r) },
 	} {
 		var b bytes.Buffer
 		if err := write(&b, r); err != nil {

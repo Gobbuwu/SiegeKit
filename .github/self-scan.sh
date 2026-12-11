@@ -9,7 +9,7 @@
 #
 # Three scans, three reports under OUTDIR:
 #   code      every check outside the sca family, on the whole working tree;
-#   deps      the sca family (Trivy, OSV-Scanner), on everything except the test targets below;
+#   deps      the sca family (Trivy, OSV-Scanner, Syft, Grype), on everything except the test targets below;
 #   fixtures  the sca family, on the test targets alone.
 # Any finding in code or deps fails (owner decision, 2026-11-19). Findings
 # in fixtures are printed (as warnings on GitHub) and never fail: their
@@ -82,10 +82,12 @@ scan deps "$work/deps" --update --only sca
 scan code . --skip sca
 scan fixtures "$work/fixtures" --only sca
 for r in deps fixtures; do
-	for id in trivy osv-scanner; do
+	for id in trivy osv-scanner syft grype; do
 		jq -e --arg id "$id" '[.plugins[] | select(.id == $id and .status == "ran")] | length == 1' "$out/$r/report.json" >/dev/null ||
 			{ echo "self-scan $r: $id did not run" >&2; exit 1; }
 	done
+	[ -s "$out/$r/sbom.cdx.json" ] && jq -e '.bomFormat == "CycloneDX"' "$out/$r/sbom.cdx.json" >/dev/null ||
+		{ echo "self-scan $r: sbom.cdx.json missing or invalid CycloneDX" >&2; exit 1; }
 done
 
 # Fixture advisories as GitHub warnings, with the workflow command's

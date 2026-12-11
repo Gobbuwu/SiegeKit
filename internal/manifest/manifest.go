@@ -42,7 +42,7 @@ var (
 	Placeholds = []string{"target", "target-base", "target-origin", "outdir", "workdir", "threads", "ratelimit", "data", "config", "wordlist", "openapi"}
 	// ConfigPlaceholds are the placeholders allowed in run.config strings.
 	ConfigPlaceholds = []string{"target", "target-regex"}
-	Parsers          = []string{"sarif", "sarif-gitleaks", "sarif-checkov", "sarif-zap", "bandit-json", "nuclei-jsonl", "ffuf-json", "schemathesis-json", "trivy-json", "osv-json"}
+	Parsers          = []string{"sarif", "sarif-gitleaks", "sarif-checkov", "sarif-zap", "bandit-json", "nuclei-jsonl", "ffuf-json", "schemathesis-json", "trivy-json", "osv-json", "syft-cdx-json", "grype-json"}
 	// StdoutParsers read a tool's standard output for work it did not do
 	// (ADR 0040).
 	StdoutParsers = []string{"gosec-errors"}
@@ -536,6 +536,12 @@ func (m *Manifest) Validate() error {
 		}
 		if m.Output.Parser == "osv-json" && m.Output.Format != "json" {
 			add("output.parser \"osv-json\" needs output.format \"json\"")
+		}
+		if m.Output.Parser == "syft-cdx-json" && m.Output.Format != "json" {
+			add("output.parser \"syft-cdx-json\" needs output.format \"json\"")
+		}
+		if m.Output.Parser == "grype-json" && m.Output.Format != "json" {
+			add("output.parser \"grype-json\" needs output.format \"json\"")
 		}
 		if o := m.Output.Stdout; o != nil {
 			checkEnum(&p, "output.stdout.parser", o.Parser, StdoutParsers)

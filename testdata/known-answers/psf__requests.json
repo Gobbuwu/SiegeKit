@@ -766,7 +766,18 @@
       "reason": "no files matching *.go",
       "cause": "no-files"
     },
+    "grype": {
+      "status": "ran",
+      "match": "includes",
+      "findings": [
+        "GHSA-5xjx-3w67-w9x9 .github/workflows/publish.yml:1"
+      ],
+      "why": "Grype downloads its vulnerability database at runtime (siegekit update); exact finding counts grow over time as new CVEs are published. Baseline harvested from 4-leg Real-repo gate run 48699434432."
+    },
     "osv-scanner": {
+      "status": "ran"
+    },
+    "syft": {
       "status": "ran"
     },
     "trivy": {

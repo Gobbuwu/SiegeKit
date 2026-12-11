@@ -1376,6 +1376,22 @@
       "reason": "no files matching *.go",
       "cause": "no-files"
     },
+    "grype": {
+      "status": "ran",
+      "match": "includes",
+      "findings": [
+        "CVE-2025-71176 requirements.txt:1",
+        "CVE-2026-26007 requirements.txt:1",
+        "CVE-2026-34073 requirements.txt:1",
+        "CVE-2026-39892 requirements.txt:1",
+        "CVE-2026-69247 requirements.txt:1",
+        "CVE-2026-69248 requirements.txt:1",
+        "CVE-2026-69249 requirements.txt:1",
+        "CVE-2026-73295 requirements.txt:1",
+        "GHSA-537c-gmf6-5ccf requirements.txt:1"
+      ],
+      "why": "Grype downloads its vulnerability database at runtime (siegekit update); exact finding counts grow over time as new CVEs are published. Baseline harvested from 4-leg Real-repo gate run 48699434432."
+    },
     "osv-scanner": {
       "status": "ran",
       "match": "includes",
@@ -1391,6 +1407,9 @@
         "GHSA-537c-gmf6-5ccf requirements.txt:1"
       ],
       "why": "osv-scanner's advisory data is downloaded at run time (--update), so new advisories can add findings; measured across all 4 matrix legs (rootless Podman and rootful Docker on amd64 and arm64) in CI gate run 48672567124 on 2026-12-10"
+    },
+    "syft": {
+      "status": "ran"
     },
     "trivy": {
       "status": "ran",

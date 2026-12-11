@@ -21,6 +21,7 @@ func TestRecordedToolOutput(t *testing.T) {
 		"gitleaks":         "gitleaks.sarif",
 		"gitleaks-history": "gitleaks-history.sarif",
 		"gosec":            "gosec.sarif",
+		"grype":            "grype.json",
 		"osv-scanner":      "osv.json",
 		"trivy":            "trivy.json",
 		// Both ZAP plugins write zap.json.

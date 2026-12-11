@@ -18,7 +18,7 @@ func TestBuiltin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"bandit", "checkov", "ffuf", "gitleaks", "gitleaks-history", "gosec", "nuclei", "nuclei-default-login", "nuclei-intrusive", "osv-scanner", "schemathesis", "trivy", "zap", "zap-active"}
+	want := []string{"bandit", "checkov", "ffuf", "gitleaks", "gitleaks-history", "gosec", "grype", "nuclei", "nuclei-default-login", "nuclei-intrusive", "osv-scanner", "schemathesis", "syft", "trivy", "zap", "zap-active"}
 	if len(ms) != len(want) {
 		t.Fatalf("got %d plugins, want %v", len(ms), want)
 	}
@@ -53,6 +53,12 @@ func TestBuiltin(t *testing.T) {
 			}
 			if m.ID == "osv-scanner" {
 				checkOSVScanner(t, m)
+			}
+			if m.ID == "syft" {
+				checkSyft(t, m)
+			}
+			if m.ID == "grype" {
+				checkGrype(t, m)
 			}
 		case "active":
 			// Attack scans never run on deployed targets (ADR 0023, 0025).
@@ -229,6 +235,53 @@ func checkOSVScanner(t *testing.T, m *manifest.Manifest) {
 		"--x-disable-plugins os/apk",
 		"--x-disable-plugins os/dpkg",
 	} {
+		if !strings.Contains(args, want) {
+			t.Errorf("%s: args lack %q", m.ID, want)
+		}
+	}
+}
+
+// checkSyft holds ADR 0099: offline CycloneDX JSON SBOM generation with update
+// checks disabled.
+func checkSyft(t *testing.T, m *manifest.Manifest) {
+	t.Helper()
+	if m.Run.Env["SYFT_CHECK_FOR_APP_UPDATE"] != "false" {
+		t.Errorf("%s: SYFT_CHECK_FOR_APP_UPDATE must be false", m.ID)
+	}
+	if m.RepoIgnores != nil {
+		t.Errorf("%s: must not declare repoIgnores without run.inRepoRoot", m.ID)
+	}
+	args := strings.Join(m.Run.Args, " ")
+	for _, want := range []string{"scan", "dir:{target}", "cyclonedx-json={outdir}/sbom.cdx.json"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("%s: args lack %q", m.ID, want)
+		}
+	}
+}
+
+// checkGrype holds ADR 0099 and ADR 0014: offline vulnerability scanning with
+// DB age validation disabled, auto-update disabled, and 3072 MiB memory so
+// /tmp gets 1536 MiB during DB updates.
+func checkGrype(t *testing.T, m *manifest.Manifest) {
+	t.Helper()
+	for k, want := range map[string]string{
+		"GRYPE_CHECK_FOR_APP_UPDATE": "false",
+		"GRYPE_DB_AUTO_UPDATE":       "false",
+		"GRYPE_DB_CACHE_DIR":         "/data/grype",
+		"GRYPE_DB_VALIDATE_AGE":      "false",
+	} {
+		if m.Run.Env[k] != want {
+			t.Errorf("%s: env %s = %q, want %q", m.ID, k, m.Run.Env[k], want)
+		}
+	}
+	if m.Resources.MemoryMiB < 3072 {
+		t.Errorf("%s: memoryMiB = %d, want >= 3072 for DB unpack /tmp headroom", m.ID, m.Resources.MemoryMiB)
+	}
+	if m.RepoIgnores != nil {
+		t.Errorf("%s: must not declare repoIgnores without run.inRepoRoot", m.ID)
+	}
+	args := strings.Join(m.Run.Args, " ")
+	for _, want := range []string{"dir:{target}", "--by-cve", "-o json", "--file {outdir}/grype.json"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("%s: args lack %q", m.ID, want)
 		}

@@ -136,6 +136,8 @@ func TestRejections(t *testing.T) {
 		"nuclei parser on sarif": func(m map[string]any) { m["output"].(map[string]any)["parser"] = "nuclei-jsonl" },
 		"ffuf parser on sarif":   func(m map[string]any) { m["output"].(map[string]any)["parser"] = "ffuf-json" },
 		"osv parser on sarif":    func(m map[string]any) { m["output"].(map[string]any)["parser"] = "osv-json" },
+		"syft parser on sarif":   func(m map[string]any) { m["output"].(map[string]any)["parser"] = "syft-cdx-json" },
+		"grype parser on sarif":  func(m map[string]any) { m["output"].(map[string]any)["parser"] = "grype-json" },
 		"wordlist placeholder without wordlist": func(m map[string]any) {
 			m["run"].(map[string]any)["args"] = []string{"-w", "{wordlist}"}
 		},
@@ -296,11 +298,13 @@ func TestAcceptsDataSection(t *testing.T) {
 }
 
 func TestAcceptsOSVJSONParser(t *testing.T) {
-	m := validJSON(t)
-	m["output"].(map[string]any)["format"] = "json"
-	m["output"].(map[string]any)["parser"] = "osv-json"
-	if _, err := Parse(mustMarshal(t, m)); err != nil {
-		t.Fatal(err)
+	for _, parser := range []string{"osv-json", "syft-cdx-json", "grype-json"} {
+		m := validJSON(t)
+		m["output"].(map[string]any)["format"] = "json"
+		m["output"].(map[string]any)["parser"] = parser
+		if _, err := Parse(mustMarshal(t, m)); err != nil {
+			t.Fatalf("%s: %v", parser, err)
+		}
 	}
 }
 

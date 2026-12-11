@@ -324,7 +324,13 @@
       "reason": "no files matching *.go",
       "cause": "no-files"
     },
+    "grype": {
+      "status": "ran"
+    },
     "osv-scanner": {
+      "status": "ran"
+    },
+    "syft": {
       "status": "ran"
     },
     "trivy": {

@@ -31,8 +31,8 @@ func TestContainerWaiterInEveryImage(t *testing.T) {
 	// code does not matter, the counters do.
 	version := map[string][]string{
 		"bandit": {"--version"}, "checkov": {"--version"}, "gitleaks": {"version"}, "gosec": {"-version"},
-		"nuclei": {"-version"}, "osv-scanner": {"--version"}, "schemathesis": {"--version"}, "trivy": {"--version"},
-		"zap": {"zap.sh", "-version"}, "ffuf": {"sh", "-c", "echo alpine"},
+		"grype": {"version"}, "nuclei": {"-version"}, "osv-scanner": {"--version"}, "schemathesis": {"--version"},
+		"syft": {"version"}, "trivy": {"--version"}, "zap": {"zap.sh", "-version"}, "ffuf": {"sh", "-c", "echo alpine"},
 	}
 	var seen []string
 	for _, m := range all {
