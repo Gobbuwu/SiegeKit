@@ -704,6 +704,13 @@ func applyWaiterStatus(res *Result, s Spec, usage *waiter.Status, uerr error) {
 	case uerr != nil:
 		res.stopped(StopCountersUnread, "SiegeKit could not read the kernel's counters for this run, so it cannot tell whether the run was cut short: "+uerr.Error())
 	default:
+		if usage.OpenDataError != "" {
+			if res.ExitCode == 0 {
+				res.ExitCode = 1
+			}
+			res.Status = Failed
+			res.Stderr = strings.TrimRight(res.Stderr, "\n") + "\nopen data directory: " + usage.OpenDataError
+		}
 		if usage.MemoryKills > 0 {
 			res.stopped(StopMemoryKill, fmt.Sprintf("the kernel killed %d process(es) of the tool for using more than the %d MiB memory limit", usage.MemoryKills, s.MemoryMiB))
 		}
@@ -712,13 +719,6 @@ func applyWaiterStatus(res *Result, s Spec, usage *waiter.Status, uerr error) {
 		}
 		if len(usage.Errors) > 0 {
 			res.stopped(StopCountersUnread, "SiegeKit could not read the kernel's counters for this run, so it cannot tell whether the run was cut short: "+strings.Join(usage.Errors, "; "))
-		}
-		if usage.OpenDataError != "" {
-			if res.ExitCode == 0 {
-				res.ExitCode = 1
-			}
-			res.Status = Failed
-			res.Stderr = strings.TrimRight(res.Stderr, "\n") + "\nopen data directory: " + usage.OpenDataError
 		}
 	}
 }

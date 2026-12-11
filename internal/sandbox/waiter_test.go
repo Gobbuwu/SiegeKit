@@ -233,6 +233,24 @@ func TestApplyWaiterStatusOpenDataError(t *testing.T) {
 	if !strings.Contains(res.Stderr, "open data directory: chmod osv-scalibr: permission denied") {
 		t.Errorf("stderr = %q", res.Stderr)
 	}
+
+	// When a stop and OpenDataError both occur, StopReason stays the last line.
+	res2 := &Result{Status: Completed, ExitCode: 0}
+	applyWaiterStatus(res2, s, &waiter.Status{
+		Version:       waiter.StatusVersion,
+		Exit:          0,
+		MemoryKills:   1,
+		OpenDataError: "chmod osv-scalibr: permission denied",
+	}, nil)
+	if res2.Status != Failed || res2.Stop != StopMemoryKill {
+		t.Fatalf("got status=%s stop=%q, want failed/memory-kill", res2.Status, res2.Stop)
+	}
+	if !strings.Contains(res2.Stderr, "open data directory: chmod osv-scalibr: permission denied") {
+		t.Errorf("stderr missing openDataError: %q", res2.Stderr)
+	}
+	if !strings.HasSuffix(strings.TrimSpace(res2.Stderr), res2.StopReason) {
+		t.Errorf("StopReason must remain last line of Stderr:\nstderr=%q\nstopReason=%q", res2.Stderr, res2.StopReason)
+	}
 }
 
 func TestContainerOpenDataOnly(t *testing.T) {

@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/sarif"
@@ -28,6 +29,16 @@ import (
 
 // MaxSize is the largest report accepted, in bytes.
 const MaxSize = sarif.MaxSize
+
+const (
+	// maxSourcePath caps source.path at Linux PATH_MAX so oversized paths
+	// cannot amplify fingerprint hashing or report size across groups (T7).
+	maxSourcePath = 4096
+	// maxFieldBytes caps package name and version/commit copied into each
+	// finding message so oversized package-level fields cannot amplify heap
+	// across thousands of groups (T7).
+	maxFieldBytes = 256
+)
 
 // Options control conversion.
 type Options struct {
@@ -128,6 +139,9 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 
 	var out []findings.Finding
 	for _, res := range results {
+		if len(res.Source.Path) > maxSourcePath {
+			return nil, errors.New("decode OSV-Scanner report: source path too long")
+		}
 		uri := sarif.RelURI(res.Source.Path, opt.MountPath)
 		for _, p := range res.Packages {
 			dev := isDevOnly(p.DependencyGroups)
@@ -174,7 +188,7 @@ func buildFinding(opt Options, uri string, p pkgVulns, ruleID string, aliases []
 	if ver == "" {
 		ver = p.Package.Commit
 	}
-	msg := message(p.Package.Name, ver, ruleID, sev, fixed, help)
+	msg := message(clipUTF8(p.Package.Name, maxFieldBytes), clipUTF8(ver, maxFieldBytes), ruleID, sev, fixed, help)
 	if dev {
 		msg += trivy.DevNote
 	}
@@ -440,6 +454,18 @@ func fixedVersions(pkgName string, vs []*vuln) string {
 	}
 	sort.Strings(out)
 	return strings.Join(out, ", ")
+}
+
+func clipUTF8(s string, maxBytes int) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	if len(s) <= maxBytes {
+		return s
+	}
+	i := maxBytes
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
 }
 
 func message(pkgName, version, ruleID string, sev findings.Severity, fixed, help string) string {

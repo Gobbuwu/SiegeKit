@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/trivy"
@@ -270,14 +271,15 @@ func TestNothingFound(t *testing.T) {
 
 func TestRejects(t *testing.T) {
 	for name, doc := range map[string]string{
-		"not JSON":       `{`,
-		"non-object":     `[]`,
-		"SARIF":          `{"version":"2.1.0","runs":[]}`,
-		"empty object":   `{}`,
-		"too large":      `{"results":[]}` + strings.Repeat(" ", MaxSize),
-		"trailing value": `{"results":[]} {}`,
-		"empty group ID": `{"results":[{"source":{"path":"/target/a"},"packages":[{"package":{"name":"a","version":"1"},"groups":[{"ids":[]}]}]}]}`,
-		"empty vuln ID":  `{"results":[{"source":{"path":"/target/a"},"packages":[{"package":{"name":"a","version":"1"},"vulnerabilities":[{"id":""}]}]}]}`,
+		"not JSON":          `{`,
+		"non-object":        `[]`,
+		"SARIF":             `{"version":"2.1.0","runs":[]}`,
+		"empty object":      `{}`,
+		"too large":         `{"results":[]}` + strings.Repeat(" ", MaxSize),
+		"trailing value":    `{"results":[]} {}`,
+		"empty group ID":    `{"results":[{"source":{"path":"/target/a"},"packages":[{"package":{"name":"a","version":"1"},"groups":[{"ids":[]}]}]}]}`,
+		"empty vuln ID":     `{"results":[{"source":{"path":"/target/a"},"packages":[{"package":{"name":"a","version":"1"},"vulnerabilities":[{"id":""}]}]}]}`,
+		"oversize src path": `{"results":[{"source":{"path":"/target/` + strings.Repeat("a", 5000) + `"},"packages":[]}]}`,
 	} {
 		if _, err := ToFindings(strings.NewReader(doc), Options{Plugin: "osv-scanner", Family: "sca"}); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -372,6 +374,36 @@ func TestAmplificationDoSBounded(t *testing.T) {
 	}
 	if elapsed > 2*time.Second {
 		t.Errorf("amplification input took %v, want linear time (<2s)", elapsed)
+	}
+}
+
+func TestPackageFieldAmplificationBounded(t *testing.T) {
+	bigName := strings.Repeat("a", 255) + "é" + strings.Repeat("b", 10000)
+	bigVer := strings.Repeat("1", 254) + "☃" + strings.Repeat("2", 10000)
+	var b strings.Builder
+	fmt.Fprintf(&b, `{"results":[{"source":{"path":"/target/package-lock.json","type":"lockfile"},"packages":[{"package":{"name":%q,"version":%q,"ecosystem":"npm"},"groups":[`, bigName, bigVer)
+	const n = 2000
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `{"ids":["GHSA-0000-0000-%04d"]}`, i)
+	}
+	b.WriteString(`]}]}]}`)
+	fs, err := ToFindings(strings.NewReader(b.String()), Options{Plugin: "osv-scanner", Family: "sca", MountPath: "/target"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs) != n {
+		t.Fatalf("len(fs) = %d, want %d", len(fs), n)
+	}
+	for i, f := range fs {
+		if !utf8.ValidString(f.Message) {
+			t.Fatalf("finding %d message is invalid UTF-8", i)
+		}
+		if len(f.Message) > 1024 {
+			t.Fatalf("finding %d message len = %d, want <= 1024", i, len(f.Message))
+		}
 	}
 }
 
