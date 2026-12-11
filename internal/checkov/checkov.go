@@ -54,9 +54,12 @@ func ReadParsingErrors(r io.Reader, mountPath string) ([]string, error) {
 		if err := json.Unmarshal(trimmed, &reports); err != nil {
 			return nil, fmt.Errorf("decode Checkov JSON report: %w", err)
 		}
+		if len(reports) == 0 {
+			return nil, errors.New("decode Checkov JSON report: empty report array")
+		}
 		for _, rep := range reports {
-			if rep.CheckType == "" && rep.Results == nil {
-				return nil, errors.New("decode Checkov JSON report: array entry lacks check_type and results")
+			if rep.CheckType == "" || rep.Results == nil {
+				return nil, errors.New("decode Checkov JSON report: array entry lacks check_type or results")
 			}
 		}
 	case '{':
@@ -64,11 +67,13 @@ func ReadParsingErrors(r io.Reader, mountPath string) ([]string, error) {
 		if err := json.Unmarshal(trimmed, &rep); err != nil {
 			return nil, fmt.Errorf("decode Checkov JSON report: %w", err)
 		}
-		if rep.CheckType == "" && rep.Results == nil && rep.ParsingErrors == nil {
-			return nil, errors.New("decode Checkov JSON report: missing check_type, results, and parsing_errors summary")
-		}
 		if rep.Results == nil && rep.ParsingErrors != nil && *rep.ParsingErrors > 0 {
 			return nil, fmt.Errorf("decode Checkov JSON report: summary reports %d parsing errors without file paths", *rep.ParsingErrors)
+		}
+		isSummary := rep.CheckType == "" && rep.Results == nil && rep.ParsingErrors != nil && *rep.ParsingErrors == 0
+		isFramework := rep.CheckType != "" && rep.Results != nil
+		if !isSummary && !isFramework {
+			return nil, errors.New("decode Checkov JSON report: invalid object shape")
 		}
 		reports = []frameworkReport{rep}
 	default:
@@ -86,7 +91,10 @@ func ReadParsingErrors(r io.Reader, mountPath string) ([]string, error) {
 				break
 			}
 			p := logparse.CleanPath(raw, mountPath)
-			if p == "" || seen[p] {
+			if p == "" {
+				p = "."
+			}
+			if seen[p] {
 				continue
 			}
 			seen[p] = true

@@ -46,25 +46,29 @@ func TestReadParsingErrors(t *testing.T) {
 	})
 	t.Run("sanitizes ANSI, control chars, and overly long paths", func(t *testing.T) {
 		long := strings.Repeat("b", 1100) + ".tf"
-		doc := `{"check_type":"terraform","results":{"parsing_errors":["/target/\u001b[31mbad\r\n.tf","/target/` + long + `"]}}`
+		doc := `{"check_type":"terraform","results":{"parsing_errors":["/target/\u001b[31mbad\r\n.tf","/target/` + long + `","/target/\u0000"]}}`
 		got, err := ReadParsingErrors(strings.NewReader(doc), "/target")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(got) != 2 || got[0] != "bad.tf" || len([]rune(got[1])) > 1024 {
+		if len(got) != 3 || got[0] != "bad.tf" || len([]rune(got[1])) > 1024 || got[2] != "." {
 			t.Fatalf("got %q", got)
 		}
 	})
 	t.Run("rejects malformed", func(t *testing.T) {
 		for name, doc := range map[string]string{
-			"empty":               "",
-			"not json":            "{",
-			"number":              "42",
-			"string":              `"ok"`,
-			"null":                "null",
-			"trailing":            `{"parsing_errors":0} {}`,
-			"empty obj":           `{}`,
-			"summary nonzero err": `{"passed":0,"failed":0,"skipped":0,"parsing_errors":2}`,
+			"empty":                  "",
+			"not json":               "{",
+			"number":                 "42",
+			"string":                 `"ok"`,
+			"null":                   "null",
+			"trailing":               `{"parsing_errors":0} {}`,
+			"empty obj":              `{}`,
+			"empty array":            `[]`,
+			"array entry no results": `[{"check_type":"terraform"}]`,
+			"object no results":      `{"check_type":"terraform"}`,
+			"results no check_type":  `{"results":{"parsing_errors":[]}}`,
+			"summary nonzero err":    `{"passed":0,"failed":0,"skipped":0,"parsing_errors":2}`,
 		} {
 			if _, err := ReadParsingErrors(strings.NewReader(doc), "/target"); err == nil {
 				t.Errorf("%s: expected error", name)

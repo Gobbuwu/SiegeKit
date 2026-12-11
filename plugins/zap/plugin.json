@@ -104,6 +104,9 @@
         },
         {
           "type": "report",
+          "confidences": [
+            "falsepositive"
+          ],
           "sections": [
             "statistics",
             "afstate"

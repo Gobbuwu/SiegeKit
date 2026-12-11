@@ -76,7 +76,7 @@ func ReadLog(r io.Reader, mountPath string, history bool) (LogSummary, error) {
 		}
 		p := logparse.CleanPath(rawPath, mountPath)
 		if p == "" {
-			return
+			p = "."
 		}
 		if !history && isGitInternal(p) {
 			return
@@ -164,9 +164,6 @@ func processLine(line, mountPath string, sum *LogSummary, addSkip func(SkipKind,
 		strings.Contains(msg, "could not copy archive file") ||
 		strings.Contains(msg, "could not create tmp file") ||
 		strings.Contains(msg, "failed to walk archive"):
-		if pathVal == "" {
-			pathVal = "."
-		}
 		addSkip(KindNotParsed, pathVal, "could not read archive")
 	case strings.Contains(msg, "skipping file: too large") ||
 		strings.Contains(msg, "skipping fragment"):

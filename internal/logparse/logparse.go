@@ -32,16 +32,23 @@ func StripANSI(s string) string {
 }
 
 // CleanPath sanitizes a file path from untrusted tool output: strips ANSI
-// escapes, normalizes relative to mountPath, removes invalid UTF-8 and C0/C1
-// control characters, trims whitespace, and caps length at MaxPathRunes.
+// escapes, invalid UTF-8, control characters, and outer whitespace before
+// normalizing relative to mountPath, and caps length at MaxPathRunes.
 func CleanPath(raw, mountPath string) string {
-	p := sarif.RelURI(StripANSI(raw), mountPath)
+	p := StripANSI(raw)
 	p = strings.Map(func(r rune) rune {
 		if r < 0x20 || (r >= 0x7f && r < 0xa0) || r == utf8.RuneError {
 			return -1
 		}
 		return r
 	}, strings.ToValidUTF8(p, ""))
+	p = strings.TrimSpace(p)
+	if m := strings.Trim(mountPath, "/"); m != "" {
+		if p == "/"+m || p == "/"+m+"/" || p == "file:///"+m || p == "file:///"+m+"/" {
+			return ""
+		}
+	}
+	p = sarif.RelURI(p, mountPath)
 	p = strings.TrimSpace(p)
 	if rs := []rune(p); len(rs) > MaxPathRunes {
 		p = string(rs[:MaxPathRunes])

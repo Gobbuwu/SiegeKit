@@ -79,6 +79,13 @@ func TestReadStatus(t *testing.T) {
 		if _, err := ReadStatus(strings.NewReader(`{}`), nil, limits); err == nil {
 			t.Fatal("expected error for missing statistics object")
 		}
+		if MaxStatsSize > 8<<20 {
+			t.Fatalf("MaxStatsSize = %d, want <= 8 MiB", MaxStatsSize)
+		}
+		big := bytes.Repeat([]byte(" "), MaxStatsSize+1)
+		if _, err := ReadStatus(bytes.NewReader(big), nil, limits); err == nil {
+			t.Fatal("expected error for oversized stats JSON")
+		}
 	})
 }
 

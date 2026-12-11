@@ -53,22 +53,34 @@ func ReadLog(r io.Reader, mountPath string) ([]ParseError, error) {
 	return out, nil
 }
 
+func splitTrivyLine(line string) (msg, fields string) {
+	parts := strings.SplitN(line, "\t", 4)
+	switch len(parts) {
+	case 4:
+		return strings.TrimSpace(parts[2]), parts[3]
+	case 3:
+		_, m, f := logparse.SplitZerologLine(parts[2])
+		return m, f
+	default:
+		_, m, f := logparse.SplitZerologLine(line)
+		return m, f
+	}
+}
+
 func parseLogLine(raw, mountPath string) (ParseError, bool) {
 	line := logparse.StripANSI(raw)
+	msg, fields := splitTrivyLine(line)
 	switch {
-	case strings.Contains(line, "Walk error"), strings.Contains(line, "Unable to parse"):
-		fp := logparse.ExtractField(line, "file_path")
-		if fp == "" {
-			return ParseError{}, false
-		}
+	case strings.Contains(msg, "Walk error"), strings.Contains(msg, "Unable to parse"):
+		fp := logparse.ExtractField(fields, "file_path")
 		p := logparse.CleanPath(fp, mountPath)
 		if p == "" {
-			return ParseError{}, false
+			p = "."
 		}
-		detail := logparse.ExtractField(line, "err")
+		detail := logparse.ExtractField(fields, "err")
 		return ParseError{Path: p, Detail: logparse.CleanText(detail, mountPath, 200)}, true
-	case strings.Contains(line, "Analysis error"):
-		detail := logparse.ExtractField(line, "err")
+	case strings.Contains(msg, "Analysis error"):
+		detail := logparse.ExtractField(fields, "err")
 		if detail == "" {
 			return ParseError{}, false
 		}
@@ -77,7 +89,7 @@ func parseLogLine(raw, mountPath string) (ParseError, bool) {
 			rawPath = m[1]
 		}
 		if rawPath == "" {
-			rawPath = logparse.ExtractField(line, "file_path")
+			rawPath = logparse.ExtractField(fields, "file_path")
 		}
 		p := logparse.CleanPath(rawPath, mountPath)
 		if p == "" {

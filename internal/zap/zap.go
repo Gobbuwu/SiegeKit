@@ -15,11 +15,12 @@ import (
 	"strings"
 
 	"github.com/Gobbuwu/SiegeKit/internal/logparse"
-	"github.com/Gobbuwu/SiegeKit/internal/sarif"
 )
 
-// MaxStatsSize is the largest zap-stats.json accepted, in bytes.
-const MaxStatsSize = sarif.MaxSize
+// MaxStatsSize is the largest zap-stats.json accepted, in bytes. The zap-stats
+// report filters out real alerts (confidences: ["falsepositive"]) so it holds
+// only statistics and afPlanErrors.
+const MaxStatsSize = 8 << 20
 
 // MaxOutSize is the largest zap-out.txt accepted, in bytes.
 const MaxOutSize = 32 << 20
@@ -107,7 +108,7 @@ func readStdout(r io.Reader, limits DurationLimits, st *Status) error {
 			st.Stopped = true
 			st.Reason = "ZAP plan stopped at its maximum duration"
 			return false
-		default:
+		case strings.Contains(l, "Job "):
 			if m := reJobTerminated.FindStringSubmatch(l); len(m) == 2 {
 				st.Stopped = true
 				st.Reason = fmt.Sprintf("ZAP %s job stopped at its duration limit", m[1])

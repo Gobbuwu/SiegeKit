@@ -200,6 +200,8 @@ func TestReadLog(t *testing.T) {
 		`2026-12-11T10:00:02Z	WARN	Unable to parse pyproject.toml	file_path="/target/pyproject.toml" err="unexpected EOF"`,
 		`2026-12-11T10:00:02Z	DEBUG	[analyzer] Analysis error	err="failed to parse /target/my app/go.mod: bad module"`,
 		`2026-12-11T10:00:02Z	DEBUG	[analyzer] Analysis error	err="unexpected analyzer failure"`,
+		`2026-12-11T10:00:02Z	DEBUG	[fs] Analyzing file	file_path="/target/tests/Walk error/package.json"`,
+		`2026-12-11T10:00:02Z	DEBUG	[fs] Walk error	file_path="\x00" err="io error"`,
 		`2026-12-11T10:00:02Z	DEBUG	[fs] Walk error	err="bad file_path=fake.lock" file_path="\x1b[31m/target/real\n.lock"`,
 		"\x1b[33m2026-12-11T10:00:03Z\tDEBUG\t[fs] Walk error\tfile_path=\"package-lock.json\" err=\"duplicate\"\x1b[0m",
 	}, "\n")
@@ -218,6 +220,11 @@ func TestReadLog(t *testing.T) {
 		if strings.Contains(errs[i].Detail, "/target/") || strings.Contains(errs[i].Detail, "\x1b") {
 			t.Errorf("errs[%d].Detail not cleaned: %q", i, errs[i].Detail)
 		}
+	}
+	// Separate test for Walk error with control-char-only path (since "." was already deduplicated above).
+	emptyPathErrs, err := ReadLog(strings.NewReader("2026-12-11T10:00:02Z\tDEBUG\t[fs] Walk error\tfile_path=\"\\x00\" err=\"io error\"\n"), "/target")
+	if err != nil || len(emptyPathErrs) != 1 || emptyPathErrs[0].Path != "." {
+		t.Fatalf("emptyPathErrs = %+v err=%v, want single '.' gap", emptyPathErrs, err)
 	}
 }
 

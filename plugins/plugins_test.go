@@ -253,13 +253,20 @@ func checkZAP(t *testing.T, m *manifest.Manifest) {
 					got = append(got, str)
 				}
 			}
-			if slices.Contains(got, "statistics") && slices.Contains(got, "afstate") {
+			confs, _ := job["confidences"].([]any)
+			var gotConf []string
+			for _, c := range confs {
+				if str, ok := c.(string); ok {
+					gotConf = append(gotConf, str)
+				}
+			}
+			if slices.Contains(got, "statistics") && slices.Contains(got, "afstate") && slices.Equal(gotConf, []string{"falsepositive"}) {
 				hasStats = true
 			}
 		}
 	}
 	if !hasStats {
-		t.Errorf("%s: missing traditional-json-plus report job for zap-stats with sections [statistics, afstate]", m.ID)
+		t.Errorf("%s: missing traditional-json-plus report job for zap-stats with sections [statistics, afstate] and confidences [falsepositive]", m.ID)
 	}
 }
 

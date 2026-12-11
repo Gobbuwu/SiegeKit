@@ -260,7 +260,7 @@ func checkGitHistoryCount(ctx context.Context, ex Executor, image, targetDir, wo
 	if total > 0 && scanned == 0 && skippedCount == 0 {
 		return true, fmt.Sprintf("Gitleaks scanned 0 of %d repository commits", total), nil
 	}
-	if total >= 50 && scanned*10 < total*8 {
+	if total >= 50 && scanned < total-total/5 {
 		return true, fmt.Sprintf("Gitleaks scanned %d of %d repository commits", scanned, total), nil
 	}
 	return false, "", nil

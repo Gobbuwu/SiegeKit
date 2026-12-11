@@ -22,6 +22,15 @@ func TestCleanPath(t *testing.T) {
 	if got := CleanPath(in, "/target"); got != "app/badfile.py" {
 		t.Fatalf("got %q, want %q", got, "app/badfile.py")
 	}
+	if got := CleanPath("\x00/target/app.py", "/target"); got != "app.py" {
+		t.Fatalf("leading NUL = %q, want %q", got, "app.py")
+	}
+	if got := CleanPath("  /target/.git/index  ", "/target"); got != ".git/index" {
+		t.Fatalf("leading space = %q, want %q", got, ".git/index")
+	}
+	if got := CleanPath("/target/\x00", "/target"); got != "" {
+		t.Fatalf("mount root = %q, want empty", got)
+	}
 	long := strings.Repeat("a", MaxPathRunes+50)
 	if got := CleanPath(long, ""); len([]rune(got)) != MaxPathRunes {
 		t.Fatalf("len = %d, want %d", len([]rune(got)), MaxPathRunes)

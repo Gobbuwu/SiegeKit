@@ -215,6 +215,10 @@ func TestPassiveCompletenessSignals(t *testing.T) {
 				log: "10:00AM INF 2 commits scanned.\n", gitFail: true,
 				wantStatus: report.Ran, wantComp: report.NotProven, wantNote: "commit count",
 			},
+			"huge scanned count does not overflow": {
+				log: "10:00AM INF 9223372036854775807 commits scanned.\n", commits: "100\n",
+				wantStatus: report.Ran, wantComp: report.Complete,
+			},
 		} {
 			t.Run(name, func(t *testing.T) {
 				o := opts(t)

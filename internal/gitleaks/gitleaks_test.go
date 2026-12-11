@@ -15,6 +15,7 @@ func TestReadLogDir(t *testing.T) {
 		`10:00AM DBG skipping archive: exceeds max archive depth path=deep/a.zip/b.zip/c.zip`,
 		`10:00AM WRN could not open archive inner file error="zip: unsupported compression algorithm" path=test/files/passwordProtected.zip`,
 		`10:00AM DBG skipping file: too large path=data/dump.sql size=20000000`,
+		`10:00AM DBG skipping fragment: size max-size=1048576 size=2097152`,
 		`10:00AM DBG skipping empty file path=empty.txt`,
 		`10:00AM DBG skipping file: global allowlist path=vendor/foo.go`,
 		`10:00AM DBG skipping directory: global allowlist path=node_modules`,
@@ -34,6 +35,7 @@ func TestReadLogDir(t *testing.T) {
 		{Kind: KindTooDeep, Path: "deep/a.zip/b.zip/c.zip", Detail: "archive nested deeper than 2 levels"},
 		{Kind: KindNotParsed, Path: "test/files/passwordProtected.zip", Detail: "could not read archive"},
 		{Kind: KindTooLarge, Path: "data/dump.sql"},
+		{Kind: KindTooLarge, Path: "."},
 	}
 	if len(sum.Skipped) != len(want) {
 		t.Fatalf("got %d skipped: %+v\nwant %+v", len(sum.Skipped), sum.Skipped, want)
