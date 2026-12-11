@@ -83,20 +83,22 @@ func TestUnpack(t *testing.T) {
 		kind string
 		want string // error substring; "" for success
 	}{
-		"tar.gz":           {tgz(t, good...), "t.tar.gz", "archive", ""},
-		"zip":              {zipOf(t, entry{"tool-1.0/bin/tool", tar.TypeReg, 0o755, "#!", ""}, entry{"tool-1.0/README", tar.TypeReg, 0o644, "hi", ""}), "t.zip", "archive", ""},
-		"binary":           {[]byte("ELF"), "tool", "binary", ""},
-		"tar symlink":      {tgz(t, entry{"evil", tar.TypeSymlink, 0o777, "", "/etc/passwd"}), "t.tgz", "archive", "not a regular file"},
-		"tar hard link":    {tgz(t, entry{"evil", tar.TypeLink, 0o644, "", "x"}), "t.tgz", "archive", "not a regular file"},
-		"tar parent":       {tgz(t, entry{"../evil", tar.TypeReg, 0o644, "x", ""}), "t.tgz", "archive", "leaves the archive"},
-		"tar inner parent": {tgz(t, entry{"a/../../evil", tar.TypeReg, 0o644, "x", ""}), "t.tgz", "archive", "leaves the archive"},
-		"tar absolute":     {tgz(t, entry{"/etc/evil", tar.TypeReg, 0o644, "x", ""}), "t.tgz", "archive", "leaves the archive"},
-		"tar duplicate":    {tgz(t, entry{"a", tar.TypeReg, 0o644, "x", ""}, entry{"a", tar.TypeReg, 0o644, "y", ""}), "t.tgz", "archive", "exists"},
-		"zip slip":         {zipOf(t, entry{"../../evil", tar.TypeReg, 0o644, "x", ""}), "t.zip", "archive", "leaves the archive"},
-		"zip backslash":    {zipOf(t, entry{"..\\evil", tar.TypeReg, 0o644, "x", ""}), "t.zip", "archive", "leaves the archive"},
-		"zip symlink":      {zipOf(t, entry{"evil", tar.TypeSymlink, 0o777, "", "/etc/passwd"}), "t.zip", "archive", "not a regular file"},
-		"other format":     {[]byte("x"), "t.rar", "archive", "not a .tar.gz"},
-		"binary path":      {[]byte("x"), "..", "binary", "not allowed"},
+		"tar.gz":               {tgz(t, good...), "t.tar.gz", "archive", ""},
+		"zip":                  {zipOf(t, entry{"tool-1.0/bin/tool", tar.TypeReg, 0o755, "#!", ""}, entry{"tool-1.0/README", tar.TypeReg, 0o644, "hi", ""}), "t.zip", "archive", ""},
+		"binary":               {[]byte("ELF"), "tool", "binary", ""},
+		"tar symlink":          {tgz(t, entry{"evil", tar.TypeSymlink, 0o777, "", "/etc/passwd"}), "t.tgz", "archive", "not a regular file"},
+		"tar hard link":        {tgz(t, entry{"evil", tar.TypeLink, 0o644, "", "x"}), "t.tgz", "archive", "not a regular file"},
+		"tar parent":           {tgz(t, entry{"../evil", tar.TypeReg, 0o644, "x", ""}), "t.tgz", "archive", "leaves the archive"},
+		"tar inner parent":     {tgz(t, entry{"a/../../evil", tar.TypeReg, 0o644, "x", ""}), "t.tgz", "archive", "leaves the archive"},
+		"tar absolute":         {tgz(t, entry{"/etc/evil", tar.TypeReg, 0o644, "x", ""}), "t.tgz", "archive", "leaves the archive"},
+		"tar duplicate":        {tgz(t, entry{"a", tar.TypeReg, 0o644, "x", ""}, entry{"a", tar.TypeReg, 0o644, "y", ""}), "t.tgz", "archive", "exists"},
+		"tar file then dir":    {tgz(t, entry{"a", tar.TypeReg, 0o644, "x", ""}, entry{"a/", tar.TypeDir, 0o755, "", ""}), "t.tgz", "archive", "not a directory"},
+		"tar file then nested": {tgz(t, entry{"a", tar.TypeReg, 0o644, "x", ""}, entry{"a/b", tar.TypeReg, 0o644, "y", ""}), "t.tgz", "archive", "not a directory"},
+		"zip slip":             {zipOf(t, entry{"../../evil", tar.TypeReg, 0o644, "x", ""}), "t.zip", "archive", "leaves the archive"},
+		"zip backslash":        {zipOf(t, entry{"..\\evil", tar.TypeReg, 0o644, "x", ""}), "t.zip", "archive", "leaves the archive"},
+		"zip symlink":          {zipOf(t, entry{"evil", tar.TypeSymlink, 0o777, "", "/etc/passwd"}), "t.zip", "archive", "not a regular file"},
+		"other format":         {[]byte("x"), "t.rar", "archive", "not a .tar.gz"},
+		"binary path":          {[]byte("x"), "..", "binary", "not allowed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()

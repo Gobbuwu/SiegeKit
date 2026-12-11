@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -143,14 +142,7 @@ func Fetch(ctx context.Context, c *http.Client, root string, a manifest.Artifact
 	if err := os.RemoveAll(dst); err != nil {
 		return err
 	}
-	// Ensure every unpacked directory is traversable by the container user even
-	// under a restrictive host umask (0077/0027); root itself is 0700.
-	if err := filepath.WalkDir(tmp, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || !d.IsDir() {
-			return err
-		}
-		return os.Chmod(p, 0o755) // #nosec G302 -- read by the container user; root is private
-	}); err != nil {
+	if err := os.Chmod(tmp, 0o755); err != nil { // #nosec G302 -- read by the container user; root is private
 		return err
 	}
 	if err := os.Rename(tmp, dst); err != nil {
@@ -259,7 +251,7 @@ func Unpack(body []byte, urlPath, kind, dir string) error {
 		if !validName(name) {
 			return fmt.Errorf("binary name %q is not allowed", name)
 		}
-		f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755) // #nosec G304 -- validated plain name inside private unpack dir; O_EXCL refuses symlinks
+		f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755) // #nosec G304,G302 -- validated plain name inside private unpack dir; executable run by container user; O_EXCL refuses symlinks
 		if err != nil {
 			return err
 		}
@@ -310,7 +302,7 @@ func (u *unpacker) file(name string, exec bool, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil { // #nosec G301 -- read by the container user; root is private
+	if err := u.mkdirAll(filepath.Dir(dst)); err != nil {
 		return err
 	}
 	perm := os.FileMode(0o644)
@@ -343,7 +335,41 @@ func (u *unpacker) mkdir(name string) error {
 	if err != nil {
 		return err
 	}
-	return os.MkdirAll(dst, 0o755) // #nosec G301 -- read by the container user; root is private
+	return u.mkdirAll(dst)
+}
+
+// mkdirAll creates each directory component under u.dir with mode 0755 (even
+// under a restrictive host umask) and refuses symlinks or non-directories.
+func (u *unpacker) mkdirAll(dst string) error {
+	rel, err := filepath.Rel(u.dir, dst)
+	if err != nil {
+		return err
+	}
+	if rel == "." {
+		return nil
+	}
+	slash := filepath.ToSlash(rel)
+	if slash == ".." || strings.HasPrefix(slash, "../") {
+		return fmt.Errorf("directory %q leaves unpack directory", dst)
+	}
+	cur := u.dir
+	for _, part := range strings.Split(slash, "/") {
+		cur = filepath.Join(cur, part)
+		if err := os.Mkdir(cur, 0o755); err != nil { // #nosec G301 -- read by the container user; root is private
+			st, serr := os.Lstat(cur)
+			if serr != nil {
+				return err
+			}
+			if !st.IsDir() {
+				return fmt.Errorf("mkdir %s: not a directory", cur)
+			}
+			continue
+		}
+		if err := os.Chmod(cur, 0o755); err != nil { // #nosec G302 -- read by the container user; root is private
+			return err
+		}
+	}
+	return nil
 }
 
 func untar(body []byte, dir string) error {
