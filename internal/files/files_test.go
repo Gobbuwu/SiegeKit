@@ -245,6 +245,39 @@ func TestFetchBinaryWithFile(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(Dir(root, a), "opengrep_linux_x86")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("original asset name should not exist, err=%v", err)
 	}
+	// Dir must separate caches when the same SHA-256 uses a different File name.
+	noFile := a
+	noFile.File = ""
+	otherFile := a
+	otherFile.File = "other"
+	if Dir(root, a) == Dir(root, noFile) || Dir(root, a) == Dir(root, otherFile) {
+		t.Fatalf("Dir collision: %q %q %q", Dir(root, a), Dir(root, noFile), Dir(root, otherFile))
+	}
+	// Fetch must reject invalid File names or File on archives even if called directly.
+	for name, bad := range map[string]manifest.Artifact{
+		"traversal": {Platform: "linux/amd64", Kind: "binary", Ref: a.Ref, SHA256: a.SHA256, Size: a.Size, Mount: a.Mount, File: "../evil"},
+		"slash":     {Platform: "linux/amd64", Kind: "binary", Ref: a.Ref, SHA256: a.SHA256, Size: a.Size, Mount: a.Mount, File: "bin/evil"},
+		"archive":   {Platform: "any", Kind: "archive", Ref: "https://github.com/org/repo/releases/download/v1/t.tar.gz", SHA256: a.SHA256, Size: a.Size, Mount: a.Mount, File: "tool"},
+	} {
+		if err := Fetch(context.Background(), c, t.TempDir(), bad); err == nil {
+			t.Errorf("%s: expected error for bad File %q", name, bad.File)
+		}
+	}
+	// Binary Unpack must refuse an existing symlink (O_EXCL).
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(outside, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "opengrep")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Unpack(body, "opengrep", "binary", dir); err == nil {
+		t.Fatal("Unpack followed existing symlink")
+	}
+	if got, _ := os.ReadFile(outside); string(got) != "keep" {
+		t.Fatalf("symlink target modified: %q", got)
+	}
 }
 
 // flaky serves, as if it were github.com, a file whose first fails requests

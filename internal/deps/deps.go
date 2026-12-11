@@ -99,7 +99,7 @@ func (d Dep) key() string {
 	case Image:
 		return Image + " " + d.Image
 	case File:
-		return File + " " + d.Artifact.SHA256
+		return File + " " + d.Artifact.SHA256 + " " + d.Artifact.File
 	}
 	return d.Kind + " " + d.Plugin.ID
 }
@@ -171,7 +171,9 @@ func Plan(ctx context.Context, eng Engine, ms []*manifest.Manifest, roots Roots)
 			out = append(out, d)
 		}
 		for _, a := range runner.FilesFor(m) {
-			if i := slices.IndexFunc(out, func(d Dep) bool { return d.Kind == File && d.Artifact.SHA256 == a.SHA256 }); i >= 0 {
+			if i := slices.IndexFunc(out, func(d Dep) bool {
+				return d.Kind == File && d.Artifact.SHA256 == a.SHA256 && d.Artifact.File == a.File
+			}); i >= 0 {
 				out[i].Users = append(out[i].Users, m)
 				continue
 			}

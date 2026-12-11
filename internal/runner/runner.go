@@ -314,6 +314,9 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 		return nil, err
 	}
 	run.Languages = runLanguages(ctx, opt.TargetDir, run.Plugins)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	run.Findings = findings.Dedupe(all)
 	if run.Findings == nil {
 		run.Findings = []findings.Finding{}

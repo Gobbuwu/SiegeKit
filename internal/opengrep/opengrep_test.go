@@ -45,6 +45,26 @@ func TestRulesFormat(t *testing.T) {
 			t.Errorf("rules.yaml missing %q", want)
 		}
 	}
+	// js-command-injection must exclude LLM05 sinks so findings.Dedupe does not
+	// swallow siegekit.llm05-exec-output, and must not keep unused $CMD patterns.
+	cmdIdx := strings.Index(text, "id: siegekit.js-command-injection")
+	domIdx := strings.Index(text, "id: siegekit.js-dom-xss")
+	cmdBlock := text[cmdIdx:domIdx]
+	for _, want := range []string{"pattern-not: $CP.exec($LLM.output_text, ...)", "pattern-not: $CP.exec($LLM.choices[0].message.content, ...)"} {
+		if !strings.Contains(cmdBlock, want) {
+			t.Errorf("js-command-injection missing %q", want)
+		}
+	}
+	if strings.Contains(cmdBlock, "$CMD") {
+		t.Error("js-command-injection contains unused $CMD pattern")
+	}
+	// llm05-exec-output must constrain $CP so RegExp.exec(response.output_text) is not flagged.
+	llmExecIdx := strings.Index(text, "id: siegekit.llm05-exec-output")
+	llmSQLIdx := strings.Index(text, "id: siegekit.llm05-sql-output")
+	llmExecBlock := text[llmExecIdx:llmSQLIdx]
+	if !strings.Contains(llmExecBlock, "regex: ^(child_process|cp|childProcess|proc)$") {
+		t.Error("llm05-exec-output missing $CP metavariable-regex constraint")
+	}
 }
 
 func TestWriteInputDir(t *testing.T) {

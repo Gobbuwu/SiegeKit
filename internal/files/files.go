@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -39,13 +40,21 @@ const (
 // redirects release downloads and source archives to.
 var Hosts = []string{"github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "codeload.github.com"}
 
-// Dir is where the file a is kept under root.
+// Dir is where the file a is kept under root. Binaries that specify an
+// explicit unpacked File name (ADR 0100) get their own cache directory so the
+// same download SHA-256 never collides across different unpacked names.
 func Dir(root string, a manifest.Artifact) string {
+	if a.File != "" {
+		return filepath.Join(root, a.SHA256+"-"+a.File)
+	}
 	return filepath.Join(root, a.SHA256)
 }
 
 // Installed reports whether a was downloaded and unpacked completely.
 func Installed(root string, a manifest.Artifact) bool {
+	if a.File != "" && (a.Kind != "binary" || !validName(a.File)) {
+		return false
+	}
 	st, err := os.Lstat(Dir(root, a))
 	if err != nil || !st.IsDir() {
 		return false
@@ -87,6 +96,14 @@ func checkURL(u *url.URL) error {
 // URL's last path element otherwise (ADR 0100). Nothing is kept if any check
 // fails.
 func Fetch(ctx context.Context, c *http.Client, root string, a manifest.Artifact) error {
+	if a.File != "" {
+		if a.Kind != "binary" {
+			return fmt.Errorf("artifact %s: file %q is only allowed for binaries", a.Ref, a.File)
+		}
+		if !validName(a.File) {
+			return fmt.Errorf("artifact %s: binary name %q is not allowed", a.Ref, a.File)
+		}
+	}
 	u, err := url.Parse(a.Ref)
 	if err != nil {
 		return err
@@ -126,7 +143,14 @@ func Fetch(ctx context.Context, c *http.Client, root string, a manifest.Artifact
 	if err := os.RemoveAll(dst); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, 0o755); err != nil { // #nosec G302 -- read by the container user; root is private
+	// Ensure every unpacked directory is traversable by the container user even
+	// under a restrictive host umask (0077/0027); root itself is 0700.
+	if err := filepath.WalkDir(tmp, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return err
+		}
+		return os.Chmod(p, 0o755) // #nosec G302 -- read by the container user; root is private
+	}); err != nil {
 		return err
 	}
 	if err := os.Rename(tmp, dst); err != nil {
@@ -235,7 +259,18 @@ func Unpack(body []byte, urlPath, kind, dir string) error {
 		if !validName(name) {
 			return fmt.Errorf("binary name %q is not allowed", name)
 		}
-		return os.WriteFile(filepath.Join(dir, name), body, 0o755) // #nosec G306 -- an executable the container runs
+		f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o755) // #nosec G304 -- validated plain name inside private unpack dir; O_EXCL refuses symlinks
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(body)
+		if err == nil {
+			err = f.Chmod(0o755) // #nosec G302 -- executable run by container user even under restrictive host umask
+		}
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+		return err
 	case strings.HasSuffix(name, ".zip"):
 		return unzip(body, dir)
 	case strings.HasSuffix(name, ".tar.gz"), strings.HasSuffix(name, ".tgz"):
@@ -288,6 +323,9 @@ func (u *unpacker) file(name string, exec bool, r io.Reader) error {
 	}
 	n, err := io.Copy(f, io.LimitReader(r, MaxUnpacked-u.total+1))
 	u.total += n
+	if err == nil {
+		err = f.Chmod(perm) // #nosec G302 -- read/executed by container user even under restrictive host umask
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}

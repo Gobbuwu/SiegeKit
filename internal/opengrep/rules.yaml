@@ -42,17 +42,18 @@ rules:
       source: "https://cwe.mitre.org/data/definitions/78.html"
     patterns:
       - pattern-either:
-          - pattern: $CP.exec($CMD, ...)
-          - pattern: $CP.execSync($CMD, ...)
-      - pattern-not: $CP.exec("...", ...)
-      - pattern-not: $CP.execSync("...", ...)
-      - pattern-either:
           - pattern: $CP.exec($A + $B, ...)
           - pattern: $CP.execSync($A + $B, ...)
           - pattern: $CP.exec(`...${$X}...`, ...)
           - pattern: $CP.execSync(`...${$X}...`, ...)
           - pattern: $CP.exec($REQ.$PROP, ...)
           - pattern: $CP.execSync($REQ.$PROP, ...)
+      - pattern-not: $CP.exec("...", ...)
+      - pattern-not: $CP.execSync("...", ...)
+      - pattern-not: $CP.exec($LLM.choices[0].message.content, ...)
+      - pattern-not: $CP.execSync($LLM.choices[0].message.content, ...)
+      - pattern-not: $CP.exec($LLM.output_text, ...)
+      - pattern-not: $CP.execSync($LLM.output_text, ...)
       - metavariable-regex:
           metavariable: $CP
           regex: ^(child_process|cp|childProcess|proc)$
@@ -200,11 +201,15 @@ rules:
       owasp:
         - "LLM05:2025 - Improper Output Handling"
       source: "https://genai.owasp.org/llmrisk/llm052025-improper-output-handling/"
-    pattern-either:
-      - pattern: $CP.exec($LLM.choices[0].message.content, ...)
-      - pattern: $CP.execSync($LLM.choices[0].message.content, ...)
-      - pattern: $CP.exec($LLM.output_text, ...)
-      - pattern: $CP.execSync($LLM.output_text, ...)
+    patterns:
+      - pattern-either:
+          - pattern: $CP.exec($LLM.choices[0].message.content, ...)
+          - pattern: $CP.execSync($LLM.choices[0].message.content, ...)
+          - pattern: $CP.exec($LLM.output_text, ...)
+          - pattern: $CP.execSync($LLM.output_text, ...)
+      - metavariable-regex:
+          metavariable: $CP
+          regex: ^(child_process|cp|childProcess|proc)$
 
   - id: siegekit.llm05-sql-output
     languages: [javascript, typescript]

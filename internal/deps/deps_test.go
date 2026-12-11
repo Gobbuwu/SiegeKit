@@ -601,3 +601,40 @@ func TestAddSizesStopsAfterATimeout(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanDistinguishesBinaryFileNames(t *testing.T) {
+	LookPath = func(string) (string, error) { return "", errors.New("none") }
+	t.Cleanup(func() { LookPath = defaultLookPath })
+	sha := strings.Repeat("a", 64)
+	img := sandbox.RelayImage
+	mk := func(id, file string) *manifest.Manifest {
+		f := false
+		return &manifest.Manifest{
+			ID: id, Family: "sast", Mode: "passive", Destructive: &f, Targets: []string{"repo"}, Network: "none",
+			Tool: &manifest.Tool{
+				Name: "tool", Version: "1.0.0", License: "MIT", Homepage: "https://example.com",
+				Artifacts: []manifest.Artifact{
+					{Platform: "any", Kind: "oci-image", Ref: img, SHA256: strings.TrimPrefix(img[strings.Index(img, "@sha256:"):], "@sha256:")},
+					{Platform: "any", Kind: "binary", Ref: "https://github.com/org/repo/releases/download/v1/tool_bin", SHA256: sha, Size: 10, Mount: "/siegekit/files/tool", File: file},
+				},
+			},
+		}
+	}
+	e := &eng{have: map[string]bool{img: true}}
+	ds, err := Plan(context.Background(), e, []*manifest.Manifest{mk("p1", "bin-a"), mk("p2", "bin-b"), mk("p3", "bin-a")}, Roots{Files: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fileDeps []Dep
+	for _, d := range ds {
+		if d.Kind == File {
+			fileDeps = append(fileDeps, d)
+		}
+	}
+	if len(fileDeps) != 2 {
+		t.Fatalf("got %d file deps, want 2 (bin-a shared by p1/p3, bin-b for p2): %+v", len(fileDeps), fileDeps)
+	}
+	if fileDeps[0].key() == fileDeps[1].key() {
+		t.Fatalf("distinct File names collided on key %q", fileDeps[0].key())
+	}
+}
