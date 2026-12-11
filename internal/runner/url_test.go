@@ -60,6 +60,8 @@ func TestRunURL(t *testing.T) {
 				t.Errorf("egress config %+v", c)
 			}
 			os.WriteFile(filepath.Join(sp.OutDir, "zap.json"), []byte(zapReport), 0o600)
+			os.WriteFile(filepath.Join(sp.OutDir, "zap-stats.json"), []byte(`{"statistics":{},"afPlanErrors":[]}`), 0o600)
+			os.WriteFile(filepath.Join(sp.OutDir, "zap-out.txt"), nil, 0o600)
 			return res, nil
 		}
 	}
@@ -93,6 +95,8 @@ func TestRunURL(t *testing.T) {
 			t.Errorf("deployed egress config %+v", c)
 		}
 		os.WriteFile(filepath.Join(sp.OutDir, "zap.json"), []byte(zapReport), 0o600)
+		os.WriteFile(filepath.Join(sp.OutDir, "zap-stats.json"), []byte(`{"statistics":{},"afPlanErrors":[]}`), 0o600)
+		os.WriteFile(filepath.Join(sp.OutDir, "zap-out.txt"), nil, 0o600)
 		return ok, nil
 	}, []*manifest.Manifest{zap, active}, opt)
 	if err != nil || r.Mode != "deployed" || r.Plugins[0].Status() != report.Ran || r.Plugins[1].Status() != report.Skipped || !strings.Contains(r.Plugins[1].Reason(), "only on local targets") {
@@ -204,7 +208,7 @@ func TestWordlist(t *testing.T) {
 				}
 			}
 			os.WriteFile(filepath.Join(sp.OutDir, "ffuf.json"), []byte(`{"results":[{"status":200,"length":3,"url":"http://app.test:8000/.env"}]}`), 0o600)
-			return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 1}}, nil
+			return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 4758}}, nil
 		}, []*manifest.Manifest{m}, opt)
 		if err != nil || r.Plugins[0].Status() != report.Ran || len(r.Findings) != 1 {
 			t.Errorf("deployed %v: %+v %v", deployed, r, err)
@@ -320,6 +324,8 @@ func TestRecordedRequests(t *testing.T) {
 		}
 		got[sp.Image+" "+strings.Join(s.jobs, ",")] = s
 		os.WriteFile(filepath.Join(sp.OutDir, "zap.json"), []byte(zapReport), 0o600)
+		os.WriteFile(filepath.Join(sp.OutDir, "zap-stats.json"), []byte(`{"statistics":{},"afPlanErrors":[]}`), 0o600)
+		os.WriteFile(filepath.Join(sp.OutDir, "zap-out.txt"), nil, 0o600)
 		return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 1}}, nil
 	}
 	r, err := RunURL(context.Background(), run, []*manifest.Manifest{zp, za}, opt)
@@ -329,7 +335,7 @@ func TestRecordedRequests(t *testing.T) {
 	var withImport, without int
 	for k, s := range got {
 		switch {
-		case strings.HasSuffix(k, "passiveScan-config,import,spider,activeScan,report"):
+		case strings.HasSuffix(k, "passiveScan-config,import,spider,activeScan,report,report"):
 			withImport++
 			var h struct {
 				Log struct {
@@ -505,7 +511,9 @@ func TestRunURLHostBlocked(t *testing.T) {
 	r, err := RunURL(context.Background(), func(_ context.Context, s sandbox.Spec, c egress.Config) (*ActiveResult, error) {
 		os.WriteFile(filepath.Join(s.OutDir, "ffuf.json"), []byte(ffufReport), 0o600)
 		os.WriteFile(filepath.Join(s.OutDir, "zap.json"), []byte(zapReport), 0o600)
-		return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 5}}, nil
+		os.WriteFile(filepath.Join(s.OutDir, "zap-stats.json"), []byte(`{"statistics":{},"afPlanErrors":[]}`), 0o600)
+		os.WriteFile(filepath.Join(s.OutDir, "zap-out.txt"), nil, 0o600)
+		return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 4758}}, nil
 	}, []*manifest.Manifest{ffufM, zap}, opt)
 	if err != nil || r.Plugins[0].Status() != report.Ran || r.Plugins[0].Findings() != 4 || r.Plugins[1].Status() != report.Ran || sp.fetches.Load() != 4 {
 		t.Errorf("no block: %+v %v, %d fetches", r.Plugins, err, sp.fetches.Load())

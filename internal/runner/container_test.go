@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -33,6 +35,7 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 	// The token is assembled at run time so this repository never contains
 	// a string that secret scanners would flag.
 	token := "ghp_" + strings.Repeat("1a2B3c4D5e6F", 3)
+	archiveToken := "ghp_" + strings.Repeat("9z8Y7x6W5v4U", 3)
 	for name, body := range map[string]string{
 		"config.py":                         "GITHUB_TOKEN = \"" + token + "\"\n",
 		"Dockerfile":                        "FROM ubuntu:latest\nRUN apt-get update\nUSER root\n# checkov:skip=CKV_DOCKER_2: planted suppression\n",
@@ -61,6 +64,9 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(target, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := writeTestZip(filepath.Join(target, "archive", "bundle.zip"), "inner.py", "ARCHIVE_TOKEN = \""+archiveToken+"\"\n"); err != nil {
+		t.Fatal(err)
 	}
 	// History: a .env committed and then removed from the tree. The history
 	// plugin must still find it, and .gitignore does not exclude .env.
@@ -120,10 +126,10 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 			t.Fatalf("%s: %s %s", p.ID, p.Status(), p.Reason())
 		}
 	}
-	var secret, root, vuln, osvVuln, grypeVuln, py, gocode, jsCmd, llmEval, llmExec, mobileBio, firebase, supabase, envHistory, envIgnore bool
+	var secret, archiveSecret, root, vuln, osvVuln, grypeVuln, py, gocode, jsCmd, llmEval, llmExec, mobileBio, firebase, supabase, envHistory, envIgnore bool
 	for _, f := range r.Findings {
 		t.Logf("%s %s %s:%d", f.Severity, f.RuleID, f.Location.URI, f.Location.StartLine)
-		if strings.Contains(f.Snippet+f.Message, token[4:12]) {
+		if strings.Contains(f.Snippet+f.Message, token[4:12]) || strings.Contains(f.Snippet+f.Message, archiveToken[4:12]) {
 			t.Errorf("secret value in finding %+v", f)
 		}
 		if f.RuleID == "CVE-2019-14234" && f.Location.URI == "requirements.txt" && slices.ContainsFunc(f.Sources, func(s findings.Source) bool { return s.Plugin == "osv-scanner" }) {
@@ -135,6 +141,8 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 		switch {
 		case f.Sources[0].Plugin == "gitleaks" && f.Location.URI == "config.py" && f.Severity == findings.High:
 			secret = true
+		case strings.Contains(f.Location.URI, "archive/bundle.zip") && f.Severity == findings.High:
+			archiveSecret = true
 		case f.RuleID == "CVE-2019-14234" && f.Location.URI == "requirements.txt" && f.Severity == findings.Critical:
 			vuln = true
 		case f.Sources[0].Plugin == "bandit" && f.Location.URI == "app.py" && f.Location.StartLine == 4:
@@ -195,8 +203,111 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 	if len(r.SBOM) == 0 || !strings.Contains(string(r.SBOM), `"django"`) || strings.Contains(string(r.SBOM), "/target") {
 		t.Errorf("syft SBOM missing django or leaked /target (len=%d)", len(r.SBOM))
 	}
-	if !secret || !root || !vuln || !osvVuln || !grypeVuln || !py || !gocode || !jsCmd || !llmEval || !llmExec || !mobileBio || !firebase || !supabase || !envHistory || !envIgnore {
-		t.Errorf("planted issues not found: secret=%v root-user=%v vulnerable-dependency=%v osv=%v grype=%v python=%v go=%v jsCmd=%v llmEval=%v llmExec=%v mobileBio=%v firebase=%v supabase=%v env-in-history=%v env-not-ignored=%v", secret, root, vuln, osvVuln, grypeVuln, py, gocode, jsCmd, llmEval, llmExec, mobileBio, firebase, supabase, envHistory, envIgnore)
+	// ADR 0067 / ADR 0102: completeness signals on clean planted files.
+	for _, id := range []string{"bandit", "trivy", "gitleaks", "gitleaks-history", "gosec"} {
+		if p := byID[id]; p.Completeness() != report.Complete {
+			t.Errorf("%s: completeness = %q, want %q (gaps=%+v)", id, p.Completeness(), report.Complete, p.Gaps())
+		}
+	}
+	if p := byID["checkov"]; p.Completeness() != report.NotProven {
+		t.Errorf("checkov: completeness = %q, want %q (gaps=%+v)", p.Completeness(), report.NotProven, p.Gaps())
+	}
+	var jsonBuf bytes.Buffer
+	if err := report.WriteJSON(&jsonBuf, r); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(jsonBuf.String(), token[4:12]) || strings.Contains(jsonBuf.String(), archiveToken[4:12]) {
+		t.Error("secret value leaked into report.json")
+	}
+	if !secret || !archiveSecret || !root || !vuln || !osvVuln || !grypeVuln || !py || !gocode || !jsCmd || !llmEval || !llmExec || !mobileBio || !firebase || !supabase || !envHistory || !envIgnore {
+		t.Errorf("planted issues not found: secret=%v archiveSecret=%v root-user=%v vulnerable-dependency=%v osv=%v grype=%v python=%v go=%v jsCmd=%v llmEval=%v llmExec=%v mobileBio=%v firebase=%v supabase=%v env-in-history=%v env-not-ignored=%v", secret, archiveSecret, root, vuln, osvVuln, grypeVuln, py, gocode, jsCmd, llmEval, llmExec, mobileBio, firebase, supabase, envHistory, envIgnore)
+	}
+}
+
+func writeTestZip(zipPath, innerName, body string) error {
+	if err := os.MkdirAll(filepath.Dir(zipPath), 0o755); err != nil {
+		return err
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create(innerName)
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write([]byte(body)); err != nil {
+		return err
+	}
+	if err := zw.Close(); err != nil {
+		return err
+	}
+	return os.WriteFile(zipPath, buf.Bytes(), 0o644)
+}
+
+// TestBuiltinPluginsReportCompletenessGaps verifies that the real pinned
+// bandit, checkov, trivy, and gitleaks containers surface parse failures and
+// skipped binaries as typed gaps (ADR 0067, ADR 0102).
+func TestBuiltinPluginsReportCompletenessGaps(t *testing.T) {
+	if os.Getenv("SIEGEKIT_CONTAINER_TESTS") != "1" {
+		t.Skip("set SIEGEKIT_CONTAINER_TESTS=1 to run container tests")
+	}
+	e, err := sandbox.Detect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := t.TempDir()
+	for name, body := range map[string][]byte{
+		"broken.py":         []byte("def (\n"),
+		"broken.tf":         []byte("resource \"aws_s3_bucket\" {\n"),
+		"package-lock.json": []byte("{not valid json"),
+		"logo.bin":          append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0x0d, 'I', 'H', 'D', 'R'}, make([]byte, 32)...),
+	} {
+		if err := os.WriteFile(filepath.Join(target, name), body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	selected := []*manifest.Manifest{builtin(t, "bandit"), builtin(t, "checkov"), builtin(t, "trivy"), builtin(t, "gitleaks")}
+	pullAll(t, e, selected)
+	dataRoot := os.Getenv("SIEGEKIT_TEST_DATA_ROOT")
+	if dataRoot == "" {
+		dataRoot = filepath.Join(t.TempDir(), "data")
+		res, err := Update(context.Background(), e, selected, dataRoot, "", sandbox.Egress{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range res {
+			if u.Err != nil {
+				t.Fatalf("update %s: %v", u.ID, u.Err)
+			}
+		}
+	}
+	r, err := Run(context.Background(), e, selected, Options{Version: "test", TargetDir: target, DataRoot: dataRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]struct {
+		path  string
+		cause report.GapCause
+	}{
+		"bandit":   {"broken.py", report.GapNotParsed},
+		"checkov":  {"broken.tf", report.GapNotParsed},
+		"trivy":    {"package-lock.json", report.GapNotParsed},
+		"gitleaks": {"logo.bin", report.GapBinary},
+	}
+	for _, p := range r.Plugins {
+		if p.Status() != report.Ran || p.Completeness() != report.WithGaps {
+			t.Errorf("%s: status=%s completeness=%q reason=%q gaps=%+v", p.ID, p.Status(), p.Completeness(), p.Reason(), p.Gaps())
+			continue
+		}
+		w := want[p.ID]
+		matched := slices.ContainsFunc(p.Gaps(), func(g report.Gap) bool {
+			return g.Path == w.path && g.Cause == w.cause
+		})
+		if !matched {
+			t.Errorf("%s: missing gap %+v in %+v", p.ID, w, p.Gaps())
+		}
 	}
 }
 

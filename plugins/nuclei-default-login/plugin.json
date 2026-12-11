@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "nuclei-default-login",
   "name": "Nuclei default-login checks",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Runs Nuclei's HTTP default-login templates: each tries the factory credentials a vendor documents for its product (such as Tomcat's manager). Local targets only, after confirmation, because a login can lock an account (ADR 0010, ADR 0031). Templates the publisher skips by default (tagged fuzz) stay out, except PeopleSoft's (owner decision 2026-11-20), so password-list guessing such as wordpress-weak-credentials never runs.",
   "family": "dast",
   "mode": "active",
@@ -65,6 +65,8 @@
       "-c",
       "8",
       "-j",
+      "-stats",
+      "-sj",
       "-o",
       "{outdir}/nuclei.jsonl",
       "-tags",
@@ -76,7 +78,8 @@
   "output": {
     "format": "jsonl",
     "parser": "nuclei-jsonl",
-    "file": "nuclei.jsonl"
+    "file": "nuclei.jsonl",
+    "stderrFile": "nuclei-stats.txt"
   },
   "localOnly": true
 }

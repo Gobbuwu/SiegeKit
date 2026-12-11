@@ -51,3 +51,21 @@ func TestLists(t *testing.T) {
 		t.Error("unknown list accepted")
 	}
 }
+
+func TestCount(t *testing.T) {
+	for name, want := range map[string]int{
+		"seclists-common.txt": 4752,
+		"deployed.txt":        210,
+	} {
+		got, err := Count(name)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got != want {
+			t.Errorf("%s: Count = %d, want %d", name, got, want)
+		}
+	}
+	if _, err := Count("other.txt"); err == nil {
+		t.Error("unknown list accepted")
+	}
+}

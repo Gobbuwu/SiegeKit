@@ -106,6 +106,7 @@ func TestScanMountsDataReadOnly(t *testing.T) {
 			t.Errorf("scan spec %+v", s)
 		}
 		doc := `{"SchemaVersion":2,"ArtifactName":"/target"}`
+		write(t, s.OutDir, "trivy-log.txt", "")
 		return &sandbox.Result{Status: sandbox.Completed}, os.WriteFile(filepath.Join(s.OutDir, "trivy.json"), []byte(doc), 0o644)
 	}}
 	r, err := Run(context.Background(), f, []*manifest.Manifest{m}, o)

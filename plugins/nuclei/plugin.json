@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "nuclei",
   "name": "Nuclei checks for known issues",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Runs Nuclei's community templates for known vulnerabilities, exposed files and panels, and misconfigurations. Leaves out intrusive, denial-of-service, fuzzing, brute-force and default-login templates and out-of-band callbacks, so it also runs on deployed targets (ADR 0025).",
   "family": "dast",
   "mode": "active",
@@ -61,6 +61,8 @@
       "-c",
       "8",
       "-j",
+      "-stats",
+      "-sj",
       "-o",
       "{outdir}/nuclei.jsonl",
       "-etags",
@@ -70,6 +72,7 @@
   "output": {
     "format": "jsonl",
     "parser": "nuclei-jsonl",
-    "file": "nuclei.jsonl"
+    "file": "nuclei.jsonl",
+    "stderrFile": "nuclei-stats.txt"
   }
 }

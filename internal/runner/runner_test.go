@@ -64,6 +64,7 @@ func write(t *testing.T, dir, name, body string) {
 func TestRunConvertsReport(t *testing.T) {
 	f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
 		write(t, s.OutDir, "gitleaks.sarif", gitleaksSARIF)
+		write(t, s.OutDir, "gitleaks-log.txt", "")
 		return &sandbox.Result{Status: sandbox.Completed}, nil
 	}}
 	o := opts(t)
@@ -161,6 +162,7 @@ func TestRunContinuesAfterFailure(t *testing.T) {
 			return &sandbox.Result{Status: sandbox.TimedOut, ExitCode: -1, Stop: sandbox.StopTimeLimit, StopReason: "stopped after 30 seconds, its time limit"}, nil
 		}
 		write(t, s.OutDir, "gitleaks.sarif", gitleaksSARIF)
+		write(t, s.OutDir, "gitleaks-log.txt", "")
 		return &sandbox.Result{Status: sandbox.Completed}, nil
 	}}
 	ms := []*manifest.Manifest{builtin(t, "checkov"), builtin(t, "gitleaks")}
@@ -391,6 +393,7 @@ func TestRunSkipsPluginWithoutMatchingFiles(t *testing.T) {
 func TestRunSkipsGitPluginOutsideRepository(t *testing.T) {
 	f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
 		write(t, s.OutDir, "gitleaks-history.sarif", `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks"}},"results":[]}]}`)
+		write(t, s.OutDir, "gitleaks-log.txt", "10:00AM INF 0 commits scanned.\n")
 		return &sandbox.Result{Status: sandbox.Completed}, nil
 	}}
 	m := []*manifest.Manifest{builtin(t, "gitleaks-history")}
@@ -428,6 +431,7 @@ func TestRunNotesGitIgnoredFiles(t *testing.T) {
 {"ruleId":"generic-api-key","message":{"text":"found in config.py."},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"config.py"},"region":{"startLine":1}}}]}]}]}`
 	f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
 		write(t, s.OutDir, "gitleaks.sarif", sarif)
+		write(t, s.OutDir, "gitleaks-log.txt", "")
 		return &sandbox.Result{Status: sandbox.Completed}, nil
 	}}
 	for _, repo := range []bool{true, false} {
@@ -458,6 +462,7 @@ func TestRunReportsRepoIgnores(t *testing.T) {
 {"ruleId":"github-pat","message":{"text":"found"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"/target/a.py"},"region":{"startLine":1}}}],"suppressions":[{"kind":"inSource"}]}]}]}`
 	f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
 		write(t, s.OutDir, "gitleaks.sarif", suppressedSARIF)
+		write(t, s.OutDir, "gitleaks-log.txt", "")
 		return &sandbox.Result{Status: sandbox.Completed}, nil
 	}}
 	o := opts(t)
@@ -484,8 +489,9 @@ func TestRunMarksUnreadableFilesIncomplete(t *testing.T) {
 	f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
 		if strings.Contains(s.Image, "gitleaks") {
 			write(t, s.OutDir, "gitleaks.sarif", gitleaksSARIF)
+			write(t, s.OutDir, "gitleaks-log.txt", "")
 		} else {
-			write(t, s.OutDir, "bandit.json", `{"results":[],"errors":[]}`)
+			write(t, s.OutDir, "bandit.json", `{"results":[],"errors":[],"metrics":{}}`)
 		}
 		return &sandbox.Result{Status: sandbox.Completed}, nil
 	}}
@@ -841,7 +847,7 @@ func TestRunLanguages(t *testing.T) {
 		"gosec": report.Skip(report.CauseDeclined, "declined"),
 	}
 	f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
-		write(t, s.OutDir, "bandit.json", `{"results":[],"errors":[]}`)
+		write(t, s.OutDir, "bandit.json", `{"results":[],"errors":[],"metrics":{}}`)
 		return &sandbox.Result{Status: sandbox.Completed}, nil
 	}}
 	r, err := Run(context.Background(), f, []*manifest.Manifest{builtin(t, "bandit"), builtin(t, "gosec")}, o)

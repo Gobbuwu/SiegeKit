@@ -120,14 +120,28 @@ func FuzzSchemathesis(f *testing.F) {
 	}
 	f.Add(b)
 	f.Fuzz(func(t *testing.T, b []byte) {
-		fs, err := ToFindings(strings.NewReader(string(b)), opt)
+		res, err := Parse(strings.NewReader(string(b)), opt)
 		if err != nil {
 			return
 		}
-		for _, x := range fs {
+		for _, x := range res.Findings {
 			if !strings.HasPrefix(x.Location.URI, opt.Origin+opt.BasePath+"/") || strings.ContainsAny(x.Location.URI, " \t\r\n") || x.Fingerprint == "" {
 				t.Fatalf("%+v", x)
 			}
 		}
 	})
+}
+
+func TestParseIncompleteKeepsFindings(t *testing.T) {
+	in := `{"complete":false,"stop_reason":"max_failures","operations":{"selected":5,"tested":2,"skipped":1},"errors":[],"failures":[{"code":"ST101","title":"Server error","operations":["GET /items"]}]}`
+	res, err := Parse(strings.NewReader(in), opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Complete || res.StopReason != "max_failures" || res.Selected != 5 || res.Tested != 2 || res.Skipped != 1 {
+		t.Fatalf("got %+v", res)
+	}
+	if len(res.Findings) != 1 || res.Findings[0].RuleID != "ST101" {
+		t.Fatalf("findings = %+v", res.Findings)
+	}
 }

@@ -38,8 +38,10 @@ func TestToFindings(t *testing.T) {
 func TestRejects(t *testing.T) {
 	for name, doc := range map[string]string{
 		"not json":     "nope",
-		"no results":   `{"errors":[]}`,
-		"missing rule": `{"results":[{"filename":"a.py"}]}`,
+		"no results":   `{"errors":[],"metrics":{}}`,
+		"no errors":    `{"results":[],"metrics":{}}`,
+		"no metrics":   `{"errors":[],"results":[]}`,
+		"missing rule": `{"errors":[],"metrics":{},"results":[{"filename":"a.py"}]}`,
 	} {
 		if _, err := ToFindings(strings.NewReader(doc), Options{Plugin: "b", Family: "sast"}); err == nil {
 			t.Errorf("%s: expected error", name)
@@ -54,10 +56,34 @@ func TestRejects(t *testing.T) {
 	}
 }
 
+func TestParseErrors(t *testing.T) {
+	doc := `{"errors":[
+		{"filename":"/target/bad.py","reason":"syntax error while parsing AST from file\n\u001b[31mextra\u001b[0m"},
+		{"filename":"","reason":"could not open"}
+	],"metrics":{"_totals":{"nosec":0,"skipped_tests":0}},"results":[]}`
+	fs, errs, err := Parse(strings.NewReader(doc), Options{Plugin: "bandit", Family: "sast", MountPath: "/target"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs) != 0 {
+		t.Fatalf("got %d findings, want 0", len(fs))
+	}
+	if len(errs) != 2 {
+		t.Fatalf("got %d parse errors: %+v", len(errs), errs)
+	}
+	if errs[0].Path != "bad.py" || strings.Contains(errs[0].Reason, "\x1b") || strings.Contains(errs[0].Reason, "\n") || !strings.Contains(errs[0].Reason, "syntax error") {
+		t.Errorf("errs[0] = %+v", errs[0])
+	}
+	if errs[1].Path != "." || errs[1].Reason != "could not open" {
+		t.Errorf("errs[1] = %+v", errs[1])
+	}
+}
+
 func FuzzBandit(f *testing.F) {
 	f.Add([]byte(sample))
+	f.Add([]byte(`{"errors":[{"filename":"/target/bad.py","reason":"syntax error"}],"metrics":{},"results":[]}`))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		ToFindings(bytes.NewReader(b), Options{Plugin: "b", Family: "sast", MountPath: "/target"})
+		Parse(bytes.NewReader(b), Options{Plugin: "b", Family: "sast", MountPath: "/target"})
 	})
 }
 
@@ -69,10 +95,10 @@ func TestSuppressedCount(t *testing.T) {
 		report string
 		want   int
 	}{
-		{`{"results":[],"metrics":{"_totals":{"nosec":1,"skipped_tests":1}}}`, 2},
-		{`{"results":[]}`, 0},
-		{`{"results":[],"metrics":{"_totals":{"nosec":-5,"skipped_tests":3}}}`, 3},
-		{`{"results":[],"metrics":{"_totals":{"nosec":9223372036854775807,"skipped_tests":9223372036854775807}}}`, 2 << 30},
+		{`{"errors":[],"results":[],"metrics":{"_totals":{"nosec":1,"skipped_tests":1}}}`, 2},
+		{`{"errors":[],"results":[],"metrics":{}}`, 0},
+		{`{"errors":[],"results":[],"metrics":{"_totals":{"nosec":-5,"skipped_tests":3}}}`, 3},
+		{`{"errors":[],"results":[],"metrics":{"_totals":{"nosec":9223372036854775807,"skipped_tests":9223372036854775807}}}`, 2 << 30},
 	} {
 		n := -1
 		if _, err := ToFindings(strings.NewReader(tc.report), Options{Plugin: "bandit", Family: "sast", Suppressed: &n}); err != nil {

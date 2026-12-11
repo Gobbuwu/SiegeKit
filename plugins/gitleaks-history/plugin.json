@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "gitleaks-history",
   "name": "Gitleaks git history scan",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Finds secrets anywhere in the git history, including ones deleted later, and any committed environment file (.env, .env.local and similar; templates such as .env.example are allowed). Uses the same rules as the current-files scan: Gitleaks' rules or the repository's own .gitleaks.toml, plus SiegeKit's. Secret values are redacted by the tool and masked again by SiegeKit.",
   "family": "secrets",
   "mode": "passive",
@@ -40,6 +40,11 @@
       "--log-opts=--all",
       "--redact",
       "--no-banner",
+      "--no-color",
+      "--max-archive-depth",
+      "2",
+      "-l",
+      "debug",
       "--exit-code",
       "0",
       "--report-format",
@@ -57,7 +62,8 @@
   "output": {
     "format": "sarif",
     "parser": "sarif-gitleaks",
-    "file": "gitleaks-history.sarif"
+    "file": "gitleaks-history.sarif",
+    "stderrFile": "gitleaks-log.txt"
   },
   "repoIgnores": {
     "files": [

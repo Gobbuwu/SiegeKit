@@ -486,11 +486,46 @@
             }
           }
         },
+        "stdoutFile": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$",
+          "description": "Saves the tool's standard output to this file inside {outdir} for completeness or early-stop checks (ADR 0102). Mutually exclusive with output.stdout."
+        },
+        "stderrFile": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$",
+          "description": "Saves the tool's standard error to this file inside {outdir} for completeness or early-stop checks (ADR 0102). Mutually exclusive with output.stdout."
+        },
         "gitIgnoredNote": {
           "type": "boolean",
           "description": "Ends the message of each finding in a file that git ignores and does not track with \"This file is git-ignored: not committed.\" The severity stays (ADR 0068). Only for secrets plugins whose only target is repo, without requiresGit."
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "stdout"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "stdoutFile"
+                  ]
+                },
+                {
+                  "required": [
+                    "stderrFile"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
     },
     "requiresGit": {
       "type": "boolean",

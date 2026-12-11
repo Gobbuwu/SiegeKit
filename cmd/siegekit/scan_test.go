@@ -128,7 +128,10 @@ var emptySARIF = fakeExec(func(s sandbox.Spec) (*sandbox.Result, error) {
 	if err := os.WriteFile(filepath.Join(s.OutDir, "grype.json"), []byte(`{"matches":[]}`), 0o644); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(s.OutDir, "bandit.json"), []byte(`{"results":[]}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(s.OutDir, "bandit.json"), []byte(`{"errors":[],"metrics":{},"results":[]}`), 0o644); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(s.OutDir, "results_json.json"), []byte(`{"passed":0,"failed":0,"skipped":0,"parsing_errors":0}`), 0o644); err != nil {
 		return nil, err
 	}
 	if s.StdoutFile != "" { // gosec's JSON on stdout: no package skipped (ADR 0040)
@@ -136,8 +139,12 @@ var emptySARIF = fakeExec(func(s sandbox.Spec) (*sandbox.Result, error) {
 			return nil, err
 		}
 	}
-	if s.StderrFile != "" { // gosec's log: no SSA skipped (ADR 0066)
-		if err := os.WriteFile(filepath.Join(s.OutDir, s.StderrFile), nil, 0o644); err != nil {
+	if s.StderrFile != "" {
+		content := ""
+		if s.StderrFile == "gitleaks-log.txt" {
+			content = "10:00AM INF 0 commits scanned.\n"
+		}
+		if err := os.WriteFile(filepath.Join(s.OutDir, s.StderrFile), []byte(content), 0o644); err != nil {
 			return nil, err
 		}
 	}

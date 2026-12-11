@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "checkov",
   "name": "Checkov infrastructure-as-code scan",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Checks Dockerfiles, Kubernetes, Terraform, CloudFormation, Helm and GitHub Actions files for insecure settings. Runs offline; secret scanning is left to gitleaks.",
   "family": "iac",
   "mode": "passive",
@@ -45,6 +45,8 @@
       "--compact",
       "--output",
       "sarif",
+      "--output",
+      "json",
       "--output-file-path",
       "{outdir}"
     ]

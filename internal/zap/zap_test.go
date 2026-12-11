@@ -1,0 +1,86 @@
+package zap
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
+
+func TestReadStatus(t *testing.T) {
+	limits := DurationLimits{SpiderMins: 5, PassiveWaitMins: 5, ActiveScanMins: 30}
+
+	t.Run("clean run", func(t *testing.T) {
+		stats := `{"@programName":"ZAP","statistics":{"stats.ascan.stopped":0,"automation.spider.urls.added":12},"afPlanErrors":[],"afPlanWarns":[]}`
+		out := "Job spider started\nJob spider finished, time taken: 00:00:08\nJob passiveScan-wait started\nJob passiveScan-wait finished, time taken: 00:00:02\nJob report finished, time taken: 00:00:01\n"
+		st, err := ReadStatus(strings.NewReader(stats), strings.NewReader(out), limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Stopped || len(st.PlanErrors) != 0 {
+			t.Fatalf("got %+v", st)
+		}
+	})
+
+	t.Run("active scan stopped stat", func(t *testing.T) {
+		stats := `{"statistics":{"stats.ascan.stopped":1},"afPlanErrors":[]}`
+		st, err := ReadStatus(strings.NewReader(stats), strings.NewReader(""), limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.Stopped || !strings.Contains(st.Reason, "active scan") {
+			t.Fatalf("got %+v", st)
+		}
+	})
+
+	t.Run("spider job terminated", func(t *testing.T) {
+		stats := `{"statistics":{},"afPlanErrors":[]}`
+		out := "Job spider started\nJob spider terminated\nJob spider finished, time taken: 00:05:00\n"
+		st, err := ReadStatus(strings.NewReader(stats), strings.NewReader(out), limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.Stopped || !strings.Contains(st.Reason, "spider") {
+			t.Fatalf("got %+v", st)
+		}
+	})
+
+	t.Run("passiveScan-wait reached maxDuration", func(t *testing.T) {
+		stats := `{"statistics":{},"afPlanErrors":[]}`
+		out := "Job passiveScan-wait started\nJob passiveScan-wait finished, time taken: 00:05:01\n"
+		st, err := ReadStatus(strings.NewReader(stats), strings.NewReader(out), limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.Stopped || !strings.Contains(st.Reason, "passiveScan-wait") {
+			t.Fatalf("got %+v", st)
+		}
+	})
+
+	t.Run("plan errors", func(t *testing.T) {
+		stats := `{"statistics":{},"afPlanErrors":["Failed to access URL \u001b[31mbad\u001b[0m"]}`
+		st, err := ReadStatus(strings.NewReader(stats), nil, limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(st.PlanErrors) != 1 || strings.Contains(st.PlanErrors[0], "\x1b") {
+			t.Fatalf("got %+v", st)
+		}
+	})
+
+	t.Run("malformed stats JSON", func(t *testing.T) {
+		if _, err := ReadStatus(strings.NewReader("{"), nil, limits); err == nil {
+			t.Fatal("expected error")
+		}
+		if _, err := ReadStatus(strings.NewReader(`{}`), nil, limits); err == nil {
+			t.Fatal("expected error for missing statistics object")
+		}
+	})
+}
+
+func FuzzZAPStats(f *testing.F) {
+	f.Add([]byte(`{"statistics":{"stats.ascan.stopped":0},"afPlanErrors":[]}`), []byte("Job spider finished, time taken: 00:00:05\n"))
+	f.Add([]byte(`{"statistics":{"stats.ascan.stopped":1}}`), []byte("Job spider terminated\n"))
+	f.Fuzz(func(t *testing.T, stats, out []byte) {
+		_, _ = ReadStatus(bytes.NewReader(stats), bytes.NewReader(out), DurationLimits{SpiderMins: 5, PassiveWaitMins: 5, ActiveScanMins: 30})
+	})
+}

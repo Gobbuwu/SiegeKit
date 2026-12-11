@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "zap-active",
   "name": "ZAP attack scan (local targets only)",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Crawls the target and runs ZAP's active scan rules, which send attack payloads (SQL injection, cross-site scripting, path traversal and others) and can change data. Runs only on local targets. Passive results come from the zap plugin.",
   "family": "dast",
   "mode": "active",
@@ -101,6 +101,18 @@
             "reportDir": "/out",
             "reportFile": "zap"
           }
+        },
+        {
+          "type": "report",
+          "sections": [
+            "statistics",
+            "afstate"
+          ],
+          "parameters": {
+            "template": "traditional-json-plus",
+            "reportDir": "/out",
+            "reportFile": "zap-stats"
+          }
         }
       ]
     },
@@ -109,7 +121,8 @@
   "output": {
     "format": "sarif",
     "parser": "sarif-zap",
-    "file": "zap.json"
+    "file": "zap.json",
+    "stdoutFile": "zap-out.txt"
   },
   "localOnly": true
 }
