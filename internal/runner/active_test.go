@@ -434,9 +434,37 @@ func findsPlanted(t *testing.T, filesRoot string, ids ...string) {
 			if p.Completeness() != report.Complete {
 				t.Errorf("ffuf completeness = %q, want %q", p.Completeness(), report.Complete)
 			}
-		case "zap", "zap-active", "nuclei":
+		case "zap":
 			if p.Completeness() != report.NotProven {
 				t.Errorf("%s completeness = %q, want %q", p.ID, p.Completeness(), report.NotProven)
+			}
+		case "zap-active":
+			t.Logf("zap-active gaps: %+v", p.Gaps())
+			if p.Completeness() != report.WithGaps {
+				t.Errorf("zap-active completeness = %q, want %q", p.Completeness(), report.WithGaps)
+			}
+			wantDOMXSS := report.Gap{Cause: report.GapNotRun, Path: "rule 40026 (Cross Site Scripting (DOM Based))", Detail: "skipped"}
+			if !slices.Contains(p.Gaps(), wantDOMXSS) {
+				t.Errorf("zap-active gaps = %+v, want %+v", p.Gaps(), wantDOMXSS)
+			}
+			for _, g := range p.Gaps() {
+				if g.Detail == "never started" {
+					t.Errorf("zap-active default rule unexpectedly never started: %+v", g)
+				}
+			}
+		case "nuclei":
+			t.Logf("nuclei gaps: %+v", p.Gaps())
+			if p.GapCount() > 0 {
+				if p.Completeness() != report.WithGaps {
+					t.Errorf("nuclei completeness = %q, want %q", p.Completeness(), report.WithGaps)
+				}
+				for _, g := range p.Gaps() {
+					if g.Cause != report.GapNotRun {
+						t.Errorf("nuclei gap cause = %q, want %q: %+v", g.Cause, report.GapNotRun, g)
+					}
+				}
+			} else if p.Completeness() != report.NotProven {
+				t.Errorf("nuclei completeness = %q, want %q", p.Completeness(), report.NotProven)
 			}
 		}
 		if min, ok := vulnAppMinRequests[p.ID]; !ok {

@@ -489,9 +489,15 @@ func goldenText(t *testing.T, code int, stdout, stderr, data string, notTested b
 		if err := json.Unmarshal(raw, &r); err != nil {
 			t.Fatal(err)
 		}
+		if nt, ok := r["notTested"].([]any); !ok || len(nt) == 0 {
+			t.Fatalf("report.json missing non-empty notTested: %v", r["notTested"])
+		}
 		delete(r, "started")
 		delete(r, "finished")
 		delete(r, "environment")
+		if !notTested {
+			delete(r, "notTested")
+		}
 		j, err := json.MarshalIndent(r, "", "  ")
 		if err != nil {
 			t.Fatal(err)

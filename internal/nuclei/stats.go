@@ -19,10 +19,12 @@ const MaxStatsLine = 1 << 20
 // Stats holds the completion and stop signals read from Nuclei v3.11.1's
 // stderr output when run with -stats -sj (ADR 0067, ADR 0102).
 type Stats struct {
-	Requests           uint64
-	Total              uint64
-	HasStats           bool
-	TargetUnresponsive bool
+	Requests              uint64
+	Total                 uint64
+	HasStats              bool
+	TargetUnresponsive    bool
+	RuntimeErrorTemplates int
+	SyntaxErrorTemplates  int
 }
 
 type statsLine struct {
@@ -42,6 +44,12 @@ func ReadStats(r io.Reader) (Stats, error) {
 		if strings.Contains(clean, "from target list as found unresponsive") {
 			out.TargetUnresponsive = true
 		}
+		if n, ok := parseTemplateErrorCount(clean, " templates with runtime error"); ok {
+			out.RuntimeErrorTemplates = n
+		}
+		if n, ok := parseTemplateErrorCount(clean, " templates with syntax error"); ok {
+			out.SyntaxErrorTemplates = n
+		}
 		if strings.HasPrefix(clean, "{") && strings.HasSuffix(clean, "}") {
 			var s statsLine
 			if json.Unmarshal([]byte(clean), &s) == nil && len(s.Requests) > 0 && len(s.Total) > 0 {
@@ -60,6 +68,27 @@ func ReadStats(r io.Reader) (Stats, error) {
 		return Stats{}, fmt.Errorf("read Nuclei stats: %w", err)
 	}
 	return out, nil
+}
+
+func parseTemplateErrorCount(clean, suffix string) (int, bool) {
+	rest, ok := strings.CutPrefix(clean, "[WRN] Found ")
+	if !ok {
+		return 0, false
+	}
+	numStr, _, ok := strings.Cut(rest, suffix)
+	if !ok || numStr == "" {
+		return 0, false
+	}
+	for i := range len(numStr) {
+		if numStr[i] < '0' || numStr[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(numStr)
+	if err != nil || n <= 0 || n > 1_000_000 {
+		return 0, false
+	}
+	return n, true
 }
 
 func parseUint(raw json.RawMessage) (uint64, bool) {

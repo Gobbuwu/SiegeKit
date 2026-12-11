@@ -103,6 +103,7 @@ Each significant design decision is recorded as a short ADR before code is writt
 | [0100](0100-opengrep-plugin.md) | Opengrep `v2.1.0` built-in plugin (Apache-2.0 JS/TS + `LLM05` rules + `mobsfscan` `1.2.0` pure-LGPL Semgrep rules), `Artifact.File`, SARIF `defaultConfiguration.level`, and detected vs analyzed language reporting (amends 0009, 0024, 0033) | Accepted |
 | [0101](0101-opengrep-community-rules.md) | Opt-in `opengrep-community` plugin (`opengrep-rules`), manifest `optIn`, and dedicated Commons Clause license acceptance never implied by `--yes` (amends 0004, 0012, 0016, 0100) | Accepted |
 | [0102](0102-tool-completeness-signals.md) | Tool completeness signals, skipped-file gaps, and early-stop detection across Bandit, Checkov, Trivy, Gitleaks, ZAP, Nuclei, Schemathesis, and ffuf (`StopToolLimit`, `GapBinary`, `GapSymlink`, manifest `stdoutFile`/`stderrFile`; ADR 0067 Build PR 2, amends 0007, 0043, 0067) | Accepted |
+| [0103](0103-peak-limits-and-rules-not-run.md) | Measured `80%` peak memory/process gate bar (`knownanswers.Compare`), Nuclei `2256 MiB` (`1.5×` peak), `notTested` in `report.json`, and `GapNotRun` (`not-run`) for ZAP, Schemathesis (`--report-junit-path`), and Nuclei (ADR 0067 Build PRs 3 & 4, amends 0067) | Accepted |
 
 ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 

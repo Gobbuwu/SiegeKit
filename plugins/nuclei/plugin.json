@@ -34,7 +34,7 @@
   },
   "resources": {
     "cpus": 2,
-    "memoryMiB": 2048,
+    "memoryMiB": 2256,
     "gpu": "none",
     "timeoutSeconds": 2700,
     "maxTimeoutSeconds": 3600

@@ -6,11 +6,14 @@
 package zap
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -31,6 +34,75 @@ const MaxOutLine = 1 << 20
 // MaxPlanErrors caps the number of Automation Framework plan errors returned.
 const MaxPlanErrors = 50
 
+// MaxSkippedRules caps the number of skipped/unstarted active scan rules returned.
+const MaxSkippedRules = 500
+
+// SkippedRule names a ZAP active scan rule that was skipped or never started
+// during an active scan (ADR 0067, ADR 0103).
+type SkippedRule struct {
+	ID     int
+	Name   string
+	Reason string
+}
+
+// defaultActiveRules lists the 52 default-enabled active scan rules shipped in
+// pinned docker.io/zaproxy/zap-stable@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af
+// (ZAP 2.17.0 with ascanrules add-ons).
+var defaultActiveRules = map[int]string{
+	0:     "Directory Browsing",
+	6:     "Path Traversal",
+	7:     "Remote File Inclusion",
+	10045: "Source Code Disclosure - /WEB-INF Folder",
+	10047: "HTTPS Content Available via HTTP",
+	10048: "Remote Code Execution - Shell Shock",
+	10058: "GET for POST",
+	10104: "User Agent Fuzzer",
+	10106: "HTTP Only Site",
+	20015: "Heartbleed OpenSSL Vulnerability",
+	20017: "Source Code Disclosure - CVE-2012-1823",
+	20018: "Remote Code Execution - CVE-2012-1823",
+	20019: "External Redirect",
+	30001: "Buffer Overflow",
+	30002: "Format String Error",
+	40003: "CRLF Injection",
+	40008: "Parameter Tampering",
+	40009: "Server Side Include",
+	40012: "Cross Site Scripting (Reflected)",
+	40014: "Cross Site Scripting (Persistent)",
+	40016: "Cross Site Scripting (Persistent) - Prime",
+	40017: "Cross Site Scripting (Persistent) - Spider",
+	40018: "SQL Injection",
+	40019: "SQL Injection - MySQL (Time Based)",
+	40020: "SQL Injection - Hypersonic SQL (Time Based)",
+	40021: "SQL Injection - Oracle (Time Based)",
+	40022: "SQL Injection - PostgreSQL (Time Based)",
+	40026: "Cross Site Scripting (DOM Based)",
+	40027: "SQL Injection - MsSQL (Time Based)",
+	40028: "ELMAH Information Leak",
+	40029: "Trace.axd Information Leak",
+	40032: ".htaccess Information Leak",
+	40034: ".env Information Leak",
+	40035: "Hidden File Finder",
+	40042: "Spring Actuator Information Leak",
+	40043: "Log4Shell",
+	40044: "Exponential Entity Expansion (Billion Laughs Attack)",
+	40045: "Spring4Shell",
+	40048: "Remote Code Execution (React2Shell)",
+	50000: "Script Active Scan Rules",
+	90017: "XSLT Injection",
+	90019: "Server Side Code Injection",
+	90020: "Remote OS Command Injection",
+	90021: "XPath Injection",
+	90023: "XML External Entity Attack",
+	90024: "Generic Padding Oracle",
+	90026: "SOAP Action Spoofing",
+	90029: "SOAP XML Injection",
+	90034: "Cloud Metadata Potentially Exposed",
+	90035: "Server Side Template Injection",
+	90036: "Server Side Template Injection (Blind)",
+	90037: "Remote OS Command Injection (Time Based)",
+}
+
 // DurationLimits are the configured minute caps of ZAP's Automation Framework
 // jobs from the plugin manifest.
 type DurationLimits struct {
@@ -39,11 +111,15 @@ type DurationLimits struct {
 	ActiveScanMins  int
 }
 
-// Status holds the early-stop and plan-error signals extracted from a ZAP run.
+// Status holds the early-stop, plan-error, and rule-skip signals extracted
+// from a ZAP run.
 type Status struct {
-	Stopped    bool
-	Reason     string
-	PlanErrors []string
+	Stopped        bool
+	Reason         string
+	PlanErrors     []string
+	SkippedRules   []SkippedRule
+	ReqBodyTooBig  int64
+	RespBodyTooBig int64
 }
 
 type statsDoc struct {
@@ -88,6 +164,65 @@ func ReadStatus(statsReader, outReader io.Reader, limits DurationLimits) (Status
 			st.Stopped = true
 			st.Reason = "ZAP active scan stopped before finishing all rules"
 		}
+	}
+	if raw, ok := doc.Statistics["stats.pscan.reqBodyTooBig"]; ok {
+		if n, ok := parseInt64(raw); ok && n > 0 {
+			st.ReqBodyTooBig = n
+		}
+	}
+	if raw, ok := doc.Statistics["stats.pscan.respBodyTooBig"]; ok {
+		if n, ok := parseInt64(raw); ok && n > 0 {
+			st.RespBodyTooBig = n
+		}
+	}
+	skippedIDs := map[int]bool{}
+	for k, raw := range doc.Statistics {
+		mid, ok := strings.CutPrefix(k, "stats.ascan.")
+		if !ok {
+			continue
+		}
+		idStr, ok := strings.CutSuffix(mid, ".skipped")
+		if !ok {
+			continue
+		}
+		id, err := strconv.Atoi(idStr)
+		if err != nil || id < 0 || id > 1_000_000_000 || idStr != strconv.Itoa(id) || skippedIDs[id] {
+			continue
+		}
+		if n, ok := parseInt64(raw); ok && n > 0 {
+			skippedIDs[id] = true
+			st.SkippedRules = append(st.SkippedRules, SkippedRule{
+				ID:     id,
+				Name:   defaultActiveRules[id],
+				Reason: "skipped",
+			})
+		}
+	}
+	if raw, ok := doc.Statistics["stats.ascan.started"]; ok {
+		if n, ok := parseInt64(raw); ok && n > 0 {
+			for id, name := range defaultActiveRules {
+				if skippedIDs[id] {
+					continue
+				}
+				startedKey := fmt.Sprintf("stats.ascan.%d.started", id)
+				if sraw, ok := doc.Statistics[startedKey]; ok {
+					if sn, ok := parseInt64(sraw); ok && sn > 0 {
+						continue
+					}
+				}
+				st.SkippedRules = append(st.SkippedRules, SkippedRule{
+					ID:     id,
+					Name:   name,
+					Reason: "never started",
+				})
+			}
+		}
+	}
+	slices.SortFunc(st.SkippedRules, func(a, b SkippedRule) int {
+		return cmp.Compare(a.ID, b.ID)
+	})
+	if len(st.SkippedRules) > MaxSkippedRules {
+		st.SkippedRules = st.SkippedRules[:MaxSkippedRules]
 	}
 	if outReader != nil && !st.Stopped {
 		if err := readStdout(outReader, limits, &st); err != nil {
@@ -160,7 +295,10 @@ func parseInt64(raw json.RawMessage) (int64, bool) {
 	}
 	var f float64
 	if json.Unmarshal(raw, &f) == nil {
-		return int64(f), true
+		if !math.IsNaN(f) && !math.IsInf(f, 0) && f >= math.MinInt64 && f < 9223372036854775808.0 && math.Trunc(f) == f {
+			return int64(f), true
+		}
+		return 0, false
 	}
 	var s string
 	if json.Unmarshal(raw, &s) == nil {

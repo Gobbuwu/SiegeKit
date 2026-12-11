@@ -314,6 +314,33 @@ func TestActiveCompletenessSignals(t *testing.T) {
 		}
 	})
 
+	t.Run("zap skipped rules and passive oversized bodies recorded as gaps", func(t *testing.T) {
+		za := builtin(t, "zap-active")
+		r, err := RunURL(context.Background(), func(_ context.Context, sp sandbox.Spec, _ egress.Config) (*ActiveResult, error) {
+			write(t, sp.OutDir, "zap.json", zapReport)
+			write(t, sp.OutDir, "zap-stats.json", `{"statistics":{"stats.ascan.40026.skipped":1,"stats.ascan.99999.skipped":2,"stats.pscan.reqBodyTooBig":4,"stats.pscan.respBodyTooBig":12},"afPlanErrors":[]}`)
+			write(t, sp.OutDir, "zap-out.txt", "Job activeScan finished, time taken: 00:01:00\n")
+			return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 10}}, nil
+		}, []*manifest.Manifest{za}, urlOpts(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := r.Plugins[0]
+		wantGaps := []report.Gap{
+			{Cause: report.GapNotRun, Path: "rule 40026 (Cross Site Scripting (DOM Based))", Detail: "skipped"},
+			{Cause: report.GapNotRun, Path: "rule 99999", Detail: "skipped"},
+			{Cause: report.GapTooLarge, Path: "oversized request body(s)", Detail: "ZAP skipped 4 passive rule check(s) over its body size limit"},
+			{Cause: report.GapTooLarge, Path: "oversized response body(s)", Detail: "ZAP skipped 12 passive rule check(s) over its body size limit"},
+		}
+		if p.Status() != report.Ran || p.Completeness() != report.WithGaps || !slices.Equal(p.Gaps(), wantGaps) {
+			t.Fatalf("got status=%s comp=%s gaps=%+v, want %+v", p.Status(), p.Completeness(), p.Gaps(), wantGaps)
+		}
+		ledger := report.BuildLedger(r, "http://app.test:8000/", nil)
+		if err := report.ValidateLedger(r, ledger); err != nil {
+			t.Fatalf("ValidateLedger: %v", err)
+		}
+	})
+
 	t.Run("nuclei stats complete, tool-limit, unresponsive, missing", func(t *testing.T) {
 		m := builtin(t, "nuclei")
 		opt := urlOpts(t)
@@ -356,32 +383,123 @@ func TestActiveCompletenessSignals(t *testing.T) {
 		}
 	})
 
-	t.Run("schemathesis complete, skipped not-proven, incomplete keeps findings", func(t *testing.T) {
+	t.Run("nuclei template runtime and syntax errors recorded as not-run gaps", func(t *testing.T) {
+		m := builtin(t, "nuclei")
+		opt := urlOpts(t)
+		opt.FilesRoot = installed(t, m)
+		r, err := RunURL(context.Background(), func(_ context.Context, sp sandbox.Spec, _ egress.Config) (*ActiveResult, error) {
+			write(t, sp.OutDir, "nuclei.jsonl", `{"template-id":"x","matched-at":"http://app.test:8000/","info":{"severity":"low"}}`+"\n")
+			write(t, sp.OutDir, "nuclei-stats.txt",
+				"[WRN] Found 262 templates with runtime error (use -validate flag for further examination)\n"+
+					"[WRN] Found 3 templates with syntax error (use -validate flag for further examination)\n"+
+					`{"requests":"100","total":"100","percent":"100"}`+"\n")
+			return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 10}}, nil
+		}, []*manifest.Manifest{m}, opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := r.Plugins[0]
+		wantGaps := []report.Gap{
+			{Cause: report.GapNotRun, Path: "262 template(s)", Detail: "template failed at runtime (Nuclei names no template ID)"},
+			{Cause: report.GapNotRun, Path: "3 template(s)", Detail: "template syntax error (Nuclei names no template ID)"},
+		}
+		if p.Status() != report.Ran || p.Completeness() != report.WithGaps || p.GapCount() != 2 || !slices.Equal(p.Gaps(), wantGaps) {
+			t.Fatalf("got status=%s comp=%s count=%d gaps=%+v", p.Status(), p.Completeness(), p.GapCount(), p.Gaps())
+		}
+		ledger := report.BuildLedger(r, "http://app.test:8000/", nil)
+		if err := report.ValidateLedger(r, ledger); err != nil {
+			t.Fatalf("ValidateLedger: %v", err)
+		}
+	})
+
+	t.Run("schemathesis complete, skipped junit gaps, fallback, corrupt junit, incomplete", func(t *testing.T) {
 		m := builtin(t, "schemathesis")
 		opt := urlOpts(t)
-		opt.OpenAPI = &openapi.Spec{Data: []byte(`{"openapi":"3.0.3","servers":[{"url":"/api"}],"paths":{}}`), Format: "json", Source: "spec.json"}
+		opt.OpenAPI = &openapi.Spec{
+			Data:   []byte(`{"openapi":"3.0.3","servers":[{"url":"/api"}],"paths":{"/a":{"get":{}},"/orders":{"post":{}},"/orders/{id}":{"delete":{}}}}`),
+			Format: "json",
+			Source: "spec.json",
+		}
 		for name, tc := range map[string]struct {
-			doc        string
-			wantStatus report.Status
-			wantStop   report.Stop
-			wantComp   report.Completeness
+			doc          string
+			junit        string
+			writeJUnit   bool
+			symlinkJUnit bool
+			wantStatus   report.Status
+			wantStop     report.Stop
+			wantComp     report.Completeness
+			wantGaps     []report.Gap
+			wantReason   string
 		}{
 			"complete": {
-				`{"complete":true,"operations":{"selected":2,"tested":2,"skipped":0},"errors":[],"failures":[{"code":"ST101","title":"Server error","operations":["GET /a"]}]}`,
-				report.Ran, "", report.Complete,
+				doc:        `{"complete":true,"operations":{"selected":2,"tested":2,"skipped":0},"errors":[],"failures":[{"code":"ST101","title":"Server error","operations":["GET /a"]}]}`,
+				wantStatus: report.Ran, wantComp: report.Complete,
 			},
-			"skipped stays not-proven": {
-				`{"complete":true,"operations":{"selected":2,"tested":1,"skipped":1},"errors":[],"failures":[{"code":"ST101","title":"Server error","operations":["GET /a"]}]}`,
-				report.Ran, "", report.NotProven,
+			"skipped with junit names routes and updates ledger": {
+				doc:        `{"complete":true,"operations":{"selected":3,"tested":1,"skipped":2,"skip_reasons":["No examples"]},"errors":[],"failures":[{"code":"ST101","title":"Server error","operations":["GET /a"]}]}`,
+				junit:      `<testsuites><testsuite><testcase name="POST /orders"><skipped type="skipped">No examples</skipped></testcase><testcase name="DELETE /orders/{id}"><skipped type="skipped"/></testcase><testcase name="GET /a"/></testsuite></testsuites>`,
+				writeJUnit: true,
+				wantStatus: report.Ran, wantComp: report.WithGaps,
+				wantGaps: []report.Gap{
+					{Cause: report.GapNotRun, Path: "/api/orders", Detail: "POST (No examples)"},
+					{Cause: report.GapNotRun, Path: "/api/orders/{id}", Detail: "DELETE"},
+				},
+			},
+			"skipped summary fallback when junit lists fewer": {
+				doc:        `{"complete":true,"operations":{"selected":3,"tested":1,"skipped":2,"skip_reasons":["No examples"]},"errors":[],"failures":[{"code":"ST101","title":"Server error","operations":["GET /a"]}]}`,
+				junit:      `<testsuites/>`,
+				writeJUnit: true,
+				wantStatus: report.Ran, wantComp: report.WithGaps,
+				wantGaps: []report.Gap{
+					{Cause: report.GapNotRun, Path: "2 operation(s)", Detail: "No examples"},
+				},
+			},
+			"corrupt junit fails check and keeps findings": {
+				doc:        `{"complete":true,"operations":{"selected":2,"tested":1,"skipped":1,"skip_reasons":["No examples"]},"errors":[],"failures":[{"code":"ST101","title":"Server error","operations":["GET /a"]}]}`,
+				junit:      `<<<corrupt`,
+				writeJUnit: true,
+				wantStatus: report.Failed,
+				wantReason: "Schemathesis's JUnit report",
+				wantGaps: []report.Gap{
+					{Cause: report.GapNotRun, Path: "1 operation(s)", Detail: "No examples"},
+				},
+			},
+			"missing junit fails check and keeps findings": {
+				doc:        `{"complete":true,"operations":{"selected":2,"tested":1,"skipped":1,"skip_reasons":["No examples"]},"errors":[],"failures":[{"code":"ST101","title":"Server error","operations":["GET /a"]}]}`,
+				writeJUnit: false,
+				wantStatus: report.Failed,
+				wantReason: "Schemathesis's JUnit report",
+				wantGaps: []report.Gap{
+					{Cause: report.GapNotRun, Path: "1 operation(s)", Detail: "No examples"},
+				},
+			},
+			"symlinked junit refused and keeps findings": {
+				doc:          `{"complete":true,"operations":{"selected":2,"tested":1,"skipped":1,"skip_reasons":["No examples"]},"errors":[],"failures":[{"code":"ST101","title":"Server error","operations":["GET /a"]}]}`,
+				symlinkJUnit: true,
+				wantStatus:   report.Failed,
+				wantReason:   "Schemathesis's JUnit report",
+				wantGaps: []report.Gap{
+					{Cause: report.GapNotRun, Path: "1 operation(s)", Detail: "No examples"},
+				},
 			},
 			"stopped early keeps findings": {
-				`{"complete":false,"stop_reason":"max_failures","operations":{"selected":5,"tested":2,"skipped":0},"errors":[],"failures":[{"code":"ST101","title":"Server error","operations":["GET /a"]}]}`,
-				report.Failed, report.StopToolLimit, "",
+				doc:        `{"complete":false,"stop_reason":"max_failures","operations":{"selected":5,"tested":2,"skipped":0},"errors":[],"failures":[{"code":"ST101","title":"Server error","operations":["GET /a"]}]}`,
+				wantStatus: report.Failed, wantStop: report.StopToolLimit,
 			},
 		} {
 			t.Run(name, func(t *testing.T) {
 				r, err := RunURL(context.Background(), func(_ context.Context, sp sandbox.Spec, _ egress.Config) (*ActiveResult, error) {
 					write(t, sp.OutDir, "schemathesis.json", tc.doc)
+					if tc.writeJUnit {
+						write(t, sp.OutDir, "schemathesis-junit.xml", tc.junit)
+					}
+					if tc.symlinkJUnit {
+						target := filepath.Join(sp.OutDir, "real.xml")
+						write(t, sp.OutDir, "real.xml", `<testsuites/>`)
+						if err := os.Symlink(target, filepath.Join(sp.OutDir, "schemathesis-junit.xml")); err != nil {
+							t.Fatal(err)
+						}
+					}
 					return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed, ExitCode: 1}, Stats: egress.Stats{Requests: 10}}, nil
 				}, []*manifest.Manifest{m}, opt)
 				if err != nil {
@@ -390,6 +508,35 @@ func TestActiveCompletenessSignals(t *testing.T) {
 				p := r.Plugins[0]
 				if p.Status() != tc.wantStatus || p.Stop() != tc.wantStop || p.Completeness() != tc.wantComp || len(r.Findings) != 1 {
 					t.Fatalf("got status=%s stop=%s comp=%s reason=%q findings=%d", p.Status(), p.Stop(), p.Completeness(), p.Reason(), len(r.Findings))
+				}
+				if tc.wantReason != "" && !strings.Contains(p.Reason(), tc.wantReason) {
+					t.Fatalf("reason = %q, want substring %q", p.Reason(), tc.wantReason)
+				}
+				if !slices.Equal(p.Gaps(), tc.wantGaps) {
+					t.Fatalf("gaps = %+v, want %+v", p.Gaps(), tc.wantGaps)
+				}
+				if name == "skipped with junit names routes and updates ledger" {
+					events := []report.RouteEvent{
+						{Method: "POST", Path: "/api/orders", Source: report.SourceOpenAPI},
+						{Method: "DELETE", Path: "/api/orders/{id}", Source: report.SourceOpenAPI},
+					}
+					ledger := report.BuildLedger(r, "http://app.test:8000/", events)
+					if err := report.ValidateLedger(r, ledger); err != nil {
+						t.Fatalf("ValidateLedger: %v", err)
+					}
+					foundUntested := false
+					for _, rt := range ledger.Routes {
+						if rt.Method == "POST" && rt.Path == "/api/orders" {
+							for _, ck := range rt.Checks {
+								if ck.Check == "schemathesis" && ck.Status == report.RouteUntested && ck.Cause == string(report.GapNotRun) {
+									foundUntested = true
+								}
+							}
+						}
+					}
+					if !foundUntested {
+						t.Fatalf("POST /api/orders not marked untested (not-run) in ledger: %+v", ledger.Routes)
+					}
 				}
 			})
 		}

@@ -20,6 +20,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/runner"
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
 	"github.com/Gobbuwu/SiegeKit/internal/store"
+	"github.com/Gobbuwu/SiegeKit/internal/urlcheck"
 	"github.com/Gobbuwu/SiegeKit/plugins"
 )
 
@@ -187,10 +188,16 @@ func TestScan(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(reports, "ledger.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("directory scan must not write ledger.json, got err=%v", err)
 	}
-	var r struct{ Findings []any }
+	var r struct {
+		Findings  []any
+		NotTested []string `json:"notTested"`
+	}
 	b, _ := os.ReadFile(filepath.Join(reports, "report.json"))
 	if err := json.Unmarshal(b, &r); err != nil || r.Findings == nil {
 		t.Errorf("findings must be an empty list, got %s", b)
+	}
+	if want := report.NotTested(urlcheck.NotTested()); !slices.Equal(r.NotTested, want) {
+		t.Errorf("report.json notTested = %v, want %v", r.NotTested, want)
 	}
 }
 

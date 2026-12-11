@@ -147,12 +147,15 @@ const (
 	// GapObjectGone: a write replay not sent because account A's page no
 	// longer shows the object it names (ADR 0092).
 	GapObjectGone GapCause = "object-gone"
+	// GapNotRun: a rule, template or API operation the tool skipped or
+	// could not run (ADR 0067).
+	GapNotRun GapCause = "not-run"
 )
 
 // GapCauses lists every gap cause, for documentation and tests.
 var GapCauses = []GapCause{
 	GapTooLarge, GapTooDeep, GapNotParsed, GapOverLimit,
-	GapNoAnswer, GapBinary, GapSymlink, GapObjectGone,
+	GapNoAnswer, GapBinary, GapSymlink, GapObjectGone, GapNotRun,
 }
 
 // Gap is one thing a check could not read.
@@ -298,9 +301,9 @@ type Run struct {
 	// scans (never serialized into report.json; written separately to
 	// sbom.cdx.json, ADR 0099).
 	SBOM []byte `json:"-"`
-	// NotTested is the HTML report's list of what was not tested; the
-	// writer of the reports sets it (NotTested).
-	NotTested []string `json:"-"`
+	// NotTested lists what SiegeKit does not test, for report.json and
+	// report.html; the writer of the reports sets it (NotTested, ADR 0067).
+	NotTested []string `json:"notTested,omitempty"`
 }
 
 // Languages summarizes repository languages detected versus those covered by

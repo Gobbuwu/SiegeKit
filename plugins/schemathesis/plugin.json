@@ -46,7 +46,9 @@
       "--report",
       "json",
       "--report-json-path",
-      "{outdir}/schemathesis.json"
+      "{outdir}/schemathesis.json",
+      "--report-junit-path",
+      "{outdir}/schemathesis-junit.xml"
     ],
     "env": {
       "SCHEMATHESIS_COVERAGE": "false"

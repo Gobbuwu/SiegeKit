@@ -2,6 +2,7 @@ package knownanswers
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -800,5 +801,69 @@ func TestAnswerFromUnstableRefutedAndMinRefuted(t *testing.T) {
 	}
 	if res := Compare(back, r, "docker"); len(res.Failures) > 0 {
 		t.Errorf("Compare round-trip failures: %v", res.Failures)
+	}
+}
+
+func TestCompareUsageLimits(t *testing.T) {
+	makeRun := func(u *report.Usage) (*Answers, *report.Run) {
+		f := report.NewFinish("nuclei", "dast", "nuclei", "3.11.1")
+		f.Ran(0)
+		f.SetUsage(u)
+		r := &report.Run{
+			Environment: &report.Environment{Engine: &report.Engine{Name: "docker"}},
+			Plugins:     []report.PluginResult{f.Done()},
+		}
+		a := &Answers{
+			Fixture:  "f",
+			Measured: "m",
+			Checks:   map[string]Check{"nuclei": {Status: "ran"}},
+		}
+		return a, r
+	}
+
+	for name, tc := range map[string]struct {
+		u    *report.Usage
+		want string
+	}{
+		"at exact 80% passes": {
+			&report.Usage{MemoryPeak: 800, MemoryLimit: 1000, ProcessPeak: 80, ProcessLimit: 100},
+			"",
+		},
+		"memory over 80% fails": {
+			&report.Usage{MemoryPeak: 801, MemoryLimit: 1000, ProcessPeak: 80, ProcessLimit: 100},
+			"nuclei: program memory peak 801 B exceeds 80% of 1000 B limit",
+		},
+		"process at floor(80%) of 256 passes": {
+			&report.Usage{MemoryPeak: 500, MemoryLimit: 1000, ProcessPeak: 204, ProcessLimit: 256},
+			"",
+		},
+		"process over 80% of 256 fails": {
+			&report.Usage{MemoryPeak: 500, MemoryLimit: 1000, ProcessPeak: 205, ProcessLimit: 256},
+			"nuclei: process peak 205 exceeds 80% of 256 limit",
+		},
+		"large int64 under 80% does not overflow": {
+			&report.Usage{MemoryPeak: (math.MaxInt64 / 10) * 7, MemoryLimit: math.MaxInt64 - 5},
+			"",
+		},
+		"large int64 over 80% does not overflow": {
+			&report.Usage{MemoryPeak: (math.MaxInt64 / 10) * 9, MemoryLimit: math.MaxInt64 - 5},
+			"program memory peak",
+		},
+		"nil usage passes": {
+			nil,
+			"",
+		},
+	} {
+		a, r := makeRun(tc.u)
+		got := Compare(a, r, "docker").Failures
+		if tc.want == "" {
+			if len(got) != 0 {
+				t.Errorf("%s: unexpected failures: %v", name, got)
+			}
+			continue
+		}
+		if !slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, tc.want) }) {
+			t.Errorf("%s: failures = %v, want substring %q", name, got, tc.want)
+		}
 	}
 }

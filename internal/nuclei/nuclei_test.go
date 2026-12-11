@@ -160,12 +160,35 @@ func TestReadStats(t *testing.T) {
 			t.Fatalf("expected HasStats=false, got %+v", st)
 		}
 	})
+	t.Run("runtime and syntax template errors", func(t *testing.T) {
+		log := strings.Join([]string{
+			"\x1b[33m[WRN]\x1b[0m Found 262 templates with runtime error (use -validate flag for further examination)",
+			"[WRN] Found 4 templates with syntax error (use -validate flag for further examination)",
+			"[INF] Found 999 templates with runtime error (unanchored echo must be ignored)",
+			"[WRN] Found +55 templates with runtime error",
+			"[WRN] Found -5 templates with runtime error",
+			"[WRN] Found 0 templates with syntax error",
+			`{"requests":"100","total":"100","percent":"100"}`,
+		}, "\n")
+		st, err := ReadStats(strings.NewReader(log))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.RuntimeErrorTemplates != 262 || st.SyntaxErrorTemplates != 4 {
+			t.Fatalf("got RuntimeErrorTemplates=%d SyntaxErrorTemplates=%d, want 262 and 4", st.RuntimeErrorTemplates, st.SyntaxErrorTemplates)
+		}
+	})
 }
 
 func FuzzNucleiStats(f *testing.F) {
 	f.Add([]byte(`{"requests":"10","total":"10","percent":"100"}` + "\n"))
 	f.Add([]byte("[WRN] Skipped http://127.0.0.1:3000 from target list as found unresponsive permanently\n"))
+	f.Add([]byte("[WRN] Found 262 templates with runtime error (use -validate flag for further examination)\n"))
+	f.Add([]byte("[WRN] Found 3 templates with syntax error (use -validate flag for further examination)\n"))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		_, _ = ReadStats(bytes.NewReader(b))
+		st, _ := ReadStats(bytes.NewReader(b))
+		if st.RuntimeErrorTemplates < 0 || st.SyntaxErrorTemplates < 0 {
+			t.Fatalf("negative template error count: %+v", st)
+		}
 	})
 }

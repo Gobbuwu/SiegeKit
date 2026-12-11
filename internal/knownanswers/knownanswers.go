@@ -329,6 +329,19 @@ type Result struct {
 	Unstable  []string // printed every run
 }
 
+// over80Pct reports whether peak exceeds 80% of limit (5*peak > 4*limit)
+// without int64 overflow when limit > 0 (ADR 0067 decision 5).
+func over80Pct(peak, limit int64) bool {
+	if limit <= 0 || peak <= 0 {
+		return false
+	}
+	if peak > limit {
+		return true
+	}
+	maxAllowed := (limit/5)*4 + ((limit%5)*4)/5
+	return peak > maxAllowed
+}
+
 // Compare checks the report r, from a run on engine, against a.
 func Compare(a *Answers, r *report.Run, engine string) Result {
 	var res Result
@@ -337,6 +350,20 @@ func Compare(a *Answers, r *report.Run, engine string) Result {
 	for i := range r.Findings {
 		if err := r.Findings[i].VerdictErr(); err != nil {
 			res.Failures = append(res.Failures, err.Error())
+		}
+	}
+	// A gate fails when any check's program memory or process peak exceeds
+	// 80% of its limit (ADR 0067 decision 5).
+	for _, p := range r.Plugins {
+		u := p.Usage()
+		if u == nil {
+			continue
+		}
+		if over80Pct(u.MemoryPeak, u.MemoryLimit) {
+			res.Failures = append(res.Failures, fmt.Sprintf("%s: program memory peak %d B exceeds 80%% of %d B limit (ADR 0067)", p.ID, u.MemoryPeak, u.MemoryLimit))
+		}
+		if over80Pct(u.ProcessPeak, u.ProcessLimit) {
+			res.Failures = append(res.Failures, fmt.Sprintf("%s: process peak %d exceeds 80%% of %d limit (ADR 0067)", p.ID, u.ProcessPeak, u.ProcessLimit))
 		}
 	}
 	obs := Observe(r)

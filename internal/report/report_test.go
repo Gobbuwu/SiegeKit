@@ -369,7 +369,34 @@ func TestCompletenessVocabulary(t *testing.T) {
 	if !slices.Contains(GapCauses, GapSymlink) || GapSymlink != "symlink" {
 		t.Fatalf("GapCauses missing GapSymlink: %v", GapCauses)
 	}
+	if !slices.Contains(GapCauses, GapNotRun) || GapNotRun != "not-run" {
+		t.Fatalf("GapCauses missing GapNotRun: %v", GapCauses)
+	}
 	if !slices.Equal(CompletenessValues, []Completeness{Complete, WithGaps, NotProven}) {
 		t.Fatalf("CompletenessValues = %v", CompletenessValues)
+	}
+}
+
+func TestWriteJSONIncludesNotTested(t *testing.T) {
+	want := NotTested([]string{"extra url item"})
+	var with bytes.Buffer
+	if err := WriteJSON(&with, &Run{NotTested: want}); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		NotTested []string `json:"notTested"`
+	}
+	if err := json.Unmarshal(with.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.NotTested, want) {
+		t.Fatalf("notTested = %v, want %v", got.NotTested, want)
+	}
+	var empty bytes.Buffer
+	if err := WriteJSON(&empty, &Run{}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(empty.String(), `"notTested"`) {
+		t.Fatalf("empty NotTested should be omitted from report.json, got %s", empty.String())
 	}
 }
