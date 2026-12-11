@@ -2676,6 +2676,29 @@
       ],
       "count": 9
     },
+    "osv-scanner": {
+      "status": "ran",
+      "match": "includes",
+      "findings": [
+        "CVE-2017-5929 databases/cassandra/java/pom.xml:1",
+        "CVE-2019-10172 databases/cassandra/java/pom.xml:1",
+        "CVE-2019-10202 databases/cassandra/java/pom.xml:1",
+        "CVE-2020-13946 databases/cassandra/java/pom.xml:1",
+        "CVE-2020-15250 databases/cassandra/java/pom.xml:1",
+        "CVE-2020-17516 databases/cassandra/java/pom.xml:1",
+        "CVE-2021-42550 databases/cassandra/java/pom.xml:1",
+        "CVE-2021-44521 databases/cassandra/java/pom.xml:1",
+        "CVE-2023-6378 databases/cassandra/java/pom.xml:1",
+        "CVE-2024-12798 databases/cassandra/java/pom.xml:1",
+        "CVE-2024-12801 databases/cassandra/java/pom.xml:1",
+        "CVE-2025-11226 databases/cassandra/java/pom.xml:1",
+        "CVE-2025-23015 databases/cassandra/java/pom.xml:1",
+        "CVE-2026-10532 databases/cassandra/java/pom.xml:1",
+        "CVE-2026-1225 databases/cassandra/java/pom.xml:1",
+        "CVE-2026-9828 databases/cassandra/java/pom.xml:1"
+      ],
+      "why": "osv-scanner's advisory data is downloaded at run time (--update), so new advisories can add findings; measured across all 4 matrix legs (rootless Podman and rootful Docker on amd64 and arm64) in CI gate run 48672567124 on 2026-12-10"
+    },
     "trivy": {
       "status": "ran"
     },

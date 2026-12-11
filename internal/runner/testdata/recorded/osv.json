@@ -1,0 +1,75 @@
+{
+  "results": [
+    {
+      "source": {
+        "path": "/target/requirements.txt",
+        "type": "lockfile"
+      },
+      "packages": [
+        {
+          "package": {
+            "name": "django",
+            "version": "2.2.0",
+            "ecosystem": "PyPI"
+          },
+          "groups": [
+            {
+              "ids": [
+                "GHSA-fvgf-6h6h-3322",
+                "PYSEC-2019-14"
+              ],
+              "aliases": [
+                "CVE-2019-14234",
+                "GHSA-fvgf-6h6h-3322",
+                "PYSEC-2019-14"
+              ],
+              "max_severity": "9.8"
+            }
+          ],
+          "vulnerabilities": [
+            {
+              "id": "GHSA-fvgf-6h6h-3322",
+              "summary": "SQL injection in Django",
+              "aliases": [
+                "CVE-2019-14234"
+              ],
+              "affected": [
+                {
+                  "package": {
+                    "name": "django",
+                    "ecosystem": "PyPI"
+                  },
+                  "ranges": [
+                    {
+                      "type": "ECOSYSTEM",
+                      "events": [
+                        {
+                          "introduced": "2.2.0"
+                        },
+                        {
+                          "fixed": "2.2.4"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "references": [
+                {
+                  "type": "ADVISORY",
+                  "url": "https://nvd.nist.gov/vuln/detail/CVE-2019-14234"
+                }
+              ],
+              "database_specific": {
+                "cwe_ids": [
+                  "CWE-89"
+                ],
+                "severity": "CRITICAL"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

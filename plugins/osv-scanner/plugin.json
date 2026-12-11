@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 1,
+  "id": "osv-scanner",
+  "name": "OSV-Scanner dependency vulnerability scan",
+  "version": "1.0.0",
+  "description": "Finds known vulnerabilities (CVE, GHSA, PYSEC, GO, RUSTSEC) in dependency lockfiles using Google's OSV database downloaded by 'siegekit update'; the scan itself runs offline without call analysis.",
+  "family": "sca",
+  "mode": "passive",
+  "destructive": false,
+  "targets": [
+    "repo"
+  ],
+  "tool": {
+    "name": "osv-scanner",
+    "version": "2.7.1",
+    "license": "Apache-2.0",
+    "homepage": "https://github.com/google/osv-scanner",
+    "artifacts": [
+      {
+        "platform": "any",
+        "kind": "oci-image",
+        "ref": "ghcr.io/google/osv-scanner@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde",
+        "sha256": "a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde"
+      }
+    ]
+  },
+  "resources": {
+    "cpus": 2,
+    "memoryMiB": 2048,
+    "gpu": "none",
+    "timeoutSeconds": 900,
+    "maxTimeoutSeconds": 3600
+  },
+  "network": "none",
+  "run": {
+    "args": [
+      "scan",
+      "source",
+      "--recursive",
+      "--no-resolve",
+      "--offline",
+      "--local-db-path",
+      "{data}",
+      "--no-call-analysis=all",
+      "--allow-no-lockfiles",
+      "--x-disable-plugins",
+      "directory",
+      "--x-disable-plugins",
+      "sbom",
+      "--x-disable-plugins",
+      "cpp/conanlock",
+      "--x-disable-plugins",
+      "os/apk",
+      "--x-disable-plugins",
+      "os/dpkg",
+      "--format=json",
+      "--output",
+      "{outdir}/osv.json",
+      "{target}"
+    ],
+    "findingsExitCodes": [
+      1
+    ]
+  },
+  "data": {
+    "mount": "/data/osv",
+    "updateArgs": [
+      "scan",
+      "source",
+      "--offline-vulnerabilities",
+      "--download-offline-databases",
+      "--local-db-path",
+      "{data}",
+      "--no-call-analysis=all",
+      "--format=json",
+      "/siegekit/input/osv-scanner-custom.json"
+    ],
+    "maxAgeDays": 7
+  },
+  "output": {
+    "format": "json",
+    "parser": "osv-json",
+    "file": "osv.json"
+  },
+  "repoIgnores": {
+    "files": [
+      "osv-scanner.toml"
+    ]
+  }
+}

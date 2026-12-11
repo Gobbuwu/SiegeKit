@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,6 +16,27 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
 )
+
+// osvEcosystems are the 15 source/lockfile ecosystems SiegeKit downloads for
+// offline OSV-Scanner runs (ADR 0098). OS/distro and GIT feeds are deferred
+// to M3, and ConanCenter has no offline zip on OSV's bucket.
+var osvEcosystems = []string{
+	"CRAN",
+	"GitHub Actions",
+	"Go",
+	"Hackage",
+	"Hex",
+	"Maven",
+	"NuGet",
+	"OSS-Fuzz",
+	"Packagist",
+	"Pub",
+	"PyPI",
+	"RubyGems",
+	"SwiftURL",
+	"crates.io",
+	"npm",
+}
 
 // MaxDataSize caps what one data update may leave on disk.
 const MaxDataSize int64 = 8 << 30
@@ -96,12 +118,15 @@ func Update(ctx context.Context, ex Executor, selected []*manifest.Manifest, roo
 }
 
 func updateOne(ctx context.Context, ex Executor, m *manifest.Manifest, root, work string, egress sandbox.Egress) error {
-	if err := removeLeftovers(root, m.ID); err != nil {
-		return err
-	}
 	image, ok := ImageFor(m)
 	if !ok {
 		return fmt.Errorf("no container image for linux/%s", runtime.GOARCH)
+	}
+	rm := func(dir string) error {
+		return removeDataTree(ctx, ex, image, m.Data.Mount, work, dir)
+	}
+	if err := removeLeftovers(root, m.ID, rm); err != nil {
+		return err
 	}
 	cpus := min(m.Resources.CPUs, runtime.NumCPU())
 	args := make([]string, len(m.Data.UpdateArgs))
@@ -116,15 +141,22 @@ func updateOne(ctx context.Context, ex Executor, m *manifest.Manifest, root, wor
 	keep := false
 	defer func() {
 		if !keep {
-			os.RemoveAll(fresh) // #nosec G104 -- best effort; removeLeftovers retries next time
+			_ = rm(fresh) // best effort; removeLeftovers retries next time
 		}
 	}()
 	out, err := os.MkdirTemp(work, m.ID+"-")
 	if err != nil {
 		return err
 	}
+	var inputDir string
+	if m.ID == "osv-scanner" {
+		inputDir, err = writeOSVUpdateStub(work)
+		if err != nil {
+			return err
+		}
+	}
 	res, err := ex.Run(ctx, sandbox.Spec{
-		Image: image, Args: args, OutDir: out, Network: "egress", Egress: egress,
+		Image: image, Args: args, Env: m.Run.Env, OutDir: out, InputDir: inputDir, Network: "egress", Egress: egress,
 		DataDir: fresh, DataMount: m.Data.Mount, DataWritable: true,
 		CPUs: cpus, MemoryMiB: m.Resources.MemoryMiB,
 		// Downloads are staged in /tmp (Trivy keeps two copies of its
@@ -172,14 +204,48 @@ func updateOne(ctx context.Context, ex Executor, m *manifest.Manifest, root, wor
 	keep = true
 	if old != "" {
 		// A failure leaves the old copy behind; the next update removes it.
-		os.RemoveAll(old) // #nosec G104 -- cleaned up by removeLeftovers
+		_ = rm(old)
 	}
 	return writeStamp(root, m.ID, time.Now().UTC())
 }
 
+// removeDataTree removes a plugin data directory, falling back to an
+// OpenDataOnly waiter container when an interrupted update under a rootless
+// engine left subordinate-UID subdirectories the host user cannot unlink
+// directly (ADR 0098).
+func removeDataTree(ctx context.Context, ex Executor, image, mount, work, dir string) error {
+	err := os.RemoveAll(dir)
+	if err == nil || !errors.Is(err, fs.ErrPermission) || ex == nil || image == "" || mount == "" || work == "" || ctx.Err() != nil {
+		return err
+	}
+	out, merr := os.MkdirTemp(work, "open-data-")
+	if merr != nil {
+		return errors.Join(err, merr)
+	}
+	defer os.RemoveAll(out)
+	res, rerr := ex.Run(ctx, sandbox.Spec{
+		Image: image, OutDir: out, Network: "none",
+		DataDir: dir, DataMount: mount, DataWritable: true, OpenDataOnly: true,
+		CPUs: 1, MemoryMiB: 128, Timeout: 60 * time.Second,
+	})
+	if remErr := os.RemoveAll(dir); remErr != nil {
+		if rerr != nil {
+			return errors.Join(remErr, rerr)
+		}
+		if res != nil && res.Status != sandbox.Completed {
+			return fmt.Errorf("%w (open-data container %s: %s)", remErr, res.Status, lastLine(res.Stderr))
+		}
+		return remErr
+	}
+	return nil
+}
+
 // removeLeftovers deletes the new and old data directories that an
 // interrupted or partly failed update left in root, which can be large.
-func removeLeftovers(root, id string) error {
+func removeLeftovers(root, id string, rm func(string) error) error {
+	if rm == nil {
+		rm = os.RemoveAll
+	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return err
@@ -187,7 +253,7 @@ func removeLeftovers(root, id string) error {
 	for _, e := range entries {
 		n := e.Name()
 		if e.IsDir() && (strings.HasPrefix(n, "."+id+"-new-") || strings.HasPrefix(n, "."+id+"-old-")) {
-			if err := os.RemoveAll(filepath.Join(root, n)); err != nil {
+			if err := rm(filepath.Join(root, n)); err != nil {
 				return fmt.Errorf("remove leftover %s: %w", n, err)
 			}
 		}
@@ -229,4 +295,55 @@ func treeSize(dir string) (size int64, files int, err error) {
 		return nil
 	})
 	return size, files, err
+}
+
+// writeOSVUpdateStub creates a read-only input directory holding an
+// osv-scanner-custom.json lockfile with one synthetic package per supported
+// source/lockfile ecosystem so osv-scanner downloads only those offline DBs
+// (ADR 0098).
+func writeOSVUpdateStub(work string) (string, error) {
+	dir, err := os.MkdirTemp(work, "osv-input-")
+	if err != nil {
+		return "", err
+	}
+	if err := os.Chmod(dir, 0o755); err != nil { // #nosec G302 -- read-only input dir inside 0700 work dir, readable by container user
+		return "", err
+	}
+	type pkg struct {
+		Name      string `json:"name"`
+		Version   string `json:"version"`
+		Ecosystem string `json:"ecosystem"`
+	}
+	type pkgEntry struct {
+		Package pkg `json:"package"`
+	}
+	type resultEntry struct {
+		Source struct {
+			Path string `json:"path"`
+			Type string `json:"type"`
+		} `json:"source"`
+		Packages []pkgEntry `json:"packages"`
+	}
+	var entry resultEntry
+	entry.Source.Path = "stub"
+	entry.Source.Type = "lockfile"
+	for _, eco := range osvEcosystems {
+		entry.Packages = append(entry.Packages, pkgEntry{
+			Package: pkg{Name: "siegekit-offline-db-stub", Version: "0.0.0", Ecosystem: eco},
+		})
+	}
+	b, err := json.Marshal(struct {
+		Results []resultEntry `json:"results"`
+	}{Results: []resultEntry{entry}})
+	if err != nil {
+		return "", err
+	}
+	stubPath := filepath.Join(dir, "osv-scanner-custom.json")
+	if err := os.WriteFile(stubPath, b, 0o644); err != nil { // #nosec G306 -- non-secret stub inside 0700 work dir
+		return "", err
+	}
+	if err := os.Chmod(stubPath, 0o644); err != nil { // #nosec G302 -- readable by container user even under a restrictive host umask
+		return "", err
+	}
+	return dir, nil
 }

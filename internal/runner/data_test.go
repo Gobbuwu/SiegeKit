@@ -2,8 +2,12 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,7 +121,7 @@ func TestRemoveLeftovers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := removeLeftovers(root, "trivy"); err != nil {
+	if err := removeLeftovers(root, "trivy", os.RemoveAll); err != nil {
 		t.Fatal(err)
 	}
 	entries, _ := os.ReadDir(root)
@@ -128,4 +132,180 @@ func TestRemoveLeftovers(t *testing.T) {
 	if strings.Join(names, ",") != ".other-new-1,trivy" {
 		t.Errorf("left %v", names)
 	}
+}
+
+func TestUpdateOSVScanner(t *testing.T) {
+	m := builtin(t, "osv-scanner")
+	// Add a test env var on a copy to verify updateOne forwards m.Run.Env.
+	cp := *m
+	runCopy := *m.Run
+	runCopy.Env = map[string]string{"TEST_UPDATE_ENV": "1"}
+	cp.Run = &runCopy
+
+	root := filepath.Join(t.TempDir(), "data")
+	wantEcosystems := []string{
+		"CRAN", "GitHub Actions", "Go", "Hackage", "Hex", "Maven", "NuGet",
+		"OSS-Fuzz", "Packagist", "Pub", "PyPI", "RubyGems", "SwiftURL",
+		"crates.io", "npm",
+	}
+	var gotEnv string
+	var gotEcosystems []string
+	write := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+		if s.Network != "egress" || s.TargetDir != "" || !s.DataWritable || s.DataMount != "/data/osv" || s.InputDir == "" {
+			t.Errorf("unsafe osv update spec %+v", s)
+		}
+		gotEnv = s.Env["TEST_UPDATE_ENV"]
+		stubPath := filepath.Join(s.InputDir, "osv-scanner-custom.json")
+		st, err := os.Stat(stubPath)
+		if err != nil {
+			t.Fatalf("missing osv-scanner-custom.json in InputDir: %v", err)
+		}
+		if st.Mode().Perm() != 0o644 {
+			t.Errorf("osv-scanner-custom.json mode = %v, want 0644", st.Mode().Perm())
+		}
+		b, err := os.ReadFile(stubPath)
+		if err != nil {
+			t.Fatalf("read osv-scanner-custom.json: %v", err)
+		}
+		var doc struct {
+			Results []struct {
+				Packages []struct {
+					Package struct {
+						Name      string `json:"name"`
+						Version   string `json:"version"`
+						Ecosystem string `json:"ecosystem"`
+					} `json:"package"`
+				} `json:"packages"`
+			} `json:"results"`
+		}
+		if err := json.Unmarshal(b, &doc); err != nil {
+			t.Fatalf("bad stub json: %v", err)
+		}
+		for _, r := range doc.Results {
+			for _, p := range r.Packages {
+				gotEcosystems = append(gotEcosystems, p.Package.Ecosystem)
+			}
+		}
+		sub := filepath.Join(s.DataDir, "osv-scalibr")
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(sub, "npm.zip"), []byte("zip"), 0o644); err != nil {
+			return nil, err
+		}
+		return &sandbox.Result{Status: sandbox.Completed}, nil
+	}}
+	res, err := Update(context.Background(), write, []*manifest.Manifest{&cp}, root, t.TempDir(), sandbox.Egress{})
+	if err != nil || len(res) != 1 || res[0].Err != nil {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if gotEnv != "1" {
+		t.Errorf("m.Run.Env not passed to updateOne: %q", gotEnv)
+	}
+	slices.Sort(gotEcosystems)
+	wantSorted := slices.Clone(wantEcosystems)
+	slices.Sort(wantSorted)
+	if !slices.Equal(gotEcosystems, wantSorted) {
+		t.Errorf("stub ecosystems = %v, want %v", gotEcosystems, wantSorted)
+	}
+	if slices.Contains(gotEcosystems, "ConanCenter") {
+		t.Errorf("ConanCenter must not be in stub ecosystems")
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "osv-scanner", "osv-scalibr", "npm.zip")); err != nil || string(b) != "zip" {
+		t.Errorf("stored db: %q %v", b, err)
+	}
+}
+
+func TestRemoveLeftoversUsesWaiterOnPermissionDenied(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can delete any file")
+	}
+	m := builtin(t, "osv-scanner")
+	root := filepath.Join(t.TempDir(), "data")
+	leftover := filepath.Join(root, ".osv-scanner-new-abc")
+	locked := filepath.Join(leftover, "osv-scalibr")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "npm.zip"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(locked, 0o755)
+	var opened int
+	f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+		if s.OpenDataOnly {
+			opened++
+			if s.Network != "none" || !s.DataWritable || s.TargetDir != "" || s.DataDir != leftover || s.DataMount != m.Data.Mount {
+				t.Errorf("bad OpenDataOnly spec %+v", s)
+			}
+			_ = os.Chmod(locked, 0o777)
+			return &sandbox.Result{Status: sandbox.Completed}, nil
+		}
+		return &sandbox.Result{Status: sandbox.Completed}, os.WriteFile(filepath.Join(s.DataDir, "db"), []byte("ok"), 0o644)
+	}}
+	res, err := Update(context.Background(), f, []*manifest.Manifest{m}, root, t.TempDir(), sandbox.Egress{})
+	if err != nil || len(res) != 1 || res[0].Err != nil {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if opened != 1 {
+		t.Errorf("expected 1 OpenDataOnly cleanup container, got %d", opened)
+	}
+	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+		t.Errorf("leftover still present: %v", err)
+	}
+}
+
+func TestRemoveDataTreePropagatesRecoveryFailure(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can delete any file")
+	}
+	makeLocked := func(t *testing.T) string {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), ".osv-scanner-new-locked")
+		locked := filepath.Join(dir, "osv-scalibr")
+		if err := os.MkdirAll(locked, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(locked, "npm.zip"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+		return dir
+	}
+
+	t.Run("mkdirtemp error joined", func(t *testing.T) {
+		dir := makeLocked(t)
+		missingWork := filepath.Join(t.TempDir(), "does-not-exist")
+		err := removeDataTree(context.Background(), &fake{}, "img@sha256:0", "/data/osv", missingWork, dir)
+		if !errors.Is(err, fs.ErrPermission) || !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("got %v, want joined permission + not-exist error", err)
+		}
+	})
+
+	t.Run("runner error joined", func(t *testing.T) {
+		dir := makeLocked(t)
+		runErr := errors.New("engine down")
+		f := &fake{act: func(sandbox.Spec) (*sandbox.Result, error) { return nil, runErr }}
+		err := removeDataTree(context.Background(), f, "img@sha256:0", "/data/osv", t.TempDir(), dir)
+		if !errors.Is(err, fs.ErrPermission) || !errors.Is(err, runErr) {
+			t.Fatalf("got %v, want joined permission + runner error", err)
+		}
+	})
+
+	t.Run("failed container stderr included", func(t *testing.T) {
+		dir := makeLocked(t)
+		f := &fake{act: func(sandbox.Spec) (*sandbox.Result, error) {
+			return &sandbox.Result{Status: sandbox.Failed, ExitCode: 1, Stderr: "open data directory: chmod denied"}, nil
+		}}
+		err := removeDataTree(context.Background(), f, "img@sha256:0", "/data/osv", t.TempDir(), dir)
+		if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "chmod denied") {
+			t.Fatalf("got %v, want permission error with chmod denied detail", err)
+		}
+	})
 }

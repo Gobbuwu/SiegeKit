@@ -8,16 +8,16 @@
 # SIEGEKIT_CA_FILE or SIEGEKIT_PROXY for a network that needs them.
 #
 # Three scans, three reports under OUTDIR:
-#   code      every check but Trivy, on the whole working tree;
-#   deps      Trivy, on everything except the test targets below;
-#   fixtures  Trivy, on the test targets alone.
+#   code      every check outside the sca family, on the whole working tree;
+#   deps      the sca family (Trivy, OSV-Scanner), on everything except the test targets below;
+#   fixtures  the sca family, on the test targets alone.
 # Any finding in code or deps fails (owner decision, 2026-11-19). Findings
 # in fixtures are printed (as warnings on GitHub) and never fail: their
 # packages pin what the gate tests against and are never part of SiegeKit,
-# and Trivy's advisory data changes every day, so they would otherwise
+# and advisory data changes every day, so they would otherwise
 # break every branch with no change to SiegeKit (ADR 0059, PR #110). Each of
 # the three runs must still be complete, so a broken scan always fails.
-# Trivy scans the tracked files as they are in the working tree (git stash
+# SCA scans the tracked files as they are in the working tree (git stash
 # create), not untracked ones.
 # Linux only (GNU realpath and find), like CI's self-scan.
 set -euo pipefail
@@ -26,7 +26,7 @@ set -euo pipefail
 # apps. An explicit list, so nothing that ships can be left out by matching
 # a pattern; a change to it is reviewed like code (ADR 0080).
 fixtures=(.github/gate)
-# Files that ship and must be in the blocking Trivy scan.
+# Files that ship and must be in the blocking SCA scan.
 shipped=(go.mod go.sum)
 
 [ "$#" -eq 2 ] || { echo "usage: $0 SIEGEKIT OUTDIR" >&2; exit 2; }
@@ -77,13 +77,15 @@ scan() {
 		{ echo "self-scan $name: failed" >&2; return 1; }
 }
 
-# --update refreshes Trivy's data once; the fixtures scan uses the same data.
-scan deps "$work/deps" --update --only trivy
-scan code . --skip trivy
-scan fixtures "$work/fixtures" --only trivy
+# --update refreshes SCA databases once; the fixtures scan uses the same data.
+scan deps "$work/deps" --update --only sca
+scan code . --skip sca
+scan fixtures "$work/fixtures" --only sca
 for r in deps fixtures; do
-	jq -e '[.plugins[] | select(.id == "trivy" and .status == "ran")] | length == 1' "$out/$r/report.json" >/dev/null ||
-		{ echo "self-scan $r: Trivy did not run" >&2; exit 1; }
+	for id in trivy osv-scanner; do
+		jq -e --arg id "$id" '[.plugins[] | select(.id == $id and .status == "ran")] | length == 1' "$out/$r/report.json" >/dev/null ||
+			{ echo "self-scan $r: $id did not run" >&2; exit 1; }
+	done
 done
 
 # Fixture advisories as GitHub warnings, with the workflow command's

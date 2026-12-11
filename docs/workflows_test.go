@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Gobbuwu/SiegeKit/internal/waiterbin"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -221,6 +222,32 @@ func TestWorkflowSupplyChain(t *testing.T) {
 		} {
 			if strings.Contains(script, forbid) {
 				t.Errorf(".github/osv-scan.sh must not contain %q", forbid)
+			}
+		}
+	})
+
+	t.Run("go_version_alignment", func(t *testing.T) {
+		if waiterbin.GoVersion != "go1.27.5" {
+			t.Errorf("waiterbin.GoVersion = %q, want go1.27.5", waiterbin.GoVersion)
+		}
+		for _, wf := range []string{"ci.yml", "gate.yml"} {
+			root := docs[wf]
+			if root == nil {
+				t.Fatalf("missing %s", wf)
+			}
+			got := scalarVal(mapVal(mapVal(root, "env"), "GO_VERSION"))
+			if "go"+got != waiterbin.GoVersion {
+				t.Errorf("%s: env.GO_VERSION = %q, want %q to match waiterbin.GoVersion", wf, got, strings.TrimPrefix(waiterbin.GoVersion, "go"))
+			}
+		}
+		wantCmd := "GOTOOLCHAIN=" + waiterbin.GoVersion
+		for _, doc := range []string{"CONTRIBUTING.md", "CLAUDE.md"} {
+			b, err := os.ReadFile(filepath.Join("..", doc))
+			if err != nil {
+				t.Fatalf("read %s: %v", doc, err)
+			}
+			if !strings.Contains(string(b), wantCmd) {
+				t.Errorf("%s missing %q", doc, wantCmd)
 			}
 		}
 	})

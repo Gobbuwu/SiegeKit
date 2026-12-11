@@ -50,6 +50,9 @@
       ],
       "count": 12
     },
+    "osv-scanner": {
+      "status": "ran"
+    },
     "trivy": {
       "status": "ran"
     },

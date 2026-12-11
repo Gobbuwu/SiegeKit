@@ -18,7 +18,7 @@ func TestBuiltin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"bandit", "checkov", "ffuf", "gitleaks", "gitleaks-history", "gosec", "nuclei", "nuclei-default-login", "nuclei-intrusive", "schemathesis", "trivy", "zap", "zap-active"}
+	want := []string{"bandit", "checkov", "ffuf", "gitleaks", "gitleaks-history", "gosec", "nuclei", "nuclei-default-login", "nuclei-intrusive", "osv-scanner", "schemathesis", "trivy", "zap", "zap-active"}
 	if len(ms) != len(want) {
 		t.Fatalf("got %d plugins, want %v", len(ms), want)
 	}
@@ -50,6 +50,9 @@ func TestBuiltin(t *testing.T) {
 				if i := slices.Index(m.Run.Args, "-concurrency"); i < 0 || i+1 >= len(m.Run.Args) || m.Run.Args[i+1] != "1" {
 					t.Errorf("%s: gosec must run with -concurrency 1", m.ID)
 				}
+			}
+			if m.ID == "osv-scanner" {
+				checkOSVScanner(t, m)
 			}
 		case "active":
 			// Attack scans never run on deployed targets (ADR 0023, 0025).
@@ -204,6 +207,31 @@ func checkZAP(t *testing.T, m *manifest.Manifest) {
 	}
 	if heap <= 0 || heap > m.Resources.MemoryMiB/2 {
 		t.Errorf("%s: Java heap %d MiB must be set and at most half of %d MiB", m.ID, heap, m.Resources.MemoryMiB)
+	}
+}
+
+// checkOSVScanner holds ADR 0098: recursive offline scanning without network
+// resolution or Go call analysis, disabling extractors whose databases are not
+// downloaded, and allowing lockfile-less repositories to exit 0.
+func checkOSVScanner(t *testing.T, m *manifest.Manifest) {
+	t.Helper()
+	args := strings.Join(m.Run.Args, " ")
+	for _, want := range []string{
+		"--recursive",
+		"--no-resolve",
+		"--offline",
+		"--local-db-path {data}",
+		"--no-call-analysis=all",
+		"--allow-no-lockfiles",
+		"--x-disable-plugins directory",
+		"--x-disable-plugins sbom",
+		"--x-disable-plugins cpp/conanlock",
+		"--x-disable-plugins os/apk",
+		"--x-disable-plugins os/dpkg",
+	} {
+		if !strings.Contains(args, want) {
+			t.Errorf("%s: args lack %q", m.ID, want)
+		}
 	}
 }
 

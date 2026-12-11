@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
   GOVULNCHECK_VERSION: "v1.9.0"
   # staticcheck 2026.2.2 and deadcode from golang.org/x/tools v0.52.0,
   # pinned by module version (checked against sum.golang.org by go run).
@@ -76,10 +76,11 @@ jobs:
         env:
           EXPECT_ARCH: ${{ matrix.arch }}
         # Any finding in SiegeKit's code or shipped dependencies fails CI
-        # (owner decision, 2026-11-19): every check but Trivy on the whole
-        # tree, Trivy on everything but the gate's test targets. Advisories in
-        # the test targets are warnings, never a failure (ADR 0080). Fake keys
-        # in test data carry gitleaks:allow, which reports count.
+        # (owner decision, 2026-11-19): every check outside the sca family on
+        # the whole tree, and the sca family on everything but the gate's test
+        # targets. Advisories in the test targets are warnings, never a failure
+        # (ADR 0080). Fake keys in test data carry gitleaks:allow, which reports
+        # count.
         run: |
           go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
           .github/self-scan.sh "$RUNNER_TEMP/siegekit" "$RUNNER_TEMP/self-report"
@@ -96,6 +97,7 @@ jobs:
           go test -run='^$' -fuzz='^FuzzParse$' -fuzztime=60s ./internal/manifest
           go test -run='^$' -fuzz='^FuzzSARIF$' -fuzztime=60s ./internal/sarif
           go test -run='^$' -fuzz='^FuzzBandit$' -fuzztime=30s ./internal/bandit
+          go test -run='^$' -fuzz='^FuzzOSV$' -fuzztime=30s ./internal/osv
           go test -run='^$' -fuzz='^FuzzTrivy$' -fuzztime=30s ./internal/trivy
           go test -run='^$' -fuzz='^FuzzGosecErrors$' -fuzztime=30s ./internal/gosec
           go test -run='^$' -fuzz='^FuzzNuclei$' -fuzztime=30s ./internal/nuclei

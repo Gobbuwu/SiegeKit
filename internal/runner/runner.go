@@ -26,6 +26,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/gosec"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 	"github.com/Gobbuwu/SiegeKit/internal/nuclei"
+	"github.com/Gobbuwu/SiegeKit/internal/osv"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
 	"github.com/Gobbuwu/SiegeKit/internal/sarif"
@@ -715,6 +716,9 @@ func parseReport(path string, m *manifest.Manifest, suppressed *int, rc reportCo
 	}
 	if m.Output.Parser == "trivy-json" {
 		return trivy.ToFindings(f, trivy.Options{Plugin: m.ID, Family: m.Family, MountPath: mount})
+	}
+	if m.Output.Parser == "osv-json" {
+		return osv.ToFindings(f, osv.Options{Plugin: m.ID, Family: m.Family, MountPath: mount})
 	}
 	log, err := sarif.Read(f)
 	if err != nil {

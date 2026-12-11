@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -32,6 +33,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // StatusVersion is the version of the status file's format.
@@ -67,6 +69,10 @@ type Status struct {
 	// Errors lists counters that could not be read. Any error means the
 	// counters cannot prove the run was not cut short.
 	Errors []string `json:"errors,omitempty"`
+	// OpenDataError records a failure opening permissions in a writable
+	// plugin data directory (ADR 0098). Kept separate from Errors so it is
+	// not misreported as StopCountersUnread.
+	OpenDataError string `json:"openDataError,omitempty"`
 }
 
 // Command-line protocol: waiter STATUS-FILE PROGRAM [ARG...]. The waiter
@@ -90,8 +96,21 @@ func Main(args []string) int {
 	if len(args) >= 1 && args[0] == ShimArg {
 		return shim(args[1:])
 	}
+	if len(args) >= 1 && strings.HasPrefix(args[0], "--open-data-only=") {
+		dir := strings.TrimPrefix(args[0], "--open-data-only=")
+		if dir == "" || len(args) != 2 || args[1] == "" {
+			fmt.Fprintln(os.Stderr, "siegekit-waiter: usage: siegekit-waiter --open-data-only=DIR STATUS-FILE")
+			return 127
+		}
+		return runOpenDataOnly(dir, args[1])
+	}
+	var openData string
+	if len(args) >= 1 && strings.HasPrefix(args[0], "--open-data=") {
+		openData = strings.TrimPrefix(args[0], "--open-data=")
+		args = args[1:]
+	}
 	if len(args) < 2 || args[0] == "" || args[1] == "" {
-		fmt.Fprintln(os.Stderr, "siegekit-waiter: usage: siegekit-waiter STATUS-FILE PROGRAM [ARG...]")
+		fmt.Fprintln(os.Stderr, "siegekit-waiter: usage: siegekit-waiter [--open-data=DIR] STATUS-FILE PROGRAM [ARG...]")
 		return 127
 	}
 	statusPath, argv := args[0], args[1:]
@@ -149,11 +168,80 @@ func Main(args []string) int {
 	if cg.err == nil {
 		cg.final(&st)
 	}
+	if openData != "" {
+		if err := openDataTree(openData); err != nil {
+			st.OpenDataError = clipOpenDataError(err)
+		}
+	}
 	if err := writeStatus(out, st); err != nil {
 		// SiegeKit treats a missing status as counters not read.
 		fmt.Fprintf(os.Stderr, "siegekit-waiter: write status: %v\n", err)
 	}
 	return st.Exit
+}
+
+const maxOpenDataError = 2048
+
+func clipOpenDataError(err error) string {
+	msg := strings.ToValidUTF8(err.Error(), "\uFFFD")
+	if len(msg) <= maxOpenDataError {
+		return msg
+	}
+	i := maxOpenDataError
+	for i > 0 && !utf8.RuneStart(msg[i]) {
+		i--
+	}
+	return msg[:i]
+}
+
+// runOpenDataOnly opens permissions inside dir without spawning a tool binary,
+// used to recover leftover subuid trees left by interrupted updates (ADR 0098).
+func runOpenDataOnly(dir, statusPath string) int {
+	runtime.GOMAXPROCS(1)
+	out, err := os.OpenFile(statusPath, os.O_RDWR|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o644) // #nosec G302 G304 -- SiegeKit reads it as another user; the path is SiegeKit's own
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "siegekit-waiter: create status file: %v\n", err)
+		return 127
+	}
+	defer out.Close()
+	st := Status{Version: StatusVersion}
+	if err := openDataTree(dir); err != nil {
+		st.Exit = 1
+		st.OpenDataError = clipOpenDataError(err)
+	}
+	if err := writeStatus(out, st); err != nil {
+		fmt.Fprintf(os.Stderr, "siegekit-waiter: write status: %v\n", err)
+	}
+	return st.Exit
+}
+
+// openDataTree opens subdirectories and regular files created inside a
+// writable plugin data mount (skipping the mountpoint itself and symlinks) so
+// the host user and read-only scan containers can read and replace them even
+// under a rootless engine's user-namespace UID mapping (ADR 0098). The host
+// data root is private (0700) and scan containers mount data read-only.
+// Using os.OpenRoot ensures chmod cannot escape root via a symlink (gosec G122).
+func openDataTree(root string) error {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return fs.WalkDir(r.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == "." || d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			return r.Chmod(p, 0o777) // #nosec G302 -- inside 0700 host data root; mounted read-only in scans; lets host UID measure and replace subuid trees
+		}
+		if d.Type().IsRegular() {
+			return r.Chmod(p, 0o644) // #nosec G302 -- readable by read-only scan containers
+		}
+		return nil
+	})
 }
 
 // reap waits for every child (as the container's first process the waiter
@@ -260,7 +348,7 @@ func ParseStatus(b []byte) (Status, error) {
 	if st.Version != StatusVersion {
 		return st, fmt.Errorf("status file version %d, want %d", st.Version, StatusVersion)
 	}
-	if st.MemoryKills < 0 || st.ProcessesRefused < 0 || st.MemoryPeak < 0 || st.ProcessesPeak < 0 || st.Exit < 0 || st.Exit > 255 || len(st.Errors) > 32 {
+	if st.MemoryKills < 0 || st.ProcessesRefused < 0 || st.MemoryPeak < 0 || st.ProcessesPeak < 0 || st.Exit < 0 || st.Exit > 255 || len(st.Errors) > 32 || len(st.OpenDataError) > maxOpenDataError {
 		return st, errors.New("status file: value out of range")
 	}
 	return st, nil

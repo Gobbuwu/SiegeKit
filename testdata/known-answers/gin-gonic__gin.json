@@ -73,6 +73,23 @@
       ],
       "count": 16
     },
+    "osv-scanner": {
+      "status": "ran",
+      "match": "includes",
+      "findings": [
+        "CVE-2026-78659 go.mod:1",
+        "CVE-2026-78660 go.mod:1",
+        "CVE-2026-78661 go.mod:1",
+        "CVE-2026-78663 go.mod:1",
+        "CVE-2026-78669 go.mod:1",
+        "CVE-2026-97032 go.mod:1",
+        "CVE-2026-97044 go.mod:1",
+        "CVE-2026-97045 go.mod:1",
+        "CVE-2026-97047 go.mod:1",
+        "GO-2026-5932 go.mod:1"
+      ],
+      "why": "osv-scanner's advisory data is downloaded at run time (--update), so new advisories can add findings; measured across all 4 matrix legs (rootless Podman and rootful Docker on amd64 and arm64) in CI gate run 48672567124 on 2026-12-10"
+    },
     "trivy": {
       "status": "ran",
       "match": "includes",
