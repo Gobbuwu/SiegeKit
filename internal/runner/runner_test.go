@@ -202,13 +202,13 @@ func TestSelect(t *testing.T) {
 		}
 		return out
 	}
-	if got, _, _ := Select(all, nil, "repo", nil, nil); !slices.Equal(ids(got), []string{"bandit", "checkov", "gitleaks", "gitleaks-history", "gosec", "grype", "osv-scanner", "syft", "trivy"}) {
+	if got, _, _ := Select(all, nil, "repo", nil, nil); !slices.Equal(ids(got), []string{"bandit", "checkov", "gitleaks", "gitleaks-history", "gosec", "grype", "opengrep", "osv-scanner", "syft", "trivy"}) {
 		t.Errorf("all: %v", ids(got))
 	}
 	if got, _, _ := Select(all, nil, "repo", []string{"gitleaks"}, nil); !slices.Equal(ids(got), []string{"gitleaks"}) {
 		t.Errorf("only: %v", ids(got))
 	}
-	if got, _, _ := Select(all, nil, "repo", nil, []string{"gitleaks"}); !slices.Equal(ids(got), []string{"bandit", "checkov", "gitleaks-history", "gosec", "grype", "osv-scanner", "syft", "trivy"}) {
+	if got, _, _ := Select(all, nil, "repo", nil, []string{"gitleaks"}); !slices.Equal(ids(got), []string{"bandit", "checkov", "gitleaks-history", "gosec", "grype", "opengrep", "osv-scanner", "syft", "trivy"}) {
 		t.Errorf("skip: %v", ids(got))
 	}
 	for name, c := range map[string][2][]string{
@@ -252,9 +252,9 @@ func TestSelectFamilies(t *testing.T) {
 		want       []string
 	}{
 		{"repo", []string{"secrets"}, nil, []string{"gitleaks", "gitleaks-history", "dotenv-gitignore", "weak-passwords"}},
-		{"repo", []string{"sast", "trivy"}, nil, []string{"bandit", "gosec", "trivy"}},
+		{"repo", []string{"sast", "trivy"}, nil, []string{"bandit", "gosec", "opengrep", "trivy"}},
 		{"repo", []string{"sca"}, nil, []string{"grype", "osv-scanner", "syft", "trivy"}},
-		{"repo", nil, []string{"secrets", "iac"}, []string{"bandit", "gosec", "grype", "osv-scanner", "syft", "trivy"}},
+		{"repo", nil, []string{"secrets", "iac"}, []string{"bandit", "gosec", "grype", "opengrep", "osv-scanner", "syft", "trivy"}},
 		{"repo", []string{"secrets"}, []string{"gitleaks-history"}, []string{"gitleaks", "dotenv-gitignore", "weak-passwords"}},
 		{"url", []string{"dast"}, []string{"zap-active"}, []string{"ffuf", "nuclei", "nuclei-default-login", "nuclei-intrusive", "schemathesis", "zap"}},
 	} {

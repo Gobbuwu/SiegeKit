@@ -114,7 +114,6 @@
   },
   "repoIgnores": {
     "files": [
-      ".opengrepignore",
       ".semgrepignore"
     ]
   }

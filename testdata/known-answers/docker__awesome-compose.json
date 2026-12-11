@@ -824,7 +824,10 @@
     "opengrep": {
       "status": "ran",
       "match": "exact",
-      "findings": []
+      "findings": [
+        "hardcoded_api_key sparkjava-mysql/backend/src/main/java/App.java:67"
+      ],
+      "count": 1
     },
     "osv-scanner": {
       "status": "ran",

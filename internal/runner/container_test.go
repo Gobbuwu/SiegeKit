@@ -52,7 +52,7 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 		"lib/vendor/vendored.py": "import subprocess\n\ndef run(cmd):\n    return subprocess.call(cmd, shell=True)\n",
 		"web.js":                 "const cp = require('child_process');\nfunction runCmd(req) { cp.exec('sh -c ' + req.query.cmd); }\nfunction runModel(completion) { eval(completion.choices[0].message.content); }\nfunction ok(x) { eval(x); } // nosemgrep\n",
 		"MainActivity.java":      "class MyCallback extends BiometricPrompt.AuthenticationCallback {\n  void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {\n    unlock();\n  }\n}\n",
-		".opengrepignore":        "ignored/\n",
+		".semgrepignore":         "ignored/\n",
 		"ignored/skip.js":        "function ignored(x) { eval(x); }\n",
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(target, name)), 0o755); err != nil {
@@ -142,7 +142,7 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 		case f.Sources[0].Plugin == "bandit" && strings.HasPrefix(f.Location.URI, "lib/vendor/"):
 			t.Errorf("excluded by .bandit: %+v", f)
 		case f.Sources[0].Plugin == "opengrep" && strings.HasPrefix(f.Location.URI, "ignored/"):
-			t.Errorf("excluded by .opengrepignore: %+v", f)
+			t.Errorf("excluded by .semgrepignore: %+v", f)
 		case f.Sources[0].Plugin == "opengrep" && f.RuleID == "siegekit.js-command-injection" && f.Location.URI == "web.js" && f.Severity == findings.High:
 			jsCmd = true
 		case f.Sources[0].Plugin == "opengrep" && f.RuleID == "siegekit.llm05-eval-output" && f.Location.URI == "web.js" && f.Severity == findings.High:
@@ -182,8 +182,8 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 	if p := byID["bandit"]; !slices.Contains(p.RepoSettings(), ".bandit") {
 		t.Errorf("bandit: .bandit not reported: %+v", p)
 	}
-	if p := byID["opengrep"]; !slices.Contains(p.RepoSettings(), ".opengrepignore") {
-		t.Errorf("opengrep: .opengrepignore not reported: %+v", p)
+	if p := byID["opengrep"]; !slices.Contains(p.RepoSettings(), ".semgrepignore") {
+		t.Errorf("opengrep: .semgrepignore not reported: %+v", p)
 	}
 	if p := byID["syft"]; !strings.HasPrefix(p.Result(), "CycloneDX ") {
 		t.Errorf("syft result = %q, want CycloneDX summary", p.Result())

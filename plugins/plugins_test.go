@@ -303,8 +303,8 @@ func checkOpengrep(t *testing.T, m *manifest.Manifest) {
 	if !m.Run.InRepoRoot {
 		t.Errorf("%s: must set run.inRepoRoot", m.ID)
 	}
-	if m.RepoIgnores == nil || !slices.Contains(m.RepoIgnores.Files, ".opengrepignore") || !slices.Contains(m.RepoIgnores.Files, ".semgrepignore") || m.RepoIgnores.Marker != "" {
-		t.Errorf("%s: repoIgnores = %+v, want .opengrepignore/.semgrepignore files and empty marker", m.ID, m.RepoIgnores)
+	if m.RepoIgnores == nil || !slices.Equal(m.RepoIgnores.Files, []string{".semgrepignore"}) || m.RepoIgnores.Marker != "" {
+		t.Errorf("%s: repoIgnores = %+v, want [.semgrepignore] and empty marker", m.ID, m.RepoIgnores)
 	}
 	for k, want := range map[string]string{
 		"SEMGREP_ENABLE_VERSION_CHECK":  "0",

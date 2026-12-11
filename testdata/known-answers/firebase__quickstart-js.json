@@ -734,7 +734,14 @@
     "opengrep": {
       "status": "ran",
       "match": "exact",
-      "findings": []
+      "findings": [
+        "siegekit.js-dom-xss ai/ai-react-app/src/components/Specific/ChatMessage.tsx:183",
+        "siegekit.js-dom-xss ai/ai-samples/src/features/grounding-with-google-search/index.tsx:18",
+        "siegekit.js-dom-xss auth/exampletokengenerator/auth.ts:70",
+        "siegekit.js-dom-xss database/scripts/main.ts:218",
+        "siegekit.js-dom-xss storage/main.ts:48"
+      ],
+      "count": 5
     },
     "osv-scanner": {
       "status": "ran",

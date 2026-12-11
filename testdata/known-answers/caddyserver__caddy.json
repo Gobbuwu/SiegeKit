@@ -189,7 +189,10 @@
     "opengrep": {
       "status": "ran",
       "match": "exact",
-      "findings": []
+      "findings": [
+        "siegekit.js-dom-xss modules/caddyhttp/encode/testdata/caddy_asciinema_player.js:1"
+      ],
+      "count": 1
     },
     "osv-scanner": {
       "status": "ran",

@@ -39,9 +39,7 @@
       "status": "ran"
     },
     "opengrep": {
-      "status": "ran",
-      "match": "exact",
-      "findings": []
+      "status": "ran"
     },
     "osv-scanner": {
       "status": "ran"

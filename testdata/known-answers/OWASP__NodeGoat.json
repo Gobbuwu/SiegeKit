@@ -153,7 +153,12 @@
     "opengrep": {
       "status": "ran",
       "match": "exact",
-      "findings": []
+      "findings": [
+        "siegekit.js-dynamic-code-exec app/routes/contributions.js:32",
+        "siegekit.js-dynamic-code-exec app/routes/contributions.js:33",
+        "siegekit.js-dynamic-code-exec app/routes/contributions.js:34"
+      ],
+      "count": 3
     },
     "osv-scanner": {
       "status": "ran",

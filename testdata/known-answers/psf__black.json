@@ -752,9 +752,9 @@
       "status": "ran"
     },
     "opengrep": {
-      "status": "ran",
-      "match": "exact",
-      "findings": []
+      "status": "skipped",
+      "reason": "no files matching *.js, *.jsx, *.mjs, *.cjs, *.ts, *.tsx, *.mts, *.cts, *.java, *.kt, *.swift, *.m, AndroidManifest.xml, Info.plist",
+      "cause": "no-files"
     },
     "osv-scanner": {
       "status": "ran"
