@@ -267,6 +267,8 @@ func TestRunURLOriginTest(t *testing.T) {
 "results":[{"ruleId":"10202","level":"warning","message":{"text":"No known Anti-CSRF token"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"http://app.test:8000/"},"region":{"startLine":1,"snippet":{"text":"<form method=\"post\" action=\"/next\">"}}}}]}]}]}`
 	run := func(_ context.Context, sp sandbox.Spec, _ egress.Config) (*ActiveResult, error) {
 		os.WriteFile(filepath.Join(sp.OutDir, "zap.json"), []byte(sarifReport), 0o600)
+		os.WriteFile(filepath.Join(sp.OutDir, "zap-stats.json"), []byte(`{"statistics":{},"afPlanErrors":[]}`), 0o600)
+		os.WriteFile(filepath.Join(sp.OutDir, "zap-out.txt"), nil, 0o600)
 		return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 5}}, nil
 	}
 	for name, allowed := range map[string]bool{"allowed": true, "not allowed": false, "deployed": false, "cut short": false} {

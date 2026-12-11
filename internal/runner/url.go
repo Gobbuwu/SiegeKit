@@ -183,6 +183,7 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	if err != nil {
 		return fail("%v", err)
 	}
+	var wordlistCount int
 	if w := m.Run.Wordlist; w != nil {
 		name := w.Local
 		if opt.Deployed {
@@ -191,6 +192,10 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		dir, err := writeWordlist(work, m.ID, name)
 		if err != nil {
 			return fail("write wordlist: %v", err)
+		}
+		wordlistCount, err = wordlists.Count(name)
+		if err != nil {
+			return fail("count wordlist: %v", err)
 		}
 		fileMounts = append(fileMounts, sandbox.FileMount{Host: dir, Mount: WordlistMount})
 	}
@@ -268,7 +273,9 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		CPUs: cpus, MemoryMiB: m.Resources.MemoryMiB,
 		Timeout: time.Duration(m.Resources.TimeoutSeconds) * time.Second,
 		// Java tools keep their working files in /tmp.
-		TmpMiB: m.Resources.MemoryMiB / 2,
+		TmpMiB:     m.Resources.MemoryMiB / 2,
+		StdoutFile: stdoutFile(m),
+		StderrFile: stderrFile(m),
 	}
 	res, err := run(ctx, spec, cfg)
 	if res != nil {
@@ -319,19 +326,21 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	case res.Stop != "":
 		return f, cutShort(stopped(f, report.Stop(res.Stop), res.StopReason, readFindings), res.StopReason)
 	case res.Status == sandbox.Failed:
-		return fail("%s", lastLine(res.Stderr))
+		return fail("%s", lastLine(failureOutput(res.Stderr, outDir, m)))
 	case res.ExitCode != 0 && !slices.Contains(m.Run.FindingsExitCodes, res.ExitCode):
-		return fail("tool exited with code %d: %s", res.ExitCode, lastLine(res.Stderr))
+		return fail("tool exited with code %d: %s", res.ExitCode, lastLine(failureOutput(res.Stderr, outDir, m)))
 	case res.Stats.Requests == 0:
 		// A tool that never reached the target found nothing because it
 		// tested nothing (ADR 0009).
 		return fail("the target answered no request from the tool")
 	}
-	fs, err := readFindings()
+	fs, meta, err := readReportWithMeta(filepath.Join(outDir, m.Output.File), m, nil, rc)
 	if err != nil {
 		return fail("%v", err)
 	}
-	f.Ran(len(fs))
+	if toolStopped, stopReason := applyActiveCompleteness(f, m, outDir, res, meta, wordlistCount, len(fs)); toolStopped {
+		return f, cutShort(fs, stopReason)
+	}
 	// The tool's findings SiegeKit can send again (ADR 0091).
 	fs, hostBlocked := recheckFindings(ctx, m, opt, cfg, f, fs)
 	if TestsOrigin(m) && !hostBlocked {

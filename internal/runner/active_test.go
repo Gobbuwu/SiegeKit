@@ -426,6 +426,19 @@ func findsPlanted(t *testing.T, filesRoot string, ids ...string) {
 		if p.Status() != report.Ran || p.Requests() == 0 {
 			t.Errorf("%s did not run: %+v", p.ID, p)
 		}
+		if p.Stop() != "" {
+			t.Errorf("%s stopped unexpectedly: %q (%s)", p.ID, p.Stop(), p.Reason())
+		}
+		switch p.ID {
+		case "ffuf":
+			if p.Completeness() != report.Complete {
+				t.Errorf("ffuf completeness = %q, want %q", p.Completeness(), report.Complete)
+			}
+		case "zap", "zap-active", "nuclei":
+			if p.Completeness() != report.NotProven {
+				t.Errorf("%s completeness = %q, want %q", p.ID, p.Completeness(), report.NotProven)
+			}
+		}
 		if min, ok := vulnAppMinRequests[p.ID]; !ok {
 			t.Errorf("%s: no known minimum work on the test app; this run sent %d requests (ADR 0039)", p.ID, p.Requests())
 		} else if p.Requests() < min {

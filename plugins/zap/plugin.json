@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "zap",
   "name": "ZAP crawl and passive checks",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Crawls the target with ZAP's spider and reports what ZAP's passive rules see in the responses: missing security headers, cookie flags, information leaks. Follows links with GET requests and does not submit forms, so it also runs on deployed targets.",
   "family": "dast",
   "mode": "active",
@@ -76,7 +76,6 @@
         {
           "type": "passiveScan-config",
           "parameters": {
-            "maxAlertsPerRule": 10,
             "scanOnlyInScope": true
           }
         },
@@ -102,6 +101,21 @@
             "reportDir": "/out",
             "reportFile": "zap"
           }
+        },
+        {
+          "type": "report",
+          "confidences": [
+            "falsepositive"
+          ],
+          "sections": [
+            "statistics",
+            "afstate"
+          ],
+          "parameters": {
+            "template": "traditional-json-plus",
+            "reportDir": "/out",
+            "reportFile": "zap-stats"
+          }
         }
       ]
     }
@@ -109,6 +123,7 @@
   "output": {
     "format": "sarif",
     "parser": "sarif-zap",
-    "file": "zap.json"
+    "file": "zap.json",
+    "stdoutFile": "zap-out.txt"
   }
 }

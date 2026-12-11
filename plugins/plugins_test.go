@@ -51,6 +51,15 @@ func TestBuiltin(t *testing.T) {
 					t.Errorf("%s: gosec must run with -concurrency 1", m.ID)
 				}
 			}
+			if m.ID == "checkov" {
+				checkCheckov(t, m)
+			}
+			if m.ID == "trivy" {
+				checkTrivy(t, m)
+			}
+			if m.Tool.Name == "gitleaks" {
+				checkGitleaks(t, m)
+			}
 			if m.ID == "osv-scanner" {
 				checkOSVScanner(t, m)
 			}
@@ -98,10 +107,13 @@ func TestBuiltin(t *testing.T) {
 func checkNuclei(t *testing.T, m *manifest.Manifest) {
 	t.Helper()
 	args := strings.Join(m.Run.Args, " ")
-	for _, want := range []string{"-duc", "-ni", "-pt http", "-t /siegekit/files/nuclei-templates/", "-proxy http://127.0.0.1:" + strconv.Itoa(sandbox.RelayPort), "-rl {ratelimit}"} {
+	for _, want := range []string{"-duc", "-ni", "-pt http", "-t /siegekit/files/nuclei-templates/", "-proxy http://127.0.0.1:" + strconv.Itoa(sandbox.RelayPort), "-rl {ratelimit}", "-stats", "-sj"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("%s: args lack %q", m.ID, want)
 		}
+	}
+	if m.Output.StderrFile != "nuclei-stats.txt" {
+		t.Errorf("%s: output.stderrFile = %q, want nuclei-stats.txt", m.ID, m.Output.StderrFile)
 	}
 	excluded := ""
 	for i, a := range m.Run.Args {
@@ -219,6 +231,90 @@ func checkZAP(t *testing.T, m *manifest.Manifest) {
 	}
 	if heap <= 0 || heap > m.Resources.MemoryMiB/2 {
 		t.Errorf("%s: Java heap %d MiB must be set and at most half of %d MiB", m.ID, heap, m.Resources.MemoryMiB)
+	}
+	if m.Output.StdoutFile != "zap-out.txt" {
+		t.Errorf("%s: output.stdoutFile = %q, want zap-out.txt", m.ID, m.Output.StdoutFile)
+	}
+	// ADR 0067 / ADR 0102: never cap passive alerts per rule, and write
+	// zap-stats.json via traditional-json-plus with statistics and afstate.
+	jobs, _ := m.Run.Config["jobs"].([]any)
+	hasStats := false
+	for _, j := range jobs {
+		job, _ := j.(map[string]any)
+		p, _ := job["parameters"].(map[string]any)
+		if _, capped := p["maxAlertsPerRule"]; capped {
+			t.Errorf("%s: job %v must not set maxAlertsPerRule", m.ID, job["type"])
+		}
+		if job["type"] == "report" && p["template"] == "traditional-json-plus" && p["reportDir"] == "/out" && p["reportFile"] == "zap-stats" {
+			secs, _ := job["sections"].([]any)
+			var got []string
+			for _, s := range secs {
+				if str, ok := s.(string); ok {
+					got = append(got, str)
+				}
+			}
+			confs, _ := job["confidences"].([]any)
+			var gotConf []string
+			for _, c := range confs {
+				if str, ok := c.(string); ok {
+					gotConf = append(gotConf, str)
+				}
+			}
+			if slices.Contains(got, "statistics") && slices.Contains(got, "afstate") && slices.Equal(gotConf, []string{"falsepositive"}) {
+				hasStats = true
+			}
+		}
+	}
+	if !hasStats {
+		t.Errorf("%s: missing traditional-json-plus report job for zap-stats with sections [statistics, afstate] and confidences [falsepositive]", m.ID)
+	}
+}
+
+// checkCheckov holds ADR 0067 / ADR 0102: Checkov writes both SARIF and JSON
+// companion reports into {outdir} so parsing_errors are reported as gaps.
+func checkCheckov(t *testing.T, m *manifest.Manifest) {
+	t.Helper()
+	args := strings.Join(m.Run.Args, " ")
+	for _, want := range []string{"--output sarif", "--output json", "--output-file-path {outdir}"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("%s: args lack %q", m.ID, want)
+		}
+	}
+}
+
+// checkTrivy holds ADR 0067 / ADR 0102: Trivy logs lockfile parse errors only
+// at DEBUG level, captured to trivy-log.txt.
+func checkTrivy(t *testing.T, m *manifest.Manifest) {
+	t.Helper()
+	if slices.Contains(m.Run.Args, "--quiet") {
+		t.Errorf("%s: must not pass --quiet", m.ID)
+	}
+	for _, want := range []string{"--debug", "--no-progress"} {
+		if !slices.Contains(m.Run.Args, want) {
+			t.Errorf("%s: args lack %q", m.ID, want)
+		}
+	}
+	if m.Output.StderrFile != "trivy-log.txt" {
+		t.Errorf("%s: output.stderrFile = %q, want trivy-log.txt", m.ID, m.Output.StderrFile)
+	}
+}
+
+// checkGitleaks holds ADR 0067 / ADR 0102 and threat model T9: scan archives
+// up to depth 2, log at debug level (never trace, which logs raw secrets), and
+// capture stderr to gitleaks-log.txt.
+func checkGitleaks(t *testing.T, m *manifest.Manifest) {
+	t.Helper()
+	args := strings.Join(m.Run.Args, " ")
+	for _, want := range []string{"--max-archive-depth 2", "--no-color", "-l debug", "--redact"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("%s: args lack %q", m.ID, want)
+		}
+	}
+	if slices.Contains(m.Run.Args, "trace") {
+		t.Errorf("%s: must never use trace log level (logs unredacted secrets, T9)", m.ID)
+	}
+	if m.Output.StderrFile != "gitleaks-log.txt" {
+		t.Errorf("%s: output.stderrFile = %q, want gitleaks-log.txt", m.ID, m.Output.StderrFile)
 	}
 }
 

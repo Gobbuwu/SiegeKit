@@ -72,6 +72,8 @@ func runRecheck(t *testing.T, opt URLOptions, sent *[]string) *report.Run {
 	active := builtin(t, "zap-active")
 	run := func(_ context.Context, sp sandbox.Spec, _ egress.Config) (*ActiveResult, error) {
 		os.WriteFile(filepath.Join(sp.OutDir, "zap.json"), []byte(recheckZAP), 0o600)
+		os.WriteFile(filepath.Join(sp.OutDir, "zap-stats.json"), []byte(`{"statistics":{},"afPlanErrors":[]}`), 0o600)
+		os.WriteFile(filepath.Join(sp.OutDir, "zap-out.txt"), nil, 0o600)
 		return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 100}}, nil
 	}
 	opt.recheckSend = func(_ context.Context, cfg egress.Config, method, path string, h http.Header, _ []byte, _ int64) (*egress.Answer, error) {
@@ -106,6 +108,8 @@ func TestRunURLRecheckBlocked(t *testing.T) {
 	}
 	r, err := RunURL(context.Background(), func(_ context.Context, sp sandbox.Spec, _ egress.Config) (*ActiveResult, error) {
 		os.WriteFile(filepath.Join(sp.OutDir, "zap.json"), []byte(recheckZAP), 0o600)
+		os.WriteFile(filepath.Join(sp.OutDir, "zap-stats.json"), []byte(`{"statistics":{},"afPlanErrors":[]}`), 0o600)
+		os.WriteFile(filepath.Join(sp.OutDir, "zap-out.txt"), nil, 0o600)
 		return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 100}}, nil
 	}, []*manifest.Manifest{builtin(t, "zap-active")}, opt)
 	if err != nil {

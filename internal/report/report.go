@@ -92,13 +92,23 @@ const (
 	StopKilled         Stop = "killed"
 	StopOutputLimit    Stop = "output-limit"
 	StopCountersUnread Stop = "counters-unread"
-	StopTargetStopped  Stop = "target-stopped" // SiegeKit's proxy stopped the run: the target kept failing
+	StopTargetStopped  Stop = "target-stopped" // SiegeKit's proxy (or the tool) stopped the run: the target kept failing
 	StopFileLimit      Stop = "file-limit"     // the tree has more files than a check reads
+	// StopToolLimit: the tool itself hit an internal cap or stopped before
+	// finishing its planned work (ADR 0067, ADR 0102).
+	StopToolLimit Stop = "tool-limit"
 	// StopHostBlocked: the host stopped serving the app partway through
 	// and answered with its own page, such as a security checkpoint
 	// (ADR 0071). Findings read from answers like that page are dropped.
 	StopHostBlocked Stop = "host-blocked"
 )
+
+// Stops lists every stop value, for documentation and tests.
+var Stops = []Stop{
+	StopTimeLimit, StopMemoryKill, StopProcessLimit, StopKilled,
+	StopOutputLimit, StopCountersUnread, StopTargetStopped,
+	StopFileLimit, StopToolLimit, StopHostBlocked,
+}
 
 // Completeness says whether a check that ran showed it checked everything
 // it was given (ADR 0067, decision 1).
@@ -115,20 +125,35 @@ const (
 	NotProven Completeness = "not-proven"
 )
 
+// CompletenessValues lists every completeness value, for documentation and tests.
+var CompletenessValues = []Completeness{Complete, WithGaps, NotProven}
+
 // GapCause says, as a fixed word, why something was not checked.
 type GapCause string
 
 // Gap causes.
 const (
 	GapTooLarge  GapCause = "too-large"  // a file, answer or link over the size a check reads
-	GapTooDeep   GapCause = "too-deep"   // a folder deeper than a check descends
+	GapTooDeep   GapCause = "too-deep"   // a folder or archive deeper than a check descends
 	GapNotParsed GapCause = "not-parsed" // the tool could not parse the file
 	GapOverLimit GapCause = "over-limit" // more items than the check takes
 	GapNoAnswer  GapCause = "no-answer"  // a request for it got no usable answer
+	// GapBinary: a binary file (including unsupported archive types such as
+	// .tgz) skipped by a text or secret scanner (ADR 0067, ADR 0102).
+	GapBinary GapCause = "binary"
+	// GapSymlink: a symbolic link skipped because link-following is disabled
+	// (ADR 0067, ADR 0102).
+	GapSymlink GapCause = "symlink"
 	// GapObjectGone: a write replay not sent because account A's page no
 	// longer shows the object it names (ADR 0092).
 	GapObjectGone GapCause = "object-gone"
 )
+
+// GapCauses lists every gap cause, for documentation and tests.
+var GapCauses = []GapCause{
+	GapTooLarge, GapTooDeep, GapNotParsed, GapOverLimit,
+	GapNoAnswer, GapBinary, GapSymlink, GapObjectGone,
+}
 
 // Gap is one thing a check could not read.
 type Gap struct {

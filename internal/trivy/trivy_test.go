@@ -190,3 +190,61 @@ func TestAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestReadLog(t *testing.T) {
+	log := strings.Join([]string{
+		`2026-12-11T10:00:00Z	INFO	Vulnerability scanning is enabled`,
+		`2026-12-11T10:00:01Z	DEBUG	[fs] Walk error	file_path="package-lock.json" err="failed to parse /target/package-lock.json: invalid character 'x' looking for beginning of value"`,
+		`2026-12-11T10:00:01Z	DEBUG	[fs] Walk error	file_path="/target/sub/poetry.lock" err="toml decode error"`,
+		`2026-12-11T10:00:02Z	DEBUG	[analyzer] Analysis error	err="failed to parse /target/go.mod: syntax error"`,
+		`2026-12-11T10:00:02Z	WARN	Unable to parse pyproject.toml	file_path="/target/pyproject.toml" err="unexpected EOF"`,
+		`2026-12-11T10:00:02Z	DEBUG	[analyzer] Analysis error	err="failed to parse /target/my app/go.mod: bad module"`,
+		`2026-12-11T10:00:02Z	DEBUG	[analyzer] Analysis error	err="unexpected analyzer failure"`,
+		`2026-12-11T10:00:02Z	DEBUG	[fs] Analyzing file	file_path="/target/tests/Walk error/package.json"`,
+		`2026-12-11T10:00:02Z	DEBUG	[fs] Walk error	file_path="\x00" err="io error"`,
+		`2026-12-11T10:00:02Z	DEBUG	[fs] Walk error	err="bad file_path=fake.lock" file_path="\x1b[31m/target/real\n.lock"`,
+		"\x1b[33m2026-12-11T10:00:03Z\tDEBUG\t[fs] Walk error\tfile_path=\"package-lock.json\" err=\"duplicate\"\x1b[0m",
+	}, "\n")
+	errs, err := ReadLog(strings.NewReader(log), "/target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(errs) != 7 {
+		t.Fatalf("got %d parse errors: %+v", len(errs), errs)
+	}
+	wantPaths := []string{"package-lock.json", "sub/poetry.lock", "go.mod", "pyproject.toml", "my app/go.mod", ".", "real.lock"}
+	for i, w := range wantPaths {
+		if errs[i].Path != w {
+			t.Errorf("errs[%d].Path = %q, want %q", i, errs[i].Path, w)
+		}
+		if strings.Contains(errs[i].Detail, "/target/") || strings.Contains(errs[i].Detail, "\x1b") {
+			t.Errorf("errs[%d].Detail not cleaned: %q", i, errs[i].Detail)
+		}
+	}
+	// Separate test for Walk error with control-char-only path (since "." was already deduplicated above).
+	emptyPathErrs, err := ReadLog(strings.NewReader("2026-12-11T10:00:02Z\tDEBUG\t[fs] Walk error\tfile_path=\"\\x00\" err=\"io error\"\n"), "/target")
+	if err != nil || len(emptyPathErrs) != 1 || emptyPathErrs[0].Path != "." {
+		t.Fatalf("emptyPathErrs = %+v err=%v, want single '.' gap", emptyPathErrs, err)
+	}
+}
+
+func FuzzTrivyLog(f *testing.F) {
+	f.Add([]byte("2026-12-11T10:00:01Z\tDEBUG\t[fs] Walk error\tfile_path=\"package-lock.json\" err=\"bad json\"\n"))
+	f.Add([]byte("2026-12-11T10:00:02Z\tDEBUG\t[analyzer] Analysis error\terr=\"failed to parse /target/go.mod: syntax error\"\n"))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		errs, err := ReadLog(bytes.NewReader(b), "/target")
+		if err != nil {
+			return
+		}
+		for _, e := range errs {
+			if e.Path == "" || strings.ContainsRune(e.Path, 0x1b) || len([]rune(e.Path)) > 1024 {
+				t.Fatalf("unsanitized path in %+v", e)
+			}
+			for _, r := range e.Path {
+				if r < 0x20 || (r >= 0x7f && r < 0xa0) {
+					t.Fatalf("control rune %U in path %+v", r, e)
+				}
+			}
+		}
+	})
+}

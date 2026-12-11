@@ -65,6 +65,7 @@ func TestLeftBehindOnEveryExit(t *testing.T) {
 				}
 				useEngine(t, &fakeEngine{run: emptySARIF, left: left}, nil)
 			} else {
+				t.Chdir(t.TempDir()) // reports go to ./siegekit-report
 				if args[0] == "scan" {
 					args = append(args, target)
 				}

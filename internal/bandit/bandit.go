@@ -13,15 +13,31 @@ import (
 	"strings"
 
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/logparse"
 	"github.com/Gobbuwu/SiegeKit/internal/sarif"
 )
 
 // MaxSize is the largest report accepted, in bytes.
 const MaxSize = sarif.MaxSize
 
+// MaxParseErrors caps the number of per-file parse errors returned from untrusted tool output.
+const MaxParseErrors = 10000
+
+// ParseError is one file Bandit could not parse (ADR 0067, ADR 0102).
+type ParseError struct {
+	Path   string
+	Reason string
+}
+
+type parseErr struct {
+	Filename string `json:"filename"`
+	Reason   string `json:"reason"`
+}
+
 type report struct {
-	Results *[]result `json:"results"`
-	Metrics struct {
+	Errors  *[]parseErr `json:"errors"`
+	Results *[]result   `json:"results"`
+	Metrics *struct {
 		Totals struct {
 			// Nosec counts results hidden by a bare "# nosec" comment,
 			// SkippedTests those hidden by "# nosec <test id>" (checked with
@@ -57,24 +73,33 @@ type Options struct {
 	Suppressed *int
 }
 
-// ToFindings reads a Bandit JSON report and converts every result.
-func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
+// Parse reads a Bandit JSON report and returns both findings and the files
+// Bandit could not parse ("errors"). Bandit 1.9.4 always writes "errors",
+// "metrics", and "results", so any missing top-level section is rejected as an
+// incomplete or malformed report (ADR 0067, ADR 0102).
+func Parse(r io.Reader, opt Options) ([]findings.Finding, []ParseError, error) {
 	if opt.Plugin == "" || opt.Family == "" {
-		return nil, errors.New("plugin and family are required")
+		return nil, nil, errors.New("plugin and family are required")
 	}
 	data, err := io.ReadAll(io.LimitReader(r, MaxSize+1))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(data) > MaxSize {
-		return nil, fmt.Errorf("bandit report larger than %d bytes", MaxSize)
+		return nil, nil, fmt.Errorf("bandit report larger than %d bytes", MaxSize)
 	}
 	var rep report
 	if err := json.Unmarshal(data, &rep); err != nil {
-		return nil, fmt.Errorf("decode Bandit report: %w", err)
+		return nil, nil, fmt.Errorf("decode Bandit report: %w", err)
 	}
 	if rep.Results == nil {
-		return nil, errors.New("decode Bandit report: no results list")
+		return nil, nil, errors.New("decode Bandit report: no results list")
+	}
+	if rep.Errors == nil {
+		return nil, nil, errors.New("decode Bandit report: no errors list")
+	}
+	if rep.Metrics == nil {
+		return nil, nil, errors.New("decode Bandit report: no metrics object")
 	}
 	if opt.Suppressed != nil {
 		// Clamped: the report is untrusted and the sum must not overflow.
@@ -83,7 +108,7 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 	var out []findings.Finding
 	for _, res := range *rep.Results {
 		if res.TestID == "" {
-			return nil, errors.New("decode Bandit report: result without test_id")
+			return nil, nil, errors.New("decode Bandit report: result without test_id")
 		}
 		f := findings.Finding{
 			Verdict:    findings.Tool,
@@ -107,7 +132,18 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 		f.ComputeFingerprint()
 		out = append(out, f)
 	}
-	return out, nil
+	var errs []ParseError
+	for _, e := range *rep.Errors {
+		if len(errs) >= MaxParseErrors {
+			break
+		}
+		p := logparse.CleanPath(e.Filename, opt.MountPath)
+		if p == "" {
+			p = "."
+		}
+		errs = append(errs, ParseError{Path: p, Reason: logparse.CleanText(e.Reason, opt.MountPath, 200)})
+	}
+	return out, errs, nil
 }
 
 func severity(s string) findings.Severity {

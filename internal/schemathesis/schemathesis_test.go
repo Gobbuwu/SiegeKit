@@ -18,10 +18,11 @@ func TestReal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	fs, err := ToFindings(f, opt)
+	res, err := Parse(f, opt)
 	if err != nil {
 		t.Fatal(err)
 	}
+	fs := res.Findings
 	got := map[string]findings.Finding{}
 	for _, x := range fs {
 		got[x.RuleID+" "+x.Location.URI] = x
@@ -52,11 +53,11 @@ func TestUnknownBase(t *testing.T) {
 	defer f.Close()
 	o := opt
 	o.BasePath, o.BaseKnown = "", false
-	fs, err := ToFindings(f, o)
-	if err != nil || len(fs) == 0 {
+	res, err := Parse(f, o)
+	if err != nil || len(res.Findings) == 0 {
 		t.Fatal(err)
 	}
-	for _, x := range fs {
+	for _, x := range res.Findings {
 		if !strings.HasPrefix(x.Location.URI, "http://127.0.0.1:18090/items") || !strings.Contains(x.Message, "could not read the API's base path") {
 			t.Errorf("%+v", x)
 		}
@@ -68,7 +69,7 @@ func TestUnknownBase(t *testing.T) {
 func TestUnreachable(t *testing.T) {
 	f, _ := os.Open("testdata/unreachable-4.33.4.json")
 	defer f.Close()
-	if _, err := ToFindings(f, opt); err == nil || !strings.Contains(err.Error(), "Network Error") {
+	if _, err := Parse(f, opt); err == nil || !strings.Contains(err.Error(), "Network Error") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -78,7 +79,6 @@ func TestInvalid(t *testing.T) {
 	for _, in := range []string{
 		``, `[]`, `{}`, `{"complete":true,"operations":{"tested":1}}`,
 		("{" + ok + "}")[:20],
-		`{"complete":false,"operations":{"selected":1,"tested":1},"failures":[]}`,
 		`{"complete":true,"operations":{"selected":2,"tested":0},"failures":[]}`,
 		`{` + ok + `,"failures":[{"code":"X1","title":"t","operations":["GET /a"]}]}`,
 		`{` + ok + `,"failures":[{"code":"ST101","title":"t","operations":[]}]}`,
@@ -90,26 +90,26 @@ func TestInvalid(t *testing.T) {
 		`{` + ok + `,"failures":[{"code":"ST101","title":"t","operations":["GET /` + strings.Repeat("a", 2048) + `"]}]}`,
 		`{` + ok + `,"failures":[]}` + strings.Repeat(" ", MaxSize),
 	} {
-		if fs, err := ToFindings(strings.NewReader(in), opt); err == nil {
-			t.Errorf("%.60q accepted: %v", in, fs)
+		if res, err := Parse(strings.NewReader(in), opt); err == nil {
+			t.Errorf("%.60q accepted: %v", in, res.Findings)
 		}
 	}
-	if fs, err := ToFindings(strings.NewReader(`{`+ok+`,"failures":[]}`), opt); err != nil || fs == nil || len(fs) != 0 {
-		t.Errorf("empty: %v %v", fs, err)
+	if res, err := Parse(strings.NewReader(`{`+ok+`,"failures":[]}`), opt); err != nil || res.Findings == nil || len(res.Findings) != 0 {
+		t.Errorf("empty: %v %v", res, err)
 	}
-	if _, err := ToFindings(strings.NewReader(`{}`), Options{}); err == nil {
+	if _, err := Parse(strings.NewReader(`{}`), Options{}); err == nil {
 		t.Error("no options accepted")
 	}
 }
 
 func TestClean(t *testing.T) {
 	in := `{"complete":true,"operations":{"selected":1,"tested":1},"failures":[{"code":"ST101","title":"a\u001b[31mb` + strings.Repeat("x", 300) + `","operations":["GET /a"]}]}`
-	fs, err := ToFindings(strings.NewReader(in), opt)
-	if err != nil || len(fs) != 1 {
+	res, err := Parse(strings.NewReader(in), opt)
+	if err != nil || len(res.Findings) != 1 {
 		t.Fatal(err)
 	}
-	if strings.ContainsRune(fs[0].Title, 0x1b) || len([]rune(fs[0].Title)) != 200 {
-		t.Errorf("title %q", fs[0].Title)
+	if strings.ContainsRune(res.Findings[0].Title, 0x1b) || len([]rune(res.Findings[0].Title)) != 200 {
+		t.Errorf("title %q", res.Findings[0].Title)
 	}
 }
 
@@ -120,14 +120,28 @@ func FuzzSchemathesis(f *testing.F) {
 	}
 	f.Add(b)
 	f.Fuzz(func(t *testing.T, b []byte) {
-		fs, err := ToFindings(strings.NewReader(string(b)), opt)
+		res, err := Parse(strings.NewReader(string(b)), opt)
 		if err != nil {
 			return
 		}
-		for _, x := range fs {
+		for _, x := range res.Findings {
 			if !strings.HasPrefix(x.Location.URI, opt.Origin+opt.BasePath+"/") || strings.ContainsAny(x.Location.URI, " \t\r\n") || x.Fingerprint == "" {
 				t.Fatalf("%+v", x)
 			}
 		}
 	})
+}
+
+func TestParseIncompleteKeepsFindings(t *testing.T) {
+	in := `{"complete":false,"stop_reason":"max_failures","operations":{"selected":5,"tested":2,"skipped":1},"errors":[],"failures":[{"code":"ST101","title":"Server error","operations":["GET /items"]}]}`
+	res, err := Parse(strings.NewReader(in), opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Complete || res.StopReason != "max_failures" || res.Selected != 5 || res.Tested != 2 || res.Skipped != 1 {
+		t.Fatalf("got %+v", res)
+	}
+	if len(res.Findings) != 1 || res.Findings[0].RuleID != "ST101" {
+		t.Fatalf("findings = %+v", res.Findings)
+	}
 }

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "trivy",
   "name": "Trivy dependency vulnerability scan",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Finds known vulnerabilities (CVE, GHSA) in dependency lock and manifest files, including development dependencies of npm, Yarn and Gradle projects, which are marked as such. Uses a vulnerability database downloaded by 'siegekit update'; the scan itself runs offline. Java archives are not checked yet.",
   "family": "sca",
   "mode": "passive",
@@ -49,7 +49,8 @@
       "json",
       "--output",
       "{outdir}/trivy.json",
-      "--quiet",
+      "--debug",
+      "--no-progress",
       "{target}"
     ]
   },
@@ -67,6 +68,7 @@
   "output": {
     "format": "json",
     "parser": "trivy-json",
-    "file": "trivy.json"
+    "file": "trivy.json",
+    "stderrFile": "trivy-log.txt"
   }
 }

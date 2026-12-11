@@ -118,7 +118,16 @@ func useActive(t *testing.T) *fakeActive {
 		if err := os.WriteFile(filepath.Join(s.OutDir, "zap.json"), []byte(strings.Replace(zapSARIF, "TARGET", c.Target.String(), 1)), 0o600); err != nil {
 			return nil, err
 		}
+		if err := os.WriteFile(filepath.Join(s.OutDir, "zap-stats.json"), []byte(`{"statistics":{},"afPlanErrors":[]}`), 0o600); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(s.OutDir, "zap-out.txt"), nil, 0o600); err != nil {
+			return nil, err
+		}
 		if err := os.WriteFile(filepath.Join(s.OutDir, "nuclei.jsonl"), nil, 0o600); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(s.OutDir, "nuclei-stats.txt"), []byte(`{"requests":"10","total":"10"}`+"\n"), 0o600); err != nil {
 			return nil, err
 		}
 		if err := os.WriteFile(filepath.Join(s.OutDir, "ffuf.json"), []byte(`{"results":[]}`), 0o600); err != nil {
@@ -127,7 +136,11 @@ func useActive(t *testing.T) *fakeActive {
 		if err := os.WriteFile(filepath.Join(s.OutDir, "schemathesis.json"), []byte(`{"complete":true,"operations":{"selected":1,"tested":1},"failures":[],"errors":[]}`), 0o600); err != nil {
 			return nil, err
 		}
-		return &runner.ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 3}}, nil
+		reqs := 3
+		if slices.Contains(s.Args, "/siegekit/files/ffuf/ffuf") {
+			reqs = 4758
+		}
+		return &runner.ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: reqs}}, nil
 	}
 	f.collected = served.Result{Files: []served.File{{Name: "001-page.html", URL: "start", Kind: served.Page}}}
 	f.leaks = noLeaks
@@ -135,6 +148,9 @@ func useActive(t *testing.T) *fakeActive {
 		es, _ := os.ReadDir(s.TargetDir)
 		for _, e := range es {
 			f.scanned = append(f.scanned, e.Name())
+		}
+		if err := os.WriteFile(filepath.Join(s.OutDir, "gitleaks-log.txt"), nil, 0o644); err != nil {
+			return nil, err
 		}
 		return &sandbox.Result{Status: sandbox.Completed}, os.WriteFile(filepath.Join(s.OutDir, "gitleaks.sarif"), []byte(f.leaks), 0o644)
 	})}, nil)
@@ -412,7 +428,7 @@ func TestScanURLRunsActivePlugins(t *testing.T) {
 		t.Fatal(err)
 	}
 	var r report.Run
-	if err := json.Unmarshal(b, &r); err != nil || r.Target != "http://localhost:3000/app" || len(r.Findings) != 2 || r.Plugins[12].Requests() != 3 || r.Plugins[10].ID != "access-control" || r.Plugins[10].Status() != report.Skipped ||
+	if err := json.Unmarshal(b, &r); err != nil || r.Target != "http://localhost:3000/app" || len(r.Findings) != 2 || r.Plugins[12].Requests() != 4758 || r.Plugins[10].ID != "access-control" || r.Plugins[10].Status() != report.Skipped ||
 		r.Plugins[11].ID != "access-control-write" || r.Plugins[11].Status() != report.Skipped || r.Plugins[11].Cause() != report.CauseNoInput || !strings.Contains(r.Plugins[11].Reason(), "--replay-writes") ||
 		r.Plugins[9].ID != "public-maps" || r.Plugins[9].Status() != report.Ran || r.Plugins[9].Requests() != len(publicmaps.Paths()) || r.Plugins[9].Findings() != 1 ||
 		r.Plugins[8].ID != "storage-write" || r.Plugins[8].Status() != report.Skipped || r.Plugins[8].Cause() != report.CauseNoInput || !strings.Contains(r.Plugins[8].Reason(), "--storage-url") ||

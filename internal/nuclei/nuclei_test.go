@@ -112,3 +112,60 @@ func FuzzNuclei(f *testing.F) {
 		}
 	})
 }
+
+func TestReadStats(t *testing.T) {
+	t.Run("final stats complete", func(t *testing.T) {
+		log := strings.Join([]string{
+			`[INF] Current nuclei version: v3.11.1`,
+			`{"duration":"0:00:05","errors":"0","hosts":"1","matched":"0","percent":"50","requests":"500","rps":"100","startedAt":"2026-12-11T10:00:00Z","templates":"100","total":"1000"}`,
+			`{"duration":"0:00:10","errors":"0","hosts":"1","matched":"2","percent":"100","requests":"1000","rps":"100","startedAt":"2026-12-11T10:00:00Z","templates":"100","total":"1000"}`,
+		}, "\n")
+		st, err := ReadStats(strings.NewReader(log))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.HasStats || st.Requests != 1000 || st.Total != 1000 || st.TargetUnresponsive {
+			t.Fatalf("got %+v", st)
+		}
+	})
+	t.Run("stopped early and unresponsive host", func(t *testing.T) {
+		log := strings.Join([]string{
+			"\x1b[33m[WRN]\x1b[0m Skipped http://127.0.0.1:3000 from target list as found unresponsive permanently",
+			`{"requests":"42","total":"1000","percent":"4","errors":"30"}`,
+		}, "\n")
+		st, err := ReadStats(strings.NewReader(log))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.HasStats || st.Requests != 42 || st.Total != 1000 || !st.TargetUnresponsive {
+			t.Fatalf("got %+v", st)
+		}
+	})
+	t.Run("numeric stats fields and zero total", func(t *testing.T) {
+		log := `{"requests":0,"total":0,"percent":"18446744073709551615"}`
+		st, err := ReadStats(strings.NewReader(log))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.HasStats || st.Requests != 0 || st.Total != 0 {
+			t.Fatalf("got %+v", st)
+		}
+	})
+	t.Run("no stats line", func(t *testing.T) {
+		st, err := ReadStats(strings.NewReader("[INF] nothing here\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.HasStats {
+			t.Fatalf("expected HasStats=false, got %+v", st)
+		}
+	})
+}
+
+func FuzzNucleiStats(f *testing.F) {
+	f.Add([]byte(`{"requests":"10","total":"10","percent":"100"}` + "\n"))
+	f.Add([]byte("[WRN] Skipped http://127.0.0.1:3000 from target list as found unresponsive permanently\n"))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		_, _ = ReadStats(bytes.NewReader(b))
+	})
+}

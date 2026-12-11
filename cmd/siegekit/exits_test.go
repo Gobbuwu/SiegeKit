@@ -101,6 +101,9 @@ func TestScanStoppedRunDoesEveryStep(t *testing.T) {
 		"time limit": {Status: sandbox.TimedOut, ExitCode: -1, Stop: sandbox.StopTimeLimit, StopReason: "stopped after 600 seconds, its time limit"},
 	} {
 		useExecutor(t, fakeExec(func(s sandbox.Spec) (*sandbox.Result, error) {
+			if err := os.WriteFile(filepath.Join(s.OutDir, "gitleaks-log.txt"), nil, 0o644); err != nil {
+				return nil, err
+			}
 			return res, os.WriteFile(filepath.Join(s.OutDir, "gitleaks.sarif"), []byte(sarif), 0o644)
 		}), nil)
 		reports := filepath.Join(t.TempDir(), "rep")

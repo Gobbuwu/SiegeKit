@@ -358,3 +358,18 @@ func TestLanguagesReporting(t *testing.T) {
 		t.Errorf("all analyzed: got %q", got)
 	}
 }
+
+func TestCompletenessVocabulary(t *testing.T) {
+	if !slices.Contains(Stops, StopToolLimit) || StopToolLimit != "tool-limit" {
+		t.Fatalf("Stops missing StopToolLimit: %v", Stops)
+	}
+	if !slices.Contains(GapCauses, GapBinary) || GapBinary != "binary" {
+		t.Fatalf("GapCauses missing GapBinary: %v", GapCauses)
+	}
+	if !slices.Contains(GapCauses, GapSymlink) || GapSymlink != "symlink" {
+		t.Fatalf("GapCauses missing GapSymlink: %v", GapCauses)
+	}
+	if !slices.Equal(CompletenessValues, []Completeness{Complete, WithGaps, NotProven}) {
+		t.Fatalf("CompletenessValues = %v", CompletenessValues)
+	}
+}

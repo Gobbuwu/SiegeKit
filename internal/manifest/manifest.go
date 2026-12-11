@@ -246,6 +246,14 @@ type Output struct {
 	// {outdir}, read by its parser for work the tool did not do; the run is
 	// then incomplete and its findings are kept (ADR 0040).
 	Stdout *Stdout `json:"stdout,omitempty"`
+	// StdoutFile, if set, saves the tool's standard output to a file inside
+	// {outdir} for completeness or stop checks (ADR 0102). Mutually exclusive
+	// with Stdout.
+	StdoutFile string `json:"stdoutFile,omitempty"`
+	// StderrFile, if set, saves the tool's standard error to a file inside
+	// {outdir} for completeness or stop checks (ADR 0102). Mutually exclusive
+	// with Stdout.
+	StderrFile string `json:"stderrFile,omitempty"`
 	// GitIgnoredNote ends the message of each finding in a file that git
 	// ignores and does not track with "This file is git-ignored: not
 	// committed." The severity stays: an ignored file can still leave the
@@ -560,6 +568,15 @@ func (m *Manifest) Validate() error {
 			if o.Parser == "gosec-errors" && o.StderrFile == "" {
 				add("output.stdout.parser \"gosec-errors\" needs output.stdout.stderrFile")
 			}
+			if m.Output.StdoutFile != "" || m.Output.StderrFile != "" {
+				add("output.stdout cannot be combined with output.stdoutFile or output.stderrFile")
+			}
+		}
+		if m.Output.StdoutFile != "" && (!reOutFile.MatchString(m.Output.StdoutFile) || m.Output.StdoutFile == m.Output.File) {
+			add("output.stdoutFile %q must be a plain file name matching %s, other than output.file", m.Output.StdoutFile, reOutFile)
+		}
+		if m.Output.StderrFile != "" && (!reOutFile.MatchString(m.Output.StderrFile) || m.Output.StderrFile == m.Output.File || m.Output.StderrFile == m.Output.StdoutFile) {
+			add("output.stderrFile %q must be a plain file name matching %s, other than output.file and output.stdoutFile", m.Output.StderrFile, reOutFile)
 		}
 	}
 

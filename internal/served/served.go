@@ -507,7 +507,7 @@ func Findings(fs []findings.Finding, r Result) []findings.Finding {
 	}
 	out := make([]findings.Finding, 0, len(fs))
 	for _, f := range fs {
-		file, ok := byName[f.Location.URI]
+		file, ok := byName[servedFileName(f.Location.URI)]
 		if !ok {
 			continue // not one of the fetched files; cannot happen with Gitleaks
 		}
@@ -522,6 +522,37 @@ func Findings(fs []findings.Finding, r Result) []findings.Finding {
 		out = append(out, f)
 	}
 	return out
+}
+
+// GapPath maps a file path reported by Gitleaks inside the temporary served
+// files directory (such as "002-script.js", "002-script.js!inner", or ".") to
+// the URL path it came from, as report.URLPath formats it (ADR 0087).
+func GapPath(path, start string, r Result) (string, bool) {
+	if path == "." {
+		if u, err := url.Parse(start); err == nil {
+			return report.URLPath(u), true
+		}
+		return "/", true
+	}
+	name := servedFileName(path)
+	for _, f := range r.Files {
+		if f.Name == name {
+			if u, err := url.Parse(f.URL); err == nil {
+				return report.URLPath(u), true
+			}
+			return "/", true
+		}
+	}
+	return "", false
+}
+
+// servedFileName extracts the top-level temporary filename from a Gitleaks
+// path, stripping any archive inner path separated by "!" or "/".
+func servedFileName(p string) string {
+	if i := strings.IndexAny(p, "/!"); i >= 0 {
+		return p[:i]
+	}
+	return p
 }
 
 // IsSourceMap reports whether b is a source map: a JSON object with

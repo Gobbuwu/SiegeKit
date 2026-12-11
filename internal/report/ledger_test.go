@@ -427,3 +427,70 @@ func TestBuildLedgerEnrichesAllOpenAPIAndCodeRoutesWithNotRecorded(t *testing.T)
 		}
 	}
 }
+
+func TestValidateLedgerAcceptsAllStopsAndGapCauses(t *testing.T) {
+	for _, s := range Stops {
+		if !stopValid(s) {
+			t.Errorf("stopValid(%q) = false, want true", s)
+		}
+	}
+	for _, c := range GapCauses {
+		if !gapCauseValid(c) {
+			t.Errorf("gapCauseValid(%q) = false, want true", c)
+		}
+	}
+	l := &Ledger{
+		SchemaVersion: LedgerSchemaVersion,
+		Target:        "http://app.test:3000",
+		TotalRoutes:   1,
+		Summary:       LedgerSummary{Untested: 1},
+		Routes: []RouteEntry{{
+			Method:  "GET",
+			Path:    "/a",
+			Sources: []RouteSource{SourceOpenAPI},
+			Status:  RouteUntested,
+			Checks: []RouteCheckEntry{
+				{Check: "zap", Status: RouteUntested, Cause: string(StopToolLimit)},
+				{Check: "gitleaks", Status: RouteUntested, Cause: string(GapBinary)},
+				{Check: "gitleaks", Status: RouteUntested, Cause: string(GapSymlink)},
+			},
+		}},
+	}
+	if errs := ValidateLedger(&Run{Target: "http://app.test:3000"}, l); len(errs) > 0 {
+		t.Fatalf("ValidateLedger rejected valid stops/gaps: %v", errs)
+	}
+}
+
+func TestFinishUnprovenAndMapGaps(t *testing.T) {
+	f := NewFinish("served-secrets", "secrets", "gitleaks", "8.30.1")
+	f.Ran(0)
+	f.MarkComplete()
+	f.Unproven()
+	if got := f.Done().Completeness(); got != NotProven {
+		t.Fatalf("Completeness after Unproven = %q, want %q", got, NotProven)
+	}
+	f.AddGap(Gap{Cause: GapBinary, Path: "002-script.js", Detail: "application/gzip"})
+	f.AddGap(Gap{Cause: GapBinary, Path: "unknown.js", Detail: "application/gzip"})
+	f.MapGaps(func(p string) (string, bool) {
+		if p == "002-script.js" {
+			return "/assets/app.js", true
+		}
+		return "", false
+	})
+	p := f.Done()
+	if p.Completeness() != WithGaps || p.GapCount() != 1 || len(p.Gaps()) != 1 || p.Gaps()[0].Path != "/assets/app.js" {
+		t.Fatalf("after MapGaps: comp=%q count=%d gaps=%+v", p.Completeness(), p.GapCount(), p.Gaps())
+	}
+
+	// Dropping every gap (even when earlier duplicates pushed GapCount > len(Gaps))
+	// must leave GapCount == 0 and Completeness == NotProven.
+	fDrop := NewFinish("served-secrets", "secrets", "gitleaks", "8.30.1")
+	fDrop.Ran(0)
+	fDrop.AddGap(Gap{Cause: GapBinary, Path: "dup.bin"})
+	fDrop.AddGap(Gap{Cause: GapBinary, Path: "dup.bin"})
+	fDrop.MapGaps(func(string) (string, bool) { return "", false })
+	pd := fDrop.Done()
+	if pd.Completeness() != NotProven || pd.GapCount() != 0 || len(pd.Gaps()) != 0 {
+		t.Fatalf("all dropped: comp=%q count=%d gaps=%+v", pd.Completeness(), pd.GapCount(), pd.Gaps())
+	}
+}

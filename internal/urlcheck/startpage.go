@@ -188,6 +188,10 @@ func runServed(ctx context.Context, ex runner.Executor, gl *manifest.Manifest, s
 		return f, nil
 	}
 	out.Rename(served.ID, served.Family)
+	// SiegeKit's own URL checks stay not-proven when no gap is named:
+	// served-secrets cannot see scripts loaded later (ADR 0087 decision 4).
+	out.Unproven()
+	out.MapGaps(func(p string) (string, bool) { return served.GapPath(p, start, c.res) })
 	out.SetInput(input)
 	out.SetResult(c.res.Summary())
 	out.AddTally(c.tally)

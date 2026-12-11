@@ -144,8 +144,10 @@ func TestStoppedRunDoesEveryStep(t *testing.T) {
 		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
 			if strings.Contains(s.Image, "gitleaks") {
 				write(t, s.OutDir, "gitleaks.sarif", sarif)
+				write(t, s.OutDir, "gitleaks-log.txt", "")
 			} else {
 				write(t, s.OutDir, "trivy.json", string(trivyReport))
+				write(t, s.OutDir, "trivy-log.txt", "")
 			}
 			return res, nil
 		}}
@@ -211,6 +213,7 @@ func TestIgnoreCountFailureKeepsFindings(t *testing.T) {
 	} {
 		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
 			write(t, s.OutDir, "gitleaks.sarif", gitleaksSARIF)
+			write(t, s.OutDir, "gitleaks-log.txt", "")
 			return tc.res, nil
 		}}
 		r, err := Run(context.Background(), f, []*manifest.Manifest{builtin(t, "gitleaks")}, opts(t))
@@ -251,6 +254,8 @@ func TestFailedEndNamesUnreadableFiles(t *testing.T) {
 			write(t, s.OutDir, m.Output.File, tc.out)
 			if s.StdoutFile != "" {
 				write(t, s.OutDir, s.StdoutFile, tc.stdout)
+			}
+			if s.StderrFile != "" {
 				write(t, s.OutDir, s.StderrFile, "")
 			}
 			return &sandbox.Result{Status: sandbox.Completed}, nil

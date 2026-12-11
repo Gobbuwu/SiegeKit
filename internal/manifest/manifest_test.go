@@ -272,6 +272,57 @@ func TestBinaryArtifactFile(t *testing.T) {
 	}
 }
 
+func TestOutputStreamFiles(t *testing.T) {
+	t.Run("valid stdoutFile and stderrFile", func(t *testing.T) {
+		m := validJSON(t)
+		out := m["output"].(map[string]any)
+		out["stdoutFile"] = "tool-out.txt"
+		out["stderrFile"] = "tool-err.txt"
+		parsed, err := Parse(mustMarshal(t, m))
+		if err != nil {
+			t.Fatalf("expected valid output stream files, got %v", err)
+		}
+		if parsed.Output.StdoutFile != "tool-out.txt" || parsed.Output.StderrFile != "tool-err.txt" {
+			t.Fatalf("got stdoutFile=%q stderrFile=%q", parsed.Output.StdoutFile, parsed.Output.StderrFile)
+		}
+	})
+	bad := map[string]func(map[string]any){
+		"stdoutFile equals file": func(out map[string]any) {
+			out["stdoutFile"] = out["file"]
+		},
+		"stderrFile equals file": func(out map[string]any) {
+			out["stderrFile"] = out["file"]
+		},
+		"stdoutFile equals stderrFile": func(out map[string]any) {
+			out["stdoutFile"] = "same.txt"
+			out["stderrFile"] = "same.txt"
+		},
+		"stdoutFile traversal": func(out map[string]any) {
+			out["stdoutFile"] = "../bad.txt"
+		},
+		"stderrFile slash": func(out map[string]any) {
+			out["stderrFile"] = "sub/bad.txt"
+		},
+		"stderrFile with stdout object": func(out map[string]any) {
+			out["stdout"] = map[string]any{"file": "out.json", "stderrFile": "err.txt", "parser": "gosec-errors"}
+			out["stderrFile"] = "other.txt"
+		},
+		"stdoutFile with stdout object": func(out map[string]any) {
+			out["stdout"] = map[string]any{"file": "out.json", "stderrFile": "err.txt", "parser": "gosec-errors"}
+			out["stdoutFile"] = "other.txt"
+		},
+	}
+	for name, mutate := range bad {
+		t.Run(name, func(t *testing.T) {
+			m := validJSON(t)
+			mutate(m["output"].(map[string]any))
+			if _, err := Parse(mustMarshal(t, m)); err == nil {
+				t.Fatal("expected rejection")
+			}
+		})
+	}
+}
+
 func TestRejectsDuplicateKeys(t *testing.T) {
 	b := readFixture(t, filepath.Join(schemaDir, "testdata", "valid", "passive.json"))
 	dup := strings.Replace(string(b), `"network": "none"`, `"network": "none", "network": "none"`, 1)

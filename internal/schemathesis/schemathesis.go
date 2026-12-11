@@ -71,39 +71,47 @@ func Severity(code string) findings.Severity {
 	return findings.Low
 }
 
-// ToFindings reads the report and returns one finding per failed check and
-// path, naming the methods it failed for. A report with errors (such as a
-// network error or an operation Schemathesis could not test), or that
-// tested no operation, is an error: the run did not check what it should
-// have.
-func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
+// Result holds both the findings and the completion counters of a
+// Schemathesis JSON report (ADR 0067, ADR 0102).
+type Result struct {
+	Findings   []findings.Finding
+	Complete   bool
+	StopReason string
+	Selected   int
+	Tested     int
+	Skipped    int
+}
+
+// Parse reads a Schemathesis JSON report and returns its findings together
+// with its completion counters. When complete is false, Parse keeps any
+// partial findings so the caller can record a typed tool-limit stop instead
+// of discarding them (ADR 0067, ADR 0102).
+func Parse(r io.Reader, opt Options) (Result, error) {
 	if opt.Plugin == "" || opt.Family == "" || opt.Origin == "" {
-		return nil, errors.New("plugin, family and origin are required")
+		return Result{}, errors.New("plugin, family and origin are required")
 	}
 	data, err := io.ReadAll(io.LimitReader(r, MaxSize+1))
 	if err != nil {
-		return nil, err
+		return Result{}, err
 	}
 	if len(data) > MaxSize {
-		return nil, fmt.Errorf("schemathesis report larger than %d bytes", MaxSize)
+		return Result{}, fmt.Errorf("schemathesis report larger than %d bytes", MaxSize)
 	}
 	var rep report
 	if err := json.NewDecoder(bytes.NewReader(data)).Decode(&rep); err != nil {
-		return nil, fmt.Errorf("decode Schemathesis report: %w", err)
+		return Result{}, fmt.Errorf("decode Schemathesis report: %w", err)
 	}
 	switch {
 	case rep.Complete == nil || rep.Operations == nil || rep.Failures == nil:
-		return nil, errors.New("decode Schemathesis report: no complete, operations or failures field")
+		return Result{}, errors.New("decode Schemathesis report: no complete, operations or failures field")
 	case len(rep.Errors) > 0:
 		var titles []string
 		for _, e := range rep.Errors[:min(3, len(rep.Errors))] {
 			titles = append(titles, fmt.Sprintf("%s (%d)", clean(e.Title), e.Count))
 		}
-		return nil, fmt.Errorf("schemathesis reported %d error(s), so some operations were not tested: %s", len(rep.Errors), strings.Join(titles, ", "))
-	case !*rep.Complete:
-		return nil, fmt.Errorf("schemathesis did not finish (stop reason %q)", clean(rep.StopReason))
-	case rep.Operations.Tested == 0:
-		return nil, fmt.Errorf("schemathesis tested no operation (%d selected, %d skipped)", rep.Operations.Selected, rep.Operations.Skipped)
+		return Result{}, fmt.Errorf("schemathesis reported %d error(s), so some operations were not tested: %s", len(rep.Errors), strings.Join(titles, ", "))
+	case *rep.Complete && rep.Operations.Tested == 0:
+		return Result{}, fmt.Errorf("schemathesis tested no operation (%d selected, %d skipped)", rep.Operations.Selected, rep.Operations.Skipped)
 	}
 	type key struct{ code, path string }
 	methods := map[key][]string{}
@@ -111,13 +119,13 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 	var order []key
 	for i, f := range *rep.Failures {
 		if !reCode.MatchString(f.Code) || len(f.Operations) == 0 {
-			return nil, fmt.Errorf("decode Schemathesis report: failure %d has no valid code or operations", i+1)
+			return Result{}, fmt.Errorf("decode Schemathesis report: failure %d has no valid code or operations", i+1)
 		}
 		titles[f.Code] = clean(f.Title)
 		for _, op := range f.Operations {
 			m := reOperation.FindStringSubmatch(op)
 			if m == nil || len(op) > 2048 {
-				return nil, fmt.Errorf("decode Schemathesis report: failure %d has an invalid operation", i+1)
+				return Result{}, fmt.Errorf("decode Schemathesis report: failure %d has an invalid operation", i+1)
 			}
 			k := key{f.Code, m[2]}
 			if _, ok := methods[k]; !ok {
@@ -155,7 +163,14 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 		f.ComputeFingerprint()
 		out = append(out, f)
 	}
-	return out, nil
+	return Result{
+		Findings:   out,
+		Complete:   *rep.Complete,
+		StopReason: clean(rep.StopReason),
+		Selected:   rep.Operations.Selected,
+		Tested:     rep.Operations.Tested,
+		Skipped:    rep.Operations.Skipped,
+	}, nil
 }
 
 // clean removes control characters and cuts s to 200 characters, as titles

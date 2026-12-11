@@ -238,6 +238,27 @@ func (f *Finish) AddFailures(c Failures) {
 // it checked (ADR 0067).
 func (f *Finish) MarkComplete() { f.f.Complete = true }
 
+// Unproven clears Complete for a check (such as served-secrets, ADR 0087
+// decision 4) that reopens a complete tool run over a partial input.
+func (f *Finish) Unproven() { f.f.Complete = false }
+
+// MapGaps replaces each recorded gap's path via fn, dropping gaps where fn
+// returns false and deduplicating gaps that map to the same entry.
+func (f *Finish) MapGaps(fn func(string) (string, bool)) {
+	old := f.f.Gaps
+	extra := max(0, f.f.GapCount-len(old))
+	f.f.Gaps, f.f.GapCount = nil, 0
+	for _, g := range old {
+		if p, ok := fn(g.Path); ok {
+			g.Path = p
+			listOnce(&f.f.Gaps, &f.f.GapCount, g)
+		}
+	}
+	if len(f.f.Gaps) > 0 {
+		f.f.GapCount += extra
+	}
+}
+
 // SetUsage records what the check's container used; nil for none.
 func (f *Finish) SetUsage(u *Usage) {
 	if u != nil {

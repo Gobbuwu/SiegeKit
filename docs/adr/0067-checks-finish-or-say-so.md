@@ -106,3 +106,8 @@ Where the build differs from the decision above, or settles what it left open, a
 - **Q5 B, hand-set limits.** Reaching one is a run cut short, with no warning before people hit it. Rejected. The kernel's peak (`memory.peak`) is also rejected as the measure, because it counts file cache.
 - **Q6 B, counts only.** Rejected.
 - **Q7 B, spider only.** It finds no attack finding on Juice Shop without a recording. Rejected.
+
+## Implementation status
+
+- **Build PR 1**: Waiter, cgroup counters, container stop types, and `completeness` / `gaps` report fields.
+- **Build PR 2** ([ADR 0102](0102-tool-completeness-signals.md)): Tool completeness signals, skipped-file gaps (`binary`, `symlink`, `not-parsed`, `too-deep`, `too-large`), `tool-limit` stops, Gitleaks archive depth 2, and removal of ZAP's `maxAlertsPerRule: 10` cap across Bandit, Checkov, Trivy, Gitleaks / Gitleaks-history, ZAP / ZAP-active, Nuclei, Schemathesis, and ffuf.

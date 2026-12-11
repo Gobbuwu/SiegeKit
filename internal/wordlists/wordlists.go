@@ -4,6 +4,8 @@
 package wordlists
 
 import (
+	"bufio"
+	"bytes"
 	"embed"
 	"fmt"
 	"slices"
@@ -26,4 +28,19 @@ func Get(name string) ([]byte, error) {
 		return nil, fmt.Errorf("unknown wordlist %q", name)
 	}
 	return lists.ReadFile(name)
+}
+
+// Count returns the number of entries ffuf v2.3.0 reads from the named list
+// (one entry per bufio.Scanner line; ADR 0067, ADR 0102).
+func Count(name string) (int, error) {
+	b, err := Get(name)
+	if err != nil {
+		return 0, err
+	}
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	n := 0
+	for sc.Scan() {
+		n++
+	}
+	return n, sc.Err()
 }

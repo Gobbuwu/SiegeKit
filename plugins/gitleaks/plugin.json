@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "gitleaks",
   "name": "Gitleaks secret scan",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Finds API keys, tokens, passwords and private keys committed in source files, with Gitleaks' rules (or the repository's own .gitleaks.toml) plus SiegeKit's rules for Supabase keys. Secret values are redacted by the tool and masked again by SiegeKit.",
   "family": "secrets",
   "mode": "passive",
@@ -39,6 +39,11 @@
       ".",
       "--redact",
       "--no-banner",
+      "--no-color",
+      "--max-archive-depth",
+      "2",
+      "-l",
+      "debug",
       "--exit-code",
       "0",
       "--report-format",
@@ -52,6 +57,7 @@
     "format": "sarif",
     "parser": "sarif-gitleaks",
     "file": "gitleaks.sarif",
+    "stderrFile": "gitleaks-log.txt",
     "gitIgnoredNote": true
   },
   "repoIgnores": {

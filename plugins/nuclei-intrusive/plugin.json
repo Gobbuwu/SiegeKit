@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "nuclei-intrusive",
   "name": "Nuclei intrusive checks",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Runs Nuclei's templates tagged intrusive: checks that send attack payloads or can change data. Local targets only, after confirmation. Denial-of-service, fuzzing and brute-force templates stay out (ADR 0025); default-login templates run in nuclei-default-login (ADR 0031).",
   "family": "dast",
   "mode": "active",
@@ -61,6 +61,8 @@
       "-c",
       "8",
       "-j",
+      "-stats",
+      "-sj",
       "-o",
       "{outdir}/nuclei.jsonl",
       "-tags",
@@ -72,7 +74,8 @@
   "output": {
     "format": "jsonl",
     "parser": "nuclei-jsonl",
-    "file": "nuclei.jsonl"
+    "file": "nuclei.jsonl",
+    "stderrFile": "nuclei-stats.txt"
   },
   "localOnly": true
 }

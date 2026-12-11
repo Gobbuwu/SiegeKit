@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -1563,5 +1564,25 @@ func TestRelayHalfStartRemoved(t *testing.T) {
 	}
 	if left := e.Left(); left == nil || !strings.Contains(left.Error(), "siegekit-relay-") {
 		t.Errorf("left %v, want the relay", left)
+	}
+}
+
+func TestTailBufferConcurrent(t *testing.T) {
+	var tb tailBuffer
+	var wg sync.WaitGroup
+	chunk := strings.Repeat("a", 1024)
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 200 {
+				_, _ = tb.Write([]byte(chunk))
+				_ = tb.String()
+			}
+		}()
+	}
+	wg.Wait()
+	if n := len(tb.String()); n != tailMax {
+		t.Fatalf("len = %d, want %d", n, tailMax)
 	}
 }

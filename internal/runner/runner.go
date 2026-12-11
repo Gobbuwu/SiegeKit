@@ -497,10 +497,12 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 			sbom = res.SBOM
 			f.SetResult(res.Summary)
 		} else {
-			fs, err = readReport(filepath.Join(out, m.Output.File), m, &suppressed, reportContext{})
+			var meta reportMeta
+			fs, meta, err = readReportWithMeta(filepath.Join(out, m.Output.File), m, &suppressed, reportContext{})
 			if err != nil {
 				return nil, err
 			}
+			addBanditGaps(f, meta.banditErrors)
 		}
 		kept = true
 		if m.Output.GitIgnoredNote {
@@ -528,20 +530,23 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 			f.Stop(report.Stop(res.Stop), res.StopReason)
 		} else {
 			fs = stopped(f, report.Stop(res.Stop), res.StopReason, keep)
+			if kept {
+				applyStoppedPassiveGaps(f, m, out)
+			}
 		}
 	case res.Status == sandbox.Failed:
-		return fail("%s", lastLine(res.Stderr))
+		return fail("%s", lastLine(failureOutput(res.Stderr, out, m)))
 	case res.ExitCode != 0 && !slices.Contains(m.Run.FindingsExitCodes, res.ExitCode):
 		// Built-in plugins exit 0, or with a code their manifest lists, when
 		// they find issues, so any other exit code means the tool failed.
-		return fail("tool exited with code %d: %s", res.ExitCode, lastLine(res.Stderr))
+		return fail("tool exited with code %d: %s", res.ExitCode, lastLine(failureOutput(res.Stderr, out, m)))
 	default:
 		var err error
 		if fs, err = keep(); err != nil {
 			return fail("%v", err)
 		}
-		f.Ran(len(fs))
 		if o := m.Output.Stdout; o != nil {
+			f.Ran(len(fs))
 			// What the tool did not do (ADR 0040): its findings are kept, but
 			// the run is incomplete (exit code 4), as for unreadable files.
 			missed, err := notDone(filepath.Join(out, o.File), filepath.Join(out, o.StderrFile), o.Parser, opt.TargetDir)
@@ -555,6 +560,8 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 				// is empty (ADR 0040).
 				f.MarkComplete()
 			}
+		} else {
+			applyPassiveCompleteness(ctx, ex, f, m, image, work, out, opt.TargetDir, len(fs))
 		}
 	}
 	if !kept {
@@ -626,18 +633,30 @@ func usage(res *sandbox.Result, s sandbox.Spec) *report.Usage {
 
 // stderrFile is the file that also receives m's standard error, if any.
 func stderrFile(m *manifest.Manifest) string {
-	if m.Output == nil || m.Output.Stdout == nil {
+	if m.Output == nil {
 		return ""
 	}
-	return m.Output.Stdout.StderrFile
+	if m.Output.StderrFile != "" {
+		return m.Output.StderrFile
+	}
+	if m.Output.Stdout != nil {
+		return m.Output.Stdout.StderrFile
+	}
+	return ""
 }
 
 // stdoutFile is the file that receives m's standard output, if any.
 func stdoutFile(m *manifest.Manifest) string {
-	if m.Output == nil || m.Output.Stdout == nil {
+	if m.Output == nil {
 		return ""
 	}
-	return m.Output.Stdout.File
+	if m.Output.StdoutFile != "" {
+		return m.Output.StdoutFile
+	}
+	if m.Output.Stdout != nil {
+		return m.Output.Stdout.File
+	}
+	return ""
 }
 
 // notDone reads the saved standard output, and the saved standard error
@@ -766,17 +785,22 @@ type reportContext struct {
 // output becomes findings, so no exit path, a stop included, can keep a
 // finding that was not masked (ADR 0075).
 func readReport(path string, m *manifest.Manifest, suppressed *int, rc reportContext) ([]findings.Finding, error) {
-	fs, err := parseReport(path, m, suppressed, rc)
-	findings.RedactCredentialsSlice(fs)
+	fs, _, err := readReportWithMeta(path, m, suppressed, rc)
 	return fs, err
+}
+
+func readReportWithMeta(path string, m *manifest.Manifest, suppressed *int, rc reportContext) ([]findings.Finding, reportMeta, error) {
+	fs, meta, err := parseReport(path, m, suppressed, rc)
+	findings.RedactCredentialsSlice(fs)
+	return fs, meta, err
 }
 
 // parseReport opens the tool's report without following symlinks, because
 // the output directory was writable by the tool (threat model T7).
-func parseReport(path string, m *manifest.Manifest, suppressed *int, rc reportContext) ([]findings.Finding, error) {
+func parseReport(path string, m *manifest.Manifest, suppressed *int, rc reportContext) ([]findings.Finding, reportMeta, error) {
 	f, err := openOutput(path)
 	if err != nil {
-		return nil, err
+		return nil, reportMeta{}, err
 	}
 	defer f.Close()
 	mount := sandbox.TargetMount
@@ -784,34 +808,45 @@ func parseReport(path string, m *manifest.Manifest, suppressed *int, rc reportCo
 		mount = "" // locations are URLs; nothing is mounted at /target
 	}
 	if m.Output.Parser == "nuclei-jsonl" {
-		return nuclei.ToFindings(f, nuclei.Options{Plugin: m.ID, Family: m.Family})
+		fs, err := nuclei.ToFindings(f, nuclei.Options{Plugin: m.ID, Family: m.Family})
+		return fs, reportMeta{}, err
 	}
 	if m.Output.Parser == "ffuf-json" {
-		return ffuf.ToFindings(f, ffuf.Options{Plugin: m.ID, Family: m.Family})
+		fs, err := ffuf.ToFindings(f, ffuf.Options{Plugin: m.ID, Family: m.Family})
+		return fs, reportMeta{}, err
 	}
 	if m.Output.Parser == "schemathesis-json" {
-		return schemathesis.ToFindings(f, schemathesis.Options{Plugin: m.ID, Family: m.Family, Origin: rc.Origin, BasePath: rc.BasePath, BaseKnown: rc.BaseKnown})
+		res, err := schemathesis.Parse(f, schemathesis.Options{Plugin: m.ID, Family: m.Family, Origin: rc.Origin, BasePath: rc.BasePath, BaseKnown: rc.BaseKnown})
+		if err != nil {
+			return nil, reportMeta{}, err
+		}
+		return res.Findings, reportMeta{schemathesis: &res}, nil
 	}
 	if m.Output.Parser == "bandit-json" {
-		return bandit.ToFindings(f, bandit.Options{Plugin: m.ID, Family: m.Family, MountPath: mount, Suppressed: suppressed})
+		fs, errs, err := bandit.Parse(f, bandit.Options{Plugin: m.ID, Family: m.Family, MountPath: mount, Suppressed: suppressed})
+		return fs, reportMeta{banditErrors: errs}, err
 	}
 	if m.Output.Parser == "trivy-json" {
-		return trivy.ToFindings(f, trivy.Options{Plugin: m.ID, Family: m.Family, MountPath: mount})
+		fs, err := trivy.ToFindings(f, trivy.Options{Plugin: m.ID, Family: m.Family, MountPath: mount})
+		return fs, reportMeta{}, err
 	}
 	if m.Output.Parser == "osv-json" {
-		return osv.ToFindings(f, osv.Options{Plugin: m.ID, Family: m.Family, MountPath: mount})
+		fs, err := osv.ToFindings(f, osv.Options{Plugin: m.ID, Family: m.Family, MountPath: mount})
+		return fs, reportMeta{}, err
 	}
 	if m.Output.Parser == "grype-json" {
-		return grype.ToFindings(f, grype.Options{Plugin: m.ID, Family: m.Family, MountPath: mount})
+		fs, err := grype.ToFindings(f, grype.Options{Plugin: m.ID, Family: m.Family, MountPath: mount})
+		return fs, reportMeta{}, err
 	}
 	log, err := sarif.Read(f)
 	if err != nil {
-		return nil, err
+		return nil, reportMeta{}, err
 	}
-	return sarif.ToFindings(log, sarif.Options{
+	fs, err := sarif.ToFindings(log, sarif.Options{
 		Plugin: m.ID, Family: m.Family, Parser: m.Output.Parser, MountPath: mount,
 		Suppressed: suppressed,
 	})
+	return fs, reportMeta{}, err
 }
 
 // lastLine returns the last non-empty line of a tool's output for the
