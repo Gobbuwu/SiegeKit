@@ -112,6 +112,13 @@ func TestParsePageForm(t *testing.T) {
 	if b := string(e.formBody("w", "siegekit-new-x")); b != "email=siegekit-new-x%40example.com&password=pw" {
 		t.Error(b)
 	}
+	ce, err := ParsePageForm(Code, "http://127.0.0.1:3100/mfa?next=%2Fw", "code={wrong}", tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ce.Form || ce.From != "--code-page" || ce.URL != "http://127.0.0.1:3100/mfa?next=%2Fw" || ce.Path != "/mfa?next=%2Fw" || len(ce.fields) != 1 || ce.fields[0].Name != "code" || ce.fields[0].Value != "{wrong}" {
+		t.Errorf("%+v", ce)
+	}
 	for _, c := range []struct {
 		p                Page
 		page, body, want string
@@ -125,7 +132,9 @@ func TestParsePageForm(t *testing.T) {
 		{SignUp, "http://127.0.0.1:3100/signup", "email={new}&email=x", "twice"},
 		{Reset, "http://127.0.0.1:3100/forgot", "email={new}", "may contain {wrong} but not {new}"},
 		{Reset, "http://127.0.0.1:3100/forgot", "email=%zz", "not a valid form body"},
-		{Code, "http://127.0.0.1:3100/2fa", "code={wrong}", "no page flag"},
+		{Code, "http://127.0.0.1:3100/2fa", "", "--code-page needs --code-body"},
+		{Code, "http://127.0.0.1:3100/2fa", "code=123456", "must contain {wrong}"},
+		{Code, "http://127.0.0.1:3100/2fa", `{"code":"{wrong}"}`, "such as 'code={wrong}'"},
 	} {
 		if _, err := ParsePageForm(c.p, c.page, c.body, tu); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s %s %s: %v, want %q", c.p, c.page, c.body, err, c.want)
@@ -314,5 +323,127 @@ func TestDiffers(t *testing.T) {
 	}
 	if differs(webform.Shape{Status: 200}, webform.Shape{Status: 200}) || !differs(webform.Shape{Status: 200, Cookies: "s"}, webform.Shape{Status: 200}) {
 		t.Error("no cookies")
+	}
+}
+
+// Issue #125: a second-factor code page behind a first-factor session using a
+// Next.js Server Action multipart form.
+func TestCodePageFormWithSession(t *testing.T) {
+	const mfaForm = `<form><input name=code type=text><button name="$ACTION_ID_mfa1" formAction="" formEncType="multipart/form-data" formMethod="POST">Verify</button></form>`
+	newApp := func(limit int, authHeader string) http.Handler {
+		var mu sync.Mutex
+		reads, runs := 0, 0
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			authed := false
+			if authHeader != "" {
+				authed = r.Header.Get("Authorization") == authHeader
+			} else if c, err := r.Cookie("aal1"); err == nil && c.Value == "ok" {
+				authed = true
+			}
+			if !authed {
+				http.Redirect(w, r, "/login?next=%2Fmfa", http.StatusTemporaryRedirect)
+				return
+			}
+			if r.Method == http.MethodGet && r.URL.Path == "/mfa" {
+				if r.URL.Query().Get("error") == "too-many-attempts" {
+					io.WriteString(w, "<p>Too many wrong codes</p>"+mfaForm)
+					return
+				}
+				if r.URL.Query().Get("error") != "" {
+					io.WriteString(w, "<p>Invalid code</p>"+mfaForm)
+					return
+				}
+				reads++
+				http.SetCookie(w, &http.Cookie{Name: "csrf", Value: fmt.Sprint(reads), Path: "/"})
+				io.WriteString(w, mfaForm)
+				return
+			}
+			if r.Method != http.MethodPost || r.URL.Path != "/mfa" {
+				http.NotFound(w, r)
+				return
+			}
+			if err := r.ParseMultipartForm(1 << 20); err != nil || r.MultipartForm.Value["$ACTION_ID_mfa1"] == nil {
+				io.WriteString(w, mfaForm)
+				return
+			}
+			if c, err := r.Cookie("csrf"); err != nil || c.Value != fmt.Sprint(reads) || r.Header.Get("Origin") != "http://"+r.Host {
+				http.Error(w, "csrf", http.StatusForbidden)
+				return
+			}
+			runs++
+			if limit > 0 && runs > limit {
+				http.Redirect(w, r, "/mfa?error=too-many-attempts", http.StatusSeeOther)
+				return
+			}
+			http.Redirect(w, r, "/mfa?error=invalid-code", http.StatusSeeOther)
+		})
+	}
+
+	// Without a session, GET /mfa redirects to /login and points to SIEGEKIT_SESSION_CODE.
+	tu, cfg := serveSignup(t, newApp(5, ""))
+	e, err := ParsePageForm(Code, tu.Origin()+"/mfa", "code={wrong}", tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Check(context.Background(), sess(t, cfg), e, DefaultRequests); err == nil || !strings.Contains(err.Error(), CodeSessionEnv) || !strings.Contains(err.Error(), "redirected to a login page") {
+		t.Fatalf("no session: err %v, want %s hint", err, CodeSessionEnv)
+	}
+
+	// With a Cookie session (even without space after ";"): session cookie merges
+	// with page CSRF cookie, replacing a stale csrf cookie, and the redirect
+	// change after 5 wrong codes is detected as a limit.
+	tu, cfg = serveSignup(t, newApp(5, ""))
+	e, err = ParsePageForm(Code, tu.Origin()+"/mfa", "code={wrong}", tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Session = http.Header{"Cookie": {"aal1=ok;csrf=stale"}}
+	r, err := Check(context.Background(), sess(t, cfg), e, DefaultRequests)
+	if err != nil || !r.Limited || r.Requests != 6 || r.Signal != "redirected to /mfa?error=too-many-attempts instead of /mfa?error=invalid-code" || len(Findings(e, r, DefaultRequests)) != 0 {
+		t.Fatalf("limited cookie session: %+v %v", r, err)
+	}
+
+	// Expired session answering 401/403 on GET --code-page points to SIEGEKIT_SESSION_CODE
+	// rather than talking about redirects.
+	tu401, cfg401 := serveSignup(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "expired", http.StatusUnauthorized)
+	}))
+	e401, err := ParsePageForm(Code, tu401.Origin()+"/mfa", "code={wrong}", tu401)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e401.Session = http.Header{"Cookie": {"aal1=expired"}}
+	if _, err := Check(context.Background(), sess(t, cfg401), e401, DefaultRequests); err == nil || !strings.Contains(err.Error(), CodeSessionEnv) || strings.Contains(err.Error(), "redirects") {
+		t.Fatalf("expired 401 session: err %v, want %s hint without redirect message", err, CodeSessionEnv)
+	}
+
+	// Unlimited with Cookie session: reports code-not-limited (medium).
+	tu, cfg = serveSignup(t, newApp(0, ""))
+	e, err = ParsePageForm(Code, tu.Origin()+"/mfa", "code={wrong}", tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Session = http.Header{"Cookie": {"aal1=ok"}}
+	r, err = Check(context.Background(), sess(t, cfg), e, DefaultRequests)
+	if err != nil || r.Limited || r.Requests != DefaultRequests {
+		t.Fatalf("unlimited cookie session: %+v %v", r, err)
+	}
+	fs := Findings(e, r, DefaultRequests)
+	if len(fs) != 1 || fs[0].RuleID != "code-not-limited" {
+		t.Fatalf("findings %+v", fs)
+	}
+
+	// Non-cookie session (Authorization: Bearer): sent on GET, POST, and followed redirect.
+	tu, cfg = serveSignup(t, newApp(3, "Bearer aal1-tok"))
+	e, err = ParsePageForm(Code, tu.Origin()+"/mfa", "code={wrong}", tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Session = http.Header{"Authorization": {"Bearer aal1-tok"}}
+	r, err = Check(context.Background(), sess(t, cfg), e, DefaultRequests)
+	if err != nil || !r.Limited || r.Requests != 4 {
+		t.Fatalf("bearer session: %+v %v", r, err)
 	}
 }

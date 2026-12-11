@@ -218,6 +218,9 @@ func pageCheck(p ratelimit.Page) *Check {
 		plan: func(s *Scan, w io.Writer) {
 			e := s.Pages[p]
 			what := map[ratelimit.Page]string{ratelimit.Reset: "with wrong answers", ratelimit.SignUp: "each with a new user name (siegekit-new-...)", ratelimit.Code: "with wrong codes"}[p]
+			if p == ratelimit.Code && len(s.CodeSession) > 0 {
+				what = "with wrong codes and the session from " + ratelimit.CodeSessionEnv
+			}
 			fmt.Fprintf(w, "  %-20s siegekit %s: up to %d requests %s, %s, one per second, stopping at the first sign of a limit\n",
 				p.ID(), s.Version, ratelimit.DefaultRequests, pageInput(e), what)
 			if s.catcher != nil && p != ratelimit.Code {
@@ -238,7 +241,11 @@ func pageCheck(p ratelimit.Page) *Check {
 			case ratelimit.SignUp:
 				warn = fmt.Sprintf("%s creates up to %d accounts at %s and may send up to %d emails or texts.", p.ID(), n, to, n)
 			case ratelimit.Code:
-				warn = fmt.Sprintf("%s sends up to %d wrong codes to %s.", p.ID(), n, to)
+				if len(s.CodeSession) > 0 {
+					warn = fmt.Sprintf("%s sends up to %d wrong codes to %s with the session from %s.", p.ID(), n, to, ratelimit.CodeSessionEnv)
+				} else {
+					warn = fmt.Sprintf("%s sends up to %d wrong codes to %s.", p.ID(), n, to)
+				}
 			}
 			return []Need{{Kind: ChangesData, Text: warn}}
 		},
@@ -248,6 +255,12 @@ func pageCheck(p ratelimit.Page) *Check {
 			}
 			e, n := s.Pages[p], ratelimit.DefaultRequests
 			input := pageInput(e)
+			if p == ratelimit.Code && len(s.CodeSession) > 0 {
+				ep := *e
+				ep.Session = s.CodeSession.Clone()
+				e = &ep
+				input += "; session from " + ratelimit.CodeSessionEnv
+			}
 			fmt.Fprintf(w, "%s: sending up to %d requests to the %s, one per second.\n", p.ID(), n, p.What())
 			counted := s.catcher != nil && p != ratelimit.Code
 			var mark mailcatcher.Mark
@@ -323,10 +336,7 @@ func (s *Scan) openCatcher(ctx context.Context) {
 
 // pageReason says why a page check has no page to test.
 func (s *Scan) pageReason(p ratelimit.Page) string {
-	flags := fmt.Sprintf("pass %s and --%s-body", p.Flag(), p)
-	if p.PageFlag() != "" {
-		flags = fmt.Sprintf("pass %s (or %s) and --%s-body", p.Flag(), p.PageFlag(), p)
-	}
+	flags := fmt.Sprintf("pass %s (or %s) and --%s-body", p.Flag(), p.PageFlag(), p)
 	switch {
 	case s.HARPages.Unusable[p] != "":
 		return fmt.Sprintf("the %s recorded in %s cannot be tested (%s); %s", p.What(), filepath.Base(s.HAR), s.HARPages.Unusable[p], flags)

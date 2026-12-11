@@ -325,6 +325,17 @@ func (pg *Page) BuildTag(pageURL *url.URL, t *target.URL, tag string) ([]*Submis
 	return out, nil
 }
 
+// HasNonLoginPostForm reports whether pg has a POST form on t's origin
+// whose resolved action path is not a login page (LoginPage).
+func (pg *Page) HasNonLoginPostForm(pageURL *url.URL, t *target.URL) bool {
+	for _, f := range pg.forms {
+		if sub, err := pg.build(f, pageURL, t, nil, nil); err == nil && !LoginPage(sub.Path) {
+			return true
+		}
+	}
+	return false
+}
+
 // build fills in the form f; see Build.
 func (pg *Page) build(f *form, pageURL *url.URL, t *target.URL, tmpl []Field, fill *strings.Replacer) (*Submission, error) {
 	var submit *control
@@ -561,7 +572,8 @@ func MergeCookies(sent, set string) string {
 	var out []string
 	names := map[string]int{}
 	for _, h := range []string{sent, set} {
-		for kv := range strings.SplitSeq(h, "; ") {
+		for kv := range strings.SplitSeq(h, ";") {
+			kv = strings.TrimSpace(kv)
 			if kv == "" {
 				continue
 			}
@@ -649,19 +661,24 @@ var token = regexp.MustCompile(`[A-Za-z0-9-]+`)
 // Redirect is an answer's Location with random values left out (Strip).
 func Redirect(a *egress.Answer) string { return Strip(a.Header.Get("Location")) }
 
-// Strip leaves random values out of a URL: a run of letters, digits and
-// hyphens 8 or more long with a digit (a token, an ID or a time) becomes
-// "*" (ADR 0062). Words such as "over_request_rate_limit" stay.
-func Strip(loc string) string {
-	if len(loc) > 2048 {
-		loc = loc[:2048]
-	}
-	return token.ReplaceAllStringFunc(loc, func(t string) string {
+// StripTokens replaces runs of letters, digits and hyphens 8 or more long with
+// a digit (a token, an ID, a nonce or a time) with "*" across the full string.
+// Words such as "over_request_rate_limit" stay.
+func StripTokens(s string) string {
+	return token.ReplaceAllStringFunc(s, func(t string) string {
 		if len(t) >= 8 && strings.ContainsAny(t, "0123456789") {
 			return "*"
 		}
 		return t
 	})
+}
+
+// Strip leaves random values out of a URL (capped at 2048 bytes, ADR 0062).
+func Strip(loc string) string {
+	if len(loc) > 2048 {
+		loc = loc[:2048]
+	}
+	return StripTokens(loc)
 }
 
 // ParseFields reads a body template that names a form's fields, such as

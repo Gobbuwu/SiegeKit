@@ -952,3 +952,83 @@ func TestRunOpengrepCommunityAnalyzedLanguages(t *testing.T) {
 		t.Errorf("Languages = %+v, want Analyzed=[C PHP Ruby] Unanalyzed=[C++ Dart Elixir]", r.Languages)
 	}
 }
+
+type hungFake struct {
+	calls         int
+	describeCalls int
+	hung          string
+}
+
+func (h *hungFake) Hung() string { return h.hung }
+
+func (h *hungFake) Describe(_ context.Context) (sandbox.Info, error) {
+	h.describeCalls++
+	return sandbox.Info{Engine: "docker", Version: "29"}, nil
+}
+
+func (h *hungFake) Run(_ context.Context, _ sandbox.Spec) (*sandbox.Result, error) {
+	h.calls++
+	h.hung = "the engine did not answer within 30s"
+	return nil, errors.New("read the image's entrypoint: the engine did not answer within 30s")
+}
+
+func TestEnvironmentSkipsDescribeWhenEngineHangs(t *testing.T) {
+	ex := &hungFake{hung: "the engine did not answer within 30s"}
+	env := Environment(context.Background(), ex)
+	if env.Engine != nil || ex.describeCalls != 0 {
+		t.Fatalf("Environment called Describe on hung engine: env=%+v calls=%d", env, ex.describeCalls)
+	}
+}
+
+func TestRunStopsLaterPluginsWhenEngineHangs(t *testing.T) {
+	m1 := builtin(t, "gitleaks")
+	mSkip := builtin(t, "gosec") // no .go files -> must stay skipped, not failed
+	m2 := builtin(t, "bandit")
+	m3 := builtin(t, "checkov")
+	o := opts(t)
+	write(t, o.TargetDir, "app.py", "print(1)\n")
+	write(t, o.TargetDir, "main.tf", "resource \"null_resource\" \"x\" {}\n")
+	ex := &hungFake{}
+	r, err := Run(context.Background(), ex, []*manifest.Manifest{m1, mSkip, m2, m3}, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ex.calls != 1 {
+		t.Fatalf("ex.Run called %d times, want 1", ex.calls)
+	}
+	if len(r.Plugins) != 4 {
+		t.Fatalf("plugins %d, want 4", len(r.Plugins))
+	}
+	if p := r.Plugins[0]; p.Status() != report.Failed {
+		t.Errorf("plugin 0 (%s): status %v, want failed", p.ID, p.Status())
+	}
+	if p := r.Plugins[1]; p.Status() != report.Skipped || p.Cause() != report.CauseNoFiles {
+		t.Errorf("plugin 1 (%s): status=%v cause=%q, want skipped/no-files", p.ID, p.Status(), p.Cause())
+	}
+	for _, i := range []int{2, 3} {
+		p := r.Plugins[i]
+		if p.Status() != report.Failed || !strings.Contains(p.Reason(), "not started, because an earlier container check timed out waiting for the engine") {
+			t.Errorf("plugin %d (%s): status=%v reason=%q", i, p.ID, p.Status(), p.Reason())
+		}
+	}
+}
+
+func TestRemoveScratchSkipsContainerWhenEngineHangs(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can delete any file")
+	}
+	dir := filepath.Join(t.TempDir(), "scratch")
+	locked := filepath.Join(dir, "locked")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, locked, "x", "x")
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(locked, 0o755)
+	ex := &hungFake{hung: "the engine did not answer within 30s"}
+	if err := removeScratch(ex, "img", dir); err == nil || ex.calls != 0 {
+		t.Fatalf("removeScratch on hung engine: err=%v calls=%d", err, ex.calls)
+	}
+}

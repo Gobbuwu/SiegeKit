@@ -47,11 +47,24 @@ type describer interface {
 	Describe(ctx context.Context) (sandbox.Info, error)
 }
 
+// hungChecker is an Executor that reports when its container engine timed out
+// waiting for a metadata command (engine-hang circuit breaker, ADR 0105).
+type hungChecker interface {
+	Hung() string
+}
+
+func engineHung(ex Executor) string {
+	if h, ok := ex.(hungChecker); ok && ex != nil {
+		return h.Hung()
+	}
+	return ""
+}
+
 // Environment names the machine and the engine behind ex (ADR 0038). The
 // engine part is left out when ex is nil or does not answer.
 func Environment(ctx context.Context, ex Executor) *report.Environment {
 	env := &report.Environment{OS: runtime.GOOS, Arch: runtime.GOARCH, Go: runtime.Version()}
-	if d, ok := ex.(describer); ok && ex != nil {
+	if d, ok := ex.(describer); ok && ex != nil && engineHung(ex) == "" {
 		if i, err := d.Describe(ctx); err == nil {
 			env.Engine = &report.Engine{Name: i.Engine, Version: i.Version, Rootless: i.Rootless, Cgroup: i.Cgroup}
 		}
@@ -298,15 +311,15 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if _, ok := opt.Unavailable[m.ID]; !ok && !checked {
+		if u, ok := opt.Unavailable[m.ID]; ok {
+			run.Plugins = append(run.Plugins, u.Result(m.ID, m.Family, m.Tool.Name, m.Tool.Version))
+			continue
+		}
+		if !checked && engineHung(ex) == "" {
 			unread, checked = findUnreadable(ctx, opt.TargetDir), true
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-		}
-		if u, ok := opt.Unavailable[m.ID]; ok {
-			run.Plugins = append(run.Plugins, u.Result(m.ID, m.Family, m.Tool.Name, m.Tool.Version))
-			continue
 		}
 		f, fs, sbom := runPlugin(ctx, ex, m, opt, work, unread)
 		done := f.Done()
@@ -408,6 +421,9 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	image, ok := ImageFor(m)
 	if !ok {
 		return skip(report.CausePlatform, "no container image for linux/%s", runtime.GOARCH)
+	}
+	if why := engineHung(ex); why != "" {
+		return fail("not started, because an earlier container check timed out waiting for the engine (%s)", why)
 	}
 	var dataDir, dataMount, warning string
 	if m.Data != nil {

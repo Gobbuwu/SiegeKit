@@ -352,3 +352,41 @@ func TestUpdateGrype(t *testing.T) {
 		t.Errorf("stored db: %q %v", b, err)
 	}
 }
+
+func TestUpdateStopsLaterPluginsWhenEngineHangs(t *testing.T) {
+	m1 := builtin(t, "trivy")
+	m2 := builtin(t, "grype")
+	root := t.TempDir()
+	ex := &hungFake{}
+	res, err := Update(context.Background(), ex, []*manifest.Manifest{m1, m2}, root, t.TempDir(), sandbox.Egress{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ex.calls != 1 || len(res) != 2 || res[0].Err == nil || res[1].Err == nil ||
+		!strings.Contains(res[1].Err.Error(), "not started, because an earlier update timed out waiting for the engine") {
+		t.Fatalf("calls=%d res=%+v", ex.calls, res)
+	}
+}
+
+func TestRemoveDataTreeSkipsContainerWhenEngineHangs(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can delete any file")
+	}
+	m := builtin(t, "osv-scanner")
+	tree := filepath.Join(t.TempDir(), ".osv-scanner-new-hung")
+	locked := filepath.Join(tree, "osv-scalibr")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "npm.zip"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(locked, 0o755)
+	ex := &hungFake{hung: "the engine did not answer within 30s"}
+	if err := removeDataTree(context.Background(), ex, "img", m.Data.Mount, t.TempDir(), tree); err == nil || ex.calls != 0 {
+		t.Fatalf("removeDataTree on hung engine: err=%v calls=%d", err, ex.calls)
+	}
+}

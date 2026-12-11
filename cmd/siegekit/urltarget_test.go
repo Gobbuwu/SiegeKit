@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/Gobbuwu/SiegeKit/internal/audit"
+	"github.com/Gobbuwu/SiegeKit/internal/authz"
 	"github.com/Gobbuwu/SiegeKit/internal/deps"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/files"
@@ -26,6 +27,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/runner"
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
 	"github.com/Gobbuwu/SiegeKit/internal/served"
+	"github.com/Gobbuwu/SiegeKit/internal/setuppage"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 	"github.com/Gobbuwu/SiegeKit/internal/verify"
 	"github.com/Gobbuwu/SiegeKit/plugins"
@@ -171,6 +173,19 @@ func useActive(t *testing.T) *fakeActive {
 		return f.collected, nil
 	}
 	t.Cleanup(func() { servedCollect = oldCollect })
+	oldSetup := setupCheck
+	setupCheck = func(_ context.Context, sess *egress.Session, custom []string, sessionC http.Header, _ float64) (setuppage.Result, error) {
+		n := len(setuppage.Paths(custom))
+		res := setuppage.Result{Tried: n}
+		reqs := n + 1
+		if len(sessionC) > 0 {
+			res.OutsiderTried = n
+			reqs += n + 1
+		}
+		sendOn(sess, reqs)
+		return res, nil
+	}
+	t.Cleanup(func() { setupCheck = oldSetup })
 	// These tests check the Linux path on every host; macOS is refused
 	// (TestScanURLNotRun).
 	f.served = map[string]string{"/openapi.json": testSpec}
@@ -419,7 +434,7 @@ func TestScanURLRunsActivePlugins(t *testing.T) {
 		t.Fatal(err)
 	}
 	var e audit.Entry
-	if err := json.Unmarshal(b, &e); err != nil || e.Target != "http://localhost:3000/app" || e.Mode != "local" || e.Verification != "loopback + --authorized-host" || e.Confirmed != "localhost" || !slices.Equal(e.Plugins, []string{"ffuf", "nuclei", "nuclei-default-login", "nuclei-intrusive", "schemathesis", "zap", "zap-active", "served-secrets", "public-maps"}) {
+	if err := json.Unmarshal(b, &e); err != nil || e.Target != "http://localhost:3000/app" || e.Mode != "local" || e.Verification != "loopback + --authorized-host" || e.Confirmed != "localhost" || !slices.Equal(e.Plugins, []string{"ffuf", "nuclei", "nuclei-default-login", "nuclei-intrusive", "schemathesis", "zap", "zap-active", "served-secrets", "public-maps", "setup-page"}) {
 		t.Errorf("audit entry %+v %v", e, err)
 	}
 	// The report names the URL and the request counts.
@@ -428,8 +443,9 @@ func TestScanURLRunsActivePlugins(t *testing.T) {
 		t.Fatal(err)
 	}
 	var r report.Run
-	if err := json.Unmarshal(b, &r); err != nil || r.Target != "http://localhost:3000/app" || len(r.Findings) != 2 || r.Plugins[12].Requests() != 4758 || r.Plugins[10].ID != "access-control" || r.Plugins[10].Status() != report.Skipped ||
-		r.Plugins[11].ID != "access-control-write" || r.Plugins[11].Status() != report.Skipped || r.Plugins[11].Cause() != report.CauseNoInput || !strings.Contains(r.Plugins[11].Reason(), "--replay-writes") ||
+	if err := json.Unmarshal(b, &r); err != nil || r.Target != "http://localhost:3000/app" || len(r.Findings) != 2 || r.Plugins[13].Requests() != 4758 || r.Plugins[11].ID != "access-control" || r.Plugins[11].Status() != report.Skipped ||
+		r.Plugins[12].ID != "access-control-write" || r.Plugins[12].Status() != report.Skipped || r.Plugins[12].Cause() != report.CauseNoInput || !strings.Contains(r.Plugins[12].Reason(), "--replay-writes") ||
+		r.Plugins[10].ID != "setup-page" || r.Plugins[10].Status() != report.Ran || r.Plugins[10].Requests() != len(setuppage.DefaultPaths)+1 || r.Plugins[10].Findings() != 0 ||
 		r.Plugins[9].ID != "public-maps" || r.Plugins[9].Status() != report.Ran || r.Plugins[9].Requests() != len(publicmaps.Paths()) || r.Plugins[9].Findings() != 1 ||
 		r.Plugins[8].ID != "storage-write" || r.Plugins[8].Status() != report.Skipped || r.Plugins[8].Cause() != report.CauseNoInput || !strings.Contains(r.Plugins[8].Reason(), "--storage-url") ||
 		r.Plugins[7].ID != "backend-live" || r.Plugins[7].Status() != report.Skipped || !strings.Contains(r.Plugins[7].Reason(), "no backend URL was given") || r.Plugins[6].ID != "served-secrets" || r.Plugins[6].Status() != report.Ran ||
@@ -507,13 +523,13 @@ func TestScanURLDestructiveNeedsConfirmation(t *testing.T) {
 			}
 			b, err := os.ReadFile(filepath.Join(data, "siegekit", "audit.log"))
 			var e audit.Entry
-			if err != nil || json.Unmarshal(b, &e) != nil || e.Verification != tc.verification || len(e.Plugins) != tc.runs+2 || e.Plugins[tc.runs] != "served-secrets" || e.Plugins[tc.runs+1] != "public-maps" {
+			if err != nil || json.Unmarshal(b, &e) != nil || e.Verification != tc.verification || len(e.Plugins) != tc.runs+3 || e.Plugins[tc.runs] != "served-secrets" || e.Plugins[tc.runs+1] != "public-maps" || e.Plugins[tc.runs+2] != "setup-page" {
 				t.Errorf("audit entry %+v %v", e, err)
 			}
 			if tc.runs == 3 { // the four destructive plugins were skipped
 				b, err := os.ReadFile(filepath.Join("siegekit-report", "report.json"))
 				var r report.Run
-				if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 19 {
+				if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 20 {
 					t.Fatalf("report %+v %v", r.Plugins, err)
 				}
 				for _, p := range r.Plugins {
@@ -583,7 +599,7 @@ func TestScanURLNotRun(t *testing.T) {
 	}
 	b, err := os.ReadFile(filepath.Join(os.Getenv("XDG_DATA_HOME"), "siegekit", "audit.log"))
 	var a audit.Entry
-	if err != nil || json.Unmarshal(b, &a) != nil || !slices.Equal(a.Plugins, []string{"public-maps"}) {
+	if err != nil || json.Unmarshal(b, &a) != nil || !slices.Equal(a.Plugins, []string{"public-maps", "setup-page"}) {
 		t.Errorf("audit entry %+v %v", a, err)
 	}
 }
@@ -719,7 +735,7 @@ func TestScanURLProfile(t *testing.T) {
 	}
 	b, err := os.ReadFile(filepath.Join("siegekit-report", "report.json"))
 	var r report.Run
-	if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 19 {
+	if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 20 {
 		t.Fatalf("report %+v %v", r.Plugins, err)
 	}
 	for _, p := range r.Plugins {
@@ -729,7 +745,7 @@ func TestScanURLProfile(t *testing.T) {
 			}
 			continue
 		}
-		quick := p.ID == "ffuf" || p.ID == "nuclei" || p.ID == "zap" || p.ID == "served-secrets" || p.ID == "public-maps"
+		quick := p.ID == "ffuf" || p.ID == "nuclei" || p.ID == "zap" || p.ID == "served-secrets" || p.ID == "public-maps" || p.ID == "setup-page"
 		if quick && p.Status() != report.Ran || !quick && (p.Status() != report.Skipped || !strings.Contains(p.Reason(), "--profile quick")) {
 			t.Errorf("plugin %+v", p)
 		}
@@ -1053,5 +1069,137 @@ func TestScanURLSharedZAPURLs(t *testing.T) {
 	}
 	if len(f.servedCfg) != 0 || !slices.Equal(seenURLs, []string{"", ""}) || !slices.Equal(importKinds, []string{"", ""}) {
 		t.Errorf("with --har: collects=%d urls=%q kinds=%v", len(f.servedCfg), seenURLs, importKinds)
+	}
+}
+
+func TestScanURLSetupPage(t *testing.T) {
+	old := resolver
+	resolver = fakeResolver{"localhost": "127.0.0.1"}
+	t.Cleanup(func() { resolver = old })
+
+	// --setup-path is refused on directory targets and off-origin URLs before any request.
+	var out, errb bytes.Buffer
+	if code := run([]string{"scan", "--no-save", "--setup-path", "/wizard", t.TempDir()}, &out, &errb); code != exitUsage || !strings.Contains(errb.String(), "only apply to URL targets") {
+		t.Errorf("dir with --setup-path: exit %d\n%s", code, errb.String())
+	}
+	useActive(t)
+	useData(t)
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"scan", "--no-save", "--setup-path", "http://localhost:3001/wizard", "--only", "setup-page", "http://localhost:3000/"}, &out, &errb); code != exitInvalid || !strings.Contains(errb.String(), "not on the target's origin") {
+		t.Errorf("off-origin --setup-path: exit %d\n%s", code, errb.String())
+	}
+
+	// Custom --setup-path reaches setupCheck and writes a SourceFlag entry in ledger.json.
+	useActive(t)
+	useData(t)
+	var gotCustom []string
+	var gotSessionC http.Header
+	setupCheck = func(_ context.Context, sess *egress.Session, custom []string, sessionC http.Header, _ float64) (setuppage.Result, error) {
+		gotCustom = slices.Clone(custom)
+		gotSessionC = sessionC.Clone()
+		sendOn(sess, len(setuppage.Paths(custom))+1)
+		return setuppage.Result{Tried: len(setuppage.Paths(custom))}, nil
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"scan", "--no-save", "--setup-path", "/wizard", "--only", "setup-page", "http://localhost:3000/"}, &out, &errb); code != report.ExitClean {
+		t.Fatalf("custom --setup-path: exit %d\n%s%s", code, out.String(), errb.String())
+	}
+	if !slices.Equal(gotCustom, []string{"/wizard"}) || len(gotSessionC) != 0 {
+		t.Errorf("custom=%v sessionC=%v", gotCustom, gotSessionC)
+	}
+	lb, err := os.ReadFile(filepath.Join("siegekit-report", "ledger.json"))
+	if err != nil {
+		t.Fatalf("read ledger.json: %v", err)
+	}
+	var ledger report.Ledger
+	if err := json.Unmarshal(lb, &ledger); err != nil {
+		t.Fatalf("decode ledger.json: %v", err)
+	}
+	var foundWizard bool
+	for _, rt := range ledger.Routes {
+		if rt.Method == http.MethodGet && rt.Path == "/wizard" {
+			foundWizard = true
+			if !slices.Equal(rt.Sources, []report.RouteSource{report.SourceFlag}) || rt.Status != report.RouteTested ||
+				!slices.ContainsFunc(rt.Checks, func(c report.RouteCheckEntry) bool { return c.Check == setuppage.ID && c.Status == report.RouteTested }) {
+				t.Errorf("unexpected ledger entry for /wizard: %+v", rt)
+			}
+		}
+	}
+	if !foundWizard {
+		t.Errorf("ledger.json missing GET /wizard: %+v", ledger.Routes)
+	}
+
+	// SIEGEKIT_SESSION_C without --har prompts "test accounts" naming only account C
+	// (never a nonexistent HAR file) and passes the session when confirmed.
+	useActive(t)
+	useData(t)
+	gotSessionC = nil
+	setupCheck = func(_ context.Context, sess *egress.Session, custom []string, sessionC http.Header, _ float64) (setuppage.Result, error) {
+		gotSessionC = sessionC.Clone()
+		sendOn(sess, 22)
+		return setuppage.Result{Tried: 10, OutsiderTried: 10}, nil
+	}
+	t.Setenv(authz.SessionEnvC, "Authorization: Bearer token-c")
+	stdinIsTerminal = func() bool { return true }
+	stdin = strings.NewReader("test accounts\n")
+	t.Cleanup(func() { stdinIsTerminal = func() bool { return false } })
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"scan", "--no-save", "--only", "setup-page", "http://localhost:3000/"}, &out, &errb); code != report.ExitClean {
+		t.Fatalf("setup-page with SessionC: exit %d\n%s%s", code, out.String(), errb.String())
+	}
+	wantPrompt := `setup-page checks setup routes with the sessions of account C (SIEGEKIT_SESSION_C). Type "test accounts" to confirm`
+	if !strings.Contains(out.String(), wantPrompt) || strings.Contains(out.String(), "HAR") {
+		t.Errorf("prompt:\n%s", out.String())
+	}
+	if gotSessionC.Get("Authorization") != "Bearer token-c" {
+		t.Errorf("sessionC = %v", gotSessionC)
+	}
+
+	// Even when --har and SIEGEKIT_SESSION_B are also provided, --only setup-page
+	// must name only account C in the "test accounts" prompt.
+	useActive(t)
+	useData(t)
+	t.Setenv(authz.SessionEnv, "Authorization: Bearer token-b")
+	t.Setenv(authz.SessionEnvC, "Authorization: Bearer token-c")
+	stdinIsTerminal = func() bool { return true }
+	stdin = strings.NewReader("test accounts\n")
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"scan", "--no-save", "--har", writeHAR(t, "http://localhost:3000/rest/basket/1"), "--only", "setup-page", "http://localhost:3000/"}, &out, &errb); code != report.ExitClean {
+		t.Fatalf("setup-page with --har and SessionC: exit %d\n%s%s", code, out.String(), errb.String())
+	}
+	if !strings.Contains(out.String(), wantPrompt) || strings.Contains(out.String(), "HAR") || strings.Contains(out.String(), authz.SessionEnv) {
+		t.Errorf("prompt with unused --har:\n%s", out.String())
+	}
+
+	// With --only zap-active,setup-page plus --har and both B and C set, only A
+	// (zap-active) and C (setup-page) are used: account B must not be named.
+	useActive(t)
+	useData(t)
+	t.Setenv(authz.SessionEnv, "Authorization: Bearer token-b")
+	t.Setenv(authz.SessionEnvC, "Authorization: Bearer token-c")
+	stdinIsTerminal = func() bool { return true }
+	stdin = strings.NewReader("yes\ntest accounts\n")
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"scan", "--no-save", "--har", writeHAR(t, "http://localhost:3000/rest/basket/1"), "--only", "zap-active,setup-page", "http://localhost:3000/"}, &out, &errb); code != report.ExitClean && code != report.ExitFindings {
+		t.Fatalf("zap-active,setup-page with --har and B+C: exit %d\n%s%s", code, out.String(), errb.String())
+	}
+	wantAC := `with the sessions of accounts A (the HAR file's session) and C (SIEGEKIT_SESSION_C). Type "test accounts" to confirm`
+	if !strings.Contains(out.String(), wantAC) || strings.Contains(out.String(), authz.SessionEnv) {
+		t.Errorf("prompt with zap-active,setup-page:\n%s", out.String())
+	}
+
+	// SIEGEKIT_SESSION_C is refused on --deployed over plain http before any DNS lookup.
+	useActive(t)
+	useData(t)
+	t.Setenv(authz.SessionEnvC, "Authorization: Bearer token-c")
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"scan", "--no-save", "--deployed", "--only", "setup-page", "http://nowhere.example/"}, &out, &errb); code != exitInvalid || !strings.Contains(errb.String(), "only over https") || strings.Contains(errb.String(), "no such host") {
+		t.Errorf("deployed http with SessionC: exit %d\n%s%s", code, out.String(), errb.String())
 	}
 }

@@ -152,13 +152,20 @@ Flags:
                     sign-up page: up to 20 accounts are made). Without
                     these flags, the pages are taken from --har when the
                     recording used them
-  --reset-page URL, --signup-page URL
-                    instead of --reset-url or --signup-url: the page with
-                    the form (a Next.js Server Action, or a form with a
-                    CSRF token). Before each request SiegeKit reads the
-                    page and sends its form as a browser without
-                    JavaScript does; the body names the fields to fill in,
-                    such as 'email={new}%40example.com&password=...'
+  --reset-page URL, --signup-page URL, --code-page URL
+                    instead of --reset-url, --signup-url or --code-url: the
+                    page with the form (a Next.js Server Action, or a form
+                    with a CSRF token). Before each request SiegeKit reads the
+                    page and sends its form as a browser without JavaScript
+                    does; the body names the fields to fill in, such as
+                    'email={new}%40example.com&password=...' or 'code={wrong}'.
+                    For a second-factor page behind a first-factor login, set
+                    SIEGEKIT_SESSION_CODE to that test account's session
+                    headers ("Name: value", one per line)
+  --setup-path PATH[,PATH...]
+                    extra first-run setup or install paths on the target's
+                    origin for the setup-page check (at most 20, GET only),
+                    in addition to the 10 common paths it always checks
   --mail-catcher URL
                     a local Mailpit (its web address, such as
                     http://127.0.0.1:8025/) that the app sends its mail

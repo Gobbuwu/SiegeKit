@@ -91,8 +91,10 @@ func TestScanURLPages(t *testing.T) {
 		// The page flags (ADR 0069).
 		{[]string{"--signup-url", "http://localhost:3000/s", "--signup-page", "http://localhost:3000/s", "--signup-body", "u={new}", "http://localhost:3000/"}, exitUsage, "--signup-url and --signup-page cannot be used together"},
 		{[]string{"--signup-body", "u={new}", "http://localhost:3000/"}, exitUsage, "--signup-body needs --signup-url or --signup-page"},
-		{[]string{"--code-body", "c={wrong}", "http://localhost:3000/"}, exitUsage, "--code-body needs --code-url\n"},
-		{[]string{"--code-page", "http://localhost:3000/c", "http://localhost:3000/"}, exitUsage, "flag provided but not defined: -code-page"},
+		{[]string{"--code-body", "c={wrong}", "http://localhost:3000/"}, exitUsage, "--code-body needs --code-url or --code-page"},
+		{[]string{"--code-page", "http://localhost:3000/c", "http://localhost:3000/"}, exitInvalid, "--code-page needs --code-body"},
+		{[]string{"--code-url", "http://localhost:3000/c", "--code-page", "http://localhost:3000/c", "--code-body", "c={wrong}", "http://localhost:3000/"}, exitUsage, "--code-url and --code-page cannot be used together"},
+		{[]string{"--code-page", "http://localhost:3000/c", "--code-body", `{"c":"{wrong}"}`, "http://localhost:3000/"}, exitInvalid, "with --code-page, --code-body names the form's fields as a form body"},
 		{[]string{"--signup-page", "http://localhost:3000/s", "--signup-body", `{"u":"{new}"}`, "http://localhost:3000/"}, exitInvalid, "with --signup-page, --signup-body names the form's fields as a form body"},
 		{[]string{"--reset-page", "http://localhost:3001/f", "--reset-body", "email=a", "http://localhost:3000/"}, exitInvalid, "--reset-page http://localhost:3001/f is not on the target's origin"},
 	} {
@@ -191,5 +193,71 @@ func TestScanURLPages(t *testing.T) {
 	calls = useRateLimit(t, ratelimit.Result{}, nil)
 	if code, out := scan(false, "", append(slices.Clone(pageArgs[:len(pageArgs)-2]), "--profile", "quick", "--only", "zap,code-limit", "http://localhost:3000/")...); code != exitInvalid || len(*calls) != 0 || !strings.Contains(out, "--only names code-limit, which --profile quick does not run") {
 		t.Errorf("--only with quick: exit %d\n%s", code, out)
+	}
+
+	// --code-page with SIEGEKIT_SESSION_CODE (issue #125, ADR 0105).
+	useActive(t)
+	useData(t)
+	calls = useRateLimit(t, ratelimit.Result{}, nil)
+	t.Setenv(ratelimit.CodeSessionEnv, "no colon")
+	if code, out := scan(false, "", "--code-page", "http://localhost:3000/2fa", "--code-body", "code={wrong}", "--only", "code-limit", "http://localhost:3000/"); code != exitInvalid || len(*calls) != 0 || !strings.Contains(out, ratelimit.CodeSessionEnv) {
+		t.Errorf("malformed %s: exit %d, %d calls\n%s", ratelimit.CodeSessionEnv, code, len(*calls), out)
+	}
+
+	// SIEGEKIT_EXTRA_HEADERS cannot overlap a header set in SIEGEKIT_SESSION_CODE.
+	useActive(t)
+	useData(t)
+	calls = useRateLimit(t, ratelimit.Result{}, nil)
+	t.Setenv(ratelimit.CodeSessionEnv, "X-Code-Session: secret-code-session-val")
+	t.Setenv(egress.ExtraHeadersEnv, "x-code-session: another-long-secret-val")
+	if code, out := scan(false, "", "--code-page", "http://localhost:3000/2fa", "--code-body", "code={wrong}", "--only", "code-limit", "http://localhost:3000/"); code != exitInvalid || len(*calls) != 0 || !strings.Contains(out, "carries a login") || !strings.Contains(out, ratelimit.CodeSessionEnv) {
+		t.Errorf("overlap with extra headers: exit %d, %d calls\n%s", code, len(*calls), out)
+	}
+	os.Unsetenv(egress.ExtraHeadersEnv)
+
+	// Valid SIEGEKIT_SESSION_CODE reaches rateLimitCheck, is named without its value,
+	// and is redacted from report.json even if echoed in the result.
+	const codeSecret = "aal1=super-secret-code-session"
+	useActive(t)
+	useData(t)
+	t.Setenv(ratelimit.CodeSessionEnv, "Cookie: "+codeSecret)
+	calls = useRateLimit(t, ratelimit.Result{
+		Requests: 5, Baseline: 303, Accepted: 5, Limited: true,
+		Signal: "echo " + codeSecret,
+		Form:   `sent to http://localhost:3000/2fa as multipart/form-data, button "Verify"`,
+	}, nil)
+	code, out = scan(true, "yes\n", "--code-page", "http://localhost:3000/2fa", "--code-body", "code={wrong}", "--only", "code-limit", "http://localhost:3000/")
+	if code != exitOK && code != report.ExitFindings {
+		t.Fatalf("--code-page with session: exit %d\n%s", code, out)
+	}
+	if len(*calls) != 1 || !(*calls)[0].e.Form || (*calls)[0].e.From != "--code-page" || (*calls)[0].e.Session.Get("Cookie") != codeSecret {
+		t.Fatalf("--code-page call = %+v", *calls)
+	}
+	if !strings.Contains(out, ratelimit.CodeSessionEnv) || strings.Contains(out, codeSecret) {
+		t.Errorf("stdout should name %s and hide secret:\n%s", ratelimit.CodeSessionEnv, out)
+	}
+	rawRep, err := os.ReadFile(filepath.Join("siegekit-report", "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawRep), codeSecret) || !strings.Contains(string(rawRep), "[hidden: "+ratelimit.CodeSessionEnv+" value]") {
+		t.Errorf("report.json did not redact %s value:\n%s", ratelimit.CodeSessionEnv, rawRep)
+	}
+
+	// Short SIEGEKIT_SESSION_CODE header values (< MinExtraValue) must not corrupt
+	// unrelated report fields such as Target, Status, or numeric ports.
+	useActive(t)
+	useData(t)
+	t.Setenv(ratelimit.CodeSessionEnv, "X-MFA: 1")
+	calls = useRateLimit(t, ratelimit.Result{
+		Requests: 5, Baseline: 303, Accepted: 5, Limited: true, Signal: "answered 429",
+		Form: `sent to http://localhost:3000/2fa as multipart/form-data, button "Verify"`,
+	}, nil)
+	code, out = scan(true, "yes\n", "--code-page", "http://localhost:3000/2fa", "--code-body", "code={wrong}", "--only", "code-limit", "http://localhost:3000/")
+	if code != exitOK {
+		t.Fatalf("short %s value: exit %d\n%s", ratelimit.CodeSessionEnv, code, out)
+	}
+	if p := plugin(readReport(), "code-limit"); p.Status() != report.Ran || strings.Contains(p.Input(), "[hidden:") {
+		t.Errorf("short %s value corrupted report: %+v", ratelimit.CodeSessionEnv, p)
 	}
 }
