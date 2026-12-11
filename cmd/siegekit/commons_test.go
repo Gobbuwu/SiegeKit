@@ -302,6 +302,46 @@ func TestOpengrepCommunityCommonsClause(t *testing.T) {
 		}
 	})
 
+	t.Run("symlink data root is refused without creating consents inside target", func(t *testing.T) {
+		xdg := t.TempDir()
+		t.Setenv("XDG_DATA_HOME", xdg)
+		outside := t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(xdg, "siegekit")); err != nil {
+			t.Fatal(err)
+		}
+		target := t.TempDir()
+		if err := os.WriteFile(filepath.Join(target, "app.php"), []byte("<?php echo 1;\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		useExecutor(t, emptySARIF, nil)
+		deps.FetchFile = func(_ context.Context, _ string, a manifest.Artifact) error {
+			t.Fatalf("symlink data root must not authorize download: %s", a.Ref)
+			return nil
+		}
+		var out, errb bytes.Buffer
+		if code := run([]string{"scan", "--yes", "--accept-commons-clause", "--only", "opengrep-community", "--report-dir", filepath.Join(t.TempDir(), "rep"), target}, &out, &errb); code == exitOK {
+			t.Fatalf("expected error writing consent stamp under symlinked data root, got exit 0")
+		}
+		if _, err := os.Lstat(filepath.Join(outside, "consents")); err == nil {
+			t.Fatalf("saveCommonsClauseAcceptance created consents inside symlink target %s", outside)
+		}
+		// Even if the symlink target already contains a stamp, reading through the symlinked data root is refused.
+		if err := os.MkdirAll(filepath.Join(outside, "consents"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(outside, "consents", "opengrep-rules-commons-clause"), []byte("ok\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		errb.Reset()
+		if code := run([]string{"scan", "--yes", "--only", "opengrep-community", "--no-save", "--report-dir", filepath.Join(t.TempDir(), "rep2"), target}, &out, &errb); code != report.ExitIncomplete {
+			t.Fatalf("exit %d, want %d: %s %s", code, report.ExitIncomplete, out.String(), errb.String())
+		}
+		if !strings.Contains(out.String(), "skipped") {
+			t.Errorf("expected skipped when data root is symlink: %s", out.String())
+		}
+	})
+
 	t.Run("--accept-commons-clause rejected on URL targets", func(t *testing.T) {
 		var out, errb bytes.Buffer
 		if code := run([]string{"scan", "--accept-commons-clause", "http://127.0.0.1:8080"}, &out, &errb); code != exitUsage {

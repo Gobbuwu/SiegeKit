@@ -866,6 +866,11 @@ func saveCommonsClauseAcceptance(dir string) error {
 	}
 	p := commonsClauseStampPath(dir)
 	parent := filepath.Dir(p)
+	for _, d := range []string{dir, parent} {
+		if st, err := os.Lstat(d); err == nil && !st.IsDir() {
+			return fmt.Errorf("consent directory %s is not a regular directory", d)
+		}
+	}
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return err
 	}
