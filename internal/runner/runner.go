@@ -24,6 +24,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/files"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/gosec"
+	"github.com/Gobbuwu/SiegeKit/internal/grype"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 	"github.com/Gobbuwu/SiegeKit/internal/nuclei"
 	"github.com/Gobbuwu/SiegeKit/internal/osv"
@@ -31,6 +32,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
 	"github.com/Gobbuwu/SiegeKit/internal/sarif"
 	"github.com/Gobbuwu/SiegeKit/internal/schemathesis"
+	"github.com/Gobbuwu/SiegeKit/internal/syft"
 	"github.com/Gobbuwu/SiegeKit/internal/trivy"
 )
 
@@ -299,9 +301,13 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 			run.Plugins = append(run.Plugins, u.Result(m.ID, m.Family, m.Tool.Name, m.Tool.Version))
 			continue
 		}
-		f, fs := runPlugin(ctx, ex, m, opt, work, unread)
-		run.Plugins = append(run.Plugins, f.Done())
+		f, fs, sbom := runPlugin(ctx, ex, m, opt, work, unread)
+		done := f.Done()
+		run.Plugins = append(run.Plugins, done)
 		all = append(all, fs...)
+		if done.Status() == report.Ran && len(sbom) > 0 {
+			run.SBOM = sbom
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -314,17 +320,17 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 	return run, nil
 }
 
-func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Options, work string, unread *unreadable) (*report.Finish, []findings.Finding) {
+func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Options, work string, unread *unreadable) (*report.Finish, []findings.Finding, []byte) {
 	// Each step adds facts to the finish; the caller renders its reason
 	// once, after every step, deferred ones included (ADR 0075, ADR 0077).
 	f := report.NewFinish(m.ID, m.Family, m.Tool.Name, m.Tool.Version)
-	fail := func(format string, a ...any) (*report.Finish, []findings.Finding) {
+	fail := func(format string, a ...any) (*report.Finish, []findings.Finding, []byte) {
 		f.Fail("", fmt.Sprintf(format, a...))
-		return f, nil
+		return f, nil, nil
 	}
-	skip := func(cause report.Cause, format string, a ...any) (*report.Finish, []findings.Finding) {
+	skip := func(cause report.Cause, format string, a ...any) (*report.Finish, []findings.Finding, []byte) {
 		f.Skip(cause, fmt.Sprintf(format, a...))
-		return f, nil
+		return f, nil, nil
 	}
 	if m.Mode != "passive" {
 		return skip(report.CauseUnsupported, "%s plugins are not supported yet", m.Mode)
@@ -417,13 +423,26 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	// findings depends on that alone, never on the status (ADR 0075).
 	var kept bool
 	var ignoreErr error
+	var sbom []byte
 	// keep reads the tool's findings and does every step they need. Every
 	// path that keeps them, a run cut short included, goes through it.
 	keep := func() ([]findings.Finding, error) {
 		var suppressed int
-		fs, err := readReport(filepath.Join(out, m.Output.File), m, &suppressed, reportContext{})
-		if err != nil {
-			return nil, err
+		var fs []findings.Finding
+		var err error
+		if m.Output.Parser == "syft-cdx-json" {
+			var res syft.Result
+			res, err = readSBOM(filepath.Join(out, m.Output.File))
+			if err != nil {
+				return nil, err
+			}
+			sbom = res.SBOM
+			f.SetResult(res.Summary)
+		} else {
+			fs, err = readReport(filepath.Join(out, m.Output.File), m, &suppressed, reportContext{})
+			if err != nil {
+				return nil, err
+			}
 		}
 		kept = true
 		if m.Output.GitIgnoredNote {
@@ -475,7 +494,7 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 		}
 	}
 	if !kept {
-		return f, fs
+		return f, fs, nil
 	}
 	// Every path that kept the tool's findings, whatever its status, ends
 	// here and gets every step, once (ADR 0075). A step that finds a
@@ -491,7 +510,7 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	if warning != "" {
 		f.Note(warning)
 	}
-	return f, fs
+	return f, fs, sbom
 }
 
 // stopped records a run cut short (ADR 0067): failed, or timed out, with
@@ -720,6 +739,9 @@ func parseReport(path string, m *manifest.Manifest, suppressed *int, rc reportCo
 	if m.Output.Parser == "osv-json" {
 		return osv.ToFindings(f, osv.Options{Plugin: m.ID, Family: m.Family, MountPath: mount})
 	}
+	if m.Output.Parser == "grype-json" {
+		return grype.ToFindings(f, grype.Options{Plugin: m.ID, Family: m.Family, MountPath: mount})
+	}
 	log, err := sarif.Read(f)
 	if err != nil {
 		return nil, err
@@ -776,4 +798,15 @@ func openOutput(path string) (*os.File, error) {
 		return nil, fmt.Errorf("report %q is not a regular file", filepath.Base(path))
 	}
 	return f, nil
+}
+
+// readSBOM opens Syft's CycloneDX JSON report without following symlinks and
+// validates/sanitizes it (ADR 0099, threat model T7).
+func readSBOM(path string) (syft.Result, error) {
+	f, err := openOutput(path)
+	if err != nil {
+		return syft.Result{}, err
+	}
+	defer f.Close()
+	return syft.Parse(f, syft.Options{MountPath: sandbox.TargetMount})
 }

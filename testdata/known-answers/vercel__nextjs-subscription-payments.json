@@ -59,6 +59,10 @@
       "reason": "no files matching *.go",
       "cause": "no-files"
     },
+    "grype": {
+      "status": "ran",
+      "match": "includes"
+    },
     "osv-scanner": {
       "status": "ran",
       "match": "includes",
@@ -186,6 +190,10 @@
         "GHSA-q4gf-8mx6-v5v3 pnpm-lock.yaml:1"
       ],
       "why": "osv-scanner's advisory data is downloaded at run time (--update), so new advisories can add findings; measured across all 4 matrix legs (rootless Podman and rootful Docker on amd64 and arm64) in CI gate run 48672567124 on 2026-12-10"
+    },
+    "syft": {
+      "status": "ran",
+      "match": "includes"
     },
     "trivy": {
       "status": "ran",

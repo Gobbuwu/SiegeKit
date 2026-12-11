@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "id": "grype",
+  "name": "Grype dependency vulnerability scan",
+  "version": "1.0.0",
+  "description": "Finds known vulnerabilities (CVE, GHSA) in repository dependencies using Anchore's vulnerability database downloaded by 'siegekit update'; the scan itself runs offline.",
+  "family": "sca",
+  "mode": "passive",
+  "destructive": false,
+  "targets": [
+    "repo"
+  ],
+  "tool": {
+    "name": "grype",
+    "version": "0.122.1",
+    "license": "Apache-2.0",
+    "homepage": "https://github.com/anchore/grype",
+    "artifacts": [
+      {
+        "platform": "any",
+        "kind": "oci-image",
+        "ref": "docker.io/anchore/grype@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c",
+        "sha256": "661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c"
+      }
+    ]
+  },
+  "resources": {
+    "cpus": 2,
+    "memoryMiB": 3072,
+    "gpu": "none",
+    "timeoutSeconds": 900,
+    "maxTimeoutSeconds": 3600
+  },
+  "network": "none",
+  "run": {
+    "env": {
+      "GRYPE_CHECK_FOR_APP_UPDATE": "false",
+      "GRYPE_DB_AUTO_UPDATE": "false",
+      "GRYPE_DB_CACHE_DIR": "/data/grype",
+      "GRYPE_DB_VALIDATE_AGE": "false"
+    },
+    "args": [
+      "dir:{target}",
+      "--by-cve",
+      "-q",
+      "-o",
+      "json",
+      "--file",
+      "{outdir}/grype.json"
+    ]
+  },
+  "data": {
+    "mount": "/data/grype",
+    "updateArgs": [
+      "db",
+      "update"
+    ],
+    "maxAgeDays": 7
+  },
+  "output": {
+    "format": "json",
+    "parser": "grype-json",
+    "file": "grype.json"
+  },
+  "repoIgnores": {
+    "files": [
+      ".grype.yaml",
+      "grype.yaml"
+    ]
+  }
+}

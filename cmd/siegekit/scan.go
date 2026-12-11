@@ -798,6 +798,12 @@ func writeReports(dir string, run *report.Run) ([]string, error) {
 			write func(io.Writer, *report.Run) error
 		}{"ledger.json", report.WriteLedger})
 	}
+	if len(run.SBOM) > 0 {
+		writers = append(writers, struct {
+			name  string
+			write func(io.Writer, *report.Run) error
+		}{"sbom.cdx.json", report.WriteSBOM})
+	}
 	var paths []string
 	for _, r := range writers {
 		p := filepath.Join(dir, r.name)

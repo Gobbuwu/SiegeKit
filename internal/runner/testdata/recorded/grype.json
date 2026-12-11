@@ -1,0 +1,82 @@
+{
+  "matches": [
+    {
+      "vulnerability": {
+        "id": "GHSA-8x94-hmjh-97hq",
+        "dataSource": "https://github.com/advisories/GHSA-8x94-hmjh-97hq",
+        "severity": "Critical",
+        "description": "Django SQL injection via JSONField and HStoreField key/index lookups",
+        "urls": [
+          "https://github.com/advisories/GHSA-8x94-hmjh-97hq"
+        ],
+        "cwes": [
+          {
+            "cwe": "CWE-89"
+          }
+        ],
+        "fix": {
+          "versions": [
+            "2.2.4"
+          ],
+          "state": "fixed"
+        }
+      },
+      "relatedVulnerabilities": [
+        {
+          "id": "CVE-2019-14234",
+          "dataSource": "https://nvd.nist.gov/vuln/detail/CVE-2019-14234",
+          "severity": "Critical"
+        }
+      ],
+      "artifact": {
+        "name": "django",
+        "version": "2.2.0",
+        "type": "python",
+        "locations": [
+          {
+            "path": "/target/requirements.txt"
+          }
+        ]
+      }
+    },
+    {
+      "vulnerability": {
+        "id": "CVE-2021-23337",
+        "dataSource": "https://nvd.nist.gov/vuln/detail/CVE-2021-23337",
+        "severity": "High",
+        "description": "Command Injection in lodash",
+        "urls": [
+          "https://nvd.nist.gov/vuln/detail/CVE-2021-23337"
+        ],
+        "cwes": [
+          {
+            "cwe": "CWE-77"
+          }
+        ],
+        "fix": {
+          "versions": [
+            "4.17.21"
+          ],
+          "state": "fixed"
+        }
+      },
+      "relatedVulnerabilities": [
+        {
+          "id": "GHSA-35jh-r3h4-6jhm",
+          "dataSource": "https://github.com/advisories/GHSA-35jh-r3h4-6jhm",
+          "severity": "High"
+        }
+      ],
+      "artifact": {
+        "name": "lodash",
+        "version": "4.17.20",
+        "type": "npm",
+        "locations": [
+          {
+            "path": "/target/package-lock.json"
+          }
+        ]
+      }
+    }
+  ]
+}

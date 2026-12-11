@@ -115,7 +115,7 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 			t.Fatalf("%s: %s %s", p.ID, p.Status(), p.Reason())
 		}
 	}
-	var secret, root, vuln, osvVuln, py, gocode, firebase, supabase, envHistory, envIgnore bool
+	var secret, root, vuln, osvVuln, grypeVuln, py, gocode, firebase, supabase, envHistory, envIgnore bool
 	for _, f := range r.Findings {
 		t.Logf("%s %s %s:%d", f.Severity, f.RuleID, f.Location.URI, f.Location.StartLine)
 		if strings.Contains(f.Snippet+f.Message, token[4:12]) {
@@ -123,6 +123,9 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 		}
 		if f.RuleID == "CVE-2019-14234" && f.Location.URI == "requirements.txt" && slices.ContainsFunc(f.Sources, func(s findings.Source) bool { return s.Plugin == "osv-scanner" }) {
 			osvVuln = true
+		}
+		if f.RuleID == "CVE-2019-14234" && f.Location.URI == "requirements.txt" && slices.ContainsFunc(f.Sources, func(s findings.Source) bool { return s.Plugin == "grype" }) {
+			grypeVuln = true
 		}
 		switch {
 		case f.Sources[0].Plugin == "gitleaks" && f.Location.URI == "config.py" && f.Severity == findings.High:
@@ -166,8 +169,14 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 	if p := byID["bandit"]; !slices.Contains(p.RepoSettings(), ".bandit") {
 		t.Errorf("bandit: .bandit not reported: %+v", p)
 	}
-	if !secret || !root || !vuln || !osvVuln || !py || !gocode || !firebase || !supabase || !envHistory || !envIgnore {
-		t.Errorf("planted issues not found: secret=%v root-user=%v vulnerable-dependency=%v osv=%v python=%v go=%v firebase=%v supabase=%v env-in-history=%v env-not-ignored=%v", secret, root, vuln, osvVuln, py, gocode, firebase, supabase, envHistory, envIgnore)
+	if p := byID["syft"]; !strings.HasPrefix(p.Result(), "CycloneDX ") {
+		t.Errorf("syft result = %q, want CycloneDX summary", p.Result())
+	}
+	if len(r.SBOM) == 0 || !strings.Contains(string(r.SBOM), `"django"`) || strings.Contains(string(r.SBOM), "/target") {
+		t.Errorf("syft SBOM missing django or leaked /target (len=%d)", len(r.SBOM))
+	}
+	if !secret || !root || !vuln || !osvVuln || !grypeVuln || !py || !gocode || !firebase || !supabase || !envHistory || !envIgnore {
+		t.Errorf("planted issues not found: secret=%v root-user=%v vulnerable-dependency=%v osv=%v grype=%v python=%v go=%v firebase=%v supabase=%v env-in-history=%v env-not-ignored=%v", secret, root, vuln, osvVuln, grypeVuln, py, gocode, firebase, supabase, envHistory, envIgnore)
 	}
 }
 
@@ -189,7 +198,7 @@ func TestPinnedImageVersions(t *testing.T) {
 	unversioned := map[string]bool{"gosec": true}
 	versionArgs := map[string][]string{
 		"bandit": {"--version"}, "checkov": {"--version"}, "gitleaks": {"version"},
-		"gosec": {"-fmt", "sarif", "-out", "/out/v.sarif", "-no-fail", "/target/..."}, "osv-scanner": {"--version"}, "trivy": {"--version"}, "gitleaks-history": {"version"},
+		"gosec": {"-fmt", "sarif", "-out", "/out/v.sarif", "-no-fail", "/target/..."}, "grype": {"version"}, "osv-scanner": {"--version"}, "syft": {"version"}, "trivy": {"--version"}, "gitleaks-history": {"version"},
 		"zap": {"zap.sh", "-Xmx512m", "-cmd", "-silent", "-dir", "/tmp/zap", "-version"}, "zap-active": {"zap.sh", "-Xmx512m", "-cmd", "-silent", "-dir", "/tmp/zap", "-version"},
 		"nuclei": {"-version", "-duc"}, "nuclei-intrusive": {"-version", "-duc"}, "nuclei-default-login": {"-version", "-duc"},
 		"ffuf": {"/siegekit/files/ffuf/ffuf", "-V"}, "schemathesis": {"--version"},

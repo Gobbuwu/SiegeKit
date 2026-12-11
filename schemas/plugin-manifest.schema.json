@@ -436,7 +436,9 @@
             "ffuf-json",
             "schemathesis-json",
             "trivy-json",
-            "osv-json"
+            "osv-json",
+            "syft-cdx-json",
+            "grype-json"
           ]
         },
         "file": {

@@ -266,6 +266,10 @@ type Run struct {
 	// Ledger holds the per-route coverage ledger for URL scans (never
 	// serialized into report.json; written separately to ledger.json).
 	Ledger *Ledger `json:"-"`
+	// SBOM holds the sanitized CycloneDX JSON SBOM from syft for repository
+	// scans (never serialized into report.json; written separately to
+	// sbom.cdx.json, ADR 0099).
+	SBOM []byte `json:"-"`
 	// NotTested is the HTML report's list of what was not tested; the
 	// writer of the reports sets it (NotTested).
 	NotTested []string `json:"-"`
@@ -660,6 +664,15 @@ func WriteHTML(w io.Writer, r *Run) error {
 			{"info", counts[findings.Info]},
 		},
 	})
+}
+
+// WriteSBOM writes the run's sanitized CycloneDX JSON SBOM to w (ADR 0099).
+func WriteSBOM(w io.Writer, r *Run) error {
+	if r == nil || len(r.SBOM) == 0 {
+		return fmt.Errorf("run has no SBOM")
+	}
+	_, err := w.Write(r.SBOM)
+	return err
 }
 
 var page = template.Must(template.New("report").Parse(`<!doctype html>

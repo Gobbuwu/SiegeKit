@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "id": "syft",
+  "name": "Syft CycloneDX SBOM",
+  "version": "1.0.0",
+  "description": "Catalogs repository packages into a sanitized CycloneDX JSON SBOM (sbom.cdx.json) offline without reporting vulnerabilities.",
+  "family": "sca",
+  "mode": "passive",
+  "destructive": false,
+  "targets": [
+    "repo"
+  ],
+  "tool": {
+    "name": "syft",
+    "version": "1.57.2",
+    "license": "Apache-2.0",
+    "homepage": "https://github.com/anchore/syft",
+    "artifacts": [
+      {
+        "platform": "any",
+        "kind": "oci-image",
+        "ref": "docker.io/anchore/syft@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a",
+        "sha256": "e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a"
+      }
+    ]
+  },
+  "resources": {
+    "cpus": 2,
+    "memoryMiB": 2048,
+    "gpu": "none",
+    "timeoutSeconds": 900,
+    "maxTimeoutSeconds": 3600
+  },
+  "network": "none",
+  "run": {
+    "env": {
+      "SYFT_CHECK_FOR_APP_UPDATE": "false"
+    },
+    "args": [
+      "scan",
+      "dir:{target}",
+      "-q",
+      "-o",
+      "cyclonedx-json={outdir}/sbom.cdx.json"
+    ]
+  },
+  "output": {
+    "format": "json",
+    "parser": "syft-cdx-json",
+    "file": "sbom.cdx.json"
+  },
+  "repoIgnores": {
+    "files": [
+      ".syft.yaml",
+      "syft.yaml"
+    ]
+  }
+}
