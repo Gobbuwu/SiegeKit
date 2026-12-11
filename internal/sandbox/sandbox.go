@@ -501,7 +501,10 @@ func (s *Spec) EngineArgs(name string, uid, gid int) ([]string, error) {
 		"--read-only",
 		// noexec is spelled out: Docker adds it to --tmpfs and Podman does
 		// not, so without it the sandbox differs by engine (ADR 0039).
-		"--tmpfs", fmt.Sprintf("/tmp:rw,nosuid,nodev,noexec,size=%dm", tmp),
+		// mode=1777 ensures FROM scratch images (such as grype and syft),
+		// whose rootfs lacks a world-writable /tmp, still grant non-root
+		// UID 65532 write access to /tmp on both Docker and Podman (ADR 0099).
+		"--tmpfs", fmt.Sprintf("/tmp:rw,nosuid,nodev,noexec,mode=1777,size=%dm", tmp),
 		// /dev/shm as Docker mounts it by default; Podman's is read-only
 		// with --read-only-tmpfs=false (measured, ADR 0039).
 		"--tmpfs", "/dev/shm:rw,nosuid,nodev,noexec,size=64m",

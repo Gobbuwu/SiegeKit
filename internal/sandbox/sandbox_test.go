@@ -90,8 +90,8 @@ func TestEngineArgsData(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(args, " ")
-	if !strings.Contains(joined, "target=/tmp/tool/db,readonly") || !strings.Contains(joined, "--network none") {
-		t.Errorf("scan data must be read-only and offline: %s", joined)
+	if !strings.Contains(joined, "target=/tmp/tool/db,readonly") || !strings.Contains(joined, "--network none") || !strings.Contains(joined, "/tmp:rw,nosuid,nodev,noexec,mode=1777,size=256m") {
+		t.Errorf("scan data must be read-only, offline, with sticky writable /tmp: %s", joined)
 	}
 
 	u := spec(t, "update")
@@ -108,7 +108,7 @@ func TestEngineArgsData(t *testing.T) {
 	u.TmpMiB = 64
 	args, _ = u.EngineArgs("n", 1000, 1000)
 	joined = strings.Join(args, " ")
-	for _, want := range []string{"--cap-drop ALL", "--read-only", "--user 1000:1000", "target=/tmp/tool/db", "/tmp:rw,nosuid,nodev,noexec,size=64m"} {
+	for _, want := range []string{"--cap-drop ALL", "--read-only", "--user 1000:1000", "target=/tmp/tool/db", "/tmp:rw,nosuid,nodev,noexec,mode=1777,size=64m"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("update run missing %q: %s", want, joined)
 		}

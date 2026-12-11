@@ -800,7 +800,7 @@ func TestRunSyftSBOM(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := r.Plugins[0]
-		if p.Status() != report.Failed || p.Stop() != report.StopTimeLimit || p.Result() != "" || len(r.SBOM) != 0 {
+		if p.Status() != report.TimedOut || p.Stop() != report.StopTimeLimit || p.Result() != "" || len(r.SBOM) != 0 {
 			t.Fatalf("stopped syft must not keep SBOM or set Result: status=%v stop=%v result=%q sbom=%d", p.Status(), p.Stop(), p.Result(), len(r.SBOM))
 		}
 	})
