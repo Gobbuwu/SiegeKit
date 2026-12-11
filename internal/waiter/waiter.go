@@ -33,6 +33,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // StatusVersion is the version of the status file's format.
@@ -182,11 +183,15 @@ func Main(args []string) int {
 const maxOpenDataError = 2048
 
 func clipOpenDataError(err error) string {
-	msg := err.Error()
-	if len(msg) > maxOpenDataError {
-		return msg[:maxOpenDataError]
+	msg := strings.ToValidUTF8(err.Error(), "\uFFFD")
+	if len(msg) <= maxOpenDataError {
+		return msg
 	}
-	return msg
+	i := maxOpenDataError
+	for i > 0 && !utf8.RuneStart(msg[i]) {
+		i--
+	}
+	return msg[:i]
 }
 
 // runOpenDataOnly opens permissions inside dir without spawning a tool binary,

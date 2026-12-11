@@ -1,10 +1,13 @@
 package waiter
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestParseStatus(t *testing.T) {
@@ -114,6 +117,89 @@ func TestOpenDataTree(t *testing.T) {
 	}
 }
 
+func TestClipOpenDataErrorUTF8RoundTrip(t *testing.T) {
+	cases := map[string]string{
+		"2-byte rune at boundary": strings.Repeat("a", maxOpenDataError-1) + "é" + "tail",
+		"3-byte rune at boundary": strings.Repeat("a", maxOpenDataError-2) + "☃" + "tail",
+		"4-byte rune at boundary": strings.Repeat("a", maxOpenDataError-1) + "𝄞" + "tail",
+		"invalid utf8 near limit": strings.Repeat("a", maxOpenDataError-4) + "\xff\xfe\xfd\xfc\xfb",
+		"all invalid utf8":        strings.Repeat("\xff", maxOpenDataError+10),
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			clipped := clipOpenDataError(errors.New(raw))
+			if !utf8.ValidString(clipped) {
+				t.Fatalf("clipped string is not valid UTF-8")
+			}
+			if len(clipped) > maxOpenDataError {
+				t.Fatalf("len(clipped) = %d > %d", len(clipped), maxOpenDataError)
+			}
+			b, err := json.Marshal(Status{Version: StatusVersion, Exit: 1, OpenDataError: clipped})
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			st, err := ParseStatus(b)
+			if err != nil {
+				t.Fatalf("ParseStatus rejected waiter's own status: %v", err)
+			}
+			if st.OpenDataError != clipped {
+				t.Errorf("round-trip mismatch: len %d vs %d", len(st.OpenDataError), len(clipped))
+			}
+		})
+	}
+}
+
+func TestMainOpenDataOnly(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "osv-scalibr")
+	if err := os.Mkdir(sub, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sub, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	statusPath := filepath.Join(t.TempDir(), "status.json")
+	if code := Main([]string{"--open-data-only=" + root, statusPath}); code != 0 {
+		t.Fatalf("Main valid = %d, want 0", code)
+	}
+	b, err := os.ReadFile(statusPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := ParseStatus(b)
+	if err != nil || st.Exit != 0 || st.OpenDataError != "" {
+		t.Fatalf("valid status = %+v (%v)", st, err)
+	}
+	if info, err := os.Stat(sub); err != nil || info.Mode().Perm() != 0o777 {
+		t.Errorf("subdir mode = %v (%v), want 0777", info, err)
+	}
+
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	statusFail := filepath.Join(t.TempDir(), "status-fail.json")
+	if code := Main([]string{"--open-data-only=" + missing, statusFail}); code != 1 {
+		t.Fatalf("Main missing dir = %d, want 1", code)
+	}
+	bf, err := os.ReadFile(statusFail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stf, err := ParseStatus(bf)
+	if err != nil || stf.Exit != 1 || stf.OpenDataError == "" {
+		t.Fatalf("failure status = %+v (%v)", stf, err)
+	}
+
+	for _, bad := range [][]string{
+		{"--open-data-only=", filepath.Join(t.TempDir(), "s1")},
+		{"--open-data-only=" + root},
+		{"--open-data-only=" + root, ""},
+		{"--open-data-only=" + root, filepath.Join(t.TempDir(), "s2"), "extra"},
+	} {
+		if code := Main(bad); code != 127 {
+			t.Errorf("Main(%q) = %d, want 127", bad, code)
+		}
+	}
+}
+
 // FuzzStatus feeds hostile status files to the parser: the tool can write
 // the file, so it is untrusted (threat model T30).
 func FuzzStatus(f *testing.F) {
@@ -121,7 +207,7 @@ func FuzzStatus(f *testing.F) {
 	f.Add([]byte(`{"version":1,"exit":137,"errors":["pids.events: open: no such file"]}`))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		st, err := ParseStatus(b)
-		if err == nil && (st.Version != StatusVersion || st.Exit < 0 || st.Exit > 255 || st.MemoryKills < 0 || len(st.Errors) > 32) {
+		if err == nil && (st.Version != StatusVersion || st.Exit < 0 || st.Exit > 255 || st.MemoryKills < 0 || len(st.Errors) > 32 || len(st.OpenDataError) > maxOpenDataError) {
 			t.Fatalf("accepted out-of-range status %+v", st)
 		}
 	})

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/trivy"
@@ -322,6 +323,55 @@ func TestAliases(t *testing.T) {
 		if id != c.wantID || !slices.Equal(al, c.wantAl) {
 			t.Errorf("%s: got (%q, %q), want (%q, %q)", name, id, al, c.wantID, c.wantAl)
 		}
+	}
+}
+
+func TestAmplificationDoSBounded(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`{"results":[{"source":{"path":"/target/package-lock.json","type":"lockfile"},"packages":[{"package":{"name":"a","version":"1.0.0","ecosystem":"npm"},"groups":[`)
+	const n = 5000
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(`{"ids":["GHSA-1111-2222-3333",""]}`)
+	}
+	b.WriteString(`],"vulnerabilities":[`)
+	// First entry has many fixed events; followed by duplicate IDs and empty IDs.
+	b.WriteString(`{"id":"GHSA-1111-2222-3333","summary":"First summary","affected":[{"package":{"name":"a","ecosystem":"npm"},"ranges":[{"type":"SEMVER","events":[`)
+	for i := 0; i < 500; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `{"fixed":"1.0.%d"}`, i)
+	}
+	b.WriteString(`]}]}]}`)
+	for i := 1; i < n; i++ {
+		if i%2 == 0 {
+			b.WriteString(`,{"id":"GHSA-1111-2222-3333","summary":"Duplicate"}`)
+		} else {
+			b.WriteString(`,{}`)
+		}
+	}
+	b.WriteString(`]}]}]}`)
+
+	start := time.Now()
+	fs, err := ToFindings(strings.NewReader(b.String()), Options{Plugin: "osv-scanner", Family: "sca", MountPath: "/target"})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs) != n {
+		t.Fatalf("len(fs) = %d, want %d", len(fs), n)
+	}
+	if fs[0].Title != "First summary" {
+		t.Errorf("first group title = %q, want First summary", fs[0].Title)
+	}
+	if fs[1].Title != "GHSA-1111-2222-3333" {
+		t.Errorf("duplicate group should not re-claim vulnerability: title = %q", fs[1].Title)
+	}
+	if elapsed > 2*time.Second {
+		t.Errorf("amplification input took %v, want linear time (<2s)", elapsed)
 	}
 }
 

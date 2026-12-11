@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/Gobbuwu/SiegeKit/internal/waiter"
 )
 
 // The waiter's counters decide whether a run was cut short (ADR 0067). The
@@ -184,5 +186,86 @@ func TestWithWaiter(t *testing.T) {
 	owant := []string{o.Image, "--open-data-only=/data/osv", OutMount + "/" + StatusFile}
 	if oi < 0 || !slices.Equal(ogot[oi:], owant) {
 		t.Fatalf("open-data-only after image: %q, want %q", ogot[oi:], owant)
+	}
+}
+
+func TestOpenDataOnlyValidation(t *testing.T) {
+	base := func(t *testing.T) Spec {
+		t.Helper()
+		s := spec(t)
+		s.Args, s.TargetDir, s.Network = nil, "", "none"
+		s.DataDir, s.DataMount, s.DataWritable, s.OpenDataOnly = t.TempDir(), "/data/osv", true, true
+		return s
+	}
+	valid := base(t)
+	if _, err := valid.EngineArgs("n", 1000, 1000); err != nil {
+		t.Fatalf("valid OpenDataOnly rejected: %v", err)
+	}
+	for name, mutate := range map[string]func(*Spec){
+		"non-empty args": func(s *Spec) { s.Args = []string{"sh"} },
+		"network egress": func(s *Spec) { s.Network = "egress" },
+		"target mounted": func(s *Spec) { s.TargetDir = t.TempDir() },
+		"data read-only": func(s *Spec) { s.DataWritable = false },
+		"empty data dir": func(s *Spec) { s.DataDir, s.DataMount = "", "" },
+		"custom entry":   func(s *Spec) { s.Entrypoint = "sh" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := base(t)
+			mutate(&s)
+			if _, err := s.EngineArgs("n", 1000, 1000); err == nil {
+				t.Errorf("%s: accepted invalid OpenDataOnly spec", name)
+			}
+		})
+	}
+}
+
+func TestApplyWaiterStatusOpenDataError(t *testing.T) {
+	s := spec(t, "update")
+	res := &Result{Status: Completed, ExitCode: 0}
+	applyWaiterStatus(res, s, &waiter.Status{
+		Version:       waiter.StatusVersion,
+		Exit:          0,
+		OpenDataError: "chmod osv-scalibr: permission denied",
+	}, nil)
+	if res.Status != Failed || res.ExitCode != 1 || res.Stop != "" {
+		t.Fatalf("got status=%s exit=%d stop=%q, want failed/1/empty", res.Status, res.ExitCode, res.Stop)
+	}
+	if !strings.Contains(res.Stderr, "open data directory: chmod osv-scalibr: permission denied") {
+		t.Errorf("stderr = %q", res.Stderr)
+	}
+}
+
+func TestContainerOpenDataOnly(t *testing.T) {
+	e := engine(t)
+	parent := t.TempDir()
+	if err := os.Chmod(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(parent, "data")
+	if err := os.Mkdir(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// First container uses explicit Entrypoint so --open-data does not run,
+	// leaving a 0750 subdir and 0600 file owned by the container UID.
+	mk := spec(t, "-c", "mkdir -p /data/osv/sub && chmod 0750 /data/osv/sub && echo ok > /data/osv/sub/db && chmod 0600 /data/osv/sub/db")
+	mk.Entrypoint = "sh"
+	mk.TargetDir = ""
+	mk.DataDir, mk.DataMount, mk.DataWritable = dataDir, "/data/osv", true
+	if r := run(t, e, mk); r.Status != Completed || r.ExitCode != 0 {
+		t.Fatalf("setup container: %s exit %d: %s", r.Status, r.ExitCode, r.Stderr)
+	}
+	// Second container runs only the waiter's open-data pass.
+	open := spec(t)
+	open.Args, open.TargetDir, open.Network = nil, "", "none"
+	open.DataDir, open.DataMount, open.DataWritable, open.OpenDataOnly = dataDir, "/data/osv", true, true
+	r := run(t, e, open)
+	if r.Status != Completed || r.ExitCode != 0 || r.Stop != "" {
+		t.Fatalf("open-data-only: %s exit %d stop %q: %s", r.Status, r.ExitCode, r.Stop, r.Stderr)
+	}
+	if st, err := os.Stat(filepath.Join(dataDir, "sub")); err != nil || st.Mode().Perm() != 0o777 {
+		t.Errorf("subdir mode = %v (%v), want 0777", st, err)
+	}
+	if st, err := os.Stat(filepath.Join(dataDir, "sub", "db")); err != nil || st.Mode().Perm() != 0o644 {
+		t.Errorf("file mode = %v (%v), want 0644", st, err)
 	}
 }

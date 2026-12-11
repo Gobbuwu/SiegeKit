@@ -677,6 +677,24 @@ func (e *Engine) Run(ctx context.Context, s Spec) (*Result, error) {
 	}
 	usage, uerr := readStatus(s.OutDir)
 	res.Usage = usage
+	applyWaiterStatus(res, s, usage, uerr)
+
+	limit := s.OutputLimit
+	if limit == 0 {
+		limit = DefaultOutputLimit
+	}
+	size, err := dirSize(s.OutDir)
+	if err != nil {
+		return nil, err
+	}
+	if size > limit {
+		res.stopped(StopOutputLimit, fmt.Sprintf("the tool's output exceeded the limit of %d bytes (%d written)", limit, size))
+	}
+	return res, nil
+}
+
+// applyWaiterStatus folds the waiter's status file and any read error into res.
+func applyWaiterStatus(res *Result, s Spec, usage *waiter.Status, uerr error) {
 	switch {
 	case res.Status == Failed:
 		// The engine or the waiter could not start the tool; the reason is
@@ -703,19 +721,6 @@ func (e *Engine) Run(ctx context.Context, s Spec) (*Result, error) {
 			res.Stderr = strings.TrimRight(res.Stderr, "\n") + "\nopen data directory: " + usage.OpenDataError
 		}
 	}
-
-	limit := s.OutputLimit
-	if limit == 0 {
-		limit = DefaultOutputLimit
-	}
-	size, err := dirSize(s.OutDir)
-	if err != nil {
-		return nil, err
-	}
-	if size > limit {
-		res.stopped(StopOutputLimit, fmt.Sprintf("the tool's output exceeded the limit of %d bytes (%d written)", limit, size))
-	}
-	return res, nil
 }
 
 // ProcessLimit is the limit of processes and threads the run gets.

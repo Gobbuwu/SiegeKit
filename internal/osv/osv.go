@@ -133,8 +133,9 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 			dev := isDevOnly(p.DependencyGroups)
 			if len(p.Groups) > 0 {
 				vulnIdx := indexVulns(p.Vulnerabilities)
+				used := make([]bool, len(p.Vulnerabilities))
 				for _, g := range p.Groups {
-					matched := groupVulns(g, p.Vulnerabilities, vulnIdx)
+					matched := groupVulns(g, p.Vulnerabilities, vulnIdx, used)
 					allAliases := slices.Clone(g.Aliases)
 					for _, v := range matched {
 						allAliases = append(allAliases, v.ID)
@@ -148,19 +149,20 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 				}
 				continue
 			}
-			for _, v := range p.Vulnerabilities {
+			for i := range p.Vulnerabilities {
+				v := &p.Vulnerabilities[i]
 				ruleID, al := pickIDs([]string{v.ID}, v.Aliases)
 				if ruleID == "" {
 					return nil, errors.New("decode OSV-Scanner report: vulnerability without an ID")
 				}
-				out = append(out, buildFinding(opt, uri, p, ruleID, al, "", []vuln{v}, dev))
+				out = append(out, buildFinding(opt, uri, p, ruleID, al, "", []*vuln{v}, dev))
 			}
 		}
 	}
 	return out, nil
 }
 
-func buildFinding(opt Options, uri string, p pkgVulns, ruleID string, aliases []string, maxSev string, vs []vuln, dev bool) findings.Finding {
+func buildFinding(opt Options, uri string, p pkgVulns, ruleID string, aliases []string, maxSev string, vs []*vuln, dev bool) findings.Finding {
 	sev := severity(maxSev, vs)
 	title := firstSummary(vs)
 	if title == "" {
@@ -272,30 +274,39 @@ func pickIDs(ids, aliases []string) (string, []string) {
 	return primary, findings.SortAliases(rest)
 }
 
-func indexVulns(vs []vuln) map[string][]int {
+func indexVulns(vs []vuln) map[string]int {
 	if len(vs) == 0 {
 		return nil
 	}
-	idx := make(map[string][]int, len(vs))
-	for i, v := range vs {
-		idx[v.ID] = append(idx[v.ID], i)
+	idx := make(map[string]int, len(vs))
+	for i := range vs {
+		id := strings.TrimSpace(vs[i].ID)
+		if id == "" {
+			continue
+		}
+		if _, exists := idx[id]; !exists {
+			idx[id] = i
+		}
 	}
 	return idx
 }
 
-func groupVulns(g group, vs []vuln, idx map[string][]int) []vuln {
+func groupVulns(g group, vs []vuln, idx map[string]int, used []bool) []*vuln {
 	if len(vs) == 0 || len(idx) == 0 {
 		return nil
 	}
 	var idxs []int
-	seen := make(map[int]struct{})
 	add := func(id string) {
-		for _, i := range idx[id] {
-			if _, ok := seen[i]; !ok {
-				seen[i] = struct{}{}
-				idxs = append(idxs, i)
-			}
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
 		}
+		pos, ok := idx[id]
+		if !ok || used[pos] {
+			return
+		}
+		used[pos] = true
+		idxs = append(idxs, pos)
 	}
 	for _, id := range g.IDs {
 		add(id)
@@ -307,14 +318,14 @@ func groupVulns(g group, vs []vuln, idx map[string][]int) []vuln {
 		return nil
 	}
 	sort.Ints(idxs)
-	matched := make([]vuln, len(idxs))
+	matched := make([]*vuln, len(idxs))
 	for i, pos := range idxs {
-		matched[i] = vs[pos]
+		matched[i] = &vs[pos]
 	}
 	return matched
 }
 
-func severity(maxSev string, vs []vuln) findings.Severity {
+func severity(maxSev string, vs []*vuln) findings.Severity {
 	if maxSev = strings.TrimSpace(maxSev); maxSev != "" {
 		if score, err := strconv.ParseFloat(maxSev, 64); err == nil && !math.IsNaN(score) && !math.IsInf(score, 0) {
 			switch {
@@ -351,7 +362,7 @@ func severity(maxSev string, vs []vuln) findings.Severity {
 	return best
 }
 
-func firstSummary(vs []vuln) string {
+func firstSummary(vs []*vuln) string {
 	for _, v := range vs {
 		if s := strings.TrimSpace(v.Summary); s != "" {
 			return s
@@ -360,7 +371,7 @@ func firstSummary(vs []vuln) string {
 	return ""
 }
 
-func cwes(vs []vuln) []string {
+func cwes(vs []*vuln) []string {
 	var out []string
 	seen := make(map[string]struct{})
 	for _, v := range vs {
@@ -378,7 +389,7 @@ func cwes(vs []vuln) []string {
 	return out
 }
 
-func helpURI(vs []vuln) string {
+func helpURI(vs []*vuln) string {
 	for _, v := range vs {
 		for _, ref := range v.References {
 			if strings.EqualFold(ref.Type, "ADVISORY") {
@@ -398,7 +409,7 @@ func helpURI(vs []vuln) string {
 	return ""
 }
 
-func fixedVersions(pkgName string, vs []vuln) string {
+func fixedVersions(pkgName string, vs []*vuln) string {
 	var matched, fallback []string
 	seenMatched := make(map[string]struct{})
 	seenFallback := make(map[string]struct{})
