@@ -114,6 +114,10 @@ type Finding struct {
 	// different issues, such as two Server Actions posted to one page's
 	// URL (issue #95). It is part of the key only.
 	Variant string `json:"-"`
+	// credEndLine remembers the original inclusive end line of a credential
+	// finding's snippet before RedactCredentials replaces it, so cross-plugin
+	// RedactCredentialsSlice passes still cover multi-line credential spans.
+	credEndLine int
 }
 
 // Verdict says who stands behind a finding (ADR 0089).
@@ -391,10 +395,32 @@ func MaskSecret(s string) string {
 }
 
 // credentialCWEs are weaknesses whose findings quote a credential: hard-coded
-// passwords and keys, and plaintext storage of passwords.
-var credentialCWEs = map[string]bool{"CWE-259": true, "CWE-321": true, "CWE-798": true, "CWE-256": true}
+// passwords and keys, plaintext or unprotected credentials/transport, and
+// credential disclosure in logs.
+var credentialCWEs = map[string]bool{"CWE-256": true, "CWE-259": true, "CWE-321": true, "CWE-522": true, "CWE-523": true, "CWE-532": true, "CWE-798": true}
 
-var reQuoted = regexp.MustCompile(`'[^'\n]*'|"[^"\n]*"|` + "`[^`\\n]*`")
+var reQuoted = regexp.MustCompile(`"""(?:\\[\s\S]|[^\\])*?"""|'''(?:\\[\s\S]|[^\\])*?'''|"(?:\\(?:\r\n|[\s\S])|[^"\\\n])*"|'(?:\\(?:\r\n|[\s\S])|[^'\\\n])*'|` + "`[^`]*`")
+
+const redactedSnippet = "[snippet removed: it may contain a credential]"
+
+func (f *Finding) isCredential() bool {
+	if f.Family == "secrets" {
+		return true
+	}
+	for _, c := range f.CWEs {
+		if credentialCWEs[c] {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *Finding) endLine() int {
+	if f.Snippet == "" || f.Snippet == redactedSnippet {
+		return f.Location.StartLine
+	}
+	return f.Location.StartLine + strings.Count(strings.TrimRight(f.Snippet, "\r\n"), "\n")
+}
 
 // RedactCredentials removes credential values from findings about
 // credentials, whichever tool reported them (ADR 0007, threat model T9).
@@ -403,20 +429,80 @@ var reQuoted = regexp.MustCompile(`'[^'\n]*'|"[^"\n]*"|` + "`[^`\\n]*`")
 // string in the message is masked. Secret-scanner findings are masked when
 // they are converted; this is the second line of defence for the others.
 func (f *Finding) RedactCredentials() {
-	match := f.Family == "secrets"
-	for _, c := range f.CWEs {
-		match = match || credentialCWEs[c]
-	}
-	if !match {
+	if !f.isCredential() {
 		return
 	}
+	if f.Location.StartLine > 0 && f.credEndLine == 0 {
+		f.credEndLine = f.endLine()
+	}
 	if f.Family != "secrets" && f.Snippet != "" {
-		f.Snippet = "[snippet removed: it may contain a credential]"
+		f.Snippet = redactedSnippet
 	}
 	f.Message = reQuoted.ReplaceAllStringFunc(f.Message, func(q string) string {
 		r := []rune(q)
-		return string(r[0]) + MaskSecret(string(r[1:len(r)-1])) + string(r[len(r)-1])
+		delim := 1
+		if len(r) >= 6 && (strings.HasPrefix(q, `"""`) || strings.HasPrefix(q, `'''`)) {
+			delim = 3
+		}
+		return string(r[:delim]) + MaskSecret(string(r[delim:len(r)-delim])) + string(r[len(r)-delim:])
 	})
+}
+
+type lineSpan struct{ start, end int }
+
+// RedactCredentialsSlice runs RedactCredentials on every finding and also
+// strips snippets from any non-secrets finding whose source lines overlap a
+// credential finding in the same file (threat model T9). That stops a generic
+// SAST rule (for example a missing-timeout or plain-HTTP check) from quoting
+// an inline secret that another rule or secret scanner already flagged on the
+// same or overlapping lines.
+func RedactCredentialsSlice(fs []Finding) {
+	var spans map[string][]lineSpan
+	for i := range fs {
+		fs[i].RedactCredentials()
+		if fs[i].isCredential() && fs[i].Location.URI != "" && fs[i].Location.StartLine > 0 {
+			if spans == nil {
+				spans = map[string][]lineSpan{}
+			}
+			start := fs[i].Location.StartLine
+			end := max(start, fs[i].credEndLine)
+			spans[fs[i].Location.URI] = append(spans[fs[i].Location.URI], lineSpan{start: start, end: end})
+		}
+	}
+	if len(spans) == 0 {
+		return
+	}
+	for uri, s := range spans {
+		slices.SortFunc(s, func(a, b lineSpan) int { return a.start - b.start })
+		merged := s[:1]
+		for _, cur := range s[1:] {
+			last := &merged[len(merged)-1]
+			if cur.start <= last.end {
+				last.end = max(last.end, cur.end)
+			} else {
+				merged = append(merged, cur)
+			}
+		}
+		spans[uri] = merged
+	}
+	for i := range fs {
+		if fs[i].Family == "secrets" || fs[i].Snippet == "" || fs[i].Snippet == redactedSnippet {
+			continue
+		}
+		if fs[i].Location.URI == "" || fs[i].Location.StartLine <= 0 {
+			continue
+		}
+		merged := spans[fs[i].Location.URI]
+		if len(merged) == 0 {
+			continue
+		}
+		start := fs[i].Location.StartLine
+		end := fs[i].endLine()
+		k := sort.Search(len(merged), func(k int) bool { return merged[k].end >= start })
+		if k < len(merged) && merged[k].start <= end {
+			fs[i].Snippet = redactedSnippet
+		}
+	}
 }
 
 // SafeHelpURI returns u if it is an absolute https URL without user

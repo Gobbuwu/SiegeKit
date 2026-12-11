@@ -511,3 +511,24 @@ func TestGoModulesRules(t *testing.T) {
 		}
 	}
 }
+
+func TestOptInField(t *testing.T) {
+	m := validJSON(t)
+	m["optIn"] = true
+	parsed, err := Parse(mustMarshal(t, m))
+	if err != nil {
+		t.Fatalf("Parse with optIn=true: %v", err)
+	}
+	if !parsed.OptIn {
+		t.Fatal("expected parsed.OptIn == true")
+	}
+	var s map[string]any
+	if err := json.Unmarshal(readFixture(t, filepath.Join(schemaDir, "plugin-manifest.schema.json")), &s); err != nil {
+		t.Fatal(err)
+	}
+	props := s["properties"].(map[string]any)
+	optIn, ok := props["optIn"].(map[string]any)
+	if !ok || optIn["type"] != "boolean" {
+		t.Fatalf("schema missing boolean optIn property: %v", optIn)
+	}
+}

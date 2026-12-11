@@ -84,19 +84,96 @@ func TestDedupeKeepsDistinctAdvisories(t *testing.T) {
 }
 
 func TestRedactCredentials(t *testing.T) {
-	f := Finding{RuleID: "B105", Family: "sast", CWEs: []string{"CWE-259"},
-		Message: "Possible hardcoded password: 'ghp_abcdefghijklmnop' and \"hunter22\"", Snippet: `TOKEN = "ghp_abcdefghijklmnop"`}
-	f.RedactCredentials()
-	if strings.Contains(f.Message+f.Snippet, "efghij") || strings.Contains(f.Message, "hunter22") {
-		t.Fatalf("credential kept: %+v", f)
+	for _, cwe := range []string{"CWE-256", "CWE-259", "CWE-321", "CWE-522", "CWE-523", "CWE-532", "CWE-798"} {
+		f := Finding{RuleID: "B105", Family: "sast", CWEs: []string{cwe},
+			Message: "Possible hardcoded password: 'ghp_abcdefghijklmnop' and \"hunter22\"", Snippet: `TOKEN = "ghp_abcdefghijklmnop"`}
+		f.RedactCredentials()
+		if strings.Contains(f.Message+f.Snippet, "efghij") || strings.Contains(f.Message, "hunter22") {
+			t.Fatalf("%s: credential kept: %+v", cwe, f)
+		}
+		if f.Snippet != "[snippet removed: it may contain a credential]" {
+			t.Errorf("%s: snippet %q", cwe, f.Snippet)
+		}
+		if f.Message != "Possible hardcoded password: 'ghp_****************' and \"hunt****\"" {
+			t.Errorf("%s: message %q", cwe, f.Message)
+		}
 	}
-	if f.Message != "Possible hardcoded password: 'ghp_****************' and \"hunt****\"" {
-		t.Errorf("message %q", f.Message)
+	for name, msg := range map[string]string{
+		"escaped double quote":        `Detected secret "{\"api_key\":\"SUPER_SECRET_12345\", \"u\":\"%s\"}" logged`,
+		"escaped single quote":        `Detected secret 'it\'s SUPER_SECRET_12345' logged`,
+		"triple double quote":         "Detected secret \"\"\"api_key=\nSUPER_SECRET_12345 %s\"\"\" logged",
+		"triple single quote":         "Detected secret '''token=\nSUPER_SECRET_12345 %s''' logged",
+		"multiline backtick":          "Detected secret `token=\nSUPER_SECRET_12345` logged",
+		"lf continued double quote":   "Detected secret \"api_key=\\\nSUPER_SECRET_12345 %s\" logged",
+		"crlf continued double quote": "Detected secret \"api_key=\\\r\nSUPER_SECRET_12345 %s\" logged",
+		"lf continued single quote":   "Detected secret 'api_key=\\\nSUPER_SECRET_12345 %s' logged",
+		"crlf continued single quote": "Detected secret 'api_key=\\\r\nSUPER_SECRET_12345 %s' logged",
+	} {
+		f := Finding{RuleID: "python-logger-credential-disclosure", Family: "sast", CWEs: []string{"CWE-532"}, Message: msg, Snippet: "logger.info(...)"}
+		f.RedactCredentials()
+		if strings.Contains(f.Message+f.Snippet, "SUPER_SECRET_12345") {
+			t.Errorf("%s: secret leaked in %+v", name, f)
+		}
 	}
 	other := Finding{RuleID: "B602", Family: "sast", CWEs: []string{"CWE-78"}, Message: "call 'sh'", Snippet: "x"}
 	other.RedactCredentials()
 	if other.Message != "call 'sh'" || other.Snippet != "x" {
 		t.Errorf("unrelated finding changed: %+v", other)
+	}
+}
+
+func TestRedactCredentialsSlice(t *testing.T) {
+	const removed = "[snippet removed: it may contain a credential]"
+	fs := []Finding{
+		{RuleID: "no-auth-over-http", Family: "sast", CWEs: []string{"CWE-523"}, Location: Location{URI: "app.py", StartLine: 12}, Snippet: "requests.get('http://a', auth=('u', 'SUPER_SECRET'))"},
+		{RuleID: "use-timeout", Family: "sast", Location: Location{URI: "app.py", StartLine: 12}, Snippet: "requests.get('http://a', auth=('u', 'SUPER_SECRET'))"},
+		{RuleID: "multiline-sast", Family: "sast", Location: Location{URI: "app.py", StartLine: 10}, Snippet: "line10\nline11\nSUPER_SECRET\nline13"},
+		{RuleID: "gitleaks-aws", Family: "secrets", Location: Location{URI: "cfg.py", StartLine: 5}, Snippet: "AKIA****************"},
+		{RuleID: "other-sast-on-secret-line", Family: "sast", Location: Location{URI: "cfg.py", StartLine: 5}, Snippet: "KEY = 'AKIAABCDEFGHIJKLMNOP'"}, // gitleaks:allow (AWS's documented fake key format, test data)
+		{RuleID: "other-line", Family: "sast", Location: Location{URI: "app.py", StartLine: 30}, Snippet: "safe_call()"},
+		{RuleID: "other-file", Family: "sast", Location: Location{URI: "other.py", StartLine: 12}, Snippet: "other_call()"},
+	}
+	RedactCredentialsSlice(fs)
+	for _, i := range []int{0, 1, 2, 4} {
+		if fs[i].Snippet != removed {
+			t.Errorf("finding %d (%s): snippet = %q, want %q", i, fs[i].RuleID, fs[i].Snippet, removed)
+		}
+	}
+	if fs[3].Snippet != "AKIA****************" {
+		t.Errorf("secrets finding snippet changed: %q", fs[3].Snippet)
+	}
+	if fs[5].Snippet != "safe_call()" || fs[6].Snippet != "other_call()" {
+		t.Errorf("unrelated snippets changed: %q %q", fs[5].Snippet, fs[6].Snippet)
+	}
+
+	// Multi-line credential finding overlapping a subsequent single-line
+	// non-credential finding (both single-pass and two-pass readReport -> Run).
+	multiCred := Finding{
+		RuleID: "no-auth-over-http", Family: "sast", CWEs: []string{"CWE-523"},
+		Location: Location{URI: "multi.py", StartLine: 10},
+		Snippet:  "requests.get(\n  'http://a',\n  auth=('u', 'SUPER_SECRET'),\n)",
+	}
+	onLine12 := Finding{
+		RuleID: "generic-rule", Family: "sast",
+		Location: Location{URI: "multi.py", StartLine: 12},
+		Snippet:  "  auth=('u', 'SUPER_SECRET'),",
+	}
+	onLine14 := Finding{
+		RuleID: "generic-rule", Family: "sast",
+		Location: Location{URI: "multi.py", StartLine: 14},
+		Snippet:  "after()",
+	}
+	single := []Finding{multiCred, onLine12, onLine14}
+	RedactCredentialsSlice(single)
+	if single[1].Snippet != removed || single[2].Snippet != "after()" {
+		t.Errorf("single-pass multiline cred overlap: line12=%q line14=%q", single[1].Snippet, single[2].Snippet)
+	}
+	pluginA := []Finding{multiCred}
+	RedactCredentialsSlice(pluginA)
+	combined := append(pluginA, onLine12, onLine14)
+	RedactCredentialsSlice(combined)
+	if combined[1].Snippet != removed || combined[2].Snippet != "after()" {
+		t.Errorf("two-pass multiline cred overlap: line12=%q line14=%q", combined[1].Snippet, combined[2].Snippet)
 	}
 }
 

@@ -101,6 +101,7 @@ Each significant design decision is recorded as a short ADR before code is writt
 | [0098](0098-osv-scanner-plugin.md) | OSV-Scanner built-in plugin: offline 15-ecosystem DB update via `InputDir`, `osv-json` parser promoting `CVE-...` to primary `RuleID`, and `--only sca` self-scan (amends 0014, 0080, 0083) | Accepted |
 | [0099](0099-syft-and-grype.md) | Syft SBOM (`sbom.cdx.json`, `syft-cdx-json`) and Grype (`grype-json`, offline DB with `GRYPE_DB_VALIDATE_AGE=false`, `3072` MiB) built-in plugins (amends 0007, 0014, 0080, 0083) | Accepted |
 | [0100](0100-opengrep-plugin.md) | Opengrep `v2.1.0` built-in plugin (Apache-2.0 JS/TS + `LLM05` rules + `mobsfscan` `1.2.0` pure-LGPL Semgrep rules), `Artifact.File`, SARIF `defaultConfiguration.level`, and detected vs analyzed language reporting (amends 0009, 0024, 0033) | Accepted |
+| [0101](0101-opengrep-community-rules.md) | Opt-in `opengrep-community` plugin (`opengrep-rules`), manifest `optIn`, and dedicated Commons Clause license acceptance never implied by `--yes` (amends 0004, 0012, 0016, 0100) | Accepted |
 
 ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 

@@ -208,6 +208,9 @@ func TestSelect(t *testing.T) {
 	if got, _, _ := Select(all, nil, "repo", []string{"gitleaks"}, nil); !slices.Equal(ids(got), []string{"gitleaks"}) {
 		t.Errorf("only: %v", ids(got))
 	}
+	if got, _, _ := Select(all, nil, "repo", []string{"opengrep-community"}, nil); !slices.Equal(ids(got), []string{"opengrep-community"}) {
+		t.Errorf("only opt-in: %v", ids(got))
+	}
 	if got, _, _ := Select(all, nil, "repo", nil, []string{"gitleaks"}); !slices.Equal(ids(got), []string{"bandit", "checkov", "gitleaks-history", "gosec", "grype", "opengrep", "osv-scanner", "syft", "trivy"}) {
 		t.Errorf("skip: %v", ids(got))
 	}
@@ -899,5 +902,43 @@ func TestRunOpengrepInputDir(t *testing.T) {
 	}
 	if r.Languages == nil || !slices.Equal(r.Languages.Analyzed, []string{"JavaScript"}) {
 		t.Errorf("Languages = %+v, want JavaScript analyzed", r.Languages)
+	}
+}
+
+func TestRunOpengrepCommunityAnalyzedLanguages(t *testing.T) {
+	m := builtin(t, "opengrep-community")
+	o := opts(t)
+	o.FilesRoot = t.TempDir()
+	for _, a := range FilesFor(m) {
+		dir := files.Dir(o.FilesRoot, a)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir+".ok", []byte(a.Ref+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, o.TargetDir, "app.php", "<?php echo 1;\n")
+	write(t, o.TargetDir, "app.rb", "puts 1\n")
+	write(t, o.TargetDir, "app.c", "void f(void) {}\n")
+	write(t, o.TargetDir, "app.cpp", "void f() {}\n")
+	write(t, o.TargetDir, "app.dart", "void main() {}\n")
+	write(t, o.TargetDir, "app.ex", "defmodule A do end\n")
+	f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+		if s.InputDir != "" {
+			t.Errorf("opengrep-community should not materialize siegekit.yaml InputDir, got %q", s.InputDir)
+		}
+		write(t, s.OutDir, "opengrep-community.sarif", `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"Opengrep"}},"results":[]}]}`)
+		return &sandbox.Result{Status: sandbox.Completed}, nil
+	}}
+	r, err := Run(context.Background(), f, []*manifest.Manifest{m}, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Plugins[0].Status() != report.Ran {
+		t.Fatalf("opengrep-community status=%v reason=%q", r.Plugins[0].Status(), r.Plugins[0].Reason())
+	}
+	if r.Languages == nil || !slices.Equal(r.Languages.Analyzed, []string{"C", "PHP", "Ruby"}) || !slices.Equal(r.Languages.Unanalyzed, []string{"C++", "Dart", "Elixir"}) {
+		t.Errorf("Languages = %+v, want Analyzed=[C PHP Ruby] Unanalyzed=[C++ Dart Elixir]", r.Languages)
 	}
 }

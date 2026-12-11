@@ -18,7 +18,7 @@ func TestBuiltin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"bandit", "checkov", "ffuf", "gitleaks", "gitleaks-history", "gosec", "grype", "nuclei", "nuclei-default-login", "nuclei-intrusive", "opengrep", "osv-scanner", "schemathesis", "syft", "trivy", "zap", "zap-active"}
+	want := []string{"bandit", "checkov", "ffuf", "gitleaks", "gitleaks-history", "gosec", "grype", "nuclei", "nuclei-default-login", "nuclei-intrusive", "opengrep", "opengrep-community", "osv-scanner", "schemathesis", "syft", "trivy", "zap", "zap-active"}
 	if len(ms) != len(want) {
 		t.Fatalf("got %d plugins, want %v", len(ms), want)
 	}
@@ -62,6 +62,9 @@ func TestBuiltin(t *testing.T) {
 			}
 			if m.ID == "opengrep" {
 				checkOpengrep(t, m)
+			}
+			if m.ID == "opengrep-community" {
+				checkOpengrepCommunity(t, m)
 			}
 		case "active":
 			// Attack scans never run on deployed targets (ADR 0023, 0025).
@@ -341,6 +344,115 @@ func checkOpengrep(t *testing.T, m *manifest.Manifest) {
 		if !strings.Contains(args, want) {
 			t.Errorf("%s: args lack %q", m.ID, want)
 		}
+	}
+}
+
+// checkOpengrepCommunity holds ADR 0101: opt-in manifest with Commons Clause
+// license metadata, pinned static Opengrep binary shared with opengrep, pinned
+// opengrep-rules archive, and explicit OSS rule directories (no Pro apex/elixir
+// or yaml/semgrep meta-rules).
+func checkOpengrepCommunity(t *testing.T, m *manifest.Manifest) {
+	t.Helper()
+	if !m.OptIn {
+		t.Errorf("%s: must set optIn=true", m.ID)
+	}
+	if !strings.Contains(m.Tool.License, "Commons-Clause") {
+		t.Errorf("%s: license %q must note Commons Clause", m.ID, m.Tool.License)
+	}
+	if img, _ := runner.ImageFor(m); img != sandbox.RelayImage {
+		t.Errorf("%s: runs in %s, not the pinned Alpine image", m.ID, img)
+	}
+	if !m.Run.InRepoRoot {
+		t.Errorf("%s: must set run.inRepoRoot", m.ID)
+	}
+	if m.RepoIgnores == nil || !slices.Equal(m.RepoIgnores.Files, []string{".semgrepignore"}) || m.RepoIgnores.Marker != "" {
+		t.Errorf("%s: repoIgnores = %+v, want [.semgrepignore] and empty marker", m.ID, m.RepoIgnores)
+	}
+	for k, want := range map[string]string{
+		"SEMGREP_ENABLE_VERSION_CHECK":  "0",
+		"OPENGREP_ENABLE_VERSION_CHECK": "0",
+	} {
+		if m.Run.Env[k] != want {
+			t.Errorf("%s: env %s = %q, want %q", m.ID, k, m.Run.Env[k], want)
+		}
+	}
+	for _, wantExt := range []string{"*.gradle", "*.conf"} {
+		if !slices.Contains(m.AppliesTo, wantExt) {
+			t.Errorf("%s: appliesTo missing %q", m.ID, wantExt)
+		}
+	}
+	for _, badExt := range []string{"*.cc", "*.cpp", "*.cxx", "*.hpp", "*.hh", "*.dart", "*.json", "*.tf", "*.bicep", "*.yaml", "*.yml", "Dockerfile", "Dockerfile.*"} {
+		if slices.Contains(m.AppliesTo, badExt) {
+			t.Errorf("%s: appliesTo must not claim unsupported or IaC pattern %q", m.ID, badExt)
+		}
+	}
+	var amd64Bin, arm64Bin bool
+	var rulesSHA string
+	for _, a := range m.Tool.Artifacts {
+		switch {
+		case a.Kind == "binary" && a.Platform == "linux/amd64" && a.File == "opengrep" && a.Mount == "/siegekit/files/opengrep":
+			amd64Bin = true
+		case a.Kind == "binary" && a.Platform == "linux/arm64" && a.File == "opengrep" && a.Mount == "/siegekit/files/opengrep":
+			arm64Bin = true
+		case a.Kind == "archive" && a.Platform == "any" && a.Mount == "/siegekit/files/opengrep-rules":
+			if i := strings.LastIndex(a.Ref, "/"); i >= 0 {
+				rulesSHA = strings.TrimSuffix(a.Ref[i+1:], ".tar.gz")
+			}
+		}
+	}
+	if !amd64Bin || !arm64Bin || len(rulesSHA) != 40 {
+		t.Errorf("%s: missing expected artifacts (amd64=%v arm64=%v rulesSHA=%q)", m.ID, amd64Bin, arm64Bin, rulesSHA)
+	}
+	rulePrefix := "siegekit.files.opengrep-rules.opengrep-rules-" + rulesSHA + "."
+	dirPrefix := "/siegekit/files/opengrep-rules/opengrep-rules-" + rulesSHA + "/"
+	args := strings.Join(m.Run.Args, " ")
+	for _, want := range []string{
+		"/siegekit/files/opengrep/opengrep scan",
+		"--disable-version-check",
+		"--no-git-ignore",
+		"--exclude-rule " + rulePrefix + "ruby.rails.security.brakeman.check-rails-secret-yaml",
+		"--exclude-rule " + rulePrefix + "ruby.rails.security.brakeman.check-rails-session-secret-handling",
+		"--exclude-rule " + rulePrefix + "ruby.rails.security.brakeman.check-secrets",
+		"--exclude-rule " + rulePrefix + "python.flask.security.audit.avoid_hardcoded_config_SECRET_KEY",
+		"--exclude-rule " + rulePrefix + "swift.lang.storage.swift-user-defaults",
+		"--exclude-rule " + rulePrefix + "rust.lang.security.reqwest-set-sensitive",
+		"--exclude-rule " + rulePrefix + "python.pyramid.audit.pyramid-authtkt-cookie-httponly-unsafe-default",
+		"--exclude-rule " + rulePrefix + "python.pyramid.audit.pyramid-authtkt-cookie-httponly-unsafe-value",
+		"--exclude-rule " + rulePrefix + "python.pyramid.audit.pyramid-authtkt-cookie-secure-unsafe-default",
+		"--exclude-rule " + rulePrefix + "python.pyramid.audit.pyramid-authtkt-cookie-secure-unsafe-value",
+		"--exclude-rule " + rulePrefix + "python.pyramid.audit.pyramid-authtkt-cookie-samesite",
+		"--exclude-rule " + rulePrefix + "python.pymongo.security.mongo-client-bad-auth",
+		"--exclude-rule " + rulePrefix + "javascript.node-crypto.security.create-de-cipher-no-iv",
+		"--exclude-rule " + rulePrefix + "javascript.node-crypto.security.gcm-no-tag-length",
+		"--exclude-rule " + rulePrefix + "javascript.node-crypto.security.aead-no-final",
+		"--exclude-rule " + rulePrefix + "javascript.jwt-simple.security.jwt-simple-noverify",
+		"--exclude-rule " + rulePrefix + "python.django.security.audit.unvalidated-password",
+		"--exclude-rule " + rulePrefix + "javascript.lang.security.detect-insecure-websocket",
+		"--exclude-rule " + rulePrefix + "html.best-practice.robots-denied",
+		dirPrefix + "generic/nginx",
+		dirPrefix + "php",
+		dirPrefix + "c",
+		"--sarif-output={outdir}/opengrep-community.sarif",
+	} {
+		if !strings.Contains(args, want) {
+			t.Errorf("%s: args lack %q", m.ID, want)
+		}
+	}
+	for i := 0; i < len(m.Run.Args)-1; i++ {
+		if m.Run.Args[i] == "--exclude-rule" && !strings.HasPrefix(m.Run.Args[i+1], rulePrefix) {
+			t.Errorf("%s: --exclude-rule %q must start with %q", m.ID, m.Run.Args[i+1], rulePrefix)
+		}
+		if m.Run.Args[i] == "--config" && !strings.HasPrefix(m.Run.Args[i+1], dirPrefix) {
+			t.Errorf("%s: --config %q must start with %q", m.ID, m.Run.Args[i+1], dirPrefix)
+		}
+	}
+	for _, bad := range []string{"--no-rewrite-rule-ids", "/apex", "/elixir", "/yaml/", "/generic/secrets", "/generic/hugo", "/ai", "/dockerfile", "/generic/bicep", "/generic/ci", "/generic/dockerfile", "/json", "/terraform", "jwt-python-hardcoded-secret", "ruby-jwt-hardcoded-secret", "jwt-scala-hardcode", "scala-jwt-hardcoded-secret"} {
+		if strings.Contains(args, bad) {
+			t.Errorf("%s: args must not include %q", m.ID, bad)
+		}
+	}
+	if slices.Contains(m.Run.Args, dirPrefix+"generic") {
+		t.Errorf("%s: must list non-secret generic/ subdirs instead of generic/ root (T9)", m.ID)
 	}
 }
 

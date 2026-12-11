@@ -200,6 +200,139 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 	}
 }
 
+// TestOpengrepCommunityFindsPlantedIssues verifies that the opt-in
+// opengrep-community plugin (ADR 0101) runs offline inside the sandbox on both
+// engines and architectures and detects planted PHP and C vulnerabilities using
+// pinned opengrep-rules.
+func TestOpengrepCommunityFindsPlantedIssues(t *testing.T) {
+	if os.Getenv("SIEGEKIT_CONTAINER_TESTS") != "1" {
+		t.Skip("set SIEGEKIT_CONTAINER_TESTS=1 to run container tests")
+	}
+	e, err := sandbox.Detect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := t.TempDir()
+	// Synthetic secret values assembled at runtime so the test file itself
+	// triggers no secret scanner; used to assert T9 non-leakage on excluded
+	// secret rules and excluded IaC packs in opengrep-community.
+	railsSecret := "rails-secret-" + strings.Repeat("Z9y8X7", 3)
+	awsSecret := "aws-secret-" + strings.Repeat("Q1w2E3", 3)
+	jwtSecret := "jwt-secret-" + strings.Repeat("M4n5B6", 3)
+	flaskSecret := "flask-secret-" + strings.Repeat("P7q8R9", 3)
+	logSecret := "log-secret-" + strings.Repeat("K2m3N4", 3)
+	logEscSecret := "log-esc-secret-" + strings.Repeat("T8u9V1", 3)
+	logMultiSecret := "log-multi-secret-" + strings.Repeat("H3j4L5", 3)
+	logContSecret := "log-cont-secret-" + strings.Repeat("E4r5T6", 3)
+	httpAuthSecret := "http-auth-secret-" + strings.Repeat("D6f7G8", 3)
+	pyramidSecret := "pyramid-secret-" + strings.Repeat("N7m8P9", 3)
+	mongoSecret := "mongo-secret-" + strings.Repeat("W2x3Y4", 3)
+	jsJwtSecret := "js-jwt-secret-" + strings.Repeat("J5k6L7", 3)
+	nodeCryptoSecret := "node-crypto-secret-" + strings.Repeat("S4t5U6", 3)
+	jwtSimpleSecret := "jwt-simple-secret-" + strings.Repeat("X8y9Z1", 3)
+	swiftSecret := "swift-secret-" + strings.Repeat("V5w6Y7", 3)
+	rustSecret := "rust-secret-" + strings.Repeat("C1b2A3", 3)
+	for name, body := range map[string]string{
+		"cmd.php":                           "<?php\n$c = $_GET['cmd'];\nsystem($c);\n?>\n",
+		"buf.c":                             "#include <stdio.h>\nvoid read_in(char *buf) { gets(buf); }\n",
+		"config/initializers/secret_tok.rb": "Rails.application.config.secret_key_base = \"" + railsSecret + "\"\npassword = \"" + railsSecret + "\"\n",
+		"lambda.tf":                         "resource \"aws_lambda_function\" \"fn\" {\n  environment {\n    variables = {\n      AWS_SECRET_ACCESS_KEY = \"" + awsSecret + "\"\n    }\n  }\n}\n",
+		"app.py": "import jwt\nimport logging\nimport pymongo\nimport requests\nfrom flask import Flask\nfrom pyramid.authentication import AuthTktCookieHelper\napp = Flask(__name__)\napp.config['SECRET_KEY'] = '" + flaskSecret + "'\n" +
+			"logger = logging.getLogger(__name__)\n" +
+			"logger.info('api_key=%s', '" + logSecret + "')\n" +
+			"logger.info(\"{\\\"api_key\\\":\\\"" + logEscSecret + "\\\", \\\"u\\\":\\\"%s\\\"}\", 'x')\n" +
+			"logger.info(\"\"\"api_key=\n" + logMultiSecret + " %s\"\"\", 'x')\n" +
+			"logger.info(\"api_key=\\\n" + logContSecret + " %s\", 'x')\n" +
+			"requests.get('http://api.example.com/v1', auth=('admin', '" + httpAuthSecret + "'))\n" +
+			"AuthTktCookieHelper(secret='" + pyramidSecret + "')\n" +
+			"AuthTktCookieHelper('" + pyramidSecret + "', httponly=False, secure=False, samesite=None)\n" +
+			"pymongo.MongoClient('example.com', username='u', password='" + mongoSecret + "', authMechanism='MONGODB-CR')\n" +
+			"def tok(u):\n    return jwt.encode(u, '" + jwtSecret + "', algorithm='HS256')\n",
+		"tokens.js": "function useJose() {\n  const jose = require(\"jose\");\n  const { JWT } = jose;\n  return JWT.sign({a: 1}, \"" + jsJwtSecret + "\");\n}\n" +
+			"function useJsonWebToken() {\n  const jsonwt = require(\"jsonwebtoken\");\n  return jsonwt.sign({a: 1}, \"" + jsJwtSecret + "\");\n}\n" +
+			"function useNodeCrypto(iv) {\n  const crypto = require(\"crypto\");\n  const d = crypto.createDecipheriv(\"aes-256-gcm\", \"" + nodeCryptoSecret + "\", iv);\n  return d.update(\"x\");\n}\n" +
+			"function useJwtSimple(tok) {\n  const jwtSimple = require(\"jwt-simple\");\n  return jwtSimple.decode(tok, \"" + jwtSimpleSecret + "\", true);\n}\n",
+		"Store.swift": "import Foundation\nUserDefaults.standard.set(\"" + swiftSecret + "\", forKey: \"apiKey\")\n",
+		"client.rs":   "use reqwest::header;\nfn mk() {\n    let mut headers = header::HeaderMap::new();\n    let val = header::HeaderValue::from_static(\"Bearer " + rustSecret + "\");\n    headers.insert(header::AUTHORIZATION, val);\n}\n",
+		"README.md":   "# Notes\nUses claude and openai documentation.\nConnect via ws://example.com/socket\n<meta name=\"robots\" content=\"noindex\">\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(target, name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(target, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	all, err := plugins.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, _, err := Select(all, nil, "repo", []string{"opengrep-community"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pullAll(t, e, selected)
+	filesRoot := pinnedFiles(t, "opengrep-community")
+	r, err := Run(context.Background(), e, selected, Options{Version: "test", TargetDir: target, FilesRoot: filesRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Plugins) != 1 || r.Plugins[0].Status() != report.Ran {
+		t.Fatalf("opengrep-community: %+v", r.Plugins)
+	}
+	var phpExec, cGets, pyJWT, joseJWT, jwtJWT bool
+	for _, f := range r.Findings {
+		t.Logf("%s %s %s:%d", f.Severity, f.RuleID, f.Location.URI, f.Location.StartLine)
+		if strings.Contains(f.RuleID+f.Title, "siegekit.files") {
+			t.Errorf("container files prefix leaked in finding %+v", f)
+		}
+		for _, secret := range []string{railsSecret, awsSecret, jwtSecret, flaskSecret, logSecret, logEscSecret, logMultiSecret, logContSecret, httpAuthSecret, pyramidSecret, mongoSecret, jsJwtSecret, nodeCryptoSecret, jwtSimpleSecret, swiftSecret, rustSecret} {
+			if strings.Contains(f.Snippet+f.Message, secret) {
+				t.Errorf("unmasked secret leaked in finding %+v", f)
+			}
+		}
+		if f.Location.URI == "README.md" || f.Location.URI == "lambda.tf" {
+			t.Errorf("unexpected finding on excluded non-SAST file %s: %+v", f.Location.URI, f)
+		}
+		switch {
+		case f.Location.URI == "cmd.php" && f.Severity == findings.High &&
+			slices.ContainsFunc(f.Sources, func(s findings.Source) bool {
+				return s.Plugin == "opengrep-community" && s.RuleID == "php.lang.security.exec-use"
+			}) &&
+			slices.ContainsFunc(f.Sources, func(s findings.Source) bool {
+				return s.Plugin == "opengrep-community" && s.RuleID == "php.lang.security.tainted-exec"
+			}):
+			phpExec = true
+		case f.Sources[0].Plugin == "opengrep-community" && f.Location.URI == "buf.c" && f.RuleID == "c.lang.security.insecure-use-gets-fn":
+			cGets = true
+		case f.Sources[0].Plugin == "opengrep-community" && f.Location.URI == "app.py" && f.RuleID == "python.jwt.security.jwt-python-hardcoded-secret":
+			pyJWT = true
+			if f.Snippet != "[snippet removed: it may contain a credential]" {
+				t.Errorf("jwt-python-hardcoded-secret snippet not redacted: %q", f.Snippet)
+			}
+		case f.Sources[0].Plugin == "opengrep-community" && f.Location.URI == "tokens.js" && f.RuleID == "javascript.jose.security.hardcoded-jwt-secret":
+			joseJWT = true
+			if f.Snippet != "[snippet removed: it may contain a credential]" {
+				t.Errorf("jose hardcoded-jwt-secret snippet not redacted: %q", f.Snippet)
+			}
+		case f.Sources[0].Plugin == "opengrep-community" && f.Location.URI == "tokens.js" && f.RuleID == "javascript.jsonwebtoken.security.hardcoded-jwt-secret":
+			jwtJWT = true
+			if f.Snippet != "[snippet removed: it may contain a credential]" {
+				t.Errorf("jsonwebtoken hardcoded-jwt-secret snippet not redacted: %q", f.Snippet)
+			}
+		}
+	}
+	if !phpExec || !cGets || !pyJWT || !joseJWT || !jwtJWT {
+		t.Errorf("planted opengrep-community issues not found: phpExec=%v cGets=%v pyJWT=%v joseJWT=%v jwtJWT=%v", phpExec, cGets, pyJWT, joseJWT, jwtJWT)
+	}
+	if r.Languages == nil || !slices.Equal(r.Languages.Analyzed, []string{"C", "JavaScript", "PHP", "Python", "Ruby", "Rust", "Swift"}) {
+		t.Errorf("Languages = %+v, want Analyzed=[C JavaScript PHP Python Ruby Rust Swift]", r.Languages)
+	}
+}
+
 // TestPinnedImageVersions checks that each pinned image contains the tool
 // version its manifest claims. Some publishers tag images only as "latest",
 // so the digest alone does not say which version it is.
@@ -221,7 +354,7 @@ func TestPinnedImageVersions(t *testing.T) {
 		"gosec": {"-fmt", "sarif", "-out", "/out/v.sarif", "-no-fail", "/target/..."}, "grype": {"version"}, "osv-scanner": {"--version"}, "syft": {"version"}, "trivy": {"--version"}, "gitleaks-history": {"version"},
 		"zap": {"zap.sh", "-Xmx512m", "-cmd", "-silent", "-dir", "/tmp/zap", "-version"}, "zap-active": {"zap.sh", "-Xmx512m", "-cmd", "-silent", "-dir", "/tmp/zap", "-version"},
 		"nuclei": {"-version", "-duc"}, "nuclei-intrusive": {"-version", "-duc"}, "nuclei-default-login": {"-version", "-duc"},
-		"ffuf": {"/siegekit/files/ffuf/ffuf", "-V"}, "opengrep": {"/siegekit/files/opengrep/opengrep", "--version"}, "schemathesis": {"--version"},
+		"ffuf": {"/siegekit/files/ffuf/ffuf", "-V"}, "opengrep": {"/siegekit/files/opengrep/opengrep", "--version"}, "opengrep-community": {"/siegekit/files/opengrep/opengrep", "--version"}, "schemathesis": {"--version"},
 	}
 	all, err := plugins.Builtin()
 	if err != nil {

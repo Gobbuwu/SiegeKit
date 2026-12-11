@@ -98,6 +98,9 @@ type Manifest struct {
 	// LocalOnly limits an active plugin to local-mode targets (ADR 0023):
 	// deployed runs skip it, saying so.
 	LocalOnly bool `json:"localOnly,omitempty"`
+	// OptIn keeps a plugin out of default and family selection until named
+	// explicitly or unlocked by its consent flag (ADR 0101).
+	OptIn bool `json:"optIn,omitempty"`
 }
 
 // RepoIgnores describes the scanned repository's own ways of hiding

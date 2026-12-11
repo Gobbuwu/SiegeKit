@@ -7,7 +7,7 @@ SiegeKit runs security checks on code and apps the person owns. The person stays
 ## Rules for assistants
 
 1. **Only scan what the person owns or is authorized to test.** Scan their own project directory, or a URL they gave you for their own app. Never pick a target on your own.
-2. **Ask before downloading.** Missing tool images, tool files and data can take gigabytes. Run without `--yes` first: with no terminal, nothing is installed, and the affected checks are reported as skipped. Tell the person what is missing and how big it is. Pass `--yes` only after they say yes, or use `--no-install`.
+2. **Ask before downloading.** Missing tool images, tool files and data can take gigabytes. Run without `--yes` first: with no terminal, nothing is installed, and the affected checks are reported as skipped. Tell the person what is missing and how big it is. Pass `--yes` only after they say yes, or use `--no-install`. Never pass `--accept-commons-clause` or type `accept commons clause` for `opengrep-community` (`opengrep-rules`, LGPL-2.1 with Commons Clause v1.0) unless the person explicitly asks you to accept the Commons Clause terms.
 3. **Never confirm a target for the person.**
    - A private network address (for example `192.168.x.x` or `nas.lan`) needs the host name typed in a terminal. In a terminal you cannot answer, `--authorized-host HOST` does the same, but use it only when the person told you, in this conversation, to scan that exact host.
    - A deployed (public) target with `--deployed` always needs the person to type the host name in their own terminal. SiegeKit refuses `--authorized-host` and runs without a terminal for deployed targets. Ask the person to run that command themselves.
@@ -33,7 +33,8 @@ Useful scan flags:
 - `--fail-on LEVEL`: the lowest severity that gives exit code 3; the default is `high`.
 - `--no-save`: do not keep a copy of the run.
 - `--no-install`: install nothing.
-- `--yes`: install missing dependencies without asking, only after the person agrees.
+- `--yes`: install missing dependencies without asking, only after the person agrees. Does not accept Commons Clause license terms.
+- `--accept-commons-clause`: accept the Commons Clause License Condition v1.0 for `opengrep-rules` and enable the opt-in `opengrep-community` plugin on directory scans (persisted in `~/.local/share/siegekit/consents/` unless `--no-save`). Pass only when the person explicitly instructs you to accept the Commons Clause.
 - `--require-all`: treat checks skipped for a missing or declined dependency (`cause` `missing-dependency` or `declined`) as an incomplete run. Checks left out by the mode, the profile, a missing input or the target's files do not count.
 - `--require-complete`: treat files or items a check could not read (its `gaps`) as an incomplete run. Without it, gaps are named in `report.json` and the summary but do not change the exit code. A check cut short (`stop`) always makes the run incomplete.
 - `--login-url URL` (or `--login-page URL`), `--login-user NAME`, `--login-body TEMPLATE`: a login for the login throttling check, all three together, with the account's password in the environment variable `SIEGEKIT_LOGIN_PASSWORD`. Use only a test account the person gave you for this; the check can lock it.

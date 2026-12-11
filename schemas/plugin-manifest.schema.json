@@ -522,6 +522,10 @@
     "localOnly": {
       "type": "boolean",
       "description": "If true, this active plugin runs only on local-mode targets; deployed runs skip it and say why (ADR 0023)."
+    },
+    "optIn": {
+      "type": "boolean",
+      "description": "If true, this plugin is excluded from default and family selection until explicitly requested or enabled by its consent gate (ADR 0101)."
     }
   },
   "allOf": [

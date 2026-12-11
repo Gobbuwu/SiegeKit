@@ -97,18 +97,24 @@ func Select(all []*manifest.Manifest, builtins []checks.Check, targetKind string
 	named := func(list []string, id, family string) bool {
 		return slices.Contains(list, id) || slices.Contains(list, family)
 	}
-	want := func(id, family string, t []string) bool {
-		return slices.Contains(t, targetKind) && !named(skip, id, family) && (len(only) == 0 || named(only, id, family))
+	want := func(id, family string, t []string, optIn bool) bool {
+		if !slices.Contains(t, targetKind) || named(skip, id, family) {
+			return false
+		}
+		if optIn {
+			return slices.Contains(only, id)
+		}
+		return len(only) == 0 || named(only, id, family)
 	}
 	var ms []*manifest.Manifest
 	for _, m := range all {
-		if want(m.ID, m.Family, m.Targets) {
+		if want(m.ID, m.Family, m.Targets, m.OptIn) {
 			ms = append(ms, m)
 		}
 	}
 	var cs []checks.Check
 	for _, c := range builtins {
-		if want(c.ID, c.Family, c.Targets) {
+		if want(c.ID, c.Family, c.Targets, false) {
 			cs = append(cs, c)
 		}
 	}
@@ -317,6 +323,7 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	findings.RedactCredentialsSlice(all)
 	run.Findings = findings.Dedupe(all)
 	if run.Findings == nil {
 		run.Findings = []findings.Finding{}
@@ -328,9 +335,10 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 // analyzerLanguages maps SAST plugin IDs to the canonical language names they
 // analyze when they run to completion (ADR 0009, ADR 0100).
 var analyzerLanguages = map[string][]string{
-	"bandit":   {"Python"},
-	"gosec":    {"Go"},
-	"opengrep": {"JavaScript", "TypeScript", "Java", "Kotlin", "Swift", "Objective-C"},
+	"bandit":             {"Python"},
+	"gosec":              {"Go"},
+	"opengrep":           {"JavaScript", "TypeScript", "Java", "Kotlin", "Swift", "Objective-C"},
+	"opengrep-community": {"C", "C#", "Go", "Java", "JavaScript", "Kotlin", "PHP", "Python", "Ruby", "Rust", "Scala", "Shell", "Solidity", "Swift", "TypeScript"},
 }
 
 func runLanguages(ctx context.Context, targetDir string, results []report.PluginResult) *report.Languages {
@@ -759,9 +767,7 @@ type reportContext struct {
 // finding that was not masked (ADR 0075).
 func readReport(path string, m *manifest.Manifest, suppressed *int, rc reportContext) ([]findings.Finding, error) {
 	fs, err := parseReport(path, m, suppressed, rc)
-	for i := range fs {
-		fs[i].RedactCredentials()
-	}
+	findings.RedactCredentialsSlice(fs)
 	return fs, err
 }
 
