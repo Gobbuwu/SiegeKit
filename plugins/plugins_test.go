@@ -368,6 +368,19 @@ func checkOpengrepCommunity(t *testing.T, m *manifest.Manifest) {
 	if m.RepoIgnores == nil || !slices.Equal(m.RepoIgnores.Files, []string{".semgrepignore"}) || m.RepoIgnores.Marker != "" {
 		t.Errorf("%s: repoIgnores = %+v, want [.semgrepignore] and empty marker", m.ID, m.RepoIgnores)
 	}
+	for k, want := range map[string]string{
+		"SEMGREP_ENABLE_VERSION_CHECK":  "0",
+		"OPENGREP_ENABLE_VERSION_CHECK": "0",
+	} {
+		if m.Run.Env[k] != want {
+			t.Errorf("%s: env %s = %q, want %q", m.ID, k, m.Run.Env[k], want)
+		}
+	}
+	for _, wantExt := range []string{"*.bicep", "*.gradle", "*.conf"} {
+		if !slices.Contains(m.AppliesTo, wantExt) {
+			t.Errorf("%s: appliesTo missing %q", m.ID, wantExt)
+		}
+	}
 	var amd64Bin, arm64Bin, rulesArchive bool
 	for _, a := range m.Tool.Artifacts {
 		switch {

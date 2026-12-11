@@ -74,8 +74,8 @@ func TestOpengrepCommunityCommonsClause(t *testing.T) {
 				var out, errb bytes.Buffer
 				reports := filepath.Join(t.TempDir(), "rep")
 				code := run([]string{"scan", "--yes", "--only", "opengrep-community", "--no-save", "--report-dir", reports, target}, &out, &errb)
-				if code != exitOK {
-					t.Fatalf("exit %d: %s %s", code, out.String(), errb.String())
+				if code != report.ExitIncomplete {
+					t.Fatalf("exit %d, want %d: %s %s", code, report.ExitIncomplete, out.String(), errb.String())
 				}
 				b, err := os.ReadFile(filepath.Join(reports, "report.json"))
 				if err != nil {
@@ -160,8 +160,8 @@ func TestOpengrepCommunityCommonsClause(t *testing.T) {
 		out.Reset()
 		errb.Reset()
 		reports3 := filepath.Join(t.TempDir(), "rep3")
-		if code := run([]string{"scan", "--yes", "--only", "sast", "--skip", "opengrep-community", "--report-dir", reports3, target}, &out, &errb); code != exitOK {
-			t.Fatalf("skip scan exit %d: %s %s", code, out.String(), errb.String())
+		if code := run([]string{"scan", "--yes", "--only", "sast", "--skip", "opengrep-community", "--report-dir", reports3, target}, &out, &errb); code != report.ExitIncomplete {
+			t.Fatalf("skip scan exit %d, want %d: %s %s", code, report.ExitIncomplete, out.String(), errb.String())
 		}
 		if strings.Contains(out.String(), "opengrep-community") {
 			t.Errorf("--skip opengrep-community was ignored: %s", out.String())
@@ -199,6 +199,35 @@ func TestOpengrepCommunityCommonsClause(t *testing.T) {
 		}
 	})
 
+	t.Run("--accept-commons-clause persists 0600 stamp and enables follow-up default scan", func(t *testing.T) {
+		xdg := t.TempDir()
+		t.Setenv("XDG_DATA_HOME", xdg)
+		target := t.TempDir()
+		if err := os.WriteFile(filepath.Join(target, "app.c"), []byte("void f(void) {}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		useExecutor(t, emptySARIF, nil)
+		var out, errb bytes.Buffer
+		reports := filepath.Join(t.TempDir(), "rep1")
+		if code := run([]string{"scan", "--yes", "--accept-commons-clause", "--only", "opengrep-community", "--report-dir", reports, target}, &out, &errb); code != exitOK {
+			t.Fatalf("exit %d: %s %s", code, out.String(), errb.String())
+		}
+		stamp := filepath.Join(xdg, "siegekit", "consents", "opengrep-rules-commons-clause")
+		st, err := os.Lstat(stamp)
+		if err != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0o600 {
+			t.Fatalf("consent stamp: %v %v", st, err)
+		}
+		out.Reset()
+		errb.Reset()
+		reports2 := filepath.Join(t.TempDir(), "rep2")
+		if code := run([]string{"scan", "--yes", "--report-dir", reports2, target}, &out, &errb); code != exitOK {
+			t.Fatalf("follow-up scan exit %d: %s %s", code, out.String(), errb.String())
+		}
+		if !strings.Contains(out.String(), "opengrep-community") || !strings.Contains(out.String(), "Code analyzers ran for: C.") {
+			t.Errorf("follow-up scan did not run opengrep-community from persisted stamp: %s", out.String())
+		}
+	})
+
 	t.Run("symlink consent stamp is refused", func(t *testing.T) {
 		xdg := t.TempDir()
 		t.Setenv("XDG_DATA_HOME", xdg)
@@ -223,8 +252,8 @@ func TestOpengrepCommunityCommonsClause(t *testing.T) {
 			return nil
 		}
 		var out, errb bytes.Buffer
-		if code := run([]string{"scan", "--yes", "--only", "opengrep-community", "--no-save", "--report-dir", filepath.Join(t.TempDir(), "rep"), target}, &out, &errb); code != exitOK {
-			t.Fatalf("exit %d: %s %s", code, out.String(), errb.String())
+		if code := run([]string{"scan", "--yes", "--only", "opengrep-community", "--no-save", "--report-dir", filepath.Join(t.TempDir(), "rep"), target}, &out, &errb); code != report.ExitIncomplete {
+			t.Fatalf("exit %d, want %d: %s %s", code, report.ExitIncomplete, out.String(), errb.String())
 		}
 		if !strings.Contains(out.String(), "skipped") {
 			t.Errorf("expected skipped when stamp is symlink: %s", out.String())
@@ -257,8 +286,8 @@ func TestOpengrepCommunityCommonsClause(t *testing.T) {
 		}
 		var out, errb bytes.Buffer
 		reports := filepath.Join(t.TempDir(), "rep")
-		if code := run([]string{"scan", "--accept-commons-clause", "--no-install", "--no-save", "--only", "opengrep-community", "--report-dir", reports, target}, &out, &errb); code != exitOK {
-			t.Fatalf("exit %d: %s %s", code, out.String(), errb.String())
+		if code := run([]string{"scan", "--accept-commons-clause", "--no-install", "--no-save", "--only", "opengrep-community", "--report-dir", reports, target}, &out, &errb); code != report.ExitIncomplete {
+			t.Fatalf("exit %d, want %d: %s %s", code, report.ExitIncomplete, out.String(), errb.String())
 		}
 		if !strings.Contains(out.String(), "Not installing anything (--no-install)") {
 			t.Errorf("expected --no-install notice: %s", out.String())

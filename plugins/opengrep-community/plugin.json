@@ -46,6 +46,9 @@
     "*.yaml",
     "*.yml",
     "*.tf",
+    "*.bicep",
+    "*.gradle",
+    "*.conf",
     "Dockerfile",
     "Dockerfile.*"
   ],

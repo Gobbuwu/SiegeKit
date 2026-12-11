@@ -52,7 +52,13 @@ Flags:
                     and, on URL scans, ledger.json (default ./siegekit-report)
   --no-save         do not keep a copy of the run for later comparison
   --update          refresh downloaded tool data first (network access)
-  --yes             install missing dependencies without asking (for CI)
+  --yes             install missing dependencies without asking (for CI);
+                    does not accept Commons Clause license terms
+  --accept-commons-clause
+                    accept the Commons Clause License Condition v1.0 for
+                    opengrep-rules (LGPL-2.1 + Commons Clause) and enable the
+                    opt-in opengrep-community plugin (persisted unless
+                    --no-save; directory scans only)
   --no-install      install nothing; tests that need a missing dependency
                     are skipped. The install question also offers the
                     target's Go modules for gosec, downloaded from

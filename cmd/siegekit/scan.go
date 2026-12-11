@@ -464,7 +464,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	if *acceptCommons && !*noSave && dir != "" {
+	if *acceptCommons && !*noSave {
 		if err := saveCommonsClauseAcceptance(dir); err != nil {
 			return fail(fmt.Errorf("save Commons Clause acceptance: %w", err))
 		}
@@ -474,7 +474,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	commonsSkipped := false
 	if !accepted && slices.ContainsFunc(selected, func(m *manifest.Manifest) bool { return m.ID == commonsClausePluginID }) {
 		if !*noInstall && stdinIsTerminal() && askCommonsClause(in, stdout) {
-			if !*noSave && dir != "" {
+			if !*noSave {
 				if err := saveCommonsClauseAcceptance(dir); err != nil {
 					return fail(fmt.Errorf("save Commons Clause acceptance: %w", err))
 				}
@@ -882,8 +882,8 @@ func saveCommonsClauseAcceptance(dir string) error {
 func askCommonsClause(in *bufio.Reader, out io.Writer) bool {
 	fmt.Fprintln(out, "opengrep-community uses opengrep-rules (LGPL-2.1 with Commons Clause License Condition v1.0), which prohibits selling a product or service whose value derives substantially from those rules. --yes does not accept this restriction.")
 	fmt.Fprintf(out, "Type %q to accept and allow opengrep-community, or press Enter to skip: ", commonsClausePhrase)
-	line, err := in.ReadString('\n')
-	if err != nil {
+	line, _ := in.ReadString('\n')
+	if !strings.HasSuffix(line, "\n") {
 		fmt.Fprintln(out)
 	}
 	return strings.TrimSpace(line) == commonsClausePhrase
