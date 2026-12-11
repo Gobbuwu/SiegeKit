@@ -166,12 +166,16 @@ func Parse(r io.Reader, opt Options) (Result, error) {
 		out = append(out, f)
 	}
 	var skipReasons []string
+	seenReasons := make(map[string]struct{})
 	for _, sr := range rep.Operations.SkipReasons {
 		if len(skipReasons) >= 50 {
 			break
 		}
-		if c := clean(strings.TrimSpace(sr)); c != "" && !slices.Contains(skipReasons, c) {
-			skipReasons = append(skipReasons, c)
+		if c := strings.TrimSpace(clean(sr)); c != "" {
+			if _, dup := seenReasons[c]; !dup {
+				seenReasons[c] = struct{}{}
+				skipReasons = append(skipReasons, c)
+			}
 		}
 	}
 	return Result{

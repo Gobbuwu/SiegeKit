@@ -133,8 +133,13 @@ func TestReadStatusRulesAndBodyCaps(t *testing.T) {
 		}
 	})
 
-	t.Run("active rule skipped even when also started", func(t *testing.T) {
-		m := map[string]int64{"stats.ascan.started": 1, "stats.ascan.40026.skipped": 1}
+	t.Run("active rule skipped even when also started and non-canonical keys ignored", func(t *testing.T) {
+		m := map[string]int64{
+			"stats.ascan.started":        1,
+			"stats.ascan.40026.skipped":  1,
+			"stats.ascan.040026.skipped": 1,
+			"stats.ascan.+40026.skipped": 1,
+		}
 		for id := range defaultActiveRules {
 			m[fmt.Sprintf("stats.ascan.%d.started", id)] = 1
 		}

@@ -4,7 +4,6 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 )
 
@@ -57,12 +56,13 @@ func ReadJUnitSkipped(r io.Reader, basePath string, baseKnown bool) ([]SkippedOp
 	}
 	var root junitRoot
 	if err := xml.Unmarshal(data, &root); err != nil {
-		return nil, fmt.Errorf("decode Schemathesis JUnit report: %w", err)
+		return nil, fmt.Errorf("decode Schemathesis JUnit report: %s", clean(err.Error()))
 	}
 	if root.XMLName.Local != "testsuites" && root.XMLName.Local != "testsuite" {
-		return nil, fmt.Errorf("decode Schemathesis JUnit report: unexpected root element %q", root.XMLName.Local)
+		return nil, fmt.Errorf("decode Schemathesis JUnit report: unexpected root element %q", clean(root.XMLName.Local))
 	}
 	var out []SkippedOperation
+	seen := make(map[SkippedOperation]struct{})
 	collect := func(cases []junitCase) {
 		for _, tc := range cases {
 			if len(out) >= MaxSkippedOperations {
@@ -72,23 +72,27 @@ func ReadJUnitSkipped(r io.Reader, basePath string, baseKnown bool) ([]SkippedOp
 				continue
 			}
 			m := reOperation.FindStringSubmatch(tc.Name)
-			if m == nil {
+			if m == nil || strings.HasPrefix(m[2], "//") {
 				continue
 			}
 			p := m[2]
 			if baseKnown {
 				p = basePath + p
 			}
-			reason := strings.TrimSpace(tc.Skipped[0].Body)
+			if strings.HasPrefix(p, "//") {
+				continue
+			}
+			reason := strings.TrimSpace(clean(tc.Skipped[0].Body))
 			if reason == "" {
-				reason = strings.TrimSpace(tc.Skipped[0].Message)
+				reason = strings.TrimSpace(clean(tc.Skipped[0].Message))
 			}
 			op := SkippedOperation{
 				Method: m[1],
 				Path:   p,
-				Reason: clean(reason),
+				Reason: reason,
 			}
-			if !slices.Contains(out, op) {
+			if _, dup := seen[op]; !dup {
+				seen[op] = struct{}{}
 				out = append(out, op)
 			}
 		}

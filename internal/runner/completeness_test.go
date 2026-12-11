@@ -421,14 +421,15 @@ func TestActiveCompletenessSignals(t *testing.T) {
 			Source: "spec.json",
 		}
 		for name, tc := range map[string]struct {
-			doc        string
-			junit      string
-			writeJUnit bool
-			wantStatus report.Status
-			wantStop   report.Stop
-			wantComp   report.Completeness
-			wantGaps   []report.Gap
-			wantReason string
+			doc          string
+			junit        string
+			writeJUnit   bool
+			symlinkJUnit bool
+			wantStatus   report.Status
+			wantStop     report.Stop
+			wantComp     report.Completeness
+			wantGaps     []report.Gap
+			wantReason   string
 		}{
 			"complete": {
 				doc:        `{"complete":true,"operations":{"selected":2,"tested":2,"skipped":0},"errors":[],"failures":[{"code":"ST101","title":"Server error","operations":["GET /a"]}]}`,
@@ -463,6 +464,24 @@ func TestActiveCompletenessSignals(t *testing.T) {
 					{Cause: report.GapNotRun, Path: "1 operation(s)", Detail: "No examples"},
 				},
 			},
+			"missing junit fails check and keeps findings": {
+				doc:        `{"complete":true,"operations":{"selected":2,"tested":1,"skipped":1,"skip_reasons":["No examples"]},"errors":[],"failures":[{"code":"ST101","title":"Server error","operations":["GET /a"]}]}`,
+				writeJUnit: false,
+				wantStatus: report.Failed,
+				wantReason: "Schemathesis's JUnit report",
+				wantGaps: []report.Gap{
+					{Cause: report.GapNotRun, Path: "1 operation(s)", Detail: "No examples"},
+				},
+			},
+			"symlinked junit refused and keeps findings": {
+				doc:          `{"complete":true,"operations":{"selected":2,"tested":1,"skipped":1,"skip_reasons":["No examples"]},"errors":[],"failures":[{"code":"ST101","title":"Server error","operations":["GET /a"]}]}`,
+				symlinkJUnit: true,
+				wantStatus:   report.Failed,
+				wantReason:   "Schemathesis's JUnit report",
+				wantGaps: []report.Gap{
+					{Cause: report.GapNotRun, Path: "1 operation(s)", Detail: "No examples"},
+				},
+			},
 			"stopped early keeps findings": {
 				doc:        `{"complete":false,"stop_reason":"max_failures","operations":{"selected":5,"tested":2,"skipped":0},"errors":[],"failures":[{"code":"ST101","title":"Server error","operations":["GET /a"]}]}`,
 				wantStatus: report.Failed, wantStop: report.StopToolLimit,
@@ -473,6 +492,13 @@ func TestActiveCompletenessSignals(t *testing.T) {
 					write(t, sp.OutDir, "schemathesis.json", tc.doc)
 					if tc.writeJUnit {
 						write(t, sp.OutDir, "schemathesis-junit.xml", tc.junit)
+					}
+					if tc.symlinkJUnit {
+						target := filepath.Join(sp.OutDir, "real.xml")
+						write(t, sp.OutDir, "real.xml", `<testsuites/>`)
+						if err := os.Symlink(target, filepath.Join(sp.OutDir, "schemathesis-junit.xml")); err != nil {
+							t.Fatal(err)
+						}
 					}
 					return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed, ExitCode: 1}, Stats: egress.Stats{Requests: 10}}, nil
 				}, []*manifest.Manifest{m}, opt)

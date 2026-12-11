@@ -188,7 +188,7 @@ func ReadStatus(statsReader, outReader io.Reader, limits DurationLimits) (Status
 			continue
 		}
 		id, err := strconv.Atoi(idStr)
-		if err != nil || id < 0 || id > 1_000_000_000 {
+		if err != nil || id < 0 || id > 1_000_000_000 || idStr != strconv.Itoa(id) || skippedIDs[id] {
 			continue
 		}
 		if n, ok := parseInt64(raw); ok && n > 0 {
