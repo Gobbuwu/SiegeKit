@@ -254,7 +254,9 @@ func (f *Finish) MapGaps(fn func(string) (string, bool)) {
 			listOnce(&f.f.Gaps, &f.f.GapCount, g)
 		}
 	}
-	f.f.GapCount += extra
+	if len(f.f.Gaps) > 0 {
+		f.f.GapCount += extra
+	}
 }
 
 // SetUsage records what the check's container used; nil for none.

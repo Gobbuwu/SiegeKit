@@ -576,6 +576,7 @@ func TestGapPath(t *testing.T) {
 	}{
 		{"002-script.js", "/assets/app.js", true},
 		{"002-script.js!inner/a.bin", "/assets/app.js", true},
+		{"002-script.js/inner/a.bin", "/assets/app.js", true},
 		{".", "/app", true},
 		{"missing.js", "", false},
 	} {
@@ -583,5 +584,12 @@ func TestGapPath(t *testing.T) {
 		if got != tc.want || ok != tc.wantOK {
 			t.Errorf("GapPath(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.wantOK)
 		}
+	}
+	fs := Findings([]findings.Finding{
+		{RuleID: "k", Location: findings.Location{URI: "002-script.js!inner.txt"}},
+		{RuleID: "k", Location: findings.Location{URI: "002-script.js/inner.txt"}},
+	}, r)
+	if len(fs) != 2 || fs[0].Location.URI != "http://localhost:3000/assets/app.js?v=1" || fs[1].Location.URI != "http://localhost:3000/assets/app.js?v=1" {
+		t.Fatalf("archive Findings = %+v, want 2 mapped to 002-script.js URL", fs)
 	}
 }

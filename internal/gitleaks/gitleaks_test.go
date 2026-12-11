@@ -97,10 +97,13 @@ func TestReadLogHistoryAndErrors(t *testing.T) {
 		log := strings.Join([]string{
 			`10:00AM ERR could not read archive blob error="bad object" path=old/bundle.zip`,
 			`10:00AM ERR error="could not read file: brotli: corrupt input" path="/target/angular/angular/.browserslistrc"`,
+			`10:00AM ERR error="could not read file: open /target/backup.zstd: permission denied" path="/target/backup.zstd"`,
+			`10:00AM ERR error="could not read file: read /target/data.bzip2: input/output error" path="/target/data.bzip2"`,
 			`10:00AM ERR error="could not read file: i/o error" path="/target/broken.txt"`,
 			`10:00AM WRN skipping directory error="permission denied" path="/target/private"`,
 			`10:00AM ERR failed scan directory error="walk failed"`,
 			`10:00AM ERR [git] fatal: bad object HEAD`,
+			`10:00AM ERR [git] fatal: bad ref refs/heads/global allowlist`,
 		}, "\n")
 		sum, err := ReadLog(strings.NewReader(log), "/target", true)
 		if err != nil {
@@ -113,8 +116,8 @@ func TestReadLogHistoryAndErrors(t *testing.T) {
 		if len(sum.Skipped) != len(wantSkipped) || sum.Skipped[0] != wantSkipped[0] || sum.Skipped[1] != wantSkipped[1] {
 			t.Fatalf("skipped = %+v, want %+v", sum.Skipped, wantSkipped)
 		}
-		if len(sum.Problems) != 4 {
-			t.Fatalf("problems = %v", sum.Problems)
+		if len(sum.Problems) != 7 {
+			t.Fatalf("problems (%d) = %v, want 7", len(sum.Problems), sum.Problems)
 		}
 	})
 	t.Run("filename spoofing and git warnings", func(t *testing.T) {

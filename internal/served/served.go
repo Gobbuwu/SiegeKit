@@ -507,7 +507,7 @@ func Findings(fs []findings.Finding, r Result) []findings.Finding {
 	}
 	out := make([]findings.Finding, 0, len(fs))
 	for _, f := range fs {
-		file, ok := byName[f.Location.URI]
+		file, ok := byName[servedFileName(f.Location.URI)]
 		if !ok {
 			continue // not one of the fetched files; cannot happen with Gitleaks
 		}
@@ -534,7 +534,7 @@ func GapPath(path, start string, r Result) (string, bool) {
 		}
 		return "/", true
 	}
-	name, _, _ := strings.Cut(path, "!")
+	name := servedFileName(path)
 	for _, f := range r.Files {
 		if f.Name == name {
 			if u, err := url.Parse(f.URL); err == nil {
@@ -544,6 +544,15 @@ func GapPath(path, start string, r Result) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// servedFileName extracts the top-level temporary filename from a Gitleaks
+// path, stripping any archive inner path separated by "!" or "/".
+func servedFileName(p string) string {
+	if i := strings.IndexAny(p, "/!"); i >= 0 {
+		return p[:i]
+	}
+	return p
 }
 
 // IsSourceMap reports whether b is a source map: a JSON object with

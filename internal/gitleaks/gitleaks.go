@@ -130,6 +130,15 @@ func processLine(line, mountPath string, sum *LogSummary, addSkip func(SkipKind,
 		return
 	}
 
+	if strings.HasPrefix(msg, "[git] ") {
+		rest := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(msg, "[git] ")))
+		if strings.HasPrefix(rest, "warning:") || strings.HasPrefix(rest, "hint:") {
+			return
+		}
+		addProblem("Gitleaks reported a git error")
+		return
+	}
+
 	// Intentional non-gap skips (ADR 0067 decisions 3 and 8).
 	if strings.Contains(msg, "skipping empty file") ||
 		strings.Contains(msg, "global allowlist") ||
@@ -171,12 +180,6 @@ func processLine(line, mountPath string, sum *LogSummary, addSkip func(SkipKind,
 	case strings.Contains(msg, "skipping file: too large") ||
 		strings.Contains(msg, "skipping fragment"):
 		addSkip(KindTooLarge, getPath(), "")
-	case strings.HasPrefix(msg, "[git] "):
-		rest := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(msg, "[git] ")))
-		if strings.HasPrefix(rest, "warning:") || strings.HasPrefix(rest, "hint:") {
-			return
-		}
-		addProblem("Gitleaks reported a git error")
 	case strings.Contains(msg, "failed scan directory"):
 		addProblem("Gitleaks failed while scanning the directory")
 	case strings.Contains(msg, "could not get info") ||
@@ -212,7 +215,13 @@ func isDecompressError(s string) bool {
 	if !ok {
 		return false
 	}
-	low := strings.ToLower(rest)
+	low := strings.TrimSpace(strings.ToLower(rest))
+	if strings.Contains(low, "permission denied") ||
+		strings.HasPrefix(low, "open ") ||
+		strings.HasPrefix(low, "read ") ||
+		strings.HasPrefix(low, "stat ") {
+		return false
+	}
 	for _, tok := range []string{
 		"brotli:", "bzip2", "flate:", "gzip:", "zlib:", "xz:", "lz4", "lzip",
 		"minlz", "snappy:", "zstd", "magic number mismatch", "corrupt input",

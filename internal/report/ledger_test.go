@@ -481,4 +481,16 @@ func TestFinishUnprovenAndMapGaps(t *testing.T) {
 	if p.Completeness() != WithGaps || p.GapCount() != 1 || len(p.Gaps()) != 1 || p.Gaps()[0].Path != "/assets/app.js" {
 		t.Fatalf("after MapGaps: comp=%q count=%d gaps=%+v", p.Completeness(), p.GapCount(), p.Gaps())
 	}
+
+	// Dropping every gap (even when earlier duplicates pushed GapCount > len(Gaps))
+	// must leave GapCount == 0 and Completeness == NotProven.
+	fDrop := NewFinish("served-secrets", "secrets", "gitleaks", "8.30.1")
+	fDrop.Ran(0)
+	fDrop.AddGap(Gap{Cause: GapBinary, Path: "dup.bin"})
+	fDrop.AddGap(Gap{Cause: GapBinary, Path: "dup.bin"})
+	fDrop.MapGaps(func(string) (string, bool) { return "", false })
+	pd := fDrop.Done()
+	if pd.Completeness() != NotProven || pd.GapCount() != 0 || len(pd.Gaps()) != 0 {
+		t.Fatalf("all dropped: comp=%q count=%d gaps=%+v", pd.Completeness(), pd.GapCount(), pd.Gaps())
+	}
 }
