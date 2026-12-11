@@ -5,6 +5,7 @@
 package syft
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,7 +21,7 @@ const MaxSize = sarif.MaxSize
 
 const maxDepth = 32
 
-var reSpecVersion = regexp.MustCompile(`^[0-9]+(\.[0-9]+){1,2}$`)
+var reSpecVersion = regexp.MustCompile(`^[0-9]{1,4}(\.[0-9]{1,4}){1,2}$`)
 
 // Options control SBOM validation and sanitization.
 type Options struct {
@@ -52,6 +53,9 @@ func Parse(r io.Reader, opt Options) (Result, error) {
 	if doc == nil {
 		return Result{}, errors.New("decode Syft SBOM: expected JSON object")
 	}
+	if err := checkDepth(doc, 0); err != nil {
+		return Result{}, err
+	}
 	bomFormat, _ := doc["bomFormat"].(string)
 	if bomFormat != "CycloneDX" {
 		return Result{}, fmt.Errorf("decode Syft SBOM: unexpected bomFormat %q", bomFormat)
@@ -63,11 +67,9 @@ func Parse(r io.Reader, opt Options) (Result, error) {
 
 	mount := strings.TrimRight(opt.MountPath, "/")
 	if meta, ok := doc["metadata"].(map[string]any); ok {
+		sanitizeProperties(meta, mount)
 		if comp, ok := meta["component"].(map[string]any); ok {
-			if name, ok := comp["name"].(string); ok {
-				comp["name"] = stripMount(name, mount)
-			}
-			sanitizeProperties(comp, mount)
+			sanitizeComponentFields(comp, mount)
 			if nested, exists := comp["components"]; exists && nested != nil {
 				arr, ok := nested.([]any)
 				if !ok {
@@ -93,16 +95,50 @@ func Parse(r io.Reader, opt Options) (Result, error) {
 		count = n
 	}
 
-	out, err := json.Marshal(doc)
-	if err != nil {
+	cw := cappedWriter{limit: MaxSize}
+	enc := json.NewEncoder(&cw)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(doc); err != nil {
 		return Result{}, fmt.Errorf("encode Syft SBOM: %w", err)
 	}
-	out = append(out, '\n')
 	return Result{
-		SBOM:     out,
+		SBOM:     cw.buf.Bytes(),
 		Summary:  fmt.Sprintf("CycloneDX %s SBOM: %d package(s)", specVersion, count),
 		Packages: count,
 	}, nil
+}
+
+type cappedWriter struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (w *cappedWriter) Write(p []byte) (int, error) {
+	if len(p) > w.limit-w.buf.Len() {
+		return 0, fmt.Errorf("syft SBOM larger than %d bytes", w.limit)
+	}
+	return w.buf.Write(p)
+}
+
+func checkDepth(v any, depth int) error {
+	if depth > maxDepth {
+		return fmt.Errorf("decode Syft SBOM: JSON nesting deeper than %d levels", maxDepth)
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		for _, child := range x {
+			if err := checkDepth(child, depth+1); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, child := range x {
+			if err := checkDepth(child, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func sanitizeComponents(arr []any, mount string, depth int) (int, error) {
@@ -116,7 +152,7 @@ func sanitizeComponents(arr []any, mount string, depth int) (int, error) {
 			continue
 		}
 		count++
-		sanitizeProperties(comp, mount)
+		sanitizeComponentFields(comp, mount)
 		if nested, exists := comp["components"]; exists && nested != nil {
 			sub, ok := nested.([]any)
 			if !ok {
@@ -132,11 +168,34 @@ func sanitizeComponents(arr []any, mount string, depth int) (int, error) {
 	return count, nil
 }
 
-func sanitizeProperties(comp map[string]any, mount string) {
+func sanitizeComponentFields(comp map[string]any, mount string) {
 	if mount == "" {
 		return
 	}
-	props, ok := comp["properties"].([]any)
+	if name, ok := comp["name"].(string); ok {
+		comp["name"] = stripMount(name, mount)
+	}
+	sanitizeProperties(comp, mount)
+	if ev, ok := comp["evidence"].(map[string]any); ok {
+		if occs, ok := ev["occurrences"].([]any); ok {
+			for _, item := range occs {
+				occ, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				if loc, ok := occ["location"].(string); ok {
+					occ["location"] = stripMount(loc, mount)
+				}
+			}
+		}
+	}
+}
+
+func sanitizeProperties(obj map[string]any, mount string) {
+	if mount == "" {
+		return
+	}
+	props, ok := obj["properties"].([]any)
 	if !ok {
 		return
 	}
@@ -146,7 +205,7 @@ func sanitizeProperties(comp map[string]any, mount string) {
 			continue
 		}
 		name, _ := p["name"].(string)
-		if isLocationProp(name) {
+		if strings.HasPrefix(name, "syft:") {
 			if val, ok := p["value"].(string); ok {
 				p["value"] = stripMount(val, mount)
 			}
@@ -154,20 +213,23 @@ func sanitizeProperties(comp map[string]any, mount string) {
 	}
 }
 
-func isLocationProp(name string) bool {
-	return name == "syft:location:path" ||
-		(strings.HasPrefix(name, "syft:location:") && strings.HasSuffix(name, ":path"))
-}
-
 func stripMount(val, mount string) string {
-	if mount == "" {
+	if mount == "" || mount == "/" {
 		return val
 	}
-	if val == mount {
+	fileMount := "file://" + mount
+	trimmed := strings.TrimRight(val, "/")
+	if trimmed == mount || trimmed == fileMount {
 		return "."
 	}
-	if strings.HasPrefix(val, mount+"/") {
-		return sarif.RelURI(val, mount)
+	for _, prefix := range []string{mount + "/", fileMount + "/"} {
+		if rest, ok := strings.CutPrefix(val, prefix); ok {
+			rest = strings.TrimLeft(rest, "/")
+			if rest == "" {
+				return "."
+			}
+			return rest
+		}
 	}
 	return val
 }

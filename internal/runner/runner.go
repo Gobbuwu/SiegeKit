@@ -464,7 +464,13 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	case err != nil:
 		return fail("%v", err)
 	case res.Stop != "":
-		fs = stopped(f, report.Stop(res.Stop), res.StopReason, keep)
+		if m.Output.Parser == "syft-cdx-json" {
+			// A stopped SBOM run discards any partial sbom.cdx.json and has no
+			// findings to keep, so record the stop without reading partial output.
+			f.Stop(report.Stop(res.Stop), res.StopReason)
+		} else {
+			fs = stopped(f, report.Stop(res.Stop), res.StopReason, keep)
+		}
 	case res.Status == sandbox.Failed:
 		return fail("%s", lastLine(res.Stderr))
 	case res.ExitCode != 0 && !slices.Contains(m.Run.FindingsExitCodes, res.ExitCode):

@@ -749,3 +749,80 @@ func TestSandboxStopsAreReportStops(t *testing.T) {
 		}
 	}
 }
+
+func TestRunSyftSBOM(t *testing.T) {
+	const cdx = `{"bomFormat":"CycloneDX","specVersion":"1.6","metadata":{"component":{"type":"file","name":"/target"}},"components":[{"type":"library","name":"django","version":"2.2.0","properties":[{"name":"syft:location:0:path","value":"/target/requirements.txt"}]}]}`
+	m := builtin(t, "syft")
+
+	t.Run("ran", func(t *testing.T) {
+		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+			write(t, s.OutDir, "sbom.cdx.json", cdx)
+			return &sandbox.Result{Status: sandbox.Completed}, nil
+		}}
+		r, err := Run(context.Background(), f, []*manifest.Manifest{m}, opts(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := r.Plugins[0]
+		if p.Status() != report.Ran || p.Findings() != 0 || len(r.Findings) != 0 {
+			t.Fatalf("unexpected plugin/findings: %+v %d", p, len(r.Findings))
+		}
+		if p.Result() != "CycloneDX 1.6 SBOM: 1 package(s)" {
+			t.Errorf("Result = %q", p.Result())
+		}
+		if len(r.SBOM) == 0 || strings.Contains(string(r.SBOM), "/target") {
+			t.Errorf("bad SBOM: %q", r.SBOM)
+		}
+	})
+
+	t.Run("failed", func(t *testing.T) {
+		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+			write(t, s.OutDir, "sbom.cdx.json", cdx)
+			return &sandbox.Result{Status: sandbox.Completed, ExitCode: 1, Stderr: "syft error"}, nil
+		}}
+		r, err := Run(context.Background(), f, []*manifest.Manifest{m}, opts(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := r.Plugins[0]
+		if p.Status() != report.Failed || p.Result() != "" || len(r.SBOM) != 0 {
+			t.Fatalf("failed syft kept SBOM or result: status=%v result=%q sbom=%d", p.Status(), p.Result(), len(r.SBOM))
+		}
+	})
+
+	t.Run("stopped", func(t *testing.T) {
+		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+			write(t, s.OutDir, "sbom.cdx.json", cdx)
+			return &sandbox.Result{Status: sandbox.TimedOut, Stop: sandbox.StopTimeLimit, StopReason: "stopped after 900 seconds, its time limit"}, nil
+		}}
+		r, err := Run(context.Background(), f, []*manifest.Manifest{m}, opts(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := r.Plugins[0]
+		if p.Status() != report.Failed || p.Stop() != report.StopTimeLimit || p.Result() != "" || len(r.SBOM) != 0 {
+			t.Fatalf("stopped syft must not keep SBOM or set Result: status=%v stop=%v result=%q sbom=%d", p.Status(), p.Stop(), p.Result(), len(r.SBOM))
+		}
+	})
+
+	t.Run("symlink refused", func(t *testing.T) {
+		outside := filepath.Join(t.TempDir(), "secret.json")
+		if err := os.WriteFile(outside, []byte(cdx), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+			if err := os.Symlink(outside, filepath.Join(s.OutDir, "sbom.cdx.json")); err != nil {
+				return nil, err
+			}
+			return &sandbox.Result{Status: sandbox.Completed}, nil
+		}}
+		r, err := Run(context.Background(), f, []*manifest.Manifest{m}, opts(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := r.Plugins[0]
+		if p.Status() != report.Failed || len(r.SBOM) != 0 {
+			t.Fatalf("symlink SBOM must fail: status=%v reason=%q sbom=%d", p.Status(), p.Reason(), len(r.SBOM))
+		}
+	})
+}

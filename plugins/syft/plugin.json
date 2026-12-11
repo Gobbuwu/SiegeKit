@@ -48,11 +48,5 @@
     "format": "json",
     "parser": "syft-cdx-json",
     "file": "sbom.cdx.json"
-  },
-  "repoIgnores": {
-    "files": [
-      ".syft.yaml",
-      "syft.yaml"
-    ]
   }
 }

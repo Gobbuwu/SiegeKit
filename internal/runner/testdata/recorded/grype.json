@@ -34,7 +34,7 @@
         "type": "python",
         "locations": [
           {
-            "path": "/target/requirements.txt"
+            "path": "/requirements.txt"
           }
         ]
       }
@@ -73,7 +73,7 @@
         "type": "npm",
         "locations": [
           {
-            "path": "/target/package-lock.json"
+            "path": "/package-lock.json"
           }
         ]
       }

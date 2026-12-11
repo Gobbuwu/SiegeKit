@@ -114,14 +114,11 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 			if len(loc.Path) > maxSourcePath {
 				return nil, errors.New("decode Grype report: artifact location path too long")
 			}
-			if locPath == "" && strings.TrimSpace(loc.Path) != "" {
-				locPath = loc.Path
+			if p := strings.TrimSpace(loc.Path); locPath == "" && p != "" {
+				locPath = p
 			}
 		}
-		uri := "."
-		if locPath != "" {
-			uri = sarif.RelURI(locPath, opt.MountPath)
-		}
+		uri := relURI(locPath, opt.MountPath)
 
 		aliasCandidates := make([]string, 0, len(m.RelatedVulnerabilities)+len(m.Vulnerability.Advisories))
 		for _, rv := range m.RelatedVulnerabilities {
@@ -329,6 +326,26 @@ func helpURI(m *match) string {
 	return ""
 }
 
+func relURI(raw, mount string) string {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "."
+	}
+	if m := strings.Trim(mount, "/"); m != "" {
+		trimmed := strings.TrimRight(p, "/")
+		if trimmed == "/"+m || trimmed == "file:///"+m || trimmed == m {
+			return "."
+		}
+		p = sarif.RelURI(p, mount)
+	}
+	p = strings.TrimLeft(p, "/")
+	p = strings.TrimPrefix(p, "./")
+	if p == "" {
+		return "."
+	}
+	return p
+}
+
 func fixedVersions(versions []string) string {
 	if len(versions) == 0 {
 		return ""
@@ -336,7 +353,7 @@ func fixedVersions(versions []string) string {
 	seen := make(map[string]struct{}, len(versions))
 	var out []string
 	for _, raw := range versions {
-		v := strings.TrimSpace(raw)
+		v := clipUTF8(strings.TrimSpace(raw), maxFieldBytes)
 		if v == "" {
 			continue
 		}
@@ -346,7 +363,21 @@ func fixedVersions(versions []string) string {
 		}
 	}
 	sort.Strings(out)
-	return strings.Join(out, ", ")
+	var b strings.Builder
+	for i, v := range out {
+		if i > 0 {
+			if b.Len()+2 > maxFieldBytes {
+				break
+			}
+			b.WriteString(", ")
+		}
+		if b.Len()+len(v) > maxFieldBytes {
+			b.WriteString(clipUTF8(v, maxFieldBytes-b.Len()))
+			break
+		}
+		b.WriteString(v)
+	}
+	return b.String()
 }
 
 func clipUTF8(s string, maxBytes int) string {

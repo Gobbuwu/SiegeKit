@@ -225,12 +225,49 @@ func TestAliases(t *testing.T) {
 	}
 }
 
+func TestLocationNormalization(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"/requirements.txt", "requirements.txt"},
+		{"/web/package-lock.json", "web/package-lock.json"},
+		{"/target", "."},
+		{"/target/", "."},
+		{"file:///target", "."},
+		{"file:///target/", "."},
+		{"/", "."},
+		{"  /target/go.mod  ", "go.mod"},
+		{"  /sub/Cargo.lock  ", "sub/Cargo.lock"},
+		{"./Gemfile.lock", "Gemfile.lock"},
+	}
+	for _, tc := range cases {
+		doc := fmt.Sprintf(`{"matches":[{"vulnerability":{"id":"CVE-2024-0001","severity":"High"},"artifact":{"name":"pkg","version":"1.0","locations":[{"path":%q}]}}]}`, tc.raw)
+		fs, err := ToFindings(strings.NewReader(doc), Options{Plugin: "grype", Family: "sca", MountPath: "/target"})
+		if err != nil {
+			t.Fatalf("%q: %v", tc.raw, err)
+		}
+		if len(fs) != 1 || fs[0].Location.URI != tc.want {
+			t.Errorf("%q: URI = %q, want %q", tc.raw, fs[0].Location.URI, tc.want)
+		}
+	}
+}
+
 func TestAmplificationBounded(t *testing.T) {
 	bigName := strings.Repeat("a", 255) + "é" + strings.Repeat("b", 1<<20)
 	bigDesc := strings.Repeat("d", 254) + "☃" + strings.Repeat("e", 1<<20)
+	var fixList strings.Builder
+	fixList.WriteByte('[')
+	for i := 0; i < 5000; i++ {
+		if i > 0 {
+			fixList.WriteByte(',')
+		}
+		fmt.Fprintf(&fixList, `"1.0.%d"`, i)
+	}
+	fmt.Fprintf(&fixList, `,%q]`, strings.Repeat("9", 1<<20))
 	var b strings.Builder
 	b.WriteString(`{"matches":[`)
-	fmt.Fprintf(&b, `{"vulnerability":{"id":"CVE-2024-0001","severity":"High","description":%q},"artifact":{"name":%q,"version":"1.0.0","locations":[{"path":"/target/package-lock.json"}]}}`, bigDesc, bigName)
+	fmt.Fprintf(&b, `{"vulnerability":{"id":"CVE-2024-0001","severity":"High","description":%q,"fix":{"versions":%s,"state":"fixed"}},"artifact":{"name":%q,"version":"1.0.0","locations":[{"path":"/package-lock.json"}]}}`, bigDesc, fixList.String(), bigName)
 	b.WriteString(`]}`)
 	start := time.Now()
 	fs, err := ToFindings(strings.NewReader(b.String()), Options{Plugin: "grype", Family: "sca", MountPath: "/target"})
@@ -238,7 +275,7 @@ func TestAmplificationBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fs) != 1 || !utf8.ValidString(fs[0].Title) || !utf8.ValidString(fs[0].Message) || len(fs[0].Title) > 256 || len(fs[0].Message) > 1024 {
+	if len(fs) != 1 || !utf8.ValidString(fs[0].Title) || !utf8.ValidString(fs[0].Message) || len(fs[0].Title) > 256 || len(fs[0].Message) > 1200 {
 		t.Fatalf("unexpected finding: titleLen=%d msgLen=%d", len(fs[0].Title), len(fs[0].Message))
 	}
 	if elapsed > 15*time.Second {
@@ -290,5 +327,8 @@ func TestRecordedGolden(t *testing.T) {
 	}
 	if len(fs) != 2 {
 		t.Fatalf("expected 2 findings from recorded grype.json, got %d", len(fs))
+	}
+	if fs[0].Location.URI != "requirements.txt" || fs[1].Location.URI != "package-lock.json" {
+		t.Fatalf("recorded URIs = %q, %q; want requirements.txt, package-lock.json", fs[0].Location.URI, fs[1].Location.URI)
 	}
 }

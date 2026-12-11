@@ -309,3 +309,45 @@ func TestRemoveDataTreePropagatesRecoveryFailure(t *testing.T) {
 		}
 	})
 }
+
+func TestUpdateGrype(t *testing.T) {
+	m := builtin(t, "grype")
+	root := filepath.Join(t.TempDir(), "data")
+	var got sandbox.Spec
+	write := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+		got = s
+		if err := os.MkdirAll(filepath.Join(s.DataDir, "6"), 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(filepath.Join(s.DataDir, "6", "vulnerability.db"), []byte("db"), 0o644); err != nil {
+			return nil, err
+		}
+		return &sandbox.Result{Status: sandbox.Completed}, nil
+	}}
+	res, err := Update(context.Background(), write, []*manifest.Manifest{m}, root, t.TempDir(), sandbox.Egress{})
+	if err != nil || len(res) != 1 || res[0].Err != nil {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if got.Network != "egress" || got.TargetDir != "" || !got.DataWritable || got.DataMount != "/data/grype" {
+		t.Errorf("unsafe grype update spec %+v", got)
+	}
+	if got.MemoryMiB != 3072 || got.TmpMiB != 1536 {
+		t.Errorf("memory=%d tmp=%d, want 3072/1536", got.MemoryMiB, got.TmpMiB)
+	}
+	if !slices.Equal(got.Args, []string{"db", "update"}) {
+		t.Errorf("args = %v, want [db update]", got.Args)
+	}
+	for k, want := range map[string]string{
+		"GRYPE_CHECK_FOR_APP_UPDATE": "false",
+		"GRYPE_DB_AUTO_UPDATE":       "false",
+		"GRYPE_DB_CACHE_DIR":         "/data/grype",
+		"GRYPE_DB_VALIDATE_AGE":      "false",
+	} {
+		if got.Env[k] != want {
+			t.Errorf("env %s = %q, want %q", k, got.Env[k], want)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "grype", "6", "vulnerability.db")); err != nil || string(b) != "db" {
+		t.Errorf("stored db: %q %v", b, err)
+	}
+}

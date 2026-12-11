@@ -61,11 +61,5 @@
     "format": "json",
     "parser": "grype-json",
     "file": "grype.json"
-  },
-  "repoIgnores": {
-    "files": [
-      ".grype.yaml",
-      "grype.yaml"
-    ]
   }
 }
