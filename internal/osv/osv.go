@@ -431,13 +431,14 @@ func fixedVersions(pkgName string, vs []*vuln) string {
 	seenFallback := make(map[string]struct{})
 	for _, v := range vs {
 		for _, aff := range v.Affected {
+			pkgMatch := pkgName != "" && strings.EqualFold(aff.Package.Name, pkgName)
 			for _, r := range aff.Ranges {
 				for _, ev := range r.Events {
 					fix := strings.TrimSpace(ev.Fixed)
 					if fix == "" {
 						continue
 					}
-					if pkgName != "" && strings.EqualFold(aff.Package.Name, pkgName) {
+					if pkgMatch {
 						if _, ok := seenMatched[fix]; !ok {
 							seenMatched[fix] = struct{}{}
 							matched = append(matched, fix)

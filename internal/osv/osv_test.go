@@ -410,6 +410,30 @@ func TestPackageFieldAmplificationBounded(t *testing.T) {
 			t.Fatalf("finding %d message len = %d, want <= 1024", i, len(f.Message))
 		}
 	}
+
+	// Matching large package.name / affected[].package.name across many fixed events.
+	var fb strings.Builder
+	bigMatch := strings.Repeat("p", 4<<20)
+	fmt.Fprintf(&fb, `{"results":[{"source":{"path":"/target/package-lock.json","type":"lockfile"},"packages":[{"package":{"name":%q,"version":"1.0.0","ecosystem":"npm"},"groups":[{"ids":["GHSA-1111-2222-3333"]}],"vulnerabilities":[{"id":"GHSA-1111-2222-3333","affected":[{"package":{"name":%q,"ecosystem":"npm"},"ranges":[{"type":"SEMVER","events":[`, bigMatch, bigMatch)
+	for i := 0; i < 50000; i++ {
+		if i > 0 {
+			fb.WriteByte(',')
+		}
+		fb.WriteString(`{"fixed":"1.2.3"}`)
+	}
+	fb.WriteString(`]}]}]}]}]}]}`)
+	start = time.Now()
+	fs2, err := ToFindings(strings.NewReader(fb.String()), Options{Plugin: "osv-scanner", Family: "sca", MountPath: "/target"})
+	elapsed = time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs2) != 1 || !strings.Contains(fs2[0].Message, "Fixed Version: 1.2.3") {
+		t.Fatalf("unexpected fixedVersions result: %+v", fs2)
+	}
+	if elapsed > 2*time.Second {
+		t.Errorf("fixedVersions with large matching name took %v, want linear time (<2s)", elapsed)
+	}
 }
 
 const fuzzSeed = `{"results":[{"source":{"path":"/target/p","type":"lockfile"},"packages":[{"package":{"name":"a","version":"1","ecosystem":"npm"},"groups":[{"ids":["GHSA-1111-2222-3333"],"aliases":["CVE-2024-0001","GHSA-1111-2222-3333"],"max_severity":"9.1"}],"vulnerabilities":[{"id":"GHSA-1111-2222-3333","summary":"s","aliases":["CVE-2024-0001"],"affected":[{"ranges":[{"type":"SEMVER","events":[{"fixed":"2"}]}]}],"references":[{"type":"ADVISORY","url":"https://osv.dev/1"}],"database_specific":{"cwe_ids":["CWE-1"],"severity":"HIGH"}}],"dependency_groups":["dev"]}]}]}`
