@@ -65,6 +65,20 @@
     "grype": {
       "status": "ran"
     },
+    "opengrep": {
+      "status": "ran",
+      "match": "exact",
+      "findings": [
+        "siegekit.js-dom-xss vulnerabilities/authbypass/authbypass.js:43",
+        "siegekit.js-dom-xss vulnerabilities/authbypass/authbypass.js:45",
+        "siegekit.js-dom-xss vulnerabilities/authbypass/authbypass.js:47",
+        "siegekit.js-dom-xss vulnerabilities/authbypass/authbypass.js:49",
+        "siegekit.js-dom-xss vulnerabilities/csp/source/high.js:9",
+        "siegekit.js-dom-xss vulnerabilities/csp/source/impossible.js:9",
+        "siegekit.js-dynamic-code-exec vulnerabilities/javascript/source/high.js:1"
+      ],
+      "count": 7
+    },
     "osv-scanner": {
       "status": "ran"
     },

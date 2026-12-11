@@ -263,6 +263,9 @@ type Run struct {
 	// Environment names where the run happened (ADR 0038): results from one
 	// container engine, mode or cgroup version do not carry over to another.
 	Environment *Environment `json:"environment,omitempty"`
+	// Languages summarizes detected repository languages versus those for
+	// which a SAST code analyzer ran (ADR 0009, ADR 0100). Nil on URL scans.
+	Languages *Languages `json:"languages,omitempty"`
 	// Ledger holds the per-route coverage ledger for URL scans (never
 	// serialized into report.json; written separately to ledger.json).
 	Ledger *Ledger `json:"-"`
@@ -273,6 +276,32 @@ type Run struct {
 	// NotTested is the HTML report's list of what was not tested; the
 	// writer of the reports sets it (NotTested).
 	NotTested []string `json:"-"`
+}
+
+// Languages summarizes repository languages detected versus those covered by
+// a SAST code analyzer that ran to completion in this run (ADR 0009, ADR 0100).
+type Languages struct {
+	Detected   []string `json:"detected"`
+	Analyzed   []string `json:"analyzed"`
+	Unanalyzed []string `json:"unanalyzed"`
+}
+
+// LanguagesSummaryLine formats a one-line summary of detected vs analyzed
+// repository languages for terminal and HTML output, or "" when no source
+// languages were detected.
+func (r *Run) LanguagesSummaryLine() string {
+	if r == nil || r.Languages == nil || len(r.Languages.Detected) == 0 {
+		return ""
+	}
+	analyzed := "none"
+	if len(r.Languages.Analyzed) > 0 {
+		analyzed = strings.Join(r.Languages.Analyzed, ", ")
+	}
+	s := fmt.Sprintf("Languages detected: %s. Code analyzers ran for: %s.", strings.Join(r.Languages.Detected, ", "), analyzed)
+	if len(r.Languages.Unanalyzed) > 0 {
+		s += fmt.Sprintf(" No code analyzer ran for: %s (dependencies, secrets and configuration files are still checked).", strings.Join(r.Languages.Unanalyzed, ", "))
+	}
+	return s
 }
 
 // Environment is the machine and container engine of a run.
@@ -372,7 +401,7 @@ var notTested = []string{
 	// language lines when Opengrep (M2.9) lands.
 	"The running application, unless you scanned its URL: a directory scan only reads files. A URL scan crawls the app with ZAP and runs ZAP's passive checks, runs Nuclei's templates for known issues, exposed files and misconfigurations, and asks for common paths with ffuf. Attack tests (ZAP's attack scan, Nuclei's intrusive and default-login templates, Schemathesis's API tests) run only on local targets; deployed targets get only GET and HEAD requests until request limits are measured. ZAP's crawler follows HTML links, so pages that a single-page app builds in JavaScript are mostly not reached. Nuclei runs only its HTTP templates (its TCP, DNS, SSL and JavaScript templates cannot pass SiegeKit's proxy), without out-of-band callbacks (so blind flaws such as blind SSRF are not found), and without its denial-of-service, fuzzing and brute-force templates; its default-login templates, which try each vendor's documented factory logins once, run only on local targets. ffuf guesses 4,751 common paths on local targets but only 210 on deployed targets, so exposed files with other names are missed there. Schemathesis tests an API only with an OpenAPI or Swagger 2.0 spec, given with --openapi or found at one of 11 common paths; APIs without one are not tested by it, and its random inputs can miss bugs. ZAP's attack scan sends request bodies (XML, JSON, forms) only for the requests of a --har recording, so XML external entities (XXE) and flaws in writes the recording does not hold are not tested, and SAML is not tested. sqlmap and Nikto are planned for M2.",
 	"The source code, unless you scanned its directory: a URL scan only sends requests to the running app.",
-	"Code in languages without an analyzer: Python (bandit) and Go (gosec) code is analyzed; JavaScript, TypeScript and other languages are not yet (planned for M2). Secrets, dependencies and configuration files are checked in any language.",
+	"Code in languages without an analyzer: Python (bandit), Go (gosec), JavaScript and TypeScript (opengrep), and Android/iOS mobile code in Java, Kotlin, Swift and Objective-C (opengrep with mobsfscan's mobile rules) are analyzed; general server-side Java and other languages are not analyzed unless an analyzer for them ran. Secrets, dependencies and configuration files are checked in any language.",
 	"Dependency and version-control folders in SiegeKit's own repository checks (backend-rules, dotenv-gitignore, weak-passwords): they do not read .git, node_modules, vendor, .venv, venv or __pycache__. Text files over 1 MiB and folders deeper than 40 levels are not read either; each check names those in its gaps.",
 	"Development dependencies in pnpm lockfiles older than version 9: Trivy leaves them out of its results, so their vulnerabilities are not reported. In npm, Yarn, Bun and uv lockfiles development dependencies are scanned and a finding says when the package is one (measured); other lockfile formats were not measured.",
 	"Business logic: skipping steps, replaying actions, tampering with prices or limits.",
@@ -643,16 +672,17 @@ func WriteHTML(w io.Writer, r *Run) error {
 		versionNote = r.Comparison.VersionNote(r.SiegeKitVersion)
 	}
 	return page.Execute(w, map[string]any{
-		"Run":           r,
-		"New":           isNew,
-		"VersionNote":   versionNote,
-		"Headline":      r.Headline(),
-		"Verdicts":      r.VerdictSentence(),
-		"LedgerSummary": r.LedgerSummaryLine(),
-		"Complete":      r.Complete(),
-		"Gaps":          r.GapCount(),
-		"Plugins":       plugins,
-		"NotTested":     r.NotTested,
+		"Run":              r,
+		"New":              isNew,
+		"VersionNote":      versionNote,
+		"Headline":         r.Headline(),
+		"Verdicts":         r.VerdictSentence(),
+		"LedgerSummary":    r.LedgerSummaryLine(),
+		"LanguagesSummary": r.LanguagesSummaryLine(),
+		"Complete":         r.Complete(),
+		"Gaps":             r.GapCount(),
+		"Plugins":          plugins,
+		"NotTested":        r.NotTested,
 		"Counts": []struct {
 			Name string
 			N    int
@@ -713,6 +743,7 @@ code,pre{font:13px ui-monospace,monospace;white-space:pre-wrap;word-break:break-
 {{end}}
 <h2>What was tested</h2>
 {{with .LedgerSummary}}<p>{{.}}</p>{{end}}
+{{with .LanguagesSummary}}<p>{{.}}</p>{{end}}
 <table>
 <tr><th>Check</th><th>Family</th><th>Tool</th><th>Status</th><th>Findings</th></tr>
 {{range .Plugins}}<tr><td>{{.ID}}</td><td>{{.Family}}</td><td>{{.Tool}} {{.Version}}</td><td>{{.Status}}{{if .Reason}}: {{.Reason}}{{end}}{{with .IgnoreNote}}<br>Repository ignores: {{.}}{{end}}{{with .Input}}<br>Tested from: {{.}}{{end}}{{with .Result}}<br>Result: {{.}}{{end}}{{with .Stop}}<br>Cut short: {{.}}{{end}}{{if not .Failures.Empty}}<br>Failures: {{.Failures}}{{end}}{{with .GapNote}}<br>Gaps: {{.}}{{end}}{{with .CandidateNote}}<br>Not reported: {{.}}{{end}}{{if eq .Completeness "not-proven"}}<br>Not proven complete: the tool gives no count of what it read.{{end}}{{if or .Requests .Refused}}<br>Requests answered by the target: {{.Requests}}. Refused by SiegeKit: {{.Refused}}{{if .RefusedTo}} ({{range $i, $d := .RefusedTo}}{{if $i}}, {{end}}<code>{{$d}}</code>{{end}}){{end}}.{{end}}</td><td>{{$.Run.FoundBy .ID}}{{with $.Run.MergedNote .}} ({{.}}){{end}}</td></tr>

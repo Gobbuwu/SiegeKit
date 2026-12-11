@@ -1,0 +1,120 @@
+{
+  "schemaVersion": 1,
+  "id": "opengrep",
+  "name": "Opengrep JavaScript, TypeScript and mobile code scan",
+  "version": "1.0.0",
+  "description": "Finds security issues in JavaScript, TypeScript, OWASP LLM05 sinks, and Android/iOS mobile source code using Opengrep with SiegeKit's Apache-2.0 rules and mobsfscan's LGPL-3.0-or-later Semgrep rules (ADR 0100).",
+  "family": "sast",
+  "mode": "passive",
+  "destructive": false,
+  "targets": [
+    "repo"
+  ],
+  "appliesTo": [
+    "*.js",
+    "*.jsx",
+    "*.mjs",
+    "*.cjs",
+    "*.ts",
+    "*.tsx",
+    "*.mts",
+    "*.cts",
+    "*.java",
+    "*.kt",
+    "*.swift",
+    "*.m",
+    "AndroidManifest.xml",
+    "Info.plist"
+  ],
+  "tool": {
+    "name": "opengrep",
+    "version": "2.1.0",
+    "license": "LGPL-2.1 AND LGPL-3.0-or-later",
+    "homepage": "https://github.com/opengrep/opengrep",
+    "artifacts": [
+      {
+        "platform": "any",
+        "kind": "oci-image",
+        "ref": "docker.io/library/alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf",
+        "sha256": "f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
+      },
+      {
+        "platform": "linux/amd64",
+        "kind": "binary",
+        "ref": "https://github.com/opengrep/opengrep/releases/download/v2.1.0/opengrep_linux_x86",
+        "sha256": "d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974",
+        "size": 161695104,
+        "mount": "/siegekit/files/opengrep",
+        "file": "opengrep"
+      },
+      {
+        "platform": "linux/arm64",
+        "kind": "binary",
+        "ref": "https://github.com/opengrep/opengrep/releases/download/v2.1.0/opengrep_linux_aarch64",
+        "sha256": "3abfc87d66f208efd143a1b408d489af934cea7d9968ab1f37dca001f9886092",
+        "size": 165911416,
+        "mount": "/siegekit/files/opengrep",
+        "file": "opengrep"
+      },
+      {
+        "platform": "any",
+        "kind": "archive",
+        "ref": "https://github.com/MobSF/mobsfscan/archive/refs/tags/1.2.0.tar.gz",
+        "sha256": "2054d5d6dc63b928c0468383242d8ae1eae88ef514cc1bbe8dc435b6a908d149",
+        "size": 178388,
+        "mount": "/siegekit/files/mobsfscan"
+      }
+    ]
+  },
+  "resources": {
+    "cpus": 2,
+    "memoryMiB": 2048,
+    "gpu": "none",
+    "timeoutSeconds": 900,
+    "maxTimeoutSeconds": 3600
+  },
+  "network": "none",
+  "run": {
+    "inRepoRoot": true,
+    "env": {
+      "SEMGREP_ENABLE_VERSION_CHECK": "0",
+      "OPENGREP_ENABLE_VERSION_CHECK": "0"
+    },
+    "args": [
+      "/siegekit/files/opengrep/opengrep",
+      "scan",
+      "--disable-version-check",
+      "--no-git-ignore",
+      "--no-rewrite-rule-ids",
+      "--quiet",
+      "--jobs",
+      "{threads}",
+      "--exclude",
+      ".git",
+      "--exclude",
+      "node_modules",
+      "--exclude",
+      "vendor",
+      "--exclude",
+      ".venv",
+      "--exclude",
+      "venv",
+      "--config",
+      "/siegekit/input/siegekit.yaml",
+      "--config",
+      "/siegekit/files/mobsfscan/mobsfscan-1.2.0/mobsfscan/rules/semgrep",
+      "--sarif-output={outdir}/opengrep.sarif",
+      "."
+    ]
+  },
+  "output": {
+    "format": "sarif",
+    "parser": "sarif",
+    "file": "opengrep.sarif"
+  },
+  "repoIgnores": {
+    "files": [
+      ".semgrepignore"
+    ]
+  }
+}

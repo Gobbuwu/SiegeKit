@@ -38,6 +38,9 @@
     "grype": {
       "status": "ran"
     },
+    "opengrep": {
+      "status": "ran"
+    },
     "osv-scanner": {
       "status": "ran"
     },

@@ -83,20 +83,22 @@ func TestUnpack(t *testing.T) {
 		kind string
 		want string // error substring; "" for success
 	}{
-		"tar.gz":           {tgz(t, good...), "t.tar.gz", "archive", ""},
-		"zip":              {zipOf(t, entry{"tool-1.0/bin/tool", tar.TypeReg, 0o755, "#!", ""}, entry{"tool-1.0/README", tar.TypeReg, 0o644, "hi", ""}), "t.zip", "archive", ""},
-		"binary":           {[]byte("ELF"), "tool", "binary", ""},
-		"tar symlink":      {tgz(t, entry{"evil", tar.TypeSymlink, 0o777, "", "/etc/passwd"}), "t.tgz", "archive", "not a regular file"},
-		"tar hard link":    {tgz(t, entry{"evil", tar.TypeLink, 0o644, "", "x"}), "t.tgz", "archive", "not a regular file"},
-		"tar parent":       {tgz(t, entry{"../evil", tar.TypeReg, 0o644, "x", ""}), "t.tgz", "archive", "leaves the archive"},
-		"tar inner parent": {tgz(t, entry{"a/../../evil", tar.TypeReg, 0o644, "x", ""}), "t.tgz", "archive", "leaves the archive"},
-		"tar absolute":     {tgz(t, entry{"/etc/evil", tar.TypeReg, 0o644, "x", ""}), "t.tgz", "archive", "leaves the archive"},
-		"tar duplicate":    {tgz(t, entry{"a", tar.TypeReg, 0o644, "x", ""}, entry{"a", tar.TypeReg, 0o644, "y", ""}), "t.tgz", "archive", "exists"},
-		"zip slip":         {zipOf(t, entry{"../../evil", tar.TypeReg, 0o644, "x", ""}), "t.zip", "archive", "leaves the archive"},
-		"zip backslash":    {zipOf(t, entry{"..\\evil", tar.TypeReg, 0o644, "x", ""}), "t.zip", "archive", "leaves the archive"},
-		"zip symlink":      {zipOf(t, entry{"evil", tar.TypeSymlink, 0o777, "", "/etc/passwd"}), "t.zip", "archive", "not a regular file"},
-		"other format":     {[]byte("x"), "t.rar", "archive", "not a .tar.gz"},
-		"binary path":      {[]byte("x"), "..", "binary", "not allowed"},
+		"tar.gz":               {tgz(t, good...), "t.tar.gz", "archive", ""},
+		"zip":                  {zipOf(t, entry{"tool-1.0/bin/tool", tar.TypeReg, 0o755, "#!", ""}, entry{"tool-1.0/README", tar.TypeReg, 0o644, "hi", ""}), "t.zip", "archive", ""},
+		"binary":               {[]byte("ELF"), "tool", "binary", ""},
+		"tar symlink":          {tgz(t, entry{"evil", tar.TypeSymlink, 0o777, "", "/etc/passwd"}), "t.tgz", "archive", "not a regular file"},
+		"tar hard link":        {tgz(t, entry{"evil", tar.TypeLink, 0o644, "", "x"}), "t.tgz", "archive", "not a regular file"},
+		"tar parent":           {tgz(t, entry{"../evil", tar.TypeReg, 0o644, "x", ""}), "t.tgz", "archive", "leaves the archive"},
+		"tar inner parent":     {tgz(t, entry{"a/../../evil", tar.TypeReg, 0o644, "x", ""}), "t.tgz", "archive", "leaves the archive"},
+		"tar absolute":         {tgz(t, entry{"/etc/evil", tar.TypeReg, 0o644, "x", ""}), "t.tgz", "archive", "leaves the archive"},
+		"tar duplicate":        {tgz(t, entry{"a", tar.TypeReg, 0o644, "x", ""}, entry{"a", tar.TypeReg, 0o644, "y", ""}), "t.tgz", "archive", "exists"},
+		"tar file then dir":    {tgz(t, entry{"a", tar.TypeReg, 0o644, "x", ""}, entry{"a/", tar.TypeDir, 0o755, "", ""}), "t.tgz", "archive", "not a directory"},
+		"tar file then nested": {tgz(t, entry{"a", tar.TypeReg, 0o644, "x", ""}, entry{"a/b", tar.TypeReg, 0o644, "y", ""}), "t.tgz", "archive", "not a directory"},
+		"zip slip":             {zipOf(t, entry{"../../evil", tar.TypeReg, 0o644, "x", ""}), "t.zip", "archive", "leaves the archive"},
+		"zip backslash":        {zipOf(t, entry{"..\\evil", tar.TypeReg, 0o644, "x", ""}), "t.zip", "archive", "leaves the archive"},
+		"zip symlink":          {zipOf(t, entry{"evil", tar.TypeSymlink, 0o777, "", "/etc/passwd"}), "t.zip", "archive", "not a regular file"},
+		"other format":         {[]byte("x"), "t.rar", "archive", "not a .tar.gz"},
+		"binary path":          {[]byte("x"), "..", "binary", "not allowed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -218,6 +220,65 @@ func TestFetch(t *testing.T) {
 				t.Fatalf("left files behind: %v", es)
 			}
 		})
+	}
+}
+
+func TestFetchBinaryWithFile(t *testing.T) {
+	body := []byte("#!/bin/sh\necho ok\n")
+	sum := sha256.Sum256(body)
+	c := server(t, "opengrep_linux_x86", body)
+	root := t.TempDir()
+	a := manifest.Artifact{
+		Platform: "linux/amd64",
+		Kind:     "binary",
+		Ref:      "https://github.com/opengrep/opengrep/releases/download/v2.1.0/opengrep_linux_x86",
+		SHA256:   hex.EncodeToString(sum[:]),
+		Size:     int64(len(body)),
+		Mount:    "/siegekit/files/opengrep",
+		File:     "opengrep",
+	}
+	if err := Fetch(context.Background(), c, root, a); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	st, err := os.Stat(filepath.Join(Dir(root, a), "opengrep"))
+	if err != nil || st.Mode().Perm() != 0o755 {
+		t.Fatalf("unpacked opengrep: %v %v", st, err)
+	}
+	if _, err := os.Stat(filepath.Join(Dir(root, a), "opengrep_linux_x86")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("original asset name should not exist, err=%v", err)
+	}
+	// Dir must separate caches when the same SHA-256 uses a different File name.
+	noFile := a
+	noFile.File = ""
+	otherFile := a
+	otherFile.File = "other"
+	if Dir(root, a) == Dir(root, noFile) || Dir(root, a) == Dir(root, otherFile) {
+		t.Fatalf("Dir collision: %q %q %q", Dir(root, a), Dir(root, noFile), Dir(root, otherFile))
+	}
+	// Fetch must reject invalid File names or File on archives even if called directly.
+	for name, bad := range map[string]manifest.Artifact{
+		"traversal": {Platform: "linux/amd64", Kind: "binary", Ref: a.Ref, SHA256: a.SHA256, Size: a.Size, Mount: a.Mount, File: "../evil"},
+		"slash":     {Platform: "linux/amd64", Kind: "binary", Ref: a.Ref, SHA256: a.SHA256, Size: a.Size, Mount: a.Mount, File: "bin/evil"},
+		"archive":   {Platform: "any", Kind: "archive", Ref: "https://github.com/org/repo/releases/download/v1/t.tar.gz", SHA256: a.SHA256, Size: a.Size, Mount: a.Mount, File: "tool"},
+	} {
+		if err := Fetch(context.Background(), c, t.TempDir(), bad); err == nil {
+			t.Errorf("%s: expected error for bad File %q", name, bad.File)
+		}
+	}
+	// Binary Unpack must refuse an existing symlink (O_EXCL).
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(outside, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "opengrep")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Unpack(body, "opengrep", "binary", dir); err == nil {
+		t.Fatal("Unpack followed existing symlink")
+	}
+	if got, _ := os.ReadFile(outside); string(got) != "keep" {
+		t.Fatalf("symlink target modified: %q", got)
 	}
 }
 

@@ -186,6 +186,14 @@
       ],
       "why": "Grype downloads its vulnerability database at runtime (siegekit update); exact finding counts grow over time as new CVEs are published. Baseline harvested from 4-leg Real-repo gate run 48699434432."
     },
+    "opengrep": {
+      "status": "ran",
+      "match": "exact",
+      "findings": [
+        "siegekit.js-dom-xss modules/caddyhttp/encode/testdata/caddy_asciinema_player.js:1"
+      ],
+      "count": 1
+    },
     "osv-scanner": {
       "status": "ran",
       "match": "includes",

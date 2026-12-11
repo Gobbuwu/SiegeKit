@@ -528,6 +528,9 @@ func finish(run *report.Run, reportDir string, noSave bool, name string, thresho
 	if ls := run.LedgerSummaryLine(); ls != "" {
 		fmt.Fprintln(stdout, ls)
 	}
+	if ls := run.LanguagesSummaryLine(); ls != "" {
+		fmt.Fprintln(stdout, ls)
+	}
 	if !run.Complete() {
 		fmt.Fprintln(stdout, "This run is incomplete: at least one check failed, timed out or was cut short.")
 	}

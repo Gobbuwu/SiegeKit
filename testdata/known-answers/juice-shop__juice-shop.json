@@ -327,6 +327,24 @@
     "grype": {
       "status": "ran"
     },
+    "opengrep": {
+      "status": "ran",
+      "match": "exact",
+      "findings": [
+        "siegekit.js-dom-xss frontend/src/assets/private/three.js:11375",
+        "siegekit.js-dom-xss frontend/src/hacking-instructor/index.ts:126",
+        "siegekit.js-dynamic-code-exec routes/captcha.ts:22",
+        "siegekit.js-dynamic-code-exec routes/userProfile.ts:65",
+        "siegekit.js-jwt-decode-no-verify routes/verify.ts:119",
+        "siegekit.js-sql-injection data/static/codefixes/dbSchemaChallenge_1.ts:5",
+        "siegekit.js-sql-injection data/static/codefixes/dbSchemaChallenge_3.ts:11",
+        "siegekit.js-sql-injection data/static/codefixes/unionSqlInjectionChallenge_1.ts:6",
+        "siegekit.js-sql-injection data/static/codefixes/unionSqlInjectionChallenge_3.ts:10",
+        "siegekit.js-sql-injection routes/login.ts:34",
+        "siegekit.js-sql-injection routes/search.ts:23"
+      ],
+      "count": 11
+    },
     "osv-scanner": {
       "status": "ran"
     },

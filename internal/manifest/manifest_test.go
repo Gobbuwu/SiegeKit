@@ -215,6 +215,34 @@ func TestRejections(t *testing.T) {
 		"unknown nested field": func(m map[string]any) {
 			m["run"].(map[string]any)["shell"] = "/bin/sh"
 		},
+		"file on oci-image": func(m map[string]any) {
+			a := m["tool"].(map[string]any)["artifacts"].([]any)[0].(map[string]any)
+			a["file"] = "tool"
+		},
+		"file on archive": func(m map[string]any) {
+			t := m["tool"].(map[string]any)
+			t["artifacts"] = append(t["artifacts"].([]any), map[string]any{
+				"platform": "any", "kind": "archive",
+				"ref":    "https://github.com/org/repo/releases/download/v1.0.0/tool.tar.gz",
+				"sha256": strings.Repeat("a", 64), "size": 100, "mount": "/siegekit/files/tool", "file": "tool",
+			})
+		},
+		"binary file traversal": func(m map[string]any) {
+			t := m["tool"].(map[string]any)
+			t["artifacts"] = append(t["artifacts"].([]any), map[string]any{
+				"platform": "linux/amd64", "kind": "binary",
+				"ref":    "https://github.com/org/repo/releases/download/v1.0.0/tool_x86",
+				"sha256": strings.Repeat("a", 64), "size": 100, "mount": "/siegekit/files/tool", "file": "../tool",
+			})
+		},
+		"binary file slash": func(m map[string]any) {
+			t := m["tool"].(map[string]any)
+			t["artifacts"] = append(t["artifacts"].([]any), map[string]any{
+				"platform": "linux/amd64", "kind": "binary",
+				"ref":    "https://github.com/org/repo/releases/download/v1.0.0/tool_x86",
+				"sha256": strings.Repeat("a", 64), "size": 100, "mount": "/siegekit/files/tool", "file": "bin/tool",
+			})
+		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -224,6 +252,23 @@ func TestRejections(t *testing.T) {
 				t.Fatal("expected rejection")
 			}
 		})
+	}
+}
+
+func TestBinaryArtifactFile(t *testing.T) {
+	m := validJSON(t)
+	tool := m["tool"].(map[string]any)
+	tool["artifacts"] = append(tool["artifacts"].([]any), map[string]any{
+		"platform": "linux/amd64", "kind": "binary",
+		"ref":    "https://github.com/opengrep/opengrep/releases/download/v2.1.0/opengrep_linux_x86",
+		"sha256": strings.Repeat("b", 64), "size": 100, "mount": "/siegekit/files/opengrep", "file": "opengrep",
+	})
+	parsed, err := Parse(mustMarshal(t, m))
+	if err != nil {
+		t.Fatalf("expected valid binary artifact with file, got %v", err)
+	}
+	if got := parsed.Tool.Artifacts[1].File; got != "opengrep" {
+		t.Fatalf("artifact File = %q, want %q", got, "opengrep")
 	}
 }
 

@@ -136,6 +136,7 @@ func TestOneOutcomeRule(t *testing.T) {
 		"runner/runner.go:Run: errors.As(err, &na)":                                   "a check that does not apply to the source, not a request",
 		"runner/runner.go:Run: na.Reason":                                             "the not-applicable reason shown in the report, not a request",
 		"runner/runner.go:Run: errors.Is(err, checks.ErrTooManyFiles)":                "the file cap (ADR 0067), not a request",
+		"runner/runner.go:runLanguages: errors.Is(err, checks.ErrTooManyFiles)":       "the file cap (ADR 0067), not a request",
 		"runner/runner.go:runPlugin: errors.Is(err, checks.ErrTooManyFiles)":          "the file cap (ADR 0067), not a request",
 		"runner/runner.go:repoIgnores: errors.Is(err, checks.ErrTooManyFiles)":        "the file cap (ADR 0067), not a request",
 		"runner/gitleaks.go:readRepoConfig: errors.Is(err, syscall.ELOOP)":            "a file that is a link, not a request",

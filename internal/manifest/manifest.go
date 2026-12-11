@@ -137,9 +137,12 @@ type Artifact struct {
 	SHA256   string `json:"sha256"`
 	// Size is the exact download size in bytes, and Mount the directory under
 	// /siegekit/files where the unpacked file is mounted read-only. Both are
-	// required for archives and binaries (ADR 0024).
+	// required for archives and binaries (ADR 0024). File, for binaries only,
+	// names the unpacked executable inside Mount when the release URL carries
+	// an architecture suffix (ADR 0100).
 	Size  int64  `json:"size,omitempty"`
 	Mount string `json:"mount,omitempty"`
+	File  string `json:"file,omitempty"`
 }
 
 // Resources are the limits a plugin runs under.
@@ -666,12 +669,19 @@ func (m *Manifest) validateTool(p *[]string) {
 			if !reFilesMount.MatchString(a.Mount) {
 				*p = append(*p, fmt.Sprintf("%s.mount must be /siegekit/files/NAME", f))
 			}
+			if a.File != "" {
+				if a.Kind != "binary" {
+					*p = append(*p, fmt.Sprintf("%s: file is only for binaries", f))
+				} else if !reOutFile.MatchString(a.File) {
+					*p = append(*p, fmt.Sprintf("%s.file %q must be a plain file name matching %s", f, a.File, reOutFile))
+				}
+			}
 			hasFile = true
 		}
 		if a.Kind == "oci-image" {
 			hasImage = true
-			if a.Size != 0 || a.Mount != "" {
-				*p = append(*p, fmt.Sprintf("%s: size and mount are only for archives and binaries", f))
+			if a.Size != 0 || a.Mount != "" || a.File != "" {
+				*p = append(*p, fmt.Sprintf("%s: size, mount and file are only for archives and binaries", f))
 			}
 		}
 		if !reSHA256.MatchString(a.SHA256) {

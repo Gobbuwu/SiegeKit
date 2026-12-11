@@ -44,11 +44,14 @@ type Driver struct {
 
 // Rule is a reporting descriptor.
 type Rule struct {
-	ID               string         `json:"id"`
-	Name             string         `json:"name"`
-	ShortDescription *Message       `json:"shortDescription"`
-	HelpURI          string         `json:"helpUri"`
-	Properties       map[string]any `json:"properties"`
+	ID                   string   `json:"id"`
+	Name                 string   `json:"name"`
+	ShortDescription     *Message `json:"shortDescription"`
+	HelpURI              string   `json:"helpUri"`
+	DefaultConfiguration *struct {
+		Level string `json:"level"`
+	} `json:"defaultConfiguration"`
+	Properties map[string]any `json:"properties"`
 	// Relationships link a rule to taxonomies such as CWE (SARIF 3.49.15).
 	Relationships []Relationship `json:"relationships"`
 }
@@ -342,7 +345,11 @@ func severity(res Result, r Rule) findings.Severity {
 			}
 		}
 	}
-	switch res.Level {
+	lvl := res.Level
+	if lvl == "" && r.DefaultConfiguration != nil {
+		lvl = r.DefaultConfiguration.Level
+	}
+	switch lvl {
 	case "error":
 		return findings.High
 	case "warning", "": // SARIF's default level is "warning".
