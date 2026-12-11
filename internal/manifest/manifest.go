@@ -231,6 +231,10 @@ const WordlistMount = "/siegekit/files/wordlist"
 // (ADR 0028); no artifact may use it.
 const OpenAPIMount = "/siegekit/files/openapi"
 
+// URLListMount is where SiegeKit mounts the shared URL list for ZAP
+// plugins (ADR 0104); no artifact may use it.
+const URLListMount = "/siegekit/files/urls"
+
 // Wordlist is a URL plugin's path list for each target mode.
 type Wordlist struct {
 	Local    string `json:"local"`
@@ -663,6 +667,9 @@ func (m *Manifest) validateTool(p *[]string) {
 			}
 			if a.Mount == OpenAPIMount {
 				*p = append(*p, fmt.Sprintf("%s.mount %s is reserved for the OpenAPI spec", f, a.Mount))
+			}
+			if a.Mount == URLListMount {
+				*p = append(*p, fmt.Sprintf("%s.mount %s is reserved for the shared URL list", f, a.Mount))
 			}
 		}
 		checkEnum(p, f+".platform", a.Platform, Platforms)

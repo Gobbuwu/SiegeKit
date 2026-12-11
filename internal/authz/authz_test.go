@@ -118,6 +118,22 @@ func TestParseHAR(t *testing.T) {
 	}
 }
 
+func TestIsStaticPath(t *testing.T) {
+	for p, want := range map[string]bool{
+		"/assets/app.js?v=1":           true,
+		"/logo.PNG":                    true,
+		"/styles/main.css":             true,
+		"/rest/products/search?q=x.js": false,
+		"/manager/html":                false,
+		"/api/Users":                   false,
+		"/":                            false,
+	} {
+		if got := IsStaticPath(p); got != want {
+			t.Errorf("IsStaticPath(%q) = %v, want %v", p, got, want)
+		}
+	}
+}
+
 func TestParseSession(t *testing.T) {
 	h, err := ParseSession("Authorization: Bearer b.c.d\r\n\ncookie: token=B; x=y\n")
 	if err != nil || h.Get("Authorization") != "Bearer b.c.d" || h.Get("Cookie") != "token=B; x=y" || len(h) != 2 {

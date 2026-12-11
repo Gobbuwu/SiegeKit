@@ -4,9 +4,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 
+	"github.com/Gobbuwu/SiegeKit/internal/coderoutes"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
@@ -271,3 +275,111 @@ func (s *Scan) ProbeSpecs(ctx context.Context) func() (publicmaps.Probe, error) 
 
 // ProbeBlock is the block that ended the spec probe, or nil.
 func (s *Scan) ProbeBlock() *egress.Block { return s.probeBlock }
+
+// MaxSeedURLs caps how many same-origin GET URLs from the start page and its
+// scripts are passed to ZAP plugins (ADR 0104). Excess URLs are reported as
+// GapOverLimit gaps on each ZAP plugin.
+const MaxSeedURLs = 200
+
+// SeedURLs returns the same-origin GET URLs extracted during Run when
+// WantSeedURLs was set, and any gaps for URLs past MaxSeedURLs.
+func (s *Scan) SeedURLs() ([]string, []report.Gap) {
+	return slices.Clone(s.seedURLs), slices.Clone(s.seedGaps)
+}
+
+func (s *Scan) buildSeedURLs(ctx context.Context) error {
+	if s.col == nil {
+		if _, err := s.startPage(ctx); err != nil {
+			return err
+		}
+	}
+	if s.col == nil || s.col.block != nil || s.col.err != nil {
+		return nil
+	}
+	readFile := func(name string) ([]byte, error) {
+		if s.filesRead && s.files != nil {
+			if b, ok := s.files[name]; ok {
+				return b, nil
+			}
+		}
+		return os.ReadFile(filepath.Join(s.col.files, name)) // #nosec G304 -- names chosen by served.Collect in SiegeKit's own directory
+	}
+	origin := s.Target.Origin()
+	targetURL := s.Target.String()
+	var paths []string
+	addRaw := func(raw string) {
+		if p, ok := coderoutes.CleanSeedPath(raw, origin); ok {
+			paths = append(paths, p)
+		}
+	}
+	for _, f := range s.col.res.Files {
+		switch f.Kind {
+		case served.Page:
+			addRaw(f.URL)
+			body, err := readFile(f.Name)
+			if err != nil {
+				s.seedGaps = append(s.seedGaps, report.URLGap(report.GapNotParsed, seedFileGapPath(f.URL), "served file could not be read for routes: "+err.Error()))
+				continue
+			}
+			base, err := url.Parse(f.URL)
+			if err != nil || base.Scheme == "" {
+				base = nil
+			}
+			links, _ := served.Links(body)
+			for _, lk := range links {
+				if lk.Kind != served.Page {
+					continue
+				}
+				ref := lk.Ref
+				if base != nil {
+					if u, err := base.Parse(ref); err == nil {
+						ref = u.String()
+					}
+				}
+				addRaw(ref)
+			}
+			for _, inl := range served.InlineScripts(body) {
+				paths = append(paths, coderoutes.ScriptPaths(inl, origin)...)
+			}
+		case served.Script:
+			body, err := readFile(f.Name)
+			if err != nil {
+				s.seedGaps = append(s.seedGaps, report.URLGap(report.GapNotParsed, seedFileGapPath(f.URL), "served file could not be read for routes: "+err.Error()))
+				continue
+			}
+			paths = append(paths, coderoutes.ScriptPaths(body, origin)...)
+		}
+	}
+	deduped := coderoutes.DedupeSeedPaths(paths)
+	filtered := make([]string, 0, len(deduped))
+	for _, p := range deduped {
+		if origin+p == targetURL {
+			continue
+		}
+		filtered = append(filtered, p)
+	}
+	if len(filtered) > MaxSeedURLs {
+		for _, p := range filtered[MaxSeedURLs:] {
+			s.seedGaps = append(s.seedGaps, report.URLGap(report.GapOverLimit, p, fmt.Sprintf("GET not sent to ZAP: over the %d-URL limit on extracted routes", MaxSeedURLs)))
+		}
+		filtered = filtered[:MaxSeedURLs]
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+	s.seedURLs = make([]string, len(filtered))
+	for i, p := range filtered {
+		s.seedURLs[i] = origin + p
+	}
+	return nil
+}
+
+func seedFileGapPath(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.EscapedPath() != "" {
+		return u.EscapedPath()
+	}
+	if strings.HasPrefix(raw, "/") {
+		return raw
+	}
+	return "/"
+}

@@ -2,6 +2,7 @@ package served
 
 import (
 	"bytes"
+	"mime"
 	"strings"
 
 	"github.com/Gobbuwu/SiegeKit/internal/htmltag"
@@ -78,6 +79,68 @@ func Links(page []byte) (out, long []Link) {
 		}
 	}
 	return out, long
+}
+
+// InlineScripts returns the non-empty bodies of inline JavaScript <script>
+// elements in page (those with no src attribute and an empty, module or
+// JavaScript type). Comments and <style> elements are skipped.
+func InlineScripts(page []byte) [][]byte {
+	var out [][]byte
+	lower := htmltag.Lower(page)
+	for i := 0; i < len(page); {
+		j := bytes.IndexByte(page[i:], '<')
+		if j < 0 {
+			break
+		}
+		i += j
+		if bytes.HasPrefix(page[i:], []byte("<!--")) {
+			k := bytes.Index(page[i+4:], []byte("-->"))
+			if k < 0 {
+				break
+			}
+			i += 4 + k + 3
+			continue
+		}
+		name, attrs, cut, end := htmltag.Read(page, lower, i, maxRef)
+		i = end
+		if name != "script" && name != "style" {
+			continue
+		}
+		k := bytes.Index(lower[i:], []byte("</"+name))
+		bodyEnd := len(page)
+		if k >= 0 {
+			bodyEnd = i + k
+		}
+		if name == "script" && strings.TrimSpace(attrs["src"]) == "" && cut["src"] == "" && cut["type"] == "" && isInlineJSType(attrs["type"]) {
+			if body := page[i:bodyEnd]; len(bytes.TrimSpace(body)) > 0 {
+				out = append(out, body)
+			}
+		}
+		if k < 0 {
+			return out
+		}
+		i = bodyEnd
+	}
+	return out
+}
+
+func isInlineJSType(t string) bool {
+	t = strings.TrimSpace(t)
+	if t == "" {
+		return true
+	}
+	if strings.EqualFold(t, "module") {
+		return true
+	}
+	mt, _, err := mime.ParseMediaType(t)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(mt) {
+	case "text/javascript", "application/javascript", "text/ecmascript", "application/ecmascript", "text/jscript":
+		return true
+	}
+	return false
 }
 
 func linkKind(rel, as string) Kind {

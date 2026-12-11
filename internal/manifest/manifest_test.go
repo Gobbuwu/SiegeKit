@@ -442,6 +442,23 @@ func TestRecordedRequestsRules(t *testing.T) {
 	}
 }
 
+// TestReservedURLListMount checks that artifacts cannot mount URLListMount (ADR 0104).
+func TestReservedURLListMount(t *testing.T) {
+	if URLListMount != "/siegekit/files/urls" {
+		t.Fatalf("URLListMount = %q", URLListMount)
+	}
+	m := validJSON(t)
+	tool := m["tool"].(map[string]any)
+	tool["artifacts"] = append(tool["artifacts"].([]any), map[string]any{
+		"platform": "any", "kind": "archive",
+		"ref":    "https://github.com/org/repo/releases/download/v1.0.0/tool.tar.gz",
+		"sha256": strings.Repeat("a", 64), "size": 100, "mount": URLListMount,
+	})
+	if _, err := Parse(mustMarshal(t, m)); err == nil || !strings.Contains(err.Error(), "is reserved for the shared URL list") {
+		t.Fatalf("expected reserved mount error, got %v", err)
+	}
+}
+
 // TestGitleaksRulesRules checks where run.gitleaksRules is allowed and how
 // it must be written (ADR 0063), starting from the built-in history scan.
 func TestGitleaksRulesRules(t *testing.T) {

@@ -1,7 +1,13 @@
 package coderoutes
 
 import (
+	"bytes"
+	"net/url"
+	"slices"
 	"strings"
+
+	"github.com/Gobbuwu/SiegeKit/internal/authz"
+	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
 // The JavaScript and TypeScript extractor tokenizes each file (strings,
@@ -27,11 +33,16 @@ type jsTokKind int
 const (
 	tIdent jsTokKind = iota
 	tString
-	tTemplate // a template literal with ${...}: not a constant
+	tTemplate     // a dynamic template literal piece (not a constant)
+	tTemplateTail // a dynamic template literal piece after an earlier path piece
 	tNumber
 	tPunct
 	tRegex
 )
+
+func isTemplateKind(k jsTokKind) bool { return k == tTemplate || k == tTemplateTail }
+
+const maxTemplateNest = 64
 
 type jsTok struct {
 	kind jsTokKind
@@ -64,9 +75,10 @@ func tokenizeJS(src []byte) []jsTok {
 }
 
 type jsTokenizer struct {
-	src []byte
-	i   int
-	out []jsTok
+	src  []byte
+	i    int
+	nest int
+	out  []jsTok
 }
 
 func (t *jsTokenizer) regexAllowed() bool {
@@ -98,7 +110,7 @@ func (t *jsTokenizer) run(untilBrace bool) {
 				t.i++
 			}
 		case c == '/' && t.i+1 < len(src) && src[t.i+1] == '*':
-			end := strings.Index(string(src[t.i+2:]), "*/")
+			end := bytes.Index(src[t.i+2:], []byte("*/"))
 			if end < 0 {
 				t.i = len(src)
 			} else {
@@ -111,12 +123,7 @@ func (t *jsTokenizer) run(untilBrace bool) {
 			}
 			t.out = append(t.out, jsTok{tString, s})
 		case c == '`':
-			s, dynamic := t.template()
-			if dynamic {
-				t.out = append(t.out, jsTok{tTemplate, ""})
-			} else {
-				t.out = append(t.out, jsTok{tString, s})
-			}
+			t.template()
 		case c == '/' && t.regexAllowed():
 			t.regex()
 			t.out = append(t.out, jsTok{tRegex, ""})
@@ -204,33 +211,108 @@ func (t *jsTokenizer) quoted(q byte) (string, bool) {
 	return b.String(), false
 }
 
-// template reads a template literal; dynamic when it holds ${...}, whose
-// code is tokenized too.
-func (t *jsTokenizer) template() (string, bool) {
+// template reads a template literal. A literal without ${...} emits one
+// tString token. One with ${...} keeps its first non-empty literal piece as a
+// tTemplate and later pieces as tTemplateTail (so trailing segments like
+// /settings after `users/${id}` are not emitted as root paths), and tokenizes
+// each ${...} expression inside balanced "{" and "}" punctuation tokens so
+// outer call arguments stay balanced (ADR 0067, ADR 0104).
+func (t *jsTokenizer) template() {
 	var b strings.Builder
 	dynamic := false
+	seenText := false
+	emitPiece := func(s string) {
+		kind := tTemplate
+		if seenText {
+			kind = tTemplateTail
+		} else if s != "" {
+			seenText = true
+		}
+		t.out = append(t.out, jsTok{kind, s})
+	}
 	t.i++
 	for t.i < len(t.src) {
 		c := t.src[t.i]
 		switch {
 		case c == '\\' && t.i+1 < len(t.src):
-			b.WriteByte(t.src[t.i+1])
-			t.i += 2
+			n := t.src[t.i+1]
+			switch n {
+			case 'n':
+				b.WriteByte('\n')
+				t.i += 2
+			case 't':
+				b.WriteByte('\t')
+				t.i += 2
+			case 'r':
+				b.WriteByte('\r')
+				t.i += 2
+			case '\r':
+				t.i += 2
+				if t.i < len(t.src) && t.src[t.i] == '\n' {
+					t.i++
+				}
+			case '\n':
+				t.i += 2
+			default:
+				b.WriteByte(n)
+				t.i += 2
+			}
 		case c == '`':
 			t.i++
-			return b.String(), dynamic
+			if dynamic {
+				emitPiece(b.String())
+			} else {
+				t.out = append(t.out, jsTok{tString, b.String()})
+			}
+			return
 		case c == '$' && t.i+1 < len(t.src) && t.src[t.i+1] == '{':
 			dynamic = true
+			emitPiece(b.String())
+			b.Reset()
 			t.i += 2
-			inner := &jsTokenizer{src: t.src, i: t.i}
-			inner.run(true)
-			t.i = inner.i
+			t.out = append(t.out, jsTok{tPunct, "{"})
+			if t.nest < maxTemplateNest {
+				t.nest++
+				t.run(true)
+				t.nest--
+			} else {
+				t.skipUntilBrace()
+			}
+			t.out = append(t.out, jsTok{tPunct, "}"})
 		default:
 			b.WriteByte(c)
 			t.i++
 		}
 	}
-	return b.String(), dynamic
+	if dynamic {
+		emitPiece(b.String())
+	} else {
+		t.out = append(t.out, jsTok{tString, b.String()})
+	}
+}
+
+// skipUntilBrace advances past an overly nested ${...} expression without
+// recursing, stopping after its closing "}" or at EOF.
+func (t *jsTokenizer) skipUntilBrace() {
+	depth := 0
+	for t.i < len(t.src) {
+		c := t.src[t.i]
+		switch c {
+		case '\\':
+			t.i += 2
+		case '{':
+			depth++
+			t.i++
+		case '}':
+			t.i++
+			if depth == 0 {
+				return
+			}
+			depth--
+		default:
+			t.i++
+		}
+	}
 }
 
 // regex skips a regular expression literal at t.i.
@@ -510,7 +592,7 @@ func scanExpress(toks []jsTok, res *jsResult) {
 			if !ok {
 				// A path built at run time; count it only when it looks
 				// like a route (a template or a "/" concatenation).
-				if toks[args[0][0]].kind == tTemplate || toks[args[0][0]].kind == tString && strings.HasPrefix(toks[args[0][0]].text, "/") {
+				if isTemplateKind(toks[args[0][0]].kind) || toks[args[0][0]].kind == tString && strings.HasPrefix(toks[args[0][0]].text, "/") {
 					res.unresolved++
 				}
 				continue
@@ -645,4 +727,266 @@ func addJS(res *jsResult, kind, path string, q []string) {
 	for _, p := range ps {
 		res.routes = append(res.routes, found{kind: kind, path: p, query: q})
 	}
+}
+
+const maxSeedPathLen = 2048
+
+// ScriptPaths extracts sorted, deduplicated site-relative GET URL paths (with
+// any literal query string) from JavaScript source, keeping static pieces of
+// template literals (ADR 0067 decision 7, ADR 0104). Paths that appear only in
+// non-GET HTTP calls (.post, .put, .patch, .delete, or fetch with a non-GET
+// method), static assets, invalid paths and action-named GETs (ADR 0048) are
+// left out. If origin is non-empty, same-origin full URLs are stripped to their
+// path and query.
+func ScriptPaths(src []byte, origin string) []string {
+	toks := tokenizeJS(src)
+	nonGet := markNonGetArgTokens(toks)
+	var getPaths []string
+	for i, tk := range toks {
+		if tk.kind != tString && tk.kind != tTemplate {
+			continue
+		}
+		if nonGet[i] {
+			continue
+		}
+		if p, ok := CleanSeedPath(tk.text, origin); ok {
+			getPaths = append(getPaths, p)
+		}
+	}
+	return DedupeSeedPaths(getPaths)
+}
+
+// CleanSeedPath validates and normalizes raw into a sendable, non-static,
+// non-action site-relative GET path (with optional query, fragment stripped)
+// for ZAP's shared URL list (ADR 0067 decision 7, ADR 0104).
+func CleanSeedPath(raw, origin string) (string, bool) {
+	s := raw
+	if origin != "" && strings.HasPrefix(s, origin+"/") {
+		s = s[len(origin):]
+	}
+	s, _, _ = strings.Cut(s, "#")
+	if len(s) <= 1 || len(s) > maxSeedPathLen || !target.SendablePath(s) {
+		return "", false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c <= ' ' || c >= 0x7f {
+			return "", false
+		}
+		switch c {
+		case '\\', '"', '\'', '`', '<', '>', '{', '}', '[', ']', '|', '^', '*':
+			return "", false
+		case '%':
+			if i+2 >= len(s) || !isHexDigit(s[i+1]) || !isHexDigit(s[i+2]) {
+				return "", false
+			}
+		}
+	}
+	pathPart, query, hasQuery := strings.Cut(s, "?")
+	if pathPart == "/" {
+		if !hasQuery || query == "" {
+			return "", false
+		}
+	} else {
+		c1 := pathPart[1]
+		if !(c1 >= 'a' && c1 <= 'z' || c1 >= 'A' && c1 <= 'Z' || c1 >= '0' && c1 <= '9' || c1 == '_' || c1 == '-' || c1 == '.') {
+			return "", false
+		}
+		for _, seg := range strings.Split(pathPart[1:], "/") {
+			if seg == "." || seg == ".." {
+				return "", false
+			}
+		}
+	}
+	if _, err := url.ParseRequestURI(s); err != nil {
+		return "", false
+	}
+	if authz.IsStaticPath(s) || authz.ActionReason(s) != "" {
+		return "", false
+	}
+	return s, true
+}
+
+func isHexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}
+
+// DedupeSeedPaths sorts paths deterministically and keeps at most one URL per
+// (path, sorted unique query-parameter key set), collapsing value-only query
+// variants (such as language or sort selectors) while keeping distinct query
+// parameters intact.
+func DedupeSeedPaths(paths []string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+	sorted := slices.Clone(paths)
+	slices.Sort(sorted)
+	seen := make(map[string]bool, len(sorted))
+	out := make([]string, 0, len(sorted))
+	for _, p := range sorted {
+		key := seedPathKey(p)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, p)
+	}
+	return out
+}
+
+func seedPathKey(p string) string {
+	pathPart, query, hasQuery := strings.Cut(p, "?")
+	if !hasQuery || query == "" {
+		return pathPart
+	}
+	parts := strings.FieldsFunc(query, func(r rune) bool { return r == '&' || r == ';' })
+	keys := make([]string, 0, len(parts))
+	for _, part := range parts {
+		k, _, _ := strings.Cut(part, "=")
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	return pathPart + "?" + strings.Join(keys, "&")
+}
+
+func markNonGetArgTokens(toks []jsTok) []bool {
+	nonGet := make([]bool, len(toks))
+	if len(toks) == 0 {
+		return nonGet
+	}
+	closeOf, firstComma := matchBrackets(toks)
+	diff := make([]int, len(toks)+1)
+	for i := 0; i < len(toks); i++ {
+		switch {
+		case i+2 < len(toks) && toks[i].kind == tPunct && toks[i].text == "." && toks[i+1].kind == tIdent && isNonGetMethod(toks[i+1].text) && toks[i+2].kind == tPunct && toks[i+2].text == "(":
+			open := i + 2
+			end := closeOf[open]
+			if end <= open {
+				continue
+			}
+			argEnd := firstComma[open]
+			if argEnd < 0 {
+				argEnd = end
+			}
+			if open+1 < argEnd {
+				diff[open+1]++
+				diff[argEnd]--
+			}
+		case i+1 < len(toks) && toks[i].kind == tIdent && toks[i].text == "fetch" && toks[i+1].kind == tPunct && toks[i+1].text == "(":
+			open := i + 1
+			end := closeOf[open]
+			comma := firstComma[open]
+			if end <= open || comma <= open {
+				continue
+			}
+			if hasNonGetMethodOption(toks, comma+1, end, closeOf) && open+1 < comma {
+				diff[open+1]++
+				diff[comma]--
+			}
+		}
+	}
+	cur := 0
+	for i := range nonGet {
+		cur += diff[i]
+		nonGet[i] = cur > 0
+	}
+	return nonGet
+}
+
+func matchBrackets(toks []jsTok) (closeOf, firstComma []int) {
+	closeOf = make([]int, len(toks))
+	firstComma = make([]int, len(toks))
+	for i := range toks {
+		closeOf[i] = -1
+		firstComma[i] = -1
+	}
+	type frame struct {
+		idx        int
+		want       string
+		firstComma int
+	}
+	var stack []frame
+	for i, tk := range toks {
+		if tk.kind != tPunct {
+			continue
+		}
+		switch tk.text {
+		case "(":
+			stack = append(stack, frame{i, ")", -1})
+		case "[":
+			stack = append(stack, frame{i, "]", -1})
+		case "{":
+			stack = append(stack, frame{i, "}", -1})
+		case ",":
+			if len(stack) > 0 && stack[len(stack)-1].want == ")" && stack[len(stack)-1].firstComma < 0 {
+				stack[len(stack)-1].firstComma = i
+			}
+		case ")", "]", "}":
+			if len(stack) > 0 && stack[len(stack)-1].want == tk.text {
+				top := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				closeOf[top.idx] = i
+				if tk.text == ")" {
+					firstComma[top.idx] = top.firstComma
+				}
+			} else {
+				stack = nil
+			}
+		}
+	}
+	return closeOf, firstComma
+}
+
+func isNonGetMethod(name string) bool {
+	switch strings.ToLower(name) {
+	case "post", "put", "patch", "delete":
+		return true
+	}
+	return false
+}
+
+func hasNonGetMethodOption(toks []jsTok, start, end int, closeOf []int) bool {
+	for j := start; j < end; j++ {
+		if toks[j].kind != tPunct {
+			continue
+		}
+		switch toks[j].text {
+		case ",":
+			return false
+		case "(", "[":
+			cl := closeOf[j]
+			if cl < 0 || cl >= end {
+				return false
+			}
+			j = cl
+		case "{":
+			objEnd := closeOf[j]
+			if objEnd < 0 || objEnd >= end {
+				return false
+			}
+			for k := j + 1; k < objEnd; k++ {
+				tk := toks[k]
+				if tk.kind == tPunct {
+					switch tk.text {
+					case "(", "[", "{":
+						cl := closeOf[k]
+						if cl < 0 || cl >= objEnd {
+							return false
+						}
+						k = cl
+					}
+					continue
+				}
+				if (tk.kind == tIdent || tk.kind == tString) && tk.text == "method" && k+2 < objEnd && toks[k+1].kind == tPunct && toks[k+1].text == ":" && toks[k+2].kind == tString {
+					m := strings.ToUpper(strings.TrimSpace(toks[k+2].text))
+					if m != "" && m != "GET" && m != "HEAD" {
+						return true
+					}
+				}
+			}
+			j = objEnd
+		}
+	}
+	return false
 }

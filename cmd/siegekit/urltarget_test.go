@@ -967,3 +967,91 @@ func TestPublicMapsFailedPath(t *testing.T) {
 		t.Errorf("the terminal row does not name the failures:\n%s", out.String())
 	}
 }
+
+// TestScanURLSharedZAPURLs checks ADR 0104: without --har, zap and zap-active
+// share GET URLs extracted from the start page and its scripts once; with
+// --har, neither gets the shared URL list even if "test accounts" is declined.
+func TestScanURLSharedZAPURLs(t *testing.T) {
+	old := resolver
+	resolver = fakeResolver{"localhost": "127.0.0.1"}
+	t.Cleanup(func() { resolver = old })
+
+	f := useActive(t)
+	useData(t)
+	f.collected = served.Result{
+		Files: []served.File{
+			{Name: "001-page.html", URL: "http://localhost:3000/", Kind: served.Page},
+			{Name: "002-about.html", URL: "http://localhost:3000/about", Kind: served.Page},
+			{Name: "003-main.js", URL: "http://localhost:3000/main.js", Kind: served.Script},
+		},
+	}
+	f.content = map[string]string{
+		"001-page.html":  `<html><body><a href="/about">About</a></body></html>`,
+		"002-about.html": `<html><body>About</body></html>`,
+		"003-main.js":    "fetch(`/rest/products/search?q=${q}`); fetch(`/rest/user/logout`);",
+	}
+	var seenURLs []string
+	var importKinds []string
+	origActive := activeRunner
+	activeRunner = func(ctx context.Context, s sandbox.Spec, c egress.Config) (*runner.ActiveResult, error) {
+		var ulist string
+		for _, m := range s.Files {
+			if m.Mount == runner.URLListMount {
+				b, _ := os.ReadFile(filepath.Join(m.Host, "urls.txt"))
+				ulist = string(b)
+			}
+		}
+		seenURLs = append(seenURLs, ulist)
+		b, err := os.ReadFile(s.ConfigFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg struct {
+			Jobs []struct {
+				Type       string         `json:"type"`
+				Parameters map[string]any `json:"parameters"`
+			} `json:"jobs"`
+		}
+		if err := json.Unmarshal(b, &cfg); err != nil {
+			t.Fatal(err)
+		}
+		kind := ""
+		for _, j := range cfg.Jobs {
+			if j.Type == "import" {
+				kind, _ = j.Parameters["type"].(string)
+			}
+		}
+		importKinds = append(importKinds, kind)
+		return origActive(ctx, s, c)
+	}
+	var out, errb bytes.Buffer
+	code := run([]string{"scan", "--no-save", "--fail-on", "medium", "--authorized-host", "localhost", "--only", "zap,zap-active", "http://localhost:3000/"}, &out, &errb)
+	if code != report.ExitFindings {
+		t.Fatalf("exit %d\n%s%s", code, out.String(), errb.String())
+	}
+	if len(f.servedCfg) != 1 {
+		t.Fatalf("servedCollect called %d times, want 1", len(f.servedCfg))
+	}
+	wantList := "http://localhost:3000/about\nhttp://localhost:3000/rest/products/search?q=\n"
+	if !slices.Equal(seenURLs, []string{wantList, wantList}) || !slices.Equal(importKinds, []string{"url", "url"}) {
+		t.Errorf("without --har: urls=%q kinds=%v", seenURLs, importKinds)
+	}
+
+	// With --har (even when "test accounts" is declined), no shared URL list.
+	seenURLs, importKinds = nil, nil
+	f.servedCfg = nil
+	oldTTY, oldIn := stdinIsTerminal, stdin
+	stdinIsTerminal = func() bool { return true }
+	stdin = strings.NewReader("no\n")
+	t.Cleanup(func() { stdinIsTerminal, stdin = oldTTY, oldIn })
+	out.Reset()
+	errb.Reset()
+	har := writeHAR(t, "http://localhost:3000/rest/basket/1")
+	code = run([]string{"scan", "--no-save", "--fail-on", "medium", "--authorized-host", "localhost", "--only", "zap,zap-active", "--har", har, "http://localhost:3000/"}, &out, &errb)
+	if code != report.ExitFindings {
+		t.Fatalf("with --har exit %d\n%s%s", code, out.String(), errb.String())
+	}
+	if len(f.servedCfg) != 0 || !slices.Equal(seenURLs, []string{"", ""}) || !slices.Equal(importKinds, []string{"", ""}) {
+		t.Errorf("with --har: collects=%d urls=%q kinds=%v", len(f.servedCfg), seenURLs, importKinds)
+	}
+}

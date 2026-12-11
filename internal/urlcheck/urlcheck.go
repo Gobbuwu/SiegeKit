@@ -271,6 +271,10 @@ type Scan struct {
 	SpecNote         string       // the spec result's note for access-control's input
 	SpecGaps         []report.Gap // what --source could not show findSpec
 	BackendConfirmed string
+	// WantSeedURLs asks Run to extract same-origin GET URLs from the start
+	// page and its scripts (reusing the start-page fetch if already done,
+	// or fetching once if no start-page check ran) for ZAP plugins (ADR 0104).
+	WantSeedURLs bool
 
 	selected    map[string]bool
 	unavailable map[string]report.Unavailable
@@ -282,6 +286,8 @@ type Scan struct {
 	// The shared inputs, each built once.
 	col        *collected
 	charged    bool // the start-page fetch's requests were counted
+	seedURLs   []string
+	seedGaps   []report.Gap
 	probe      *publicmaps.Probe
 	probeErr   error
 	probeBlock *egress.Block
@@ -410,7 +416,12 @@ func (s *Scan) Refuse(id, reason string) {
 // findings. It returns ErrInterrupted when the person interrupted the run.
 func (s *Scan) Run(ctx context.Context, w io.Writer) ([]report.PluginResult, []findings.Finding, error) {
 	// s.col is set during the run: read it when Run returns, not now.
-	defer func() { s.col.cleanup() }()
+	// Release any cached served-file bytes once Run ends so host RAM is not
+	// held across container plugins.
+	defer func() {
+		s.files = nil
+		s.col.cleanup()
+	}()
 	var results []report.PluginResult
 	var all []findings.Finding
 	for _, c := range checkList {
@@ -445,6 +456,11 @@ func (s *Scan) Run(ctx context.Context, w io.Writer) ([]report.PluginResult, []f
 		s.results[c.ID] = r
 		results = append(results, r)
 		all = append(all, fs...)
+	}
+	if s.WantSeedURLs {
+		if err := s.buildSeedURLs(ctx); err != nil {
+			return nil, nil, err
+		}
 	}
 	return results, all, nil
 }

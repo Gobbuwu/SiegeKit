@@ -1018,10 +1018,16 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	started := time.Now().UTC()
 	urls.Executor, urls.Env, urls.FilesRoot = ex, env.String(), rootsIn(dir).Files
 	urls.Spec, urls.SpecNote, urls.SpecGaps = spec, specRes.AuthzNote(), specGaps
+	if len(planned) > 0 {
+		urls.WantSeedURLs = o.har == "" && slices.ContainsFunc(selected, func(m *manifest.Manifest) bool {
+			return slices.Contains(planned, m.ID) && runner.UsesSeedURLs(m)
+		})
+	}
 	first, firstFindings, err := urls.Run(ctx, stdout)
 	if err != nil {
 		return fail(err)
 	}
+	seedURLs, seedGaps := urls.SeedURLs()
 	var active runner.ActiveRunner
 	if e, ok := ex.(*sandbox.Engine); ok {
 		bin, err := os.Executable()
@@ -1038,6 +1044,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		Version: version, Target: u, Addrs: addrs, Deployed: o.deployed, Limits: limits, Unavailable: unavailable,
 		FilesRoot: rootsIn(dir).Files, OpenAPI: spec, NoOpenAPI: noSpec, Environment: env,
 		Recorded: recordedRequests, RecordedGaps: recordedGaps, RecordedFrom: filepath.Base(o.har), Header: o.extraHeaders, Watch: watch, OpenAPIGaps: specGaps,
+		SeedURLs: seedURLs, SeedGaps: seedGaps,
 		OriginTest: origin,
 	})
 	if errors.Is(err, context.Canceled) {
