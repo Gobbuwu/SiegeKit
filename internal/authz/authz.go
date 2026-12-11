@@ -89,6 +89,13 @@ var staticExt = map[string]bool{
 	".eot": true, ".mp4": true, ".webm": true, ".mp3": true,
 }
 
+// IsStaticPath reports whether p (a URL path with optional query) names a
+// static browser asset such as a script, stylesheet, image or font.
+func IsStaticPath(p string) bool {
+	pathPart, _, _ := strings.Cut(p, "?")
+	return staticExt[strings.ToLower(path.Ext(pathPart))]
+}
+
 // Request is one request to replay.
 type Request struct {
 	Method string
@@ -248,7 +255,7 @@ func ParseHAR(data []byte, t *target.URL) (*HAR, error) {
 			h.OtherMethod++
 			continue
 		}
-		if staticExt[strings.ToLower(path.Ext(u.Path))] {
+		if IsStaticPath(u.Path) {
 			h.Static++
 			continue
 		}

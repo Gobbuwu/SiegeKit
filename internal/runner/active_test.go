@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/authz"
+	"github.com/Gobbuwu/SiegeKit/internal/coderoutes"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/files"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
@@ -28,6 +29,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/openapi"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
+	"github.com/Gobbuwu/SiegeKit/internal/served"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
@@ -258,6 +260,133 @@ func TestActiveRunStopsOnHungTarget(t *testing.T) {
 // and the egress proxy, and checks that every planted issue is found (M2.4).
 func TestZAPFindsPlantedIssues(t *testing.T) {
 	findsPlanted(t, "", "zap", "zap-active")
+}
+
+// TestZAPSharedURLListFindsPlantedIssue checks ADR 0104 end to end with the
+// pinned ZAP container: routes extracted from /static/app.js reach both zap
+// and zap-active via URLListMount without --har, action-word routes are never
+// requested, passive zap reports on /rest/catalog/search, and zap-active
+// reports confirmed SQL injection (40018) on /rest/catalog/search.
+func TestZAPSharedURLListFindsPlantedIssue(t *testing.T) {
+	relays := startedRelays(t)
+	e, cfg, _, _ := activeSetup(t, http.StatusOK)
+	var actionHits atomic.Int32
+	app := vulnApp()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/rest/user/change-password" || r.URL.Path == "/rest/saveLoginIp" {
+			actionHits.Add(1)
+		}
+		app.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	su, _ := url.Parse(srv.URL)
+	tu, err := target.Parse("http://app.test:" + su.Port() + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := []*manifest.Manifest{builtin(t, "zap"), builtin(t, "zap-active")}
+	for _, m := range ms {
+		img, _ := ImageFor(m)
+		if has, err := e.HasImage(context.Background(), img); err != nil {
+			t.Fatal(err)
+		} else if !has {
+			if err := e.Pull(context.Background(), img); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Collect the start page and its scripts once, and extract same-origin
+	// GET URLs just as urlcheck.Scan.buildSeedURLs does.
+	filesDir := t.TempDir()
+	sess := egress.NewSession(egress.Config{
+		Target: tu, Addrs: cfg.Addrs, ReadOnly: true, Version: "test",
+	}, egress.Hooks{})
+	col, err := served.Collect(context.Background(), sess, LocalLimits.Rate, filesDir, nil)
+	if err != nil {
+		t.Fatalf("served.Collect: %v", err)
+	}
+	origin := tu.Origin()
+	var paths []string
+	for _, f := range col.Files {
+		b, err := os.ReadFile(filepath.Join(filesDir, f.Name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch f.Kind {
+		case served.Page:
+			if p, ok := coderoutes.CleanSeedPath(f.URL, origin); ok {
+				paths = append(paths, p)
+			}
+			links, _ := served.Links(b)
+			for _, lk := range links {
+				if lk.Kind == served.Page {
+					if p, ok := coderoutes.CleanSeedPath(lk.Ref, origin); ok {
+						paths = append(paths, p)
+					}
+				}
+			}
+			for _, inl := range served.InlineScripts(b) {
+				paths = append(paths, coderoutes.ScriptPaths(inl, origin)...)
+			}
+		case served.Script:
+			paths = append(paths, coderoutes.ScriptPaths(b, origin)...)
+		}
+	}
+	var seedURLs []string
+	for _, p := range coderoutes.DedupeSeedPaths(paths) {
+		if origin+p != tu.String() {
+			seedURLs = append(seedURLs, origin+p)
+		}
+	}
+	wantSeed := origin + "/rest/catalog/search?q=1"
+	if !slices.Contains(seedURLs, wantSeed) {
+		t.Fatalf("seed URLs %v missing %q", seedURLs, wantSeed)
+	}
+	for _, u := range seedURLs {
+		if strings.Contains(u, "change-password") || strings.Contains(u, "saveLoginIp") {
+			t.Fatalf("action-word URL leaked into seed list: %q", u)
+		}
+	}
+	bin := relayBin(t)
+	run := func(ctx context.Context, s sandbox.Spec, c egress.Config) (*ActiveResult, error) {
+		return RunTargetOnly(ctx, e, s, c, t.TempDir(), bin)
+	}
+	opt := URLOptions{Version: "test", Target: tu, Addrs: cfg.Addrs, Limits: LocalLimits, SeedURLs: seedURLs}
+	r, err := RunURL(context.Background(), run, ms, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := actionHits.Load(); n != 0 {
+		t.Errorf("action-word routes received %d requests, want 0", n)
+	}
+	wantInput := fmt.Sprintf("%d GET URL(s) from the app's pages and scripts", len(seedURLs))
+	for _, p := range r.Plugins {
+		if p.Status() != report.Ran || p.Requests() == 0 || p.Input() != wantInput {
+			t.Errorf("%s: status=%s reqs=%d input=%q reason=%q", p.ID, p.Status(), p.Requests(), p.Input(), p.Reason())
+		}
+	}
+	var passiveOnCatalog, activeSQLiConfirmed bool
+	for _, f := range r.Findings {
+		u, err := url.Parse(f.Location.URI)
+		if err != nil || u.Path != "/rest/catalog/search" {
+			continue
+		}
+		for _, s := range f.Sources {
+			if s.Plugin == "zap" {
+				passiveOnCatalog = true
+			}
+			if s.Plugin == "zap-active" && s.RuleID == "40018" && s.Verdict == findings.Confirmed {
+				activeSQLiConfirmed = true
+			}
+		}
+	}
+	if !passiveOnCatalog {
+		t.Errorf("passive zap reported no finding on /rest/catalog/search; findings: %+v", r.Findings)
+	}
+	if !activeSQLiConfirmed {
+		t.Errorf("zap-active did not confirm 40018 on /rest/catalog/search; findings: %+v", r.Findings)
+	}
+	noRelaysLeft(t, e, *relays)
 }
 
 // TestNucleiFindsPlantedIssues runs nuclei, nuclei-intrusive and

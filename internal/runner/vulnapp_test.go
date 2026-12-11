@@ -54,10 +54,13 @@ func vulnApp() http.Handler {
 	})
 	// Keys in served files: a token in a script and a cloud key in its
 	// source map. They are assembled at run time so this repository never
-	// contains a string that secret scanners would flag.
+	// contains a string that secret scanners would flag. Also names a
+	// script-only route (/rest/catalog/search) and two action-word routes
+	// for the shared ZAP URL list test (ADR 0104), keeping the source map
+	// comment on the last line.
 	mux.HandleFunc("/static/app.js", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/javascript")
-		fmt.Fprintf(w, "const api = {token: %q};\n//# sourceMappingURL=app.js.map\n", servedToken)
+		fmt.Fprintf(w, "const api = {token: %q};\nconst searchCatalog = (q) => fetch(`/rest/catalog/search?q=${encodeURIComponent(q)}`);\nconst changePw = (c) => fetch(`/rest/user/change-password?current=${c}`);\nconst saveIp = () => fetch(\"/rest/saveLoginIp\");\n//# sourceMappingURL=app.js.map\n", servedToken)
 	})
 	mux.HandleFunc("/static/app.js.map", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -107,6 +110,16 @@ func vulnApp() http.Handler {
 			return
 		}
 		page(w, "<p>Item "+strings.ReplaceAll(id, "<", "&lt;")+": a hat.</p>")
+	})
+	// Script-only SQL injection route for the shared ZAP URL list test
+	// (ADR 0104): referenced only from /static/app.js, never from HTML.
+	mux.HandleFunc("/rest/catalog/search", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		if strings.ContainsAny(q, `'"`) {
+			page(w, "<p>You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near '"+strings.ReplaceAll(q, "<", "&lt;")+"' at line 1</p>")
+			return
+		}
+		page(w, "<p>Catalog results for "+strings.ReplaceAll(q, "<", "&lt;")+": a hat.</p>")
 	})
 	// Path traversal: names reaching outside the folder return system files.
 	mux.HandleFunc("/file", func(w http.ResponseWriter, r *http.Request) {

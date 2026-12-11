@@ -62,6 +62,35 @@ func TestLinks(t *testing.T) {
 	}
 }
 
+func TestInlineScripts(t *testing.T) {
+	page := `<!doctype html><html><head>
+<!-- <script>fetch("/commented")</script> -->
+<script>const a = "/api/one";</script>
+<script type="module">fetch("/api/two")</script>
+<script type="text/javascript; charset=utf-8">fetch("/api/three")</script>
+<script src="/app.js">ignored()</script>
+<script src="` + "/" + strings.Repeat("x", maxRef) + `">ignoredLong()</script>
+<script type="application/ld+json">{"@id":"/not-js"}</script>
+<script type="application/json">{"x":"/not-js"}</script>
+<script type="` + strings.Repeat("a", maxRef+10) + `">const nope = "/cut-type";</script>
+<script></script>
+</head><body><script>const tail = "/api/four";</body></html>`
+	raw := InlineScripts([]byte(page))
+	got := make([]string, len(raw))
+	for i, b := range raw {
+		got[i] = string(b)
+	}
+	want := []string{
+		`const a = "/api/one";`,
+		`fetch("/api/two")`,
+		`fetch("/api/three")`,
+		`const tail = "/api/four";</body></html>`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("InlineScripts =\n%q\nwant\n%q", got, want)
+	}
+}
+
 func TestSourceMapRef(t *testing.T) {
 	if ref, long := SourceMapRef([]byte("//# sourceMappingURL=" + strings.Repeat("m", maxRef+1))); ref != strings.Repeat("m", maxRef) || !long {
 		t.Errorf("long ref: %q %v", ref, long)
@@ -100,7 +129,8 @@ func FuzzLinks(f *testing.F) {
 		if r, _ := SourceMapRef(b); len(r) > maxRef || strings.ContainsAny(r, " \t\r\n") {
 			t.Fatalf("bad source map ref %q", r)
 		}
-		IsSourceMap(b) // never panics
+		IsSourceMap(b)   // never panics
+		InlineScripts(b) // never panics
 	})
 }
 

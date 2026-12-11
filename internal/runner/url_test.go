@@ -410,6 +410,127 @@ func TestRecordedRequests(t *testing.T) {
 	}
 }
 
+// TestSeedURLs checks ADR 0104: ZAP plugins with a spider job share a URL
+// list mounted read-only at URLListMount with a "url" import job before
+// spider, unless recorded requests take precedence on zap-active.
+func TestSeedURLs(t *testing.T) {
+	zp, za := builtin(t, "zap"), builtin(t, "zap-active")
+	ffuf, nuclei := builtin(t, "ffuf"), builtin(t, "nuclei")
+	if !UsesSeedURLs(zp) || !UsesSeedURLs(za) || UsesSeedURLs(ffuf) || UsesSeedURLs(nuclei) {
+		t.Fatalf("UsesSeedURLs: zap=%v zap-active=%v ffuf=%v nuclei=%v", UsesSeedURLs(zp), UsesSeedURLs(za), UsesSeedURLs(ffuf), UsesSeedURLs(nuclei))
+	}
+	over := report.Gap{Cause: report.GapOverLimit, Path: "/api/extra", Detail: "GET URL not sent to ZAP: over the 200-URL limit on extracted routes"}
+	opt := urlOpts(t)
+	opt.SeedURLs = []string{"http://app.test:8000/rest/products/search?q=1", "http://app.test:8000/api/items"}
+	opt.SeedGaps = []report.Gap{over}
+
+	type seen struct {
+		jobs       []string
+		importType string
+		importFile string
+		host       string
+		urls       string
+		hasRec     bool
+	}
+	var got []seen
+	run := func(_ context.Context, sp sandbox.Spec, _ egress.Config) (*ActiveResult, error) {
+		var s seen
+		b, err := os.ReadFile(sp.ConfigFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c struct {
+			Jobs []struct {
+				Type       string         `json:"type"`
+				Parameters map[string]any `json:"parameters"`
+			} `json:"jobs"`
+		}
+		if err := json.Unmarshal(b, &c); err != nil {
+			t.Fatal(err)
+		}
+		for _, j := range c.Jobs {
+			s.jobs = append(s.jobs, j.Type)
+			if j.Type == "import" {
+				s.importType, _ = j.Parameters["type"].(string)
+				s.importFile, _ = j.Parameters["fileName"].(string)
+			}
+		}
+		for _, f := range sp.Files {
+			if f.Mount == URLListMount {
+				s.host = f.Host
+				b, _ := os.ReadFile(filepath.Join(f.Host, "urls.txt"))
+				s.urls = string(b)
+			}
+			if f.Mount == RecordedMount {
+				s.hasRec = true
+			}
+		}
+		got = append(got, s)
+		os.WriteFile(filepath.Join(sp.OutDir, "zap.json"), []byte(zapReport), 0o600)
+		os.WriteFile(filepath.Join(sp.OutDir, "zap-stats.json"), []byte(`{"statistics":{},"afPlanErrors":[]}`), 0o600)
+		os.WriteFile(filepath.Join(sp.OutDir, "zap-out.txt"), nil, 0o600)
+		return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 1}}, nil
+	}
+
+	r, err := RunURL(context.Background(), run, []*manifest.Manifest{zp, za}, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantURLs := "http://app.test:8000/rest/products/search?q=1\nhttp://app.test:8000/api/items\n"
+	if len(got) != 2 {
+		t.Fatalf("runs %d, want 2", len(got))
+	}
+	if got[0].host == "" || got[0].host != got[1].host {
+		t.Errorf("seed URL dir not shared: %q vs %q", got[0].host, got[1].host)
+	}
+	for i, wantJobs := range []string{
+		"passiveScan-config,import,spider,passiveScan-wait,report,report",
+		"passiveScan-config,import,spider,activeScan,report,report",
+	} {
+		s := got[i]
+		if strings.Join(s.jobs, ",") != wantJobs || s.importType != "url" || s.importFile != URLListMount+"/urls.txt" || s.urls != wantURLs || s.hasRec {
+			t.Errorf("plugin %d: got %+v, want jobs %s", i, s, wantJobs)
+		}
+		p := r.Plugins[i]
+		if p.Input() != "2 GET URL(s) from the app's pages and scripts" || !slices.Equal(p.Gaps(), []report.Gap{over}) {
+			t.Errorf("plugin %d result: input=%q gaps=%+v", i, p.Input(), p.Gaps())
+		}
+	}
+
+	// Recorded requests take precedence over SeedURLs on zap-active.
+	got = nil
+	opt.RecordedFrom = "a.har"
+	opt.Recorded = []authz.RecordedRequest{{Method: "GET", URL: "http://app.test:8000/api/me"}}
+	r, err = RunURL(context.Background(), run, []*manifest.Manifest{za}, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].importType != "har" || got[0].importFile != RecordedMount+"/requests.har" || got[0].urls != "" || !got[0].hasRec {
+		t.Errorf("recorded precedence: %+v", got)
+	}
+	if p := r.Plugins[0]; p.Input() != "1 recorded request(s) from a.har" || len(p.Gaps()) != 0 {
+		t.Errorf("recorded precedence plugin: input=%q gaps=%+v", p.Input(), p.Gaps())
+	}
+
+	// Empty SeedURLs: no import job, no mount.
+	got = nil
+	opt.Recorded = nil
+	opt.SeedURLs = nil
+	if _, err := RunURL(context.Background(), run, []*manifest.Manifest{zp}, opt); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || slices.Contains(got[0].jobs, "import") || got[0].urls != "" {
+		t.Errorf("empty seed URLs: %+v", got)
+	}
+
+	// Newline in SeedURLs is refused before any tool runs (T7).
+	got = nil
+	opt.SeedURLs = []string{"http://app.test:8000/ok\nhttp://evil.example/"}
+	if _, err := RunURL(context.Background(), run, []*manifest.Manifest{zp}, opt); err == nil || !strings.Contains(err.Error(), "newline") || len(got) != 0 {
+		t.Errorf("newline seed URL: err=%v runs=%d", err, len(got))
+	}
+}
+
 // startPage is a target's start page whose answer a test switches between
 // 200 and a 25,000-byte 403 block page (ADR 0071).
 type startPage struct {

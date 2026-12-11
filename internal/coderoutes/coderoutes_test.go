@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,10 +12,12 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/authz"
 	"github.com/Gobbuwu/SiegeKit/internal/checks"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
+	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
 // tree writes files under a temporary directory and returns it.
@@ -397,6 +400,7 @@ app.post('/rest/user/login', login);
 router.route('/api/Addresss/:id').get(byId).put(update);
 app.get('/rest/track-order/:id(\\d+)', track);
 app.get(` + "`/rest/${version}/x`" + `, h);
+app.get(` + "`/rest/${fn(a, b)}/y`" + `, h);
 const { rows } = await db.query('SELECT 1');
 axios.get('https://example.com/x', {});
 `,
@@ -419,8 +423,113 @@ axios.get('https://example.com/x', {});
 	if r.Found[KindRocketChat] != 7 || r.Found[KindExpress] != 2 {
 		t.Errorf("found %v", r.Found)
 	}
-	if r.Unresolved != 2 { // the :id(\d+) route and the template path
-		t.Errorf("unresolved %d, want 2", r.Unresolved)
+	if r.Unresolved != 3 { // the :id(\d+) route and the two template paths
+		t.Errorf("unresolved %d, want 3", r.Unresolved)
+	}
+}
+
+func TestScriptPaths(t *testing.T) {
+	src := `
+// Juice Shop style Angular services and template literals (ADR 0067 decision 7).
+class ProductService {
+  search(criteria) {
+    return this.http.get(` + "`${this.hostServer}/rest/products/search?q=${criteria}`" + `);
+  }
+  reviews(id) {
+    return this.http.get(` + "`${this.hostServer}/rest/products/${id}/reviews`" + `);
+  }
+  nested(cond, x, y) {
+    return fetch(` + "`${cond ? `${host}/api/a?x=${x}` : `${host}/api/b?y=${y}`}`" + `);
+  }
+}
+const host = this.hostServer + '/api/Products';
+fetch('/api/Challenges/');
+window.location.replace(env + '/profile#top');
+fetch('http://app.test:3000/api/version');
+fetch('https://cdn.example/api/other');
+
+// Action-word GETs are skipped (ADR 0048).
+this.http.get(this.hostServer + '/rest/user/change-password?current=' + cur);
+this.http.get(this.hostServer + '/rest/saveLoginIp');
+fetch(` + "`${host}/api/token?secret=${s}`" + `);
+location.href = '/account/logout';
+
+// Non-GET only calls are excluded; dual GET+POST paths stay.
+this.http.post(this.hostServer + '/rest/user/login', params);
+axios.delete(` + "`${host}/api/items`" + `);
+fetch('/api/orders', { method: 'POST', body: '{}' });
+this.http.get(this.hostServer + '/rest/deluxe-membership');
+this.http.post(this.hostServer + '/rest/deluxe-membership', {});
+
+// Static files, invalid paths, comments and regexes are ignored.
+// fetch('/in-comment')
+const re = /\/in-regex\/path/g;
+const junk = ['/static/app.js', '/img/logo.svg', '/', '//evil.example/x', '/../secret', '/./a', '</div>', '/*', '/has space', '/items/{id}', '/#only-hash'];
+// Trailing slash segments after non-empty template prefixes are not root URLs,
+// while chained empty-prefix interpolations still extract their path.
+const relTpl = ` + "`users/${id}/settings`" + `;
+const msgTpl = ` + "`Error loading ${item}/details`" + `;
+const chainTpl = ` + "`${a}${b}/api/chained`" + `;
+
+// Query-key deduplication collapses value-only variants while keeping distinct keys.
+const q1 = '/explore?sort=newest';
+const q2 = '/explore?sort=oldest';
+const q3 = '/explore';
+const q4 = '/explore?q=';
+`
+	got := ScriptPaths([]byte(src), "http://app.test:3000")
+	want := []string{
+		"/api/Challenges/",
+		"/api/Products",
+		"/api/a?x=1",
+		"/api/b?y=1",
+		"/api/chained",
+		"/api/version",
+		"/explore",
+		"/explore?q=",
+		"/explore?sort=newest",
+		"/profile",
+		"/rest/deluxe-membership",
+		"/rest/products/",
+		"/rest/products/search?q=1",
+	}
+	eq(t, got, want)
+
+	if p, ok := CleanSeedPath("http://app.test:3000/page#sec", "http://app.test:3000"); !ok || p != "/page" {
+		t.Errorf("CleanSeedPath = %q %v, want /page true", p, ok)
+	}
+	if _, ok := CleanSeedPath("/bad%ZZ", "http://app.test:3000"); ok {
+		t.Errorf("CleanSeedPath accepted malformed percent escape")
+	}
+	if dedup := DedupeSeedPaths([]string{"/?lang=fr", "/?lang=de", "/a?b=2&a=1", "/a?a=9&b=8"}); !slices.Equal(dedup, []string{"/?lang=de", "/a?a=9&b=8"}) {
+		t.Errorf("DedupeSeedPaths = %q", dedup)
+	}
+	// Nested object inside fetch options does not trigger non-GET, while
+	// top-level method after a nested object still does.
+	gotOpts := ScriptPaths([]byte(`
+fetch('/api/nested-ok', { headers: { method: 'POST' }, method: 'GET' });
+fetch('/api/after-nested-post', { headers: { 'X-A': '1' }, method: 'POST' });
+`), "")
+	eq(t, gotOpts, []string{"/api/nested-ok"})
+}
+
+func TestScriptPathsLinear(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want []string
+	}{
+		{"nested post", strings.Repeat(".post(", 25000) + "'/api/x'" + strings.Repeat(")", 25000), nil},
+		{"nested fetch", strings.Repeat("fetch('/api/a', {x: ", 20000) + "1" + strings.Repeat("})", 20000), []string{"/api/a"}},
+		{"block comments", strings.Repeat("/**/", 100000) + "fetch('/api/ok')", []string{"/api/ok"}},
+	}
+	for _, tc := range cases {
+		start := time.Now()
+		got := ScriptPaths([]byte(tc.src), "")
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%s took %v (want linear)", tc.name, d)
+		}
+		eq(t, got, tc.want)
 	}
 }
 
@@ -513,7 +622,18 @@ func itoa(i int) string {
 }
 
 func FuzzTokenizeJS(f *testing.F) {
-	for _, s := range []string{"API.v1.addRoute('a', {}, { get() { const {x} = this.queryParams } })", "`${`${a}`}`", "/[/]/.test(x)", "a / b / c", "'unterminated", "/* x", "x?.y ?? z", "app.route('/x').get(h)"} {
+	for _, s := range []string{
+		"API.v1.addRoute('a', {}, { get() { const {x} = this.queryParams } })",
+		"`${`${a}`}`",
+		strings.Repeat("`${", 200),
+		"/[/]/.test(x)",
+		"a / b / c",
+		"'unterminated",
+		"/* x",
+		"x?.y ?? z",
+		"app.route('/x').get(h)",
+		"this.http.get(`${host}/rest/products/search?q=${q}`)",
+	} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
@@ -521,6 +641,14 @@ func FuzzTokenizeJS(f *testing.F) {
 		var res jsResult
 		scanRocketChat(toks, &res)
 		scanExpress(toks, &res)
+		for _, p := range ScriptPaths([]byte(s), "http://app.test:3000") {
+			if !target.SendablePath(p) || p == "/" || strings.Contains(p, "#") || authz.IsStaticPath(p) || authz.ActionReason(p) != "" {
+				t.Fatalf("bad seed path %q", p)
+			}
+			if _, err := url.ParseRequestURI(p); err != nil {
+				t.Fatalf("unparseable seed path %q: %v", p, err)
+			}
+		}
 	})
 }
 

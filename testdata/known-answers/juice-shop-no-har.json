@@ -1,0 +1,30 @@
+{
+  "fixture": "juice-shop v20.4.0 by URL, no recording (docker.io/bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b)",
+  "measured": "ADR 0067 Decision 7 spike on Juice Shop without --har (21,095 requests in 565s, 40018 on /rest/products/search?q=); to be confirmed across podman/docker x amd64/arm64 on PR #144 (ADR 0104)",
+  "checks": {
+    "zap": {
+      "status": "ran",
+      "byRule": true,
+      "match": "includes",
+      "why": "ZAP's crawl reaches a slightly different set of pages each run, while the passive rules it reports on Juice Shop do not vary: compared by rule. With the shared URL list (ADR 0104), zap also inspects the GET routes extracted from Juice Shop's scripts.",
+      "findings": [
+        "10038",
+        "10098",
+        "10109"
+      ],
+      "minRequests": 84
+    },
+    "zap-active": {
+      "status": "ran",
+      "match": "includes",
+      "why": "Without --har, SiegeKit extracts same-origin GET URLs from Juice Shop's start page and scripts and imports them into ZAP before its spider (ADR 0104, ADR 0067 Decision 7). /rest/products/search?q=1 is extracted from main.js and confirmed for SQL injection (40018). minRequests 10000 is a conservative floor until measured across all four gate runners.",
+      "findings": [
+        "40018 /rest/products/search"
+      ],
+      "verdicts": {
+        "40018 /rest/products/search": "confirmed"
+      },
+      "minRequests": 10000
+    }
+  }
+}

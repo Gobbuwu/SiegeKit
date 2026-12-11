@@ -77,6 +77,13 @@ type URLOptions struct {
 	// RecordedGaps names the recorded requests over authz.MaxRecorded,
 	// not sent to the plugins that take them (ADR 0087).
 	RecordedGaps []report.Gap
+	// SeedURLs are same-origin GET URLs extracted from the app's start
+	// page and its scripts, shared across ZAP plugins when no HAR file
+	// is supplied (ADR 0104).
+	SeedURLs []string
+	// SeedGaps names extracted GET URLs over the shared URL list cap
+	// (ADR 0104).
+	SeedGaps []report.Gap
 	// Header is added to every request the plugins send to the target, by
 	// the host-side proxy, so it never enters a tool container (ADR 0070).
 	Header http.Header
@@ -111,6 +118,16 @@ func RunURL(ctx context.Context, run ActiveRunner, selected []*manifest.Manifest
 		mode = "deployed"
 	}
 	out := &report.Run{SiegeKitVersion: opt.Version, Target: opt.Target.String(), Mode: mode, Started: time.Now().UTC(), Environment: opt.Environment}
+	var seedDir string
+	if len(opt.SeedURLs) > 0 && slices.ContainsFunc(selected, func(m *manifest.Manifest) bool {
+		_, unavail := opt.Unavailable[m.ID]
+		return !unavail && SkipReason(m, opt.Deployed) == "" && UsesSeedURLs(m) && !(m.Run.Recorded && len(opt.Recorded) > 0)
+	}) {
+		seedDir, err = writeSeedURLs(work, opt.SeedURLs)
+		if err != nil {
+			return nil, fmt.Errorf("write shared URL list: %w", err)
+		}
+	}
 	var all []findings.Finding
 	org := newOriginRun(opt.OriginTest, opt.Deployed)
 	for _, m := range selected {
@@ -121,7 +138,7 @@ func RunURL(ctx context.Context, run ActiveRunner, selected []*manifest.Manifest
 			out.Plugins = append(out.Plugins, u.Result(m.ID, m.Family, m.Tool.Name, m.Tool.Version))
 			continue
 		}
-		f, fs := runActive(ctx, run, m, opt, org, work)
+		f, fs := runActive(ctx, run, m, opt, org, work, seedDir)
 		for i := range fs {
 			fs[i].Replay = nil // it can hold a session (ADR 0091)
 		}
@@ -160,7 +177,7 @@ func SkipCause(m *manifest.Manifest) report.Cause {
 	return report.CauseTargetMode
 }
 
-func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt URLOptions, org *originRun, work string) (*report.Finish, []findings.Finding) {
+func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt URLOptions, org *originRun, work, seedDir string) (*report.Finish, []findings.Finding) {
 	// The caller renders its reason from the finish's facts (ADR 0075,
 	// ADR 0077).
 	f := report.NewFinish(m.ID, m.Family, m.Tool.Name, m.Tool.Version)
@@ -229,14 +246,23 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		f.SetInput(fmt.Sprintf("%d recorded request(s) from %s", len(opt.Recorded), opt.RecordedFrom))
 		f.AddGaps(opt.RecordedGaps...)
 	}
+	seeded := !recorded && UsesSeedURLs(m) && len(opt.SeedURLs) > 0
+	if seeded {
+		fileMounts = append(fileMounts, sandbox.FileMount{Host: seedDir, Mount: URLListMount})
+		f.SetInput(fmt.Sprintf("%d GET URL(s) from the app's pages and scripts", len(opt.SeedURLs)))
+		f.AddGaps(opt.SeedGaps...)
+	}
 	cpus := min(m.Resources.CPUs, runtime.NumCPU())
 	u := opt.Target.String()
 	args := substituteURL(m.Run.Args, opt.Target, cpus, opt.Limits.Rate, specFile)
 	var configFile string
 	if m.Run.Config != nil {
 		c := configFor(m.Run.Config, u).(map[string]any)
-		if recorded {
-			c["jobs"] = withImport(c["jobs"].([]any))
+		switch {
+		case recorded:
+			c["jobs"] = withImport(c["jobs"].([]any), "har", RecordedMount+"/"+recordedFile)
+		case seeded:
+			c["jobs"] = withImport(c["jobs"].([]any), "url", URLListMount+"/"+urlListFile)
 		}
 		b, err := json.Marshal(c)
 		if err != nil {
@@ -417,16 +443,61 @@ const RecordedMount = manifest.RecordedMount
 
 const recordedFile = "requests.har"
 
-// withImport returns ZAP automation jobs with an "import" job for the
-// recorded requests before the first spider job, so the attack scan that
-// follows includes them.
-func withImport(jobs []any) []any {
-	imp := map[string]any{"type": "import", "parameters": map[string]any{"type": "har", "fileName": RecordedMount + "/" + recordedFile}}
+// URLListMount is where the shared URL list is mounted (ADR 0104).
+const URLListMount = manifest.URLListMount
+
+const urlListFile = "urls.txt"
+
+// UsesSeedURLs reports whether m is a ZAP plugin whose automation plan
+// has a spider job and can receive the shared URL list (ADR 0104).
+func UsesSeedURLs(m *manifest.Manifest) bool {
+	if m == nil || m.Tool == nil || m.Tool.Name != "zap" || m.Run == nil || m.Run.Config == nil {
+		return false
+	}
+	jobs, _ := m.Run.Config["jobs"].([]any)
+	return slices.ContainsFunc(jobs, func(j any) bool {
+		o, _ := j.(map[string]any)
+		return o["type"] == "spider"
+	})
+}
+
+// withImport returns ZAP automation jobs with an "import" job for kind
+// ("har" or "url") and file before the first spider job, so the spider
+// and attack scan that follow include them.
+func withImport(jobs []any, kind, file string) []any {
+	imp := map[string]any{"type": "import", "parameters": map[string]any{"type": kind, "fileName": file}}
 	i := slices.IndexFunc(jobs, func(j any) bool { o, _ := j.(map[string]any); return o["type"] == "spider" })
 	if i < 0 {
 		i = len(jobs) // not allowed by the manifest check
 	}
 	return slices.Concat(jobs[:i:i], []any{imp}, jobs[i:])
+}
+
+// writeSeedURLs writes urls as one URL per line into a new directory
+// under work and returns the directory, which is mounted read-only for
+// every ZAP plugin in the run (ADR 0104).
+func writeSeedURLs(work string, urls []string) (string, error) {
+	var b strings.Builder
+	for _, u := range urls {
+		if strings.ContainsAny(u, "\r\n") {
+			return "", fmt.Errorf("seed URL contains newline: %q", u)
+		}
+		b.WriteString(u)
+		b.WriteByte('\n')
+	}
+	dir, err := os.MkdirTemp(work, "seed-urls-")
+	if err != nil {
+		return "", err
+	}
+	// Read by the tool's user, which may differ from ours. The list holds
+	// same-origin GET URLs from the app's pages and scripts, no secrets.
+	if err := os.Chmod(dir, 0o755); err != nil { // #nosec G302 -- read by the tool's user; removed with the run directory
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(dir, urlListFile), []byte(b.String()), 0o644); err != nil { // #nosec G306 -- read by the tool's user; removed with the run directory
+		return "", err
+	}
+	return dir, nil
 }
 
 // writeRecorded writes the requests as a HAR 1.2 file into a new directory

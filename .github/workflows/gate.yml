@@ -482,6 +482,86 @@ jobs:
       - name: Gitea log
         if: failure()
         run: docker logs gitea 2>&1 | tail -50
+
+  zap-juice-shop:
+    # ADR 0104 (ADR 0067 Decision 7): zap and zap-active on OWASP Juice Shop
+    # v20.4.0 without --har, exercising the shared GET URL list extracted from
+    # Juice Shop's start page and scripts. /rest/products/search?q=1 is found
+    # from main.js without a browser recording and confirmed for SQLi (40018).
+    name: Shared ZAP URL list on Juice Shop (${{ matrix.engine }}${{ matrix.os == 'ubuntu-24.04-arm' && ', arm64' || '' }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [podman, docker]
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    env:
+      SIEGEKIT_ENGINE: ${{ matrix.engine }}
+      EXPECT_ENGINE: ${{ matrix.engine == 'podman' && 'podman rootless' || 'docker rootful' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Platform
+        run: test "$(uname -m)" = "${{ matrix.os == 'ubuntu-24.04-arm' && 'aarch64' || 'x86_64' }}"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build
+        # Static, because the relay runs this binary in Alpine (ADR 0021).
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
+      - name: Start Juice Shop
+        run: |
+          img=$(.github/gate/pull.sh docker bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b)
+          docker run -d --name juice-shop -p 127.0.0.1:3000:3000 "$img"
+          for i in $(seq 1 60); do
+            curl -sf -o /dev/null http://127.0.0.1:3000/ && exit 0
+            sleep 2
+          done
+          docker logs juice-shop
+          exit 1
+      - name: Scan
+        # --authorized-host stands for the owner's confirmation of the attack
+        # scan on this runner's own app (ADR 0005). No --har: zap and zap-active
+        # share the GET URL list extracted from the start page and scripts.
+        run: |
+          set +e
+          "$RUNNER_TEMP/siegekit" scan --yes --authorized-host 127.0.0.1 --no-save --report-dir "$RUNNER_TEMP/report" --only zap,zap-active http://127.0.0.1:3000/
+          code=$?
+          set -e
+          echo "exit code $code"
+          if [ "$code" -ne 0 ] && [ "$code" -ne 3 ]; then exit 1; fi
+          r="$RUNNER_TEMP/report/report.json"
+          jq -e --arg e "$EXPECT_ENGINE" '.environment.engine | (.name + (if .rootless then " rootless" else " rootful" end)) == $e' "$r"
+          jq '.plugins[] | {id, status, reason, input, requests, findings, usage, gaps}' "$r"
+          jq -e '[.plugins[] | select(.status == "ran" and .requests > 0 and (.input | test("^[1-9][0-9]* GET URL\\(s\\) from the app'\''s pages and scripts$")))] | map(.id) | sort == ["zap", "zap-active"]' "$r"
+          jq '[.findings[] | {ruleId, verdict, severity, uri: .location.uri}]' "$r"
+      - name: Known answers
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          go run ./internal/knownanswers/check -answers testdata/known-answers/juice-shop-no-har.json -report "$RUNNER_TEMP/report/report.json" -observed "$RUNNER_TEMP/observed.json"
+          code=$?
+          go run ./internal/report/checkledger -report "$RUNNER_TEMP/report/report.json" -ledger "$RUNNER_TEMP/report/ledger.json" || code=1
+          set -e
+          echo "::group::Answer of this run"
+          cat "$RUNNER_TEMP/observed.json"
+          echo "::endgroup::"
+          exit $code
+      - name: Upload failure artifacts
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zap-juice-shop-failure-${{ matrix.engine }}-${{ matrix.os }}
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/observed.json
+            ${{ runner.temp }}/report/report.json
+      - name: Juice Shop log
+        if: failure()
+        run: docker logs juice-shop 2>&1 | tail -50
   headers:
     # ADR 0070 (issue #87): the same scan as the web job, with Juice Shop
     # behind a stand-in for Vercel Authentication (.github/gate/headers):
