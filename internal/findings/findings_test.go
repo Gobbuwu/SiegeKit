@@ -84,7 +84,7 @@ func TestDedupeKeepsDistinctAdvisories(t *testing.T) {
 }
 
 func TestRedactCredentials(t *testing.T) {
-	for _, cwe := range []string{"CWE-256", "CWE-259", "CWE-321", "CWE-522", "CWE-532", "CWE-798"} {
+	for _, cwe := range []string{"CWE-256", "CWE-259", "CWE-321", "CWE-522", "CWE-523", "CWE-532", "CWE-798"} {
 		f := Finding{RuleID: "B105", Family: "sast", CWEs: []string{cwe},
 			Message: "Possible hardcoded password: 'ghp_abcdefghijklmnop' and \"hunter22\"", Snippet: `TOKEN = "ghp_abcdefghijklmnop"`}
 		f.RedactCredentials()
@@ -96,6 +96,19 @@ func TestRedactCredentials(t *testing.T) {
 		}
 		if f.Message != "Possible hardcoded password: 'ghp_****************' and \"hunt****\"" {
 			t.Errorf("%s: message %q", cwe, f.Message)
+		}
+	}
+	for name, msg := range map[string]string{
+		"escaped double quote": `Detected secret "{\"api_key\":\"SUPER_SECRET_12345\", \"u\":\"%s\"}" logged`,
+		"escaped single quote": `Detected secret 'it\'s SUPER_SECRET_12345' logged`,
+		"triple double quote":  "Detected secret \"\"\"api_key=\nSUPER_SECRET_12345 %s\"\"\" logged",
+		"triple single quote":  "Detected secret '''token=\nSUPER_SECRET_12345 %s''' logged",
+		"multiline backtick":   "Detected secret `token=\nSUPER_SECRET_12345` logged",
+	} {
+		f := Finding{RuleID: "python-logger-credential-disclosure", Family: "sast", CWEs: []string{"CWE-532"}, Message: msg, Snippet: "logger.info(...)"}
+		f.RedactCredentials()
+		if strings.Contains(f.Message+f.Snippet, "SUPER_SECRET_12345") {
+			t.Errorf("%s: secret leaked in %+v", name, f)
 		}
 	}
 	other := Finding{RuleID: "B602", Family: "sast", CWEs: []string{"CWE-78"}, Message: "call 'sh'", Snippet: "x"}

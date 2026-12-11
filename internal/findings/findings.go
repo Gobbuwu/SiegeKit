@@ -391,11 +391,11 @@ func MaskSecret(s string) string {
 }
 
 // credentialCWEs are weaknesses whose findings quote a credential: hard-coded
-// passwords and keys, plaintext or unprotected credentials, and credential
-// disclosure in logs.
-var credentialCWEs = map[string]bool{"CWE-256": true, "CWE-259": true, "CWE-321": true, "CWE-522": true, "CWE-532": true, "CWE-798": true}
+// passwords and keys, plaintext or unprotected credentials/transport, and
+// credential disclosure in logs.
+var credentialCWEs = map[string]bool{"CWE-256": true, "CWE-259": true, "CWE-321": true, "CWE-522": true, "CWE-523": true, "CWE-532": true, "CWE-798": true}
 
-var reQuoted = regexp.MustCompile(`'[^'\n]*'|"[^"\n]*"|` + "`[^`\\n]*`")
+var reQuoted = regexp.MustCompile(`"""(?:\\[\s\S]|[^\\])*?"""|'''(?:\\[\s\S]|[^\\])*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|` + "`[^`]*`")
 
 // RedactCredentials removes credential values from findings about
 // credentials, whichever tool reported them (ADR 0007, threat model T9).
@@ -416,7 +416,11 @@ func (f *Finding) RedactCredentials() {
 	}
 	f.Message = reQuoted.ReplaceAllStringFunc(f.Message, func(q string) string {
 		r := []rune(q)
-		return string(r[0]) + MaskSecret(string(r[1:len(r)-1])) + string(r[len(r)-1])
+		delim := 1
+		if len(r) >= 6 && (strings.HasPrefix(q, `"""`) || strings.HasPrefix(q, `'''`)) {
+			delim = 3
+		}
+		return string(r[:delim]) + MaskSecret(string(r[delim:len(r)-delim])) + string(r[len(r)-delim:])
 	})
 }
 

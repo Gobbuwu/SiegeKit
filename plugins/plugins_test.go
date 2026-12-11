@@ -409,12 +409,9 @@ func checkOpengrepCommunity(t *testing.T, m *manifest.Manifest) {
 		"--exclude-rule check-rails-secret-yaml",
 		"--exclude-rule check-rails-session-secret-handling",
 		"--exclude-rule check-secrets",
-		"--exclude-rule jwt-python-hardcoded-secret",
-		"--exclude-rule ruby-jwt-hardcoded-secret",
-		"--exclude-rule jwt-scala-hardcode",
-		"--exclude-rule scala-jwt-hardcoded-secret",
 		"--exclude-rule avoid_hardcoded_config_SECRET_KEY",
 		"--exclude-rule swift-user-defaults",
+		"--exclude-rule reqwest-set-sensitive",
 		"/siegekit/files/opengrep-rules/opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa/generic/nginx",
 		"/siegekit/files/opengrep-rules/opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa/php",
 		"/siegekit/files/opengrep-rules/opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa/c",
@@ -424,7 +421,7 @@ func checkOpengrepCommunity(t *testing.T, m *manifest.Manifest) {
 			t.Errorf("%s: args lack %q", m.ID, want)
 		}
 	}
-	for _, bad := range []string{"/apex", "/elixir", "/yaml/", "/generic/secrets", "/generic/hugo", "/ai", "/dockerfile", "/generic/bicep", "/generic/ci", "/generic/dockerfile", "/json", "/terraform"} {
+	for _, bad := range []string{"/apex", "/elixir", "/yaml/", "/generic/secrets", "/generic/hugo", "/ai", "/dockerfile", "/generic/bicep", "/generic/ci", "/generic/dockerfile", "/json", "/terraform", "jwt-python-hardcoded-secret", "ruby-jwt-hardcoded-secret", "jwt-scala-hardcode", "scala-jwt-hardcoded-secret"} {
 		if strings.Contains(args, bad) {
 			t.Errorf("%s: args must not include %q", m.ID, bad)
 		}
