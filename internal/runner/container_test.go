@@ -213,9 +213,17 @@ func TestOpengrepCommunityFindsPlantedIssues(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := t.TempDir()
+	// Synthetic secret values assembled at runtime so the test file itself
+	// triggers no secret scanner; used to assert T9 non-leakage on excluded
+	// secret rules in opengrep-community.
+	k8sSecret := "k8s-secret-" + strings.Repeat("Z9y8X7", 3)
+	awsSecret := "aws-secret-" + strings.Repeat("Q1w2E3", 3)
 	for name, body := range map[string]string{
-		"cmd.php": "<?php\n$c = $_GET['cmd'];\nsystem($c);\n?>\n",
-		"buf.c":   "#include <stdio.h>\nvoid read_in(char *buf) { gets(buf); }\n",
+		"cmd.php":        "<?php\n$c = $_GET['cmd'];\nsystem($c);\n?>\n",
+		"buf.c":          "#include <stdio.h>\nvoid read_in(char *buf) { gets(buf); }\n",
+		"k8s-secret.yml": "apiVersion: v1\nkind: Secret\nmetadata:\n  name: app\ndata:\n  token: " + k8sSecret + "\n",
+		"lambda.tf":      "resource \"aws_lambda_function\" \"fn\" {\n  environment {\n    variables = {\n      AWS_SECRET_ACCESS_KEY = \"" + awsSecret + "\"\n    }\n  }\n}\n",
+		"README.md":      "# Notes\nUses claude and openai documentation.\n",
 	} {
 		if err := os.WriteFile(filepath.Join(target, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)
@@ -244,6 +252,12 @@ func TestOpengrepCommunityFindsPlantedIssues(t *testing.T) {
 	var phpExec, cGets bool
 	for _, f := range r.Findings {
 		t.Logf("%s %s %s:%d", f.Severity, f.RuleID, f.Location.URI, f.Location.StartLine)
+		if strings.Contains(f.Snippet+f.Message, k8sSecret) || strings.Contains(f.Snippet+f.Message, awsSecret) {
+			t.Errorf("unmasked secret leaked in finding %+v", f)
+		}
+		if f.Location.URI == "README.md" {
+			t.Errorf("unexpected non-security finding on README.md: %+v", f)
+		}
 		switch {
 		case f.Sources[0].Plugin == "opengrep-community" && f.Location.URI == "cmd.php" && f.RuleID == "exec-use":
 			phpExec = true

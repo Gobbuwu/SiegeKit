@@ -388,6 +388,13 @@ func checkOpengrepCommunity(t *testing.T, m *manifest.Manifest) {
 		"--disable-version-check",
 		"--no-git-ignore",
 		"--no-rewrite-rule-ids",
+		"--exclude-rule secrets-in-config-file",
+		"--exclude-rule check-rails-secret-yaml",
+		"--exclude-rule check-rails-session-secret-handling",
+		"--exclude-rule check-secrets",
+		"--exclude-rule aws-lambda-environment-credentials",
+		"--exclude-rule rds-insecure-password-storage-in-source-code",
+		"--exclude-rule secret-in-build-arg",
 		"/siegekit/files/opengrep-rules/opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa/generic/nginx",
 		"/siegekit/files/opengrep-rules/opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa/php",
 		"/siegekit/files/opengrep-rules/opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa/c",
@@ -397,7 +404,7 @@ func checkOpengrepCommunity(t *testing.T, m *manifest.Manifest) {
 			t.Errorf("%s: args lack %q", m.ID, want)
 		}
 	}
-	for _, bad := range []string{"/apex", "/elixir", "/yaml/semgrep", "/generic/secrets"} {
+	for _, bad := range []string{"/apex", "/elixir", "/yaml/semgrep", "/generic/secrets", "/ai"} {
 		if strings.Contains(args, bad) {
 			t.Errorf("%s: args must not include %q", m.ID, bad)
 		}
