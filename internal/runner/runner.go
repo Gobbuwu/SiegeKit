@@ -820,7 +820,25 @@ func parseReport(path string, m *manifest.Manifest, suppressed *int, rc reportCo
 		if err != nil {
 			return nil, reportMeta{}, err
 		}
-		return res.Findings, reportMeta{schemathesis: &res}, nil
+		var skipped []schemathesis.SkippedOperation
+		var junitProblem string
+		if res.Complete && res.Skipped > 0 {
+			if jf := schemathesisJUnitFile(m); jf != "" {
+				jFile, jErr := openOutput(filepath.Join(filepath.Dir(path), jf))
+				if jErr != nil {
+					junitProblem = "could not read Schemathesis's JUnit report: " + jErr.Error()
+				} else {
+					defer jFile.Close()
+					ops, rErr := schemathesis.ReadJUnitSkipped(jFile, rc.BasePath, rc.BaseKnown)
+					if rErr != nil {
+						junitProblem = "could not read Schemathesis's JUnit report: " + rErr.Error()
+					} else {
+						skipped = ops
+					}
+				}
+			}
+		}
+		return res.Findings, reportMeta{schemathesis: &res, schemathesisSkipped: skipped, schemathesisProblem: junitProblem}, nil
 	}
 	if m.Output.Parser == "bandit-json" {
 		fs, errs, err := bandit.Parse(f, bandit.Options{Plugin: m.ID, Family: m.Family, MountPath: mount, Suppressed: suppressed})

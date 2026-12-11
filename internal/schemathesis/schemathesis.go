@@ -26,9 +26,10 @@ type report struct {
 	Complete   *bool  `json:"complete"`
 	StopReason string `json:"stop_reason"`
 	Operations *struct {
-		Selected int `json:"selected"`
-		Tested   int `json:"tested"`
-		Skipped  int `json:"skipped"`
+		Selected    int      `json:"selected"`
+		Tested      int      `json:"tested"`
+		Skipped     int      `json:"skipped"`
+		SkipReasons []string `json:"skip_reasons"`
 	} `json:"operations"`
 	Failures *[]failure `json:"failures"`
 	Errors   []struct {
@@ -74,12 +75,13 @@ func Severity(code string) findings.Severity {
 // Result holds both the findings and the completion counters of a
 // Schemathesis JSON report (ADR 0067, ADR 0102).
 type Result struct {
-	Findings   []findings.Finding
-	Complete   bool
-	StopReason string
-	Selected   int
-	Tested     int
-	Skipped    int
+	Findings    []findings.Finding
+	Complete    bool
+	StopReason  string
+	Selected    int
+	Tested      int
+	Skipped     int
+	SkipReasons []string
 }
 
 // Parse reads a Schemathesis JSON report and returns its findings together
@@ -163,13 +165,23 @@ func Parse(r io.Reader, opt Options) (Result, error) {
 		f.ComputeFingerprint()
 		out = append(out, f)
 	}
+	var skipReasons []string
+	for _, sr := range rep.Operations.SkipReasons {
+		if len(skipReasons) >= 50 {
+			break
+		}
+		if c := clean(strings.TrimSpace(sr)); c != "" && !slices.Contains(skipReasons, c) {
+			skipReasons = append(skipReasons, c)
+		}
+	}
 	return Result{
-		Findings:   out,
-		Complete:   *rep.Complete,
-		StopReason: clean(rep.StopReason),
-		Selected:   rep.Operations.Selected,
-		Tested:     rep.Operations.Tested,
-		Skipped:    rep.Operations.Skipped,
+		Findings:    out,
+		Complete:    *rep.Complete,
+		StopReason:  clean(rep.StopReason),
+		Selected:    rep.Operations.Selected,
+		Tested:      rep.Operations.Tested,
+		Skipped:     rep.Operations.Skipped,
+		SkipReasons: skipReasons,
 	}, nil
 }
 

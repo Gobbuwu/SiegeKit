@@ -25,8 +25,10 @@ import (
 // reportMeta carries parser-extracted completeness metadata alongside findings
 // without coupling parser packages to internal/report (ADR 0102).
 type reportMeta struct {
-	banditErrors []bandit.ParseError
-	schemathesis *schemathesis.Result
+	banditErrors        []bandit.ParseError
+	schemathesis        *schemathesis.Result
+	schemathesisSkipped []schemathesis.SkippedOperation
+	schemathesisProblem string
 }
 
 func addBanditGaps(f *report.Finish, errs []bandit.ParseError) {
@@ -50,6 +52,47 @@ func addTrivyGaps(f *report.Finish, errs []trivy.ParseError) {
 func addGitleaksGaps(f *report.Finish, skipped []gitleaks.Skipped) {
 	for _, s := range skipped {
 		f.AddGaps(report.GapsAt(gitleaksGapCause(s.Kind), s.Detail, s.Path)...)
+	}
+}
+
+func addNucleiTemplateGaps(f *report.Finish, st nuclei.Stats) {
+	if st.RuntimeErrorTemplates > 0 {
+		f.AddGap(report.Gap{
+			Cause:  report.GapNotRun,
+			Path:   fmt.Sprintf("%d template(s)", st.RuntimeErrorTemplates),
+			Detail: "template failed at runtime (Nuclei names no template ID)",
+		})
+	}
+	if st.SyntaxErrorTemplates > 0 {
+		f.AddGap(report.Gap{
+			Cause:  report.GapNotRun,
+			Path:   fmt.Sprintf("%d template(s)", st.SyntaxErrorTemplates),
+			Detail: "template syntax error (Nuclei names no template ID)",
+		})
+	}
+}
+
+func addZAPGaps(f *report.Finish, zst zap.Status) {
+	for _, r := range zst.SkippedRules {
+		path := fmt.Sprintf("rule %d", r.ID)
+		if r.Name != "" {
+			path = fmt.Sprintf("rule %d (%s)", r.ID, r.Name)
+		}
+		f.AddGap(report.Gap{Cause: report.GapNotRun, Path: path, Detail: r.Reason})
+	}
+	if zst.ReqBodyTooBig > 0 {
+		f.AddGap(report.Gap{
+			Cause:  report.GapTooLarge,
+			Path:   "oversized request body(s)",
+			Detail: fmt.Sprintf("ZAP skipped %d passive rule check(s) over its body size limit", zst.ReqBodyTooBig),
+		})
+	}
+	if zst.RespBodyTooBig > 0 {
+		f.AddGap(report.Gap{
+			Cause:  report.GapTooLarge,
+			Path:   "oversized response body(s)",
+			Detail: fmt.Sprintf("ZAP skipped %d passive rule check(s) over its body size limit", zst.RespBodyTooBig),
+		})
 	}
 }
 
@@ -266,6 +309,27 @@ func checkGitHistoryCount(ctx context.Context, ex Executor, image, targetDir, wo
 	return false, "", nil
 }
 
+// schemathesisJUnitFile returns the companion JUnit report filename inside
+// {outdir} when m configures --report-junit-path, or "" otherwise.
+func schemathesisJUnitFile(m *manifest.Manifest) string {
+	if m.Run == nil {
+		return ""
+	}
+	const prefix = "{outdir}/"
+	for i, a := range m.Run.Args {
+		var val string
+		if a == "--report-junit-path" && i+1 < len(m.Run.Args) {
+			val = m.Run.Args[i+1]
+		} else if after, ok := strings.CutPrefix(a, "--report-junit-path="); ok {
+			val = after
+		}
+		if name, ok := strings.CutPrefix(val, prefix); ok && name != "" && !strings.ContainsAny(name, `/\`) && name != "." && name != ".." {
+			return name
+		}
+	}
+	return ""
+}
+
 // zapHasStatsReport reports whether m's ZAP Automation Framework plan writes
 // zap-stats.json via traditional-json-plus.
 func zapHasStatsReport(m *manifest.Manifest) bool {
@@ -339,7 +403,23 @@ func applyActiveCompleteness(f *report.Finish, m *manifest.Manifest, outDir stri
 				return true, reason
 			}
 			f.Ran(found)
-			if st.Skipped == 0 && st.Tested == st.Selected && st.Selected > 0 {
+			for _, op := range meta.schemathesisSkipped {
+				detail := op.Method
+				if op.Reason != "" {
+					detail += " (" + op.Reason + ")"
+				}
+				f.AddGap(report.URLGap(report.GapNotRun, op.Path, detail))
+			}
+			if rem := st.Skipped - len(meta.schemathesisSkipped); rem > 0 {
+				f.AddGap(report.Gap{
+					Cause:  report.GapNotRun,
+					Path:   fmt.Sprintf("%d operation(s)", rem),
+					Detail: strings.Join(st.SkipReasons, "; "),
+				})
+			}
+			if meta.schemathesisProblem != "" {
+				f.Problem(meta.schemathesisProblem)
+			} else if st.Skipped == 0 && st.Tested == st.Selected && st.Selected > 0 {
 				f.MarkComplete()
 			}
 			return false, ""
@@ -379,6 +459,7 @@ func applyActiveCompleteness(f *report.Finish, m *manifest.Manifest, outDir stri
 			f.Problem("could not read Nuclei's statistics log: " + err.Error())
 			return false, ""
 		}
+		addNucleiTemplateGaps(f, st)
 		if st.TargetUnresponsive {
 			reason := "Nuclei stopped testing the target after repeated request failures"
 			f.Stop(report.StopTargetStopped, reason)
@@ -428,6 +509,7 @@ func applyActiveCompleteness(f *report.Finish, m *manifest.Manifest, outDir stri
 			f.Problem("could not read ZAP's statistics report: " + err.Error())
 			return false, ""
 		}
+		addZAPGaps(f, zst)
 		if zst.Stopped {
 			f.Stop(report.StopToolLimit, zst.Reason)
 			f.Keep(found)

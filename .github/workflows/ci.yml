@@ -110,6 +110,7 @@ jobs:
           go test -run='^$' -fuzz='^FuzzZAPStats$' -fuzztime=30s ./internal/zap
           go test -run='^$' -fuzz='^FuzzFFUF$' -fuzztime=30s ./internal/ffuf
           go test -run='^$' -fuzz='^FuzzSchemathesis$' -fuzztime=30s ./internal/schemathesis
+          go test -run='^$' -fuzz='^FuzzSchemathesisJUnit$' -fuzztime=30s ./internal/schemathesis
           go test -run='^$' -fuzz='^FuzzCheck$' -fuzztime=30s ./internal/openapi
           go test -run='^$' -fuzz='^FuzzBasePath$' -fuzztime=30s ./internal/openapi
           go test -run='^$' -fuzz='^FuzzLogin$' -fuzztime=30s ./internal/login

@@ -115,6 +115,9 @@ func checkNuclei(t *testing.T, m *manifest.Manifest) {
 	if m.Output.StderrFile != "nuclei-stats.txt" {
 		t.Errorf("%s: output.stderrFile = %q, want nuclei-stats.txt", m.ID, m.Output.StderrFile)
 	}
+	if m.Resources.MemoryMiB < 2256 {
+		t.Errorf("%s: resources.memoryMiB = %d, want at least 2256 (1.5x 1.44 GB measured peak, ADR 0067)", m.ID, m.Resources.MemoryMiB)
+	}
 	excluded := ""
 	for i, a := range m.Run.Args {
 		if a == "-etags" && i+1 < len(m.Run.Args) {
@@ -172,7 +175,7 @@ func checkFFUF(t *testing.T, m *manifest.Manifest) {
 func checkSchemathesis(t *testing.T, m *manifest.Manifest) {
 	t.Helper()
 	args := strings.Join(m.Run.Args, " ")
-	for _, want := range []string{"run {openapi} ", "--origin {target-origin}", "--proxy http://127.0.0.1:" + strconv.Itoa(sandbox.RelayPort), "--rate-limit {ratelimit}/s", "--report json", "--report-json-path {outdir}/" + m.Output.File} {
+	for _, want := range []string{"run {openapi} ", "--origin {target-origin}", "--proxy http://127.0.0.1:" + strconv.Itoa(sandbox.RelayPort), "--rate-limit {ratelimit}/s", "--report json", "--report-json-path {outdir}/" + m.Output.File, "--report-junit-path {outdir}/schemathesis-junit.xml"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("%s: args lack %q", m.ID, want)
 		}
