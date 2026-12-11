@@ -391,8 +391,9 @@ func MaskSecret(s string) string {
 }
 
 // credentialCWEs are weaknesses whose findings quote a credential: hard-coded
-// passwords and keys, and plaintext storage of passwords.
-var credentialCWEs = map[string]bool{"CWE-259": true, "CWE-321": true, "CWE-798": true, "CWE-256": true}
+// passwords and keys, plaintext or unprotected credentials, and credential
+// disclosure in logs.
+var credentialCWEs = map[string]bool{"CWE-256": true, "CWE-259": true, "CWE-321": true, "CWE-522": true, "CWE-532": true, "CWE-798": true}
 
 var reQuoted = regexp.MustCompile(`'[^'\n]*'|"[^"\n]*"|` + "`[^`\\n]*`")
 

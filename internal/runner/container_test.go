@@ -220,12 +220,15 @@ func TestOpengrepCommunityFindsPlantedIssues(t *testing.T) {
 	awsSecret := "aws-secret-" + strings.Repeat("Q1w2E3", 3)
 	jwtSecret := "jwt-secret-" + strings.Repeat("M4n5B6", 3)
 	flaskSecret := "flask-secret-" + strings.Repeat("P7q8R9", 3)
+	logSecret := "log-secret-" + strings.Repeat("K2m3N4", 3)
+	swiftSecret := "swift-secret-" + strings.Repeat("V5w6Y7", 3)
 	for name, body := range map[string]string{
 		"cmd.php":                           "<?php\n$c = $_GET['cmd'];\nsystem($c);\n?>\n",
 		"buf.c":                             "#include <stdio.h>\nvoid read_in(char *buf) { gets(buf); }\n",
 		"config/initializers/secret_tok.rb": "Rails.application.config.secret_key_base = \"" + railsSecret + "\"\npassword = \"" + railsSecret + "\"\n",
 		"lambda.tf":                         "resource \"aws_lambda_function\" \"fn\" {\n  environment {\n    variables = {\n      AWS_SECRET_ACCESS_KEY = \"" + awsSecret + "\"\n    }\n  }\n}\n",
-		"app.py":                            "import jwt\nfrom flask import Flask\napp = Flask(__name__)\napp.config['SECRET_KEY'] = '" + flaskSecret + "'\njwt.encode({'a': 1}, '" + jwtSecret + "', algorithm='HS256')\n",
+		"app.py":                            "import jwt\nimport logging\nfrom flask import Flask\napp = Flask(__name__)\napp.config['SECRET_KEY'] = '" + flaskSecret + "'\nlogger = logging.getLogger(__name__)\nlogger.info('api_key=%s', '" + logSecret + "')\ndef tok(u):\n    return jwt.encode(u, '" + jwtSecret + "', algorithm='HS256')\n",
+		"Store.swift":                       "import Foundation\nUserDefaults.standard.set(\"" + swiftSecret + "\", forKey: \"apiKey\")\n",
 		"README.md":                         "# Notes\nUses claude and openai documentation.\n",
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(target, name)), 0o755); err != nil {
@@ -258,7 +261,7 @@ func TestOpengrepCommunityFindsPlantedIssues(t *testing.T) {
 	var phpExec, cGets bool
 	for _, f := range r.Findings {
 		t.Logf("%s %s %s:%d", f.Severity, f.RuleID, f.Location.URI, f.Location.StartLine)
-		for _, secret := range []string{railsSecret, awsSecret, jwtSecret, flaskSecret} {
+		for _, secret := range []string{railsSecret, awsSecret, jwtSecret, flaskSecret, logSecret, swiftSecret} {
 			if strings.Contains(f.Snippet+f.Message, secret) {
 				t.Errorf("unmasked secret leaked in finding %+v", f)
 			}
@@ -276,8 +279,8 @@ func TestOpengrepCommunityFindsPlantedIssues(t *testing.T) {
 	if !phpExec || !cGets {
 		t.Errorf("planted opengrep-community issues not found: phpExec=%v cGets=%v", phpExec, cGets)
 	}
-	if r.Languages == nil || !slices.Equal(r.Languages.Analyzed, []string{"C", "PHP", "Python", "Ruby"}) {
-		t.Errorf("Languages = %+v, want Analyzed=[C PHP Python Ruby]", r.Languages)
+	if r.Languages == nil || !slices.Equal(r.Languages.Analyzed, []string{"C", "PHP", "Python", "Ruby", "Swift"}) {
+		t.Errorf("Languages = %+v, want Analyzed=[C PHP Python Ruby Swift]", r.Languages)
 	}
 }
 

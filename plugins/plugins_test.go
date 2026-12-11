@@ -376,12 +376,12 @@ func checkOpengrepCommunity(t *testing.T, m *manifest.Manifest) {
 			t.Errorf("%s: env %s = %q, want %q", m.ID, k, m.Run.Env[k], want)
 		}
 	}
-	for _, wantExt := range []string{"*.gradle", "*.conf", "*.yaml", "*.yml"} {
+	for _, wantExt := range []string{"*.gradle", "*.conf"} {
 		if !slices.Contains(m.AppliesTo, wantExt) {
 			t.Errorf("%s: appliesTo missing %q", m.ID, wantExt)
 		}
 	}
-	for _, badExt := range []string{"*.cc", "*.cpp", "*.cxx", "*.hpp", "*.hh", "*.dart", "*.json", "*.tf", "*.bicep", "Dockerfile", "Dockerfile.*"} {
+	for _, badExt := range []string{"*.cc", "*.cpp", "*.cxx", "*.hpp", "*.hh", "*.dart", "*.json", "*.tf", "*.bicep", "*.yaml", "*.yml", "Dockerfile", "Dockerfile.*"} {
 		if slices.Contains(m.AppliesTo, badExt) {
 			t.Errorf("%s: appliesTo must not claim unsupported or IaC pattern %q", m.ID, badExt)
 		}
@@ -414,6 +414,7 @@ func checkOpengrepCommunity(t *testing.T, m *manifest.Manifest) {
 		"--exclude-rule jwt-scala-hardcode",
 		"--exclude-rule scala-jwt-hardcoded-secret",
 		"--exclude-rule avoid_hardcoded_config_SECRET_KEY",
+		"--exclude-rule swift-user-defaults",
 		"/siegekit/files/opengrep-rules/opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa/generic/nginx",
 		"/siegekit/files/opengrep-rules/opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa/php",
 		"/siegekit/files/opengrep-rules/opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa/c",
@@ -423,7 +424,7 @@ func checkOpengrepCommunity(t *testing.T, m *manifest.Manifest) {
 			t.Errorf("%s: args lack %q", m.ID, want)
 		}
 	}
-	for _, bad := range []string{"/apex", "/elixir", "/yaml/", "/generic/secrets", "/ai", "/dockerfile", "/generic/bicep", "/generic/ci", "/generic/dockerfile", "/json", "/terraform"} {
+	for _, bad := range []string{"/apex", "/elixir", "/yaml/", "/generic/secrets", "/generic/hugo", "/ai", "/dockerfile", "/generic/bicep", "/generic/ci", "/generic/dockerfile", "/json", "/terraform"} {
 		if strings.Contains(args, bad) {
 			t.Errorf("%s: args must not include %q", m.ID, bad)
 		}

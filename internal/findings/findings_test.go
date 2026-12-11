@@ -84,14 +84,19 @@ func TestDedupeKeepsDistinctAdvisories(t *testing.T) {
 }
 
 func TestRedactCredentials(t *testing.T) {
-	f := Finding{RuleID: "B105", Family: "sast", CWEs: []string{"CWE-259"},
-		Message: "Possible hardcoded password: 'ghp_abcdefghijklmnop' and \"hunter22\"", Snippet: `TOKEN = "ghp_abcdefghijklmnop"`}
-	f.RedactCredentials()
-	if strings.Contains(f.Message+f.Snippet, "efghij") || strings.Contains(f.Message, "hunter22") {
-		t.Fatalf("credential kept: %+v", f)
-	}
-	if f.Message != "Possible hardcoded password: 'ghp_****************' and \"hunt****\"" {
-		t.Errorf("message %q", f.Message)
+	for _, cwe := range []string{"CWE-256", "CWE-259", "CWE-321", "CWE-522", "CWE-532", "CWE-798"} {
+		f := Finding{RuleID: "B105", Family: "sast", CWEs: []string{cwe},
+			Message: "Possible hardcoded password: 'ghp_abcdefghijklmnop' and \"hunter22\"", Snippet: `TOKEN = "ghp_abcdefghijklmnop"`}
+		f.RedactCredentials()
+		if strings.Contains(f.Message+f.Snippet, "efghij") || strings.Contains(f.Message, "hunter22") {
+			t.Fatalf("%s: credential kept: %+v", cwe, f)
+		}
+		if f.Snippet != "[snippet removed: it may contain a credential]" {
+			t.Errorf("%s: snippet %q", cwe, f.Snippet)
+		}
+		if f.Message != "Possible hardcoded password: 'ghp_****************' and \"hunt****\"" {
+			t.Errorf("%s: message %q", cwe, f.Message)
+		}
 	}
 	other := Finding{RuleID: "B602", Family: "sast", CWEs: []string{"CWE-78"}, Message: "call 'sh'", Snippet: "x"}
 	other.RedactCredentials()
