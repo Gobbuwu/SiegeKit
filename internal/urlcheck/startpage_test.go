@@ -3,6 +3,8 @@ package urlcheck
 import (
 	"context"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -188,4 +190,53 @@ func TestNamedPagesAreRead(t *testing.T) {
 	if want := []string{"http://localhost:3000/login", "http://localhost:3000/forgot"}; !slices.Equal(got, want) {
 		t.Errorf("named %v, want %v", got, want)
 	}
+}
+
+// TestServedSecretsCompletenessAndGapPaths checks ADR 0087 decision 4 and
+// ADR 0102: served-secrets stays not-proven even when Gitleaks finishes with
+// no gaps (including when linked fetches failed), and any file Gitleaks skips
+// is mapped from its temp name back to its URL path for reports and ledger.json.
+func TestServedSecretsCompletenessAndGapPaths(t *testing.T) {
+	t.Run("clean run and failed linked fetches stay not-proven", func(t *testing.T) {
+		for _, failed := range []int{0, 2} {
+			res := served.Result{
+				Files:  []served.File{{Name: "001-page.html", URL: "http://localhost:3000/", Kind: served.Page}},
+				Failed: failed,
+			}
+			s := newScan(t, Inputs{}, Deps{Collect: collect(res, nil, nil)}, served.ID)
+			gitleaks(t, s, noLeaks)
+			o := run(t, s)
+			p := o.get(t, served.ID)
+			if p.Status() != report.Ran || p.Completeness() != report.NotProven {
+				t.Errorf("failed=%d: status=%s completeness=%q, want ran/not-proven", failed, p.Status(), p.Completeness())
+			}
+		}
+	})
+	t.Run("binary-skipped served script maps to URL path", func(t *testing.T) {
+		res := served.Result{Files: []served.File{
+			{Name: "001-page.html", URL: "http://localhost:3000/", Kind: served.Page},
+			{Name: "002-script.js", URL: "http://localhost:3000/assets/app.js?v=1", Kind: served.Script},
+		}}
+		s := newScan(t, Inputs{}, Deps{Collect: collect(res, nil, nil)}, served.ID)
+		gitleaksStops(t, s, noLeaks, &sandbox.Result{Status: sandbox.Completed})
+		inner := s.Executor
+		s.Executor = execFunc(func(ctx context.Context, sp sandbox.Spec) (*sandbox.Result, error) {
+			r, err := inner.Run(ctx, sp)
+			if err != nil {
+				return r, err
+			}
+			log := "10:00AM DBG skipping binary file mime_type=application/gzip path=/target/002-script.js\n"
+			return r, os.WriteFile(filepath.Join(sp.OutDir, "gitleaks-log.txt"), []byte(log), 0o644)
+		})
+		o := run(t, s)
+		p := o.get(t, served.ID)
+		want := []report.Gap{{Cause: report.GapBinary, Path: "/assets/app.js", Detail: "application/gzip"}}
+		if p.Status() != report.Ran || p.Completeness() != report.WithGaps || !slices.Equal(p.Gaps(), want) {
+			t.Fatalf("status=%s comp=%q gaps=%+v, want %+v", p.Status(), p.Completeness(), p.Gaps(), want)
+		}
+		l := report.BuildLedger(&report.Run{Target: "http://localhost:3000", Plugins: []report.PluginResult{p}}, "http://localhost:3000", nil)
+		if errs := report.ValidateLedger(&report.Run{Target: "http://localhost:3000", Plugins: []report.PluginResult{p}}, l); len(errs) > 0 {
+			t.Fatalf("ValidateLedger errors: %v", errs)
+		}
+	})
 }

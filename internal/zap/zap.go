@@ -52,8 +52,8 @@ type statsDoc struct {
 }
 
 var (
-	reJobTerminated = regexp.MustCompile(`Job\s+([A-Za-z0-9_-]+)\s+terminated`)
-	reJobFinished   = regexp.MustCompile(`Job\s+([A-Za-z0-9_-]+)\s+finished,\s+time taken:\s+(\d{2}):(\d{2}):(\d{2})`)
+	reJobTerminated = regexp.MustCompile(`Job\s+([A-Za-z0-9_-]{1,64})\s+terminated`)
+	reJobFinished   = regexp.MustCompile(`Job\s+([A-Za-z0-9_-]{1,64})\s+finished,\s+time taken:\s+(\d{2}):(\d{2}):(\d{2})`)
 )
 
 // ReadStatus parses ZAP's zap-stats.json (required) and zap-out.txt (optional)

@@ -16,7 +16,7 @@ public-maps: looking for served API specs and source maps.
 Of these, 0 confirmed by SiegeKit's own checks, 1 to check by hand, and 0 reported by a tool and not checked again by SiegeKit.
 Route coverage ledger (ledger.json): 2 route(s) (1 finding, 0 inconclusive, 0 refuted, 1 tested, 0 untested).
 
-  served-secrets       ran        0 finding(s) (tested from the start page http://localhost:3000/, the pages it links and their files) (result: scanned 1 file(s): 1 page) (1 request(s) answered by the target, 0 refused by SiegeKit)
+  served-secrets       ran        0 finding(s) (tested from the start page http://localhost:3000/, the pages it links and their files) (result: scanned 1 file(s): 1 page) (not proven complete) (1 request(s) answered by the target, 0 refused by SiegeKit)
   public-maps          ran        1 finding(s) (tested from 11 spec path(s) on http://localhost:3000, and the source maps of the files the start page http://localhost:3000/ and its linked pages link) (result: found 1 API spec(s) at 11 path(s) tried, and 0 source map(s) for 0 script(s) and style(s)) (not proven complete) (11 request(s) answered by the target, 0 refused by SiegeKit)
 
 Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
@@ -53,7 +53,7 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
   "mode": "local",
   "plugins": [
     {
-      "completeness": "complete",
+      "completeness": "not-proven",
       "family": "secrets",
       "findings": 0,
       "id": "served-secrets",

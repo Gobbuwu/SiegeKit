@@ -111,10 +111,6 @@ func SplitZerologLine(line string) (level, msg, fields string) {
 		return level, body, ""
 	}
 	for i := 0; i < len(body); {
-		if i > 0 && body[i-1] != ' ' && body[i-1] != '\t' {
-			i++
-			continue
-		}
 		if isFieldStart(body[i:]) {
 			return level, strings.TrimSpace(body[:i]), body[i:]
 		}

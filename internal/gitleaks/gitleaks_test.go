@@ -96,6 +96,7 @@ func TestReadLogHistoryAndErrors(t *testing.T) {
 	t.Run("archive blob and read/git errors", func(t *testing.T) {
 		log := strings.Join([]string{
 			`10:00AM ERR could not read archive blob error="bad object" path=old/bundle.zip`,
+			`10:00AM ERR error="could not read file: brotli: corrupt input" path="/target/angular/angular/.browserslistrc"`,
 			`10:00AM ERR error="could not read file: i/o error" path="/target/broken.txt"`,
 			`10:00AM WRN skipping directory error="permission denied" path="/target/private"`,
 			`10:00AM ERR failed scan directory error="walk failed"`,
@@ -105,8 +106,12 @@ func TestReadLogHistoryAndErrors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(sum.Skipped) != 1 || sum.Skipped[0] != (Skipped{Kind: KindNotParsed, Path: "old/bundle.zip", Detail: "could not read archive"}) {
-			t.Fatalf("skipped = %+v", sum.Skipped)
+		wantSkipped := []Skipped{
+			{Kind: KindNotParsed, Path: "old/bundle.zip", Detail: "could not read archive"},
+			{Kind: KindNotParsed, Path: "angular/angular/.browserslistrc", Detail: "could not read archive"},
+		}
+		if len(sum.Skipped) != len(wantSkipped) || sum.Skipped[0] != wantSkipped[0] || sum.Skipped[1] != wantSkipped[1] {
+			t.Fatalf("skipped = %+v, want %+v", sum.Skipped, wantSkipped)
 		}
 		if len(sum.Problems) != 4 {
 			t.Fatalf("problems = %v", sum.Problems)

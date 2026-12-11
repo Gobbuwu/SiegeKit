@@ -563,3 +563,25 @@ func TestCollectPageCap(t *testing.T) {
 		t.Errorf("summary %s", r.Summary())
 	}
 }
+
+func TestGapPath(t *testing.T) {
+	r := Result{Files: []File{
+		{Name: "001-page.html", URL: "http://localhost:3000/", Kind: Page},
+		{Name: "002-script.js", URL: "http://localhost:3000/assets/app.js?v=1", Kind: Script},
+	}}
+	for _, tc := range []struct {
+		in     string
+		want   string
+		wantOK bool
+	}{
+		{"002-script.js", "/assets/app.js", true},
+		{"002-script.js!inner/a.bin", "/assets/app.js", true},
+		{".", "/app", true},
+		{"missing.js", "", false},
+	} {
+		got, ok := GapPath(tc.in, "http://localhost:3000/app?x=1", r)
+		if got != tc.want || ok != tc.wantOK {
+			t.Errorf("GapPath(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.wantOK)
+		}
+	}
+}

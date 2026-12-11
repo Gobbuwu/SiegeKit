@@ -49,6 +49,18 @@ func TestReadStatus(t *testing.T) {
 		}
 	})
 
+	t.Run("overlong job name ignored", func(t *testing.T) {
+		stats := `{"statistics":{},"afPlanErrors":[]}`
+		out := "Job " + strings.Repeat("a", 200) + " terminated\n"
+		st, err := ReadStatus(strings.NewReader(stats), strings.NewReader(out), limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Stopped || len(st.Reason) > 200 {
+			t.Fatalf("overlong job name matched: %+v", st)
+		}
+	})
+
 	t.Run("passiveScan-wait reached maxDuration", func(t *testing.T) {
 		stats := `{"statistics":{},"afPlanErrors":[]}`
 		out := "Job passiveScan-wait started\nJob passiveScan-wait finished, time taken: 00:05:01\n"
@@ -93,6 +105,9 @@ func FuzzZAPStats(f *testing.F) {
 	f.Add([]byte(`{"statistics":{"stats.ascan.stopped":0},"afPlanErrors":[]}`), []byte("Job spider finished, time taken: 00:00:05\n"))
 	f.Add([]byte(`{"statistics":{"stats.ascan.stopped":1}}`), []byte("Job spider terminated\n"))
 	f.Fuzz(func(t *testing.T, stats, out []byte) {
-		_, _ = ReadStatus(bytes.NewReader(stats), bytes.NewReader(out), DurationLimits{SpiderMins: 5, PassiveWaitMins: 5, ActiveScanMins: 30})
+		st, err := ReadStatus(bytes.NewReader(stats), bytes.NewReader(out), DurationLimits{SpiderMins: 5, PassiveWaitMins: 5, ActiveScanMins: 30})
+		if err == nil && len(st.Reason) > 200 {
+			t.Fatalf("overlong reason: %d", len(st.Reason))
+		}
 	})
 }

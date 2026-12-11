@@ -460,3 +460,25 @@ func TestValidateLedgerAcceptsAllStopsAndGapCauses(t *testing.T) {
 		t.Fatalf("ValidateLedger rejected valid stops/gaps: %v", errs)
 	}
 }
+
+func TestFinishUnprovenAndMapGaps(t *testing.T) {
+	f := NewFinish("served-secrets", "secrets", "gitleaks", "8.30.1")
+	f.Ran(0)
+	f.MarkComplete()
+	f.Unproven()
+	if got := f.Done().Completeness(); got != NotProven {
+		t.Fatalf("Completeness after Unproven = %q, want %q", got, NotProven)
+	}
+	f.AddGap(Gap{Cause: GapBinary, Path: "002-script.js", Detail: "application/gzip"})
+	f.AddGap(Gap{Cause: GapBinary, Path: "unknown.js", Detail: "application/gzip"})
+	f.MapGaps(func(p string) (string, bool) {
+		if p == "002-script.js" {
+			return "/assets/app.js", true
+		}
+		return "", false
+	})
+	p := f.Done()
+	if p.Completeness() != WithGaps || p.GapCount() != 1 || len(p.Gaps()) != 1 || p.Gaps()[0].Path != "/assets/app.js" {
+		t.Fatalf("after MapGaps: comp=%q count=%d gaps=%+v", p.Completeness(), p.GapCount(), p.Gaps())
+	}
+}

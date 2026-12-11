@@ -137,9 +137,11 @@ func processLine(line, mountPath string, sum *LogSummary, addSkip func(SkipKind,
 		return
 	}
 
-	pathVal := logparse.ExtractField(fields, "path")
-	if pathVal == "" {
-		pathVal = logparse.ExtractField(fields, "file")
+	getPath := func() string {
+		if p := logparse.ExtractField(fields, "path"); p != "" {
+			return p
+		}
+		return logparse.ExtractField(fields, "file")
 	}
 
 	switch {
@@ -148,14 +150,15 @@ func processLine(line, mountPath string, sum *LogSummary, addSkip func(SkipKind,
 		if !reMIME.MatchString(mime) {
 			mime = ""
 		}
-		addSkip(KindBinary, pathVal, mime)
+		addSkip(KindBinary, getPath(), mime)
 	case strings.Contains(msg, "skipping symlink"):
+		pathVal := getPath()
 		if pathVal == "" {
 			pathVal = logparse.ExtractField(fields, "symlink")
 		}
 		addSkip(KindSymlink, pathVal, "")
 	case strings.Contains(msg, "exceeds max archive depth"):
-		addSkip(KindTooDeep, pathVal, "archive nested deeper than 2 levels")
+		addSkip(KindTooDeep, getPath(), "archive nested deeper than 2 levels")
 	case strings.Contains(msg, "skipping unknown archive type") ||
 		strings.Contains(msg, "could not open archive inner file") ||
 		strings.Contains(msg, "could not read archive blob") ||
@@ -164,10 +167,10 @@ func processLine(line, mountPath string, sum *LogSummary, addSkip func(SkipKind,
 		strings.Contains(msg, "could not copy archive file") ||
 		strings.Contains(msg, "could not create tmp file") ||
 		strings.Contains(msg, "failed to walk archive"):
-		addSkip(KindNotParsed, pathVal, "could not read archive")
+		addSkip(KindNotParsed, getPath(), "could not read archive")
 	case strings.Contains(msg, "skipping file: too large") ||
 		strings.Contains(msg, "skipping fragment"):
-		addSkip(KindTooLarge, pathVal, "")
+		addSkip(KindTooLarge, getPath(), "")
 	case strings.HasPrefix(msg, "[git] "):
 		rest := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(msg, "[git] ")))
 		if strings.HasPrefix(rest, "warning:") || strings.HasPrefix(rest, "hint:") {
@@ -181,13 +184,45 @@ func processLine(line, mountPath string, sum *LogSummary, addSkip func(SkipKind,
 		strings.Contains(msg, "could not read file:") ||
 		strings.Contains(msg, "skipping directory") ||
 		strings.Contains(msg, "permission denied"):
-		addReadProblem(pathVal, mountPath, addProblem)
+		if isDecompressError(msg) {
+			addSkip(KindNotParsed, getPath(), "could not read archive")
+		} else {
+			addReadProblem(getPath(), mountPath, addProblem)
+		}
 	case msg == "" && (level == "ERR" || level == "WRN" || level == "FTL" || level == ""):
 		errField := logparse.ExtractField(fields, "error")
-		if strings.Contains(errField, "could not read file:") || strings.Contains(errField, "permission denied") {
-			addReadProblem(pathVal, mountPath, addProblem)
+		if strings.Contains(errField, "could not read file:") {
+			if isDecompressError(errField) {
+				addSkip(KindNotParsed, getPath(), "could not read archive")
+			} else {
+				addReadProblem(getPath(), mountPath, addProblem)
+			}
+		} else if strings.Contains(errField, "permission denied") {
+			addReadProblem(getPath(), mountPath, addProblem)
 		}
 	}
+}
+
+// isDecompressError reports whether a Gitleaks "could not read file: ..."
+// error came from mholt/archives failing to decompress a file (including
+// false-positive substring extension matches like ".browserslistrc" matching
+// ".br" in mholt/archives v0.1.2) rather than an OS filesystem error.
+func isDecompressError(s string) bool {
+	_, rest, ok := strings.Cut(s, "could not read file:")
+	if !ok {
+		return false
+	}
+	low := strings.ToLower(rest)
+	for _, tok := range []string{
+		"brotli:", "bzip2", "flate:", "gzip:", "zlib:", "xz:", "lz4", "lzip",
+		"minlz", "snappy:", "zstd", "magic number mismatch", "corrupt input",
+		"invalid header", "invalid checksum",
+	} {
+		if strings.Contains(low, tok) {
+			return true
+		}
+	}
+	return false
 }
 
 func addReadProblem(pathVal, mountPath string, addProblem func(string)) {

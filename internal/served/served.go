@@ -524,6 +524,28 @@ func Findings(fs []findings.Finding, r Result) []findings.Finding {
 	return out
 }
 
+// GapPath maps a file path reported by Gitleaks inside the temporary served
+// files directory (such as "002-script.js", "002-script.js!inner", or ".") to
+// the URL path it came from, as report.URLPath formats it (ADR 0087).
+func GapPath(path, start string, r Result) (string, bool) {
+	if path == "." {
+		if u, err := url.Parse(start); err == nil {
+			return report.URLPath(u), true
+		}
+		return "/", true
+	}
+	name, _, _ := strings.Cut(path, "!")
+	for _, f := range r.Files {
+		if f.Name == name {
+			if u, err := url.Parse(f.URL); err == nil {
+				return report.URLPath(u), true
+			}
+			return "/", true
+		}
+	}
+	return "", false
+}
+
 // IsSourceMap reports whether b is a source map: a JSON object with
 // "version": 3 and a "mappings" string, or an index map with a "sections"
 // array (ECMA-426, Source map format specification). The ")]}'" line that
