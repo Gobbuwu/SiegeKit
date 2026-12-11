@@ -182,4 +182,38 @@ func TestReadStatusRulesAndBodyCaps(t *testing.T) {
 			t.Fatalf("SkippedRules = %+v, want %+v", st.SkippedRules, want)
 		}
 	})
+
+	t.Run("sort before truncating keeps default rules deterministically", func(t *testing.T) {
+		m := map[string]int64{"stats.ascan.started": 1, "stats.ascan.40026.skipped": 1}
+		for id := range defaultActiveRules {
+			m[fmt.Sprintf("stats.ascan.%d.started", id)] = 1
+		}
+		for i := 100001; i <= 100600; i++ {
+			m[fmt.Sprintf("stats.ascan.%d.skipped", i)] = 1
+		}
+		raw, err := json.Marshal(map[string]any{"statistics": m, "afPlanErrors": []string{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 5 {
+			st, err := ReadStatus(bytes.NewReader(raw), nil, limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(st.SkippedRules) != MaxSkippedRules || st.SkippedRules[0].ID != 40026 || st.SkippedRules[0].Reason != "skipped" {
+				t.Fatalf("got len=%d first=%+v", len(st.SkippedRules), st.SkippedRules[0])
+			}
+		}
+	})
+
+	t.Run("overflowing float64 statistic rejected", func(t *testing.T) {
+		stats := `{"statistics":{"stats.pscan.respBodyTooBig":1e20,"stats.ascan.stopped":1e20,"stats.pscan.reqBodyTooBig":1.5},"afPlanErrors":[]}`
+		st, err := ReadStatus(strings.NewReader(stats), nil, limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Stopped || st.RespBodyTooBig != 0 || st.ReqBodyTooBig != 0 {
+			t.Fatalf("overflowing/fractional float accepted: %+v", st)
+		}
+	})
 }

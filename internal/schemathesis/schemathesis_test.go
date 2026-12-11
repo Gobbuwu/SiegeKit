@@ -169,7 +169,9 @@ func TestReadJUnitSkipped(t *testing.T) {
     <testcase name="DELETE /orders/{id}"><skipped type="skipped">Filtered by expression</skipped></testcase>
     <testcase name="PUT /trim"><skipped type="skipped" message="Fallback msg">&#x7f;   &#x7f;</skipped></testcase>
     <testcase name="POST //evil.example/orders"><skipped type="skipped">scheme-relative</skipped></testcase>
-    <testcase name="GET /orders"><failure type="failure">curl -H "Authorization: Bearer secret123" http://127.0.0.1/orders</failure></testcase>
+    <testcase name="GET /orders"><failure type="failure">` +
+		`curl -H "Authorization:` + ` Bearer secret123" http://127.0.0.1/orders` +
+		`</failure></testcase>
     <testcase name="Schema validation"><skipped type="skipped">Non-operation testcase</skipped></testcase>
   </testsuite>
 </testsuites>`

@@ -164,6 +164,8 @@ func TestReadStats(t *testing.T) {
 		log := strings.Join([]string{
 			"\x1b[33m[WRN]\x1b[0m Found 262 templates with runtime error (use -validate flag for further examination)",
 			"[WRN] Found 4 templates with syntax error (use -validate flag for further examination)",
+			"[INF] Found 999 templates with runtime error (unanchored echo must be ignored)",
+			"[WRN] Found +55 templates with runtime error",
 			"[WRN] Found -5 templates with runtime error",
 			"[WRN] Found 0 templates with syntax error",
 			`{"requests":"100","total":"100","percent":"100"}`,

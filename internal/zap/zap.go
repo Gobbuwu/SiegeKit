@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -176,9 +177,6 @@ func ReadStatus(statsReader, outReader io.Reader, limits DurationLimits) (Status
 	}
 	skippedIDs := map[int]bool{}
 	for k, raw := range doc.Statistics {
-		if len(st.SkippedRules) >= MaxSkippedRules {
-			break
-		}
 		mid, ok := strings.CutPrefix(k, "stats.ascan.")
 		if !ok {
 			continue
@@ -203,9 +201,6 @@ func ReadStatus(statsReader, outReader io.Reader, limits DurationLimits) (Status
 	if raw, ok := doc.Statistics["stats.ascan.started"]; ok {
 		if n, ok := parseInt64(raw); ok && n > 0 {
 			for id, name := range defaultActiveRules {
-				if len(st.SkippedRules) >= MaxSkippedRules {
-					break
-				}
 				if skippedIDs[id] {
 					continue
 				}
@@ -226,6 +221,9 @@ func ReadStatus(statsReader, outReader io.Reader, limits DurationLimits) (Status
 	slices.SortFunc(st.SkippedRules, func(a, b SkippedRule) int {
 		return cmp.Compare(a.ID, b.ID)
 	})
+	if len(st.SkippedRules) > MaxSkippedRules {
+		st.SkippedRules = st.SkippedRules[:MaxSkippedRules]
+	}
 	if outReader != nil && !st.Stopped {
 		if err := readStdout(outReader, limits, &st); err != nil {
 			return Status{}, err
@@ -297,7 +295,10 @@ func parseInt64(raw json.RawMessage) (int64, bool) {
 	}
 	var f float64
 	if json.Unmarshal(raw, &f) == nil {
-		return int64(f), true
+		if !math.IsNaN(f) && !math.IsInf(f, 0) && f >= math.MinInt64 && f < 9223372036854775808.0 && math.Trunc(f) == f {
+			return int64(f), true
+		}
+		return 0, false
 	}
 	var s string
 	if json.Unmarshal(raw, &s) == nil {

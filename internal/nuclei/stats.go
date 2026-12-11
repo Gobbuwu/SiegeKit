@@ -71,15 +71,20 @@ func ReadStats(r io.Reader) (Stats, error) {
 }
 
 func parseTemplateErrorCount(clean, suffix string) (int, bool) {
-	before, _, ok := strings.Cut(clean, suffix)
+	rest, ok := strings.CutPrefix(clean, "[WRN] Found ")
 	if !ok {
 		return 0, false
 	}
-	i := strings.LastIndex(before, "Found ")
-	if i < 0 {
+	numStr, _, ok := strings.Cut(rest, suffix)
+	if !ok || numStr == "" {
 		return 0, false
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(before[i+len("Found "):]))
+	for i := range len(numStr) {
+		if numStr[i] < '0' || numStr[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(numStr)
 	if err != nil || n <= 0 || n > 1_000_000 {
 		return 0, false
 	}
