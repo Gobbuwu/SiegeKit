@@ -395,7 +395,21 @@ func MaskSecret(s string) string {
 // credential disclosure in logs.
 var credentialCWEs = map[string]bool{"CWE-256": true, "CWE-259": true, "CWE-321": true, "CWE-522": true, "CWE-523": true, "CWE-532": true, "CWE-798": true}
 
-var reQuoted = regexp.MustCompile(`"""(?:\\[\s\S]|[^\\])*?"""|'''(?:\\[\s\S]|[^\\])*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|` + "`[^`]*`")
+var reQuoted = regexp.MustCompile(`"""(?:\\[\s\S]|[^\\])*?"""|'''(?:\\[\s\S]|[^\\])*?'''|"(?:\\(?:\r\n|[\s\S])|[^"\\\n])*"|'(?:\\(?:\r\n|[\s\S])|[^'\\\n])*'|` + "`[^`]*`")
+
+const redactedSnippet = "[snippet removed: it may contain a credential]"
+
+func (f *Finding) isCredential() bool {
+	if f.Family == "secrets" {
+		return true
+	}
+	for _, c := range f.CWEs {
+		if credentialCWEs[c] {
+			return true
+		}
+	}
+	return false
+}
 
 // RedactCredentials removes credential values from findings about
 // credentials, whichever tool reported them (ADR 0007, threat model T9).
@@ -404,15 +418,11 @@ var reQuoted = regexp.MustCompile(`"""(?:\\[\s\S]|[^\\])*?"""|'''(?:\\[\s\S]|[^\
 // string in the message is masked. Secret-scanner findings are masked when
 // they are converted; this is the second line of defence for the others.
 func (f *Finding) RedactCredentials() {
-	match := f.Family == "secrets"
-	for _, c := range f.CWEs {
-		match = match || credentialCWEs[c]
-	}
-	if !match {
+	if !f.isCredential() {
 		return
 	}
 	if f.Family != "secrets" && f.Snippet != "" {
-		f.Snippet = "[snippet removed: it may contain a credential]"
+		f.Snippet = redactedSnippet
 	}
 	f.Message = reQuoted.ReplaceAllStringFunc(f.Message, func(q string) string {
 		r := []rune(q)
@@ -422,6 +432,45 @@ func (f *Finding) RedactCredentials() {
 		}
 		return string(r[:delim]) + MaskSecret(string(r[delim:len(r)-delim])) + string(r[len(r)-delim:])
 	})
+}
+
+// RedactCredentialsSlice runs RedactCredentials on every finding and also
+// strips snippets from any non-secrets finding whose source lines overlap a
+// credential finding in the same file (threat model T9). That stops a generic
+// SAST rule (for example a missing-timeout or plain-HTTP check) from quoting
+// an inline secret that another rule or secret scanner already flagged on the
+// same line.
+func RedactCredentialsSlice(fs []Finding) {
+	var credLines map[string][]int
+	for i := range fs {
+		fs[i].RedactCredentials()
+		if fs[i].isCredential() && fs[i].Location.URI != "" && fs[i].Location.StartLine > 0 {
+			if credLines == nil {
+				credLines = map[string][]int{}
+			}
+			credLines[fs[i].Location.URI] = append(credLines[fs[i].Location.URI], fs[i].Location.StartLine)
+		}
+	}
+	if len(credLines) == 0 {
+		return
+	}
+	for i := range fs {
+		if fs[i].Family == "secrets" || fs[i].Snippet == "" || fs[i].Snippet == redactedSnippet {
+			continue
+		}
+		if fs[i].Location.URI == "" || fs[i].Location.StartLine <= 0 {
+			continue
+		}
+		lines := credLines[fs[i].Location.URI]
+		if len(lines) == 0 {
+			continue
+		}
+		start := fs[i].Location.StartLine
+		end := start + strings.Count(strings.TrimRight(fs[i].Snippet, "\r\n"), "\n")
+		if slices.ContainsFunc(lines, func(ln int) bool { return start <= ln && ln <= end }) {
+			fs[i].Snippet = redactedSnippet
+		}
+	}
 }
 
 // SafeHelpURI returns u if it is an absolute https URL without user

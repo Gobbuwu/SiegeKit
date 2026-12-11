@@ -223,7 +223,11 @@ func TestOpengrepCommunityFindsPlantedIssues(t *testing.T) {
 	logSecret := "log-secret-" + strings.Repeat("K2m3N4", 3)
 	logEscSecret := "log-esc-secret-" + strings.Repeat("T8u9V1", 3)
 	logMultiSecret := "log-multi-secret-" + strings.Repeat("H3j4L5", 3)
+	logContSecret := "log-cont-secret-" + strings.Repeat("E4r5T6", 3)
 	httpAuthSecret := "http-auth-secret-" + strings.Repeat("D6f7G8", 3)
+	pyramidSecret := "pyramid-secret-" + strings.Repeat("N7m8P9", 3)
+	mongoSecret := "mongo-secret-" + strings.Repeat("W2x3Y4", 3)
+	jsJwtSecret := "js-jwt-secret-" + strings.Repeat("J5k6L7", 3)
 	swiftSecret := "swift-secret-" + strings.Repeat("V5w6Y7", 3)
 	rustSecret := "rust-secret-" + strings.Repeat("C1b2A3", 3)
 	for name, body := range map[string]string{
@@ -231,16 +235,21 @@ func TestOpengrepCommunityFindsPlantedIssues(t *testing.T) {
 		"buf.c":                             "#include <stdio.h>\nvoid read_in(char *buf) { gets(buf); }\n",
 		"config/initializers/secret_tok.rb": "Rails.application.config.secret_key_base = \"" + railsSecret + "\"\npassword = \"" + railsSecret + "\"\n",
 		"lambda.tf":                         "resource \"aws_lambda_function\" \"fn\" {\n  environment {\n    variables = {\n      AWS_SECRET_ACCESS_KEY = \"" + awsSecret + "\"\n    }\n  }\n}\n",
-		"app.py": "import jwt\nimport logging\nimport requests\nfrom flask import Flask\napp = Flask(__name__)\napp.config['SECRET_KEY'] = '" + flaskSecret + "'\n" +
+		"app.py": "import jwt\nimport logging\nimport pymongo\nimport requests\nfrom flask import Flask\nfrom pyramid.authentication import AuthTktCookieHelper\napp = Flask(__name__)\napp.config['SECRET_KEY'] = '" + flaskSecret + "'\n" +
 			"logger = logging.getLogger(__name__)\n" +
 			"logger.info('api_key=%s', '" + logSecret + "')\n" +
 			"logger.info(\"{\\\"api_key\\\":\\\"" + logEscSecret + "\\\", \\\"u\\\":\\\"%s\\\"}\", 'x')\n" +
 			"logger.info(\"\"\"api_key=\n" + logMultiSecret + " %s\"\"\", 'x')\n" +
+			"logger.info(\"api_key=\\\n" + logContSecret + " %s\", 'x')\n" +
 			"requests.get('http://api.example.com/v1', auth=('admin', '" + httpAuthSecret + "'))\n" +
+			"AuthTktCookieHelper(secret='" + pyramidSecret + "')\n" +
+			"pymongo.MongoClient('example.com', username='u', password='" + mongoSecret + "', authMechanism='MONGODB-CR')\n" +
 			"def tok(u):\n    return jwt.encode(u, '" + jwtSecret + "', algorithm='HS256')\n",
+		"tokens.js": "function useJose() {\n  const jose = require(\"jose\");\n  const { JWT } = jose;\n  return JWT.sign({a: 1}, \"" + jsJwtSecret + "\");\n}\n" +
+			"function useJsonWebToken() {\n  const jsonwt = require(\"jsonwebtoken\");\n  return jsonwt.sign({a: 1}, \"" + jsJwtSecret + "\");\n}\n",
 		"Store.swift": "import Foundation\nUserDefaults.standard.set(\"" + swiftSecret + "\", forKey: \"apiKey\")\n",
 		"client.rs":   "use reqwest::header;\nfn mk() {\n    let mut headers = header::HeaderMap::new();\n    let val = header::HeaderValue::from_static(\"Bearer " + rustSecret + "\");\n    headers.insert(header::AUTHORIZATION, val);\n}\n",
-		"README.md":   "# Notes\nUses claude and openai documentation.\n",
+		"README.md":   "# Notes\nUses claude and openai documentation.\nConnect via ws://example.com/socket\n<meta name=\"robots\" content=\"noindex\">\n",
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(target, name)), 0o755); err != nil {
 			t.Fatal(err)
@@ -269,10 +278,13 @@ func TestOpengrepCommunityFindsPlantedIssues(t *testing.T) {
 	if len(r.Plugins) != 1 || r.Plugins[0].Status() != report.Ran {
 		t.Fatalf("opengrep-community: %+v", r.Plugins)
 	}
-	var phpExec, cGets, pyJWT bool
+	var phpExec, cGets, pyJWT, joseJWT, jwtJWT bool
 	for _, f := range r.Findings {
 		t.Logf("%s %s %s:%d", f.Severity, f.RuleID, f.Location.URI, f.Location.StartLine)
-		for _, secret := range []string{railsSecret, awsSecret, jwtSecret, flaskSecret, logSecret, logEscSecret, logMultiSecret, httpAuthSecret, swiftSecret, rustSecret} {
+		if strings.Contains(f.RuleID+f.Title, "siegekit.files") {
+			t.Errorf("container files prefix leaked in finding %+v", f)
+		}
+		for _, secret := range []string{railsSecret, awsSecret, jwtSecret, flaskSecret, logSecret, logEscSecret, logMultiSecret, logContSecret, httpAuthSecret, pyramidSecret, mongoSecret, jsJwtSecret, swiftSecret, rustSecret} {
 			if strings.Contains(f.Snippet+f.Message, secret) {
 				t.Errorf("unmasked secret leaked in finding %+v", f)
 			}
@@ -281,22 +293,32 @@ func TestOpengrepCommunityFindsPlantedIssues(t *testing.T) {
 			t.Errorf("unexpected finding on excluded non-SAST file %s: %+v", f.Location.URI, f)
 		}
 		switch {
-		case f.Sources[0].Plugin == "opengrep-community" && f.Location.URI == "cmd.php" && f.RuleID == "exec-use":
+		case f.Sources[0].Plugin == "opengrep-community" && f.Location.URI == "cmd.php" && f.RuleID == "php.lang.security.exec-use":
 			phpExec = true
-		case f.Sources[0].Plugin == "opengrep-community" && f.Location.URI == "buf.c" && f.RuleID == "insecure-use-gets-fn":
+		case f.Sources[0].Plugin == "opengrep-community" && f.Location.URI == "buf.c" && f.RuleID == "c.lang.security.insecure-use-gets-fn":
 			cGets = true
-		case f.Sources[0].Plugin == "opengrep-community" && f.Location.URI == "app.py" && f.RuleID == "jwt-python-hardcoded-secret":
+		case f.Sources[0].Plugin == "opengrep-community" && f.Location.URI == "app.py" && f.RuleID == "python.jwt.security.jwt-python-hardcoded-secret":
 			pyJWT = true
 			if f.Snippet != "[snippet removed: it may contain a credential]" {
 				t.Errorf("jwt-python-hardcoded-secret snippet not redacted: %q", f.Snippet)
 			}
+		case f.Sources[0].Plugin == "opengrep-community" && f.Location.URI == "tokens.js" && f.RuleID == "javascript.jose.security.hardcoded-jwt-secret":
+			joseJWT = true
+			if f.Snippet != "[snippet removed: it may contain a credential]" {
+				t.Errorf("jose hardcoded-jwt-secret snippet not redacted: %q", f.Snippet)
+			}
+		case f.Sources[0].Plugin == "opengrep-community" && f.Location.URI == "tokens.js" && f.RuleID == "javascript.jsonwebtoken.security.hardcoded-jwt-secret":
+			jwtJWT = true
+			if f.Snippet != "[snippet removed: it may contain a credential]" {
+				t.Errorf("jsonwebtoken hardcoded-jwt-secret snippet not redacted: %q", f.Snippet)
+			}
 		}
 	}
-	if !phpExec || !cGets || !pyJWT {
-		t.Errorf("planted opengrep-community issues not found: phpExec=%v cGets=%v pyJWT=%v", phpExec, cGets, pyJWT)
+	if !phpExec || !cGets || !pyJWT || !joseJWT || !jwtJWT {
+		t.Errorf("planted opengrep-community issues not found: phpExec=%v cGets=%v pyJWT=%v joseJWT=%v jwtJWT=%v", phpExec, cGets, pyJWT, joseJWT, jwtJWT)
 	}
-	if r.Languages == nil || !slices.Equal(r.Languages.Analyzed, []string{"C", "PHP", "Python", "Ruby", "Rust", "Swift"}) {
-		t.Errorf("Languages = %+v, want Analyzed=[C PHP Python Ruby Rust Swift]", r.Languages)
+	if r.Languages == nil || !slices.Equal(r.Languages.Analyzed, []string{"C", "JavaScript", "PHP", "Python", "Ruby", "Rust", "Swift"}) {
+		t.Errorf("Languages = %+v, want Analyzed=[C JavaScript PHP Python Ruby Rust Swift]", r.Languages)
 	}
 }
 

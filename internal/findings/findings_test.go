@@ -99,11 +99,15 @@ func TestRedactCredentials(t *testing.T) {
 		}
 	}
 	for name, msg := range map[string]string{
-		"escaped double quote": `Detected secret "{\"api_key\":\"SUPER_SECRET_12345\", \"u\":\"%s\"}" logged`,
-		"escaped single quote": `Detected secret 'it\'s SUPER_SECRET_12345' logged`,
-		"triple double quote":  "Detected secret \"\"\"api_key=\nSUPER_SECRET_12345 %s\"\"\" logged",
-		"triple single quote":  "Detected secret '''token=\nSUPER_SECRET_12345 %s''' logged",
-		"multiline backtick":   "Detected secret `token=\nSUPER_SECRET_12345` logged",
+		"escaped double quote":        `Detected secret "{\"api_key\":\"SUPER_SECRET_12345\", \"u\":\"%s\"}" logged`,
+		"escaped single quote":        `Detected secret 'it\'s SUPER_SECRET_12345' logged`,
+		"triple double quote":         "Detected secret \"\"\"api_key=\nSUPER_SECRET_12345 %s\"\"\" logged",
+		"triple single quote":         "Detected secret '''token=\nSUPER_SECRET_12345 %s''' logged",
+		"multiline backtick":          "Detected secret `token=\nSUPER_SECRET_12345` logged",
+		"lf continued double quote":   "Detected secret \"api_key=\\\nSUPER_SECRET_12345 %s\" logged",
+		"crlf continued double quote": "Detected secret \"api_key=\\\r\nSUPER_SECRET_12345 %s\" logged",
+		"lf continued single quote":   "Detected secret 'api_key=\\\nSUPER_SECRET_12345 %s' logged",
+		"crlf continued single quote": "Detected secret 'api_key=\\\r\nSUPER_SECRET_12345 %s' logged",
 	} {
 		f := Finding{RuleID: "python-logger-credential-disclosure", Family: "sast", CWEs: []string{"CWE-532"}, Message: msg, Snippet: "logger.info(...)"}
 		f.RedactCredentials()
@@ -115,6 +119,31 @@ func TestRedactCredentials(t *testing.T) {
 	other.RedactCredentials()
 	if other.Message != "call 'sh'" || other.Snippet != "x" {
 		t.Errorf("unrelated finding changed: %+v", other)
+	}
+}
+
+func TestRedactCredentialsSlice(t *testing.T) {
+	const removed = "[snippet removed: it may contain a credential]"
+	fs := []Finding{
+		{RuleID: "no-auth-over-http", Family: "sast", CWEs: []string{"CWE-523"}, Location: Location{URI: "app.py", StartLine: 12}, Snippet: "requests.get('http://a', auth=('u', 'SUPER_SECRET'))"},
+		{RuleID: "use-timeout", Family: "sast", Location: Location{URI: "app.py", StartLine: 12}, Snippet: "requests.get('http://a', auth=('u', 'SUPER_SECRET'))"},
+		{RuleID: "multiline-sast", Family: "sast", Location: Location{URI: "app.py", StartLine: 10}, Snippet: "line10\nline11\nSUPER_SECRET\nline13"},
+		{RuleID: "gitleaks-aws", Family: "secrets", Location: Location{URI: "cfg.py", StartLine: 5}, Snippet: "AKIA****************"},
+		{RuleID: "other-sast-on-secret-line", Family: "sast", Location: Location{URI: "cfg.py", StartLine: 5}, Snippet: "KEY = 'AKIAABCDEFGHIJKLMNOP'"}, // gitleaks:allow (AWS's documented fake key format, test data)
+		{RuleID: "other-line", Family: "sast", Location: Location{URI: "app.py", StartLine: 30}, Snippet: "safe_call()"},
+		{RuleID: "other-file", Family: "sast", Location: Location{URI: "other.py", StartLine: 12}, Snippet: "other_call()"},
+	}
+	RedactCredentialsSlice(fs)
+	for _, i := range []int{0, 1, 2, 4} {
+		if fs[i].Snippet != removed {
+			t.Errorf("finding %d (%s): snippet = %q, want %q", i, fs[i].RuleID, fs[i].Snippet, removed)
+		}
+	}
+	if fs[3].Snippet != "AKIA****************" {
+		t.Errorf("secrets finding snippet changed: %q", fs[3].Snippet)
+	}
+	if fs[5].Snippet != "safe_call()" || fs[6].Snippet != "other_call()" {
+		t.Errorf("unrelated snippets changed: %q %q", fs[5].Snippet, fs[6].Snippet)
 	}
 }
 

@@ -161,6 +161,18 @@ var Parsers = []string{"sarif", "sarif-gitleaks", "sarif-checkov", "sarif-zap"}
 
 var reCWE = regexp.MustCompile(`(?i)\bCWE-([0-9]{1,5})\b`)
 
+// reOpengrepFilesPrefix matches the container mount and commit-SHA directory
+// prefix Opengrep prepends when rewriting rule IDs from the pinned
+// opengrep-rules archive (ADR 0101).
+var reOpengrepFilesPrefix = regexp.MustCompile(`\bsiegekit\.files\.opengrep-rules\.opengrep-rules-[0-9a-f]{40}\.`)
+
+func cleanRuleID(id string) string {
+	if clean := reOpengrepFilesPrefix.ReplaceAllString(id, ""); clean != "" {
+		return clean
+	}
+	return id
+}
+
 // ToFindings converts every result in the log.
 func ToFindings(l *Log, opt Options) ([]findings.Finding, error) {
 	if opt.Plugin == "" || opt.Family == "" {
@@ -185,18 +197,22 @@ func ToFindings(l *Log, opt Options) ([]findings.Finding, error) {
 				}
 				continue
 			}
-			rule, ok := rules[res.RuleID]
-			if !ok && res.RuleIndex != nil && *res.RuleIndex >= 0 && *res.RuleIndex < len(run.Tool.Driver.Rules) {
+			var rule Rule
+			if res.RuleIndex != nil && *res.RuleIndex >= 0 && *res.RuleIndex < len(run.Tool.Driver.Rules) &&
+				(res.RuleID == "" || run.Tool.Driver.Rules[*res.RuleIndex].ID == res.RuleID) {
 				rule = run.Tool.Driver.Rules[*res.RuleIndex]
+			} else {
+				rule = rules[res.RuleID]
 			}
-			ruleID := res.RuleID
-			if ruleID == "" {
-				ruleID = rule.ID
+			rawRuleID := res.RuleID
+			if rawRuleID == "" {
+				rawRuleID = rule.ID
 			}
+			ruleID := cleanRuleID(rawRuleID)
 			f := findings.Finding{
 				Verdict:  findings.Tool,
 				RuleID:   ruleID,
-				Title:    title(rule, ruleID),
+				Title:    reOpengrepFilesPrefix.ReplaceAllString(title(rule, rawRuleID), ""),
 				Message:  stripMount(res.Message.Text, opt.MountPath),
 				Severity: adjust(opt.Parser, ruleID, severity(res, rule)),
 				CWEs:     cwes(rule),

@@ -289,3 +289,59 @@ func TestDefaultConfigurationLevel(t *testing.T) {
 		t.Errorf("finding 0 HelpURI = %q", fs[0].HelpURI)
 	}
 }
+
+func TestDuplicateRuleIDUsesRuleIndex(t *testing.T) {
+	doc := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"Opengrep","rules":[
+{"id":"tainted-url-host","defaultConfiguration":{"level":"error"},"properties":{"tags":["CWE-918: SSRF"]}},
+{"id":"tainted-url-host","defaultConfiguration":{"level":"warning"},"properties":{"tags":["CWE-79: XSS"]}}
+]}},"results":[
+{"ruleId":"tainted-url-host","ruleIndex":0,"message":{"text":"java ssrf"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"App.java"},"region":{"startLine":10}}}]},
+{"ruleId":"tainted-url-host","ruleIndex":1,"message":{"text":"ruby xss"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"app.rb"},"region":{"startLine":20}}}]},
+{"ruleId":"unknown","ruleIndex":0,"message":{"text":"mismatched index"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"a.py"},"region":{"startLine":30}}}]}
+]}]}`
+	l, err := Read(strings.NewReader(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs, err := ToFindings(l, Options{Plugin: "opengrep-community", Family: "sast"})
+	if err != nil || len(fs) != 3 {
+		t.Fatalf("got %+v, err %v", fs, err)
+	}
+	if fs[0].Severity != findings.High || !slices.Equal(fs[0].CWEs, []string{"CWE-918"}) {
+		t.Errorf("result 0: sev=%s cwes=%v, want High [CWE-918]", fs[0].Severity, fs[0].CWEs)
+	}
+	if fs[1].Severity != findings.Medium || !slices.Equal(fs[1].CWEs, []string{"CWE-79"}) {
+		t.Errorf("result 1: sev=%s cwes=%v, want Medium [CWE-79]", fs[1].Severity, fs[1].CWEs)
+	}
+	if fs[2].Severity != findings.Medium || len(fs[2].CWEs) != 0 {
+		t.Errorf("mismatched result 2 inherited rule 0: sev=%s cwes=%v", fs[2].Severity, fs[2].CWEs)
+	}
+}
+
+func TestOpengrepFilesPrefixStripped(t *testing.T) {
+	const prefix = "siegekit.files.opengrep-rules.opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa."
+	doc := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"Opengrep","rules":[
+{"id":"` + prefix + `php.lang.security.exec-use","name":"` + prefix + `php.lang.security.exec-use","shortDescription":{"text":"Opengrep Finding: ` + prefix + `php.lang.security.exec-use"},"defaultConfiguration":{"level":"error"}},
+{"id":"` + prefix + `","shortDescription":{"text":"Opengrep Finding: ` + prefix + `"}}
+]}},"results":[
+{"ruleId":"` + prefix + `php.lang.security.exec-use","message":{"text":"exec"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"cmd.php"},"region":{"startLine":3}}}]},
+{"ruleId":"` + prefix + `","message":{"text":"degenerate"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"cmd.php"},"region":{"startLine":4}}}]}
+]}]}`
+	l, err := Read(strings.NewReader(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs, err := ToFindings(l, Options{Plugin: "opengrep-community", Family: "sast"})
+	if err != nil || len(fs) != 2 {
+		t.Fatalf("got %+v, err %v", fs, err)
+	}
+	if fs[0].RuleID != "php.lang.security.exec-use" || fs[0].Sources[0].RuleID != "php.lang.security.exec-use" {
+		t.Errorf("finding 0 ruleID not normalized: %+v", fs[0])
+	}
+	if fs[0].Title != "Opengrep Finding: php.lang.security.exec-use" {
+		t.Errorf("finding 0 title = %q", fs[0].Title)
+	}
+	if fs[1].RuleID == "" {
+		t.Errorf("degenerate prefix produced empty RuleID: %+v", fs[1])
+	}
+}

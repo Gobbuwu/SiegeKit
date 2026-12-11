@@ -323,6 +323,7 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	findings.RedactCredentialsSlice(all)
 	run.Findings = findings.Dedupe(all)
 	if run.Findings == nil {
 		run.Findings = []findings.Finding{}
@@ -766,9 +767,7 @@ type reportContext struct {
 // finding that was not masked (ADR 0075).
 func readReport(path string, m *manifest.Manifest, suppressed *int, rc reportContext) ([]findings.Finding, error) {
 	fs, err := parseReport(path, m, suppressed, rc)
-	for i := range fs {
-		fs[i].RedactCredentials()
-	}
+	findings.RedactCredentialsSlice(fs)
 	return fs, err
 }
 
