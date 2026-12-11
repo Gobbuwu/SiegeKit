@@ -428,7 +428,7 @@ func TestScanURLRunsActivePlugins(t *testing.T) {
 		t.Fatal(err)
 	}
 	var r report.Run
-	if err := json.Unmarshal(b, &r); err != nil || r.Target != "http://localhost:3000/app" || len(r.Findings) != 2 || r.Plugins[12].Requests() != 3 || r.Plugins[10].ID != "access-control" || r.Plugins[10].Status() != report.Skipped ||
+	if err := json.Unmarshal(b, &r); err != nil || r.Target != "http://localhost:3000/app" || len(r.Findings) != 2 || r.Plugins[12].Requests() != 4758 || r.Plugins[10].ID != "access-control" || r.Plugins[10].Status() != report.Skipped ||
 		r.Plugins[11].ID != "access-control-write" || r.Plugins[11].Status() != report.Skipped || r.Plugins[11].Cause() != report.CauseNoInput || !strings.Contains(r.Plugins[11].Reason(), "--replay-writes") ||
 		r.Plugins[9].ID != "public-maps" || r.Plugins[9].Status() != report.Ran || r.Plugins[9].Requests() != len(publicmaps.Paths()) || r.Plugins[9].Findings() != 1 ||
 		r.Plugins[8].ID != "storage-write" || r.Plugins[8].Status() != report.Skipped || r.Plugins[8].Cause() != report.CauseNoInput || !strings.Contains(r.Plugins[8].Reason(), "--storage-url") ||

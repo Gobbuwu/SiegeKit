@@ -1,12 +1,12 @@
 package runner
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
-	"os/exec"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -70,73 +70,69 @@ func gitleaksGapCause(k gitleaks.SkipKind) report.GapCause {
 
 // applyPassiveCompleteness reads companion completeness files and stderr logs
 // for passive plugins after a normal (non-container-stopped) exit (ADR 0067,
-// ADR 0102). It returns true if the tool itself stopped early (recording
-// f.Stop + f.Keep), false if the caller should keep f.Ran(len(fs)).
-func applyPassiveCompleteness(ctx context.Context, f *report.Finish, m *manifest.Manifest, outDir, targetDir string, meta reportMeta, found int) bool {
+// ADR 0102).
+func applyPassiveCompleteness(ctx context.Context, ex Executor, f *report.Finish, m *manifest.Manifest, image, workDir, outDir, targetDir string, found int) {
 	switch m.Output.Parser {
 	case "bandit-json":
 		f.Ran(found)
 		f.MarkComplete()
-		return false
 	case "sarif-checkov":
 		f.Ran(found)
 		cf, err := openOutput(filepath.Join(outDir, "results_json.json"))
 		if err != nil {
 			f.Problem("could not read Checkov's JSON report: " + err.Error())
-			return false
+			return
 		}
 		defer cf.Close()
 		paths, err := checkov.ReadParsingErrors(cf, sandbox.TargetMount)
 		if err != nil {
 			f.Problem("could not read Checkov's JSON report: " + err.Error())
-			return false
+			return
 		}
 		addCheckovGaps(f, paths)
 		// Checkov drops unparsable Kubernetes YAML without recording it in
 		// parsing_errors (ADR 0067), so 0 gaps stays not-proven.
-		return false
 	case "trivy-json":
 		f.Ran(found)
 		if m.Output.StderrFile == "" {
-			return false
+			return
 		}
 		lf, err := openOutput(filepath.Join(outDir, m.Output.StderrFile))
 		if err != nil {
 			f.Problem("could not read Trivy's log: " + err.Error())
-			return false
+			return
 		}
 		defer lf.Close()
 		errs, err := trivy.ReadLog(lf, sandbox.TargetMount)
 		if err != nil {
 			f.Problem("could not read Trivy's log: " + err.Error())
-			return false
+			return
 		}
 		addTrivyGaps(f, errs)
 		f.MarkComplete()
-		return false
 	case "sarif-gitleaks":
 		if m.Output.StderrFile == "" {
 			f.Ran(found)
-			return false
+			return
 		}
 		lf, err := openOutput(filepath.Join(outDir, m.Output.StderrFile))
 		if err != nil {
 			f.Ran(found)
 			f.Problem("could not read Gitleaks's log: " + err.Error())
-			return false
+			return
 		}
 		defer lf.Close()
 		sum, err := gitleaks.ReadLog(lf, sandbox.TargetMount, m.RequiresGit)
 		if err != nil {
 			f.Ran(found)
 			f.Problem("could not read Gitleaks's log: " + err.Error())
-			return false
+			return
 		}
 		addGitleaksGaps(f, sum.Skipped)
 		if sum.Aborted {
 			f.Stop(report.StopToolLimit, "Gitleaks git log stopped before finishing")
 			f.Keep(found)
-			return true
+			return
 		}
 		if m.RequiresGit {
 			if !sum.SawCommitsLine {
@@ -145,12 +141,21 @@ func applyPassiveCompleteness(ctx context.Context, f *report.Finish, m *manifest
 					f.Problem(p)
 				}
 				f.Problem("Gitleaks wrote no commit count to its log")
-				return false
+				return
 			}
-			if stopped, reason := checkGitHistoryCount(ctx, targetDir, sum.CommitsScanned); stopped {
+			stopped, reason, cerr := checkGitHistoryCount(ctx, ex, image, targetDir, workDir, sum.CommitsScanned, len(sum.Skipped))
+			if cerr != nil {
+				f.Ran(found)
+				for _, p := range sum.Problems {
+					f.Problem(p)
+				}
+				f.Note("could not verify repository commit count: " + cerr.Error())
+				return
+			}
+			if stopped {
 				f.Stop(report.StopToolLimit, reason)
 				f.Keep(found)
-				return true
+				return
 			}
 		}
 		f.Ran(found)
@@ -160,10 +165,8 @@ func applyPassiveCompleteness(ctx context.Context, f *report.Finish, m *manifest
 		if len(sum.Problems) == 0 {
 			f.MarkComplete()
 		}
-		return false
 	default:
 		f.Ran(found)
-		return false
 	}
 }
 
@@ -201,29 +204,66 @@ func applyStoppedPassiveGaps(f *report.Finish, m *manifest.Manifest, outDir stri
 }
 
 // checkGitHistoryCount compares Gitleaks's reported commit count against the
-// target repository's non-delete commits on the host (ADR 0067, ADR 0102).
-// Delete-only commits are excluded because Gitleaks v8.30.1 skips them.
-func checkGitHistoryCount(ctx context.Context, targetDir string, scanned int) (stopped bool, reason string) {
-	gitBin, err := exec.LookPath("git")
+// target repository's non-merge commit count computed inside the sandboxed
+// Gitleaks container so untrusted .git/config and symlinks never run host git
+// (threat models T5 and T20, ADR 0067, ADR 0102).
+func checkGitHistoryCount(ctx context.Context, ex Executor, image, targetDir, workDir string, scanned, skippedCount int) (stopped bool, reason string, err error) {
+	countOut, err := os.MkdirTemp(workDir, "git-count-")
 	if err != nil {
-		return false, ""
+		return false, "", err
 	}
-	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(cctx, gitBin, "-C", targetDir, "log", "--all", "--diff-filter=d", "--pretty=format:x") // #nosec G204 -- git found on PATH; fixed args on validated targetDir
-	var buf bytes.Buffer
-	cmd.Stdout = &buf
-	if err := cmd.Run(); err != nil {
-		return false, ""
+	defer os.RemoveAll(countOut)
+	res, err := ex.Run(ctx, sandbox.Spec{
+		Image:      image,
+		Entrypoint: "git",
+		Args:       []string{"-C", sandbox.TargetMount, "rev-list", "--all", "--no-merges", "--count"},
+		Env: map[string]string{
+			"GIT_CONFIG_NOSYSTEM": "1",
+			"GIT_CONFIG_GLOBAL":   "/dev/null",
+			"GIT_CONFIG_COUNT":    "3",
+			"GIT_CONFIG_KEY_0":    "safe.directory",
+			"GIT_CONFIG_VALUE_0":  sandbox.TargetMount,
+			"GIT_CONFIG_KEY_1":    "log.showSignature",
+			"GIT_CONFIG_VALUE_1":  "false",
+			"GIT_CONFIG_KEY_2":    "core.fsmonitor",
+			"GIT_CONFIG_VALUE_2":  "false",
+		},
+		TargetDir:   targetDir,
+		OutDir:      countOut,
+		Network:     "none",
+		CPUs:        1,
+		MemoryMiB:   256,
+		TmpMiB:      32,
+		Timeout:     30 * time.Second,
+		OutputLimit: 1 << 20,
+		StdoutFile:  "commits.txt",
+	})
+	if err != nil {
+		return false, "", err
 	}
-	expected := bytes.Count(buf.Bytes(), []byte{'x'})
-	if expected > 0 && scanned == 0 {
-		return true, fmt.Sprintf("Gitleaks scanned 0 of %d non-delete commits", expected)
+	if res.Status != sandbox.Completed || res.ExitCode != 0 {
+		return false, "", fmt.Errorf("git rev-list exited with code %d: %s", res.ExitCode, lastLine(res.Stderr))
 	}
-	if expected >= 50 && scanned*10 < expected*8 {
-		return true, fmt.Sprintf("Gitleaks scanned %d of %d non-delete commits", scanned, expected)
+	cf, err := openOutput(filepath.Join(countOut, "commits.txt"))
+	if err != nil {
+		return false, "", err
 	}
-	return false, ""
+	defer cf.Close()
+	b, err := io.ReadAll(io.LimitReader(cf, 64))
+	if err != nil {
+		return false, "", err
+	}
+	total, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || total < 0 {
+		return false, "", fmt.Errorf("parse commit count %q: %v", strings.TrimSpace(string(b)), err)
+	}
+	if total > 0 && scanned == 0 && skippedCount == 0 {
+		return true, fmt.Sprintf("Gitleaks scanned 0 of %d repository commits", total), nil
+	}
+	if total >= 50 && scanned*10 < total*8 {
+		return true, fmt.Sprintf("Gitleaks scanned %d of %d repository commits", scanned, total), nil
+	}
+	return false, "", nil
 }
 
 // zapHasStatsReport reports whether m's ZAP Automation Framework plan writes
@@ -351,7 +391,8 @@ func applyActiveCompleteness(f *report.Finish, m *manifest.Manifest, outDir stri
 			return false, ""
 		}
 		if st.Total > 0 && st.Requests < st.Total {
-			reason := fmt.Sprintf("Nuclei finished at %d of %d planned requests (%d%%)", st.Requests, st.Total, st.Requests*100/st.Total)
+			pct := min(99, max(0, int(float64(st.Requests)*100/float64(st.Total))))
+			reason := fmt.Sprintf("Nuclei finished at %d of %d planned requests (%d%%)", st.Requests, st.Total, pct)
 			f.Stop(report.StopToolLimit, reason)
 			f.Keep(found)
 			return true, reason
@@ -371,8 +412,12 @@ func applyActiveCompleteness(f *report.Finish, m *manifest.Manifest, outDir stri
 		}
 		defer sf.Close()
 		var of io.Reader
+		var outErr error
 		if m.Output.StdoutFile != "" {
-			if fOut, err := openOutput(filepath.Join(outDir, m.Output.StdoutFile)); err == nil {
+			fOut, err := openOutput(filepath.Join(outDir, m.Output.StdoutFile))
+			if err != nil {
+				outErr = err
+			} else {
 				defer fOut.Close()
 				of = fOut
 			}
@@ -387,6 +432,11 @@ func applyActiveCompleteness(f *report.Finish, m *manifest.Manifest, outDir stri
 			f.Stop(report.StopToolLimit, zst.Reason)
 			f.Keep(found)
 			return true, zst.Reason
+		}
+		if outErr != nil {
+			f.Ran(found)
+			f.Problem("could not read ZAP's output log: " + outErr.Error())
+			return false, ""
 		}
 		f.Ran(found)
 		if len(zst.PlanErrors) > 0 {
@@ -410,14 +460,19 @@ func failureOutput(stderr, outDir string, m *manifest.Manifest) string {
 	if name == "" || outDir == "" {
 		return stderr
 	}
-	f, err := openOutput(filepath.Join(outDir, name))
-	if err != nil {
-		return stderr
+	if f, err := openOutput(filepath.Join(outDir, name)); err == nil {
+		defer f.Close()
+		if st, serr := f.Stat(); serr == nil && st.Size() > 64<<10 {
+			if _, seekErr := f.Seek(st.Size()-64<<10, io.SeekStart); seekErr == nil {
+				if b, rerr := io.ReadAll(io.LimitReader(f, 64<<10)); rerr == nil {
+					return string(b)
+				}
+				return stderr
+			}
+		}
+		if b, rerr := io.ReadAll(io.LimitReader(f, 64<<10)); rerr == nil {
+			return string(b)
+		}
 	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 64<<10))
-	if err != nil {
-		return stderr
-	}
-	return string(b)
+	return stderr
 }

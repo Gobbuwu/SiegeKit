@@ -1364,13 +1364,20 @@ func (c *cappedWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-type tailBuffer struct{ b bytes.Buffer }
+type tailBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
 
 const tailMax = 64 << 10
 
 // Write trims only past twice tailMax, so a stream of short writes (a
 // pull's progress lines, ADR 0086) costs no copy of the whole tail each.
+// It is safe for concurrent use when a command's stdout and stderr both
+// feed the same tailBuffer.
 func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.b.Write(p)
 	if t.b.Len() > 2*tailMax {
 		keep := t.b.Bytes()[t.b.Len()-tailMax:]
@@ -1380,6 +1387,8 @@ func (t *tailBuffer) Write(p []byte) (int, error) {
 }
 
 func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	b := t.b.Bytes()
 	return string(b[max(0, len(b)-tailMax):])
 }

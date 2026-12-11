@@ -82,20 +82,6 @@ type Result struct {
 	Skipped    int
 }
 
-// ToFindings reads the report and returns one finding per failed check and
-// path, naming the methods it failed for. A report with errors, an incomplete
-// run, or zero tested operations returns an error.
-func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
-	res, err := Parse(r, opt)
-	if err != nil {
-		return nil, err
-	}
-	if !res.Complete {
-		return nil, fmt.Errorf("schemathesis did not finish (stop reason %q)", res.StopReason)
-	}
-	return res.Findings, nil
-}
-
 // Parse reads a Schemathesis JSON report and returns its findings together
 // with its completion counters. When complete is false, Parse keeps any
 // partial findings so the caller can record a typed tool-limit stop instead

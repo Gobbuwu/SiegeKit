@@ -392,6 +392,10 @@ func TestRunSkipsPluginWithoutMatchingFiles(t *testing.T) {
 
 func TestRunSkipsGitPluginOutsideRepository(t *testing.T) {
 	f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+		if s.Entrypoint == "git" {
+			write(t, s.OutDir, "commits.txt", "0\n")
+			return &sandbox.Result{Status: sandbox.Completed}, nil
+		}
 		write(t, s.OutDir, "gitleaks-history.sarif", `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks"}},"results":[]}]}`)
 		write(t, s.OutDir, "gitleaks-log.txt", "10:00AM INF 0 commits scanned.\n")
 		return &sandbox.Result{Status: sandbox.Completed}, nil
@@ -415,7 +419,7 @@ func TestRunSkipsGitPluginOutsideRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, err = Run(context.Background(), f, m, o)
-	if err != nil || r.Plugins[0].Status() != report.Ran || len(f.specs) != 1 {
+	if err != nil || r.Plugins[0].Status() != report.Ran || len(f.specs) != 2 {
 		t.Fatalf("in a repository: %+v %v", r.Plugins, err)
 	}
 	if env := f.specs[0].Env; env["GITLEAKS_CONFIG"] != sandbox.ConfigMountTOML || env["GIT_CONFIG_VALUE_0"] != sandbox.TargetMount {

@@ -3,6 +3,7 @@ package runner
 import (
 	"archive/zip"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"os"
@@ -255,11 +256,19 @@ func TestBuiltinPluginsReportCompletenessGaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := t.TempDir()
+	var gzBuf bytes.Buffer
+	gzw := gzip.NewWriter(&gzBuf)
+	if _, err := gzw.Write([]byte("binary payload for gitleaks mime skip test")); err != nil {
+		t.Fatal(err)
+	}
+	if err := gzw.Close(); err != nil {
+		t.Fatal(err)
+	}
 	for name, body := range map[string][]byte{
 		"broken.py":         []byte("def (\n"),
 		"broken.tf":         []byte("resource \"aws_s3_bucket\" {\n"),
 		"package-lock.json": []byte("{not valid json"),
-		"logo.bin":          append([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0x0d, 'I', 'H', 'D', 'R'}, make([]byte, 32)...),
+		"archive.tgz":       gzBuf.Bytes(),
 	} {
 		if err := os.WriteFile(filepath.Join(target, name), body, 0o644); err != nil {
 			t.Fatal(err)
@@ -294,7 +303,7 @@ func TestBuiltinPluginsReportCompletenessGaps(t *testing.T) {
 		"bandit":   {"broken.py", report.GapNotParsed},
 		"checkov":  {"broken.tf", report.GapNotParsed},
 		"trivy":    {"package-lock.json", report.GapNotParsed},
-		"gitleaks": {"logo.bin", report.GapBinary},
+		"gitleaks": {"archive.tgz", report.GapBinary},
 	}
 	for _, p := range r.Plugins {
 		if p.Status() != report.Ran || p.Completeness() != report.WithGaps {

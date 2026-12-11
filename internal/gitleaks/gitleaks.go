@@ -6,15 +6,13 @@
 package gitleaks
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
-	"github.com/Gobbuwu/SiegeKit/internal/sarif"
+	"github.com/Gobbuwu/SiegeKit/internal/logparse"
 )
 
 // MaxLogSize is the largest Gitleaks stderr log accepted, in bytes.
@@ -58,8 +56,7 @@ type LogSummary struct {
 }
 
 var (
-	reANSI    = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
-	reCommits = regexp.MustCompile(`\b([0-9]+)\s+commits\s+scanned\.`)
+	reCommits = regexp.MustCompile(`^([0-9]+)\s+commits\s+scanned\.?$`)
 	reMIME    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}/[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$`)
 )
 
@@ -67,13 +64,6 @@ var (
 // (gitleaks dir), skipped paths inside .git are ignored because git history is
 // scanned separately by gitleaks-history.
 func ReadLog(r io.Reader, mountPath string, history bool) (LogSummary, error) {
-	data, err := io.ReadAll(io.LimitReader(r, MaxLogSize+1))
-	if err != nil {
-		return LogSummary{}, fmt.Errorf("read Gitleaks log: %w", err)
-	}
-	if len(data) > MaxLogSize {
-		return LogSummary{}, fmt.Errorf("Gitleaks log larger than %d bytes", MaxLogSize)
-	}
 	var sum LogSummary
 	type key struct {
 		kind SkipKind
@@ -84,7 +74,7 @@ func ReadLog(r io.Reader, mountPath string, history bool) (LogSummary, error) {
 		if len(sum.Skipped) >= MaxSkipped {
 			return
 		}
-		p := cleanPath(rawPath, mountPath)
+		p := logparse.CleanPath(rawPath, mountPath)
 		if p == "" {
 			return
 		}
@@ -104,39 +94,35 @@ func ReadLog(r io.Reader, mountPath string, history bool) (LogSummary, error) {
 		}
 	}
 
-	for rem := data; len(rem) > 0; {
-		var raw []byte
-		if idx := bytes.IndexByte(rem, '\n'); idx >= 0 {
-			raw, rem = rem[:idx], rem[idx+1:]
-		} else {
-			raw, rem = rem, nil
-		}
-		if len(raw) > MaxLogLine {
-			raw = raw[:MaxLogLine]
-		}
-		line := strings.TrimRight(string(raw), "\r")
+	err := logparse.ScanLines(r, MaxLogSize, MaxLogLine, func(line string) bool {
 		if line != "" {
-			processLine(reANSI.ReplaceAllString(line, ""), mountPath, &sum, addSkip, addProblem)
+			processLine(logparse.StripANSI(line), mountPath, &sum, addSkip, addProblem)
 		}
+		return true
+	})
+	if err != nil {
+		return LogSummary{}, fmt.Errorf("read Gitleaks log: %w", err)
 	}
 	return sum, nil
 }
 
 func processLine(line, mountPath string, sum *LogSummary, addSkip func(SkipKind, string, string), addProblem func(string)) {
-	if strings.Contains(line, "command aborted") {
+	level, msg, fields := logparse.SplitZerologLine(line)
+
+	if msg == "command aborted" {
 		sum.Aborted = true
 		return
 	}
-	if strings.Contains(line, "partial scan completed") {
+	if strings.HasPrefix(msg, "partial scan completed") {
 		addProblem("Gitleaks reported a partial scan")
 		return
 	}
-	if strings.Contains(line, "no commits scanned") {
+	if msg == "no commits scanned" {
 		sum.CommitsScanned = 0
 		sum.SawCommitsLine = true
 		return
 	}
-	if m := reCommits.FindStringSubmatch(line); len(m) == 2 {
+	if m := reCommits.FindStringSubmatch(msg); len(m) == 2 {
 		if n, err := strconv.Atoi(m[1]); err == nil && n >= 0 {
 			sum.CommitsScanned = n
 			sum.SawCommitsLine = true
@@ -145,114 +131,77 @@ func processLine(line, mountPath string, sum *LogSummary, addSkip func(SkipKind,
 	}
 
 	// Intentional non-gap skips (ADR 0067 decisions 3 and 8).
-	if strings.Contains(line, "skipping empty file") ||
-		strings.Contains(line, "global allowlist") ||
-		strings.Contains(line, "rule allowlist") {
+	if strings.Contains(msg, "skipping empty file") ||
+		strings.Contains(msg, "global allowlist") ||
+		strings.Contains(msg, "rule allowlist") {
 		return
 	}
 
-	pathVal := extractField(line, "path")
+	pathVal := logparse.ExtractField(fields, "path")
 	if pathVal == "" {
-		pathVal = extractField(line, "file")
+		pathVal = logparse.ExtractField(fields, "file")
 	}
 
 	switch {
-	case strings.Contains(line, "skipping binary file"):
-		mime := extractField(line, "mime_type")
+	case strings.Contains(msg, "skipping binary file"):
+		mime := logparse.ExtractField(fields, "mime_type")
 		if !reMIME.MatchString(mime) {
 			mime = ""
 		}
 		addSkip(KindBinary, pathVal, mime)
-	case strings.Contains(line, "skipping symlink"):
+	case strings.Contains(msg, "skipping symlink"):
 		if pathVal == "" {
-			pathVal = extractField(line, "symlink")
+			pathVal = logparse.ExtractField(fields, "symlink")
 		}
 		addSkip(KindSymlink, pathVal, "")
-	case strings.Contains(line, "exceeds max archive depth"):
+	case strings.Contains(msg, "exceeds max archive depth"):
 		addSkip(KindTooDeep, pathVal, "archive nested deeper than 2 levels")
-	case strings.Contains(line, "skipping unknown archive type") ||
-		strings.Contains(line, "could not open archive inner file") ||
-		strings.Contains(line, "could not read archive blob") ||
-		strings.Contains(line, "could read compressed file") ||
-		strings.Contains(line, "could not read compressed file") ||
-		strings.Contains(line, "could not copy archive file") ||
-		strings.Contains(line, "could not create tmp file") ||
-		strings.Contains(line, "failed to walk archive"):
+	case strings.Contains(msg, "skipping unknown archive type") ||
+		strings.Contains(msg, "could not open archive inner file") ||
+		strings.Contains(msg, "could not read archive blob") ||
+		strings.Contains(msg, "could read compressed file") ||
+		strings.Contains(msg, "could not read compressed file") ||
+		strings.Contains(msg, "could not copy archive file") ||
+		strings.Contains(msg, "could not create tmp file") ||
+		strings.Contains(msg, "failed to walk archive"):
 		if pathVal == "" {
 			pathVal = "."
 		}
 		addSkip(KindNotParsed, pathVal, "could not read archive")
-	case strings.Contains(line, "skipping file: too large") ||
-		strings.Contains(line, "skipping fragment"):
+	case strings.Contains(msg, "skipping file: too large") ||
+		strings.Contains(msg, "skipping fragment"):
 		addSkip(KindTooLarge, pathVal, "")
-	case strings.Contains(line, "[git] "):
+	case strings.HasPrefix(msg, "[git] "):
+		rest := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(msg, "[git] ")))
+		if strings.HasPrefix(rest, "warning:") || strings.HasPrefix(rest, "hint:") {
+			return
+		}
 		addProblem("Gitleaks reported a git error")
-	case strings.Contains(line, "failed scan directory"):
+	case strings.Contains(msg, "failed scan directory"):
 		addProblem("Gitleaks failed while scanning the directory")
-	case strings.Contains(line, "could not get info") ||
-		strings.Contains(line, "could not open file") ||
-		strings.Contains(line, "could not read file:") ||
-		strings.Contains(line, "skipping directory") ||
-		strings.Contains(line, "permission denied"):
-		p := cleanPath(pathVal, mountPath)
-		if p == "" {
-			addProblem("Gitleaks could not read a target file")
-		} else {
-			addProblem("Gitleaks could not read " + p)
+	case strings.Contains(msg, "could not get info") ||
+		strings.Contains(msg, "could not open file") ||
+		strings.Contains(msg, "could not read file:") ||
+		strings.Contains(msg, "skipping directory") ||
+		strings.Contains(msg, "permission denied"):
+		addReadProblem(pathVal, mountPath, addProblem)
+	case msg == "" && (level == "ERR" || level == "WRN" || level == "FTL" || level == ""):
+		errField := logparse.ExtractField(fields, "error")
+		if strings.Contains(errField, "could not read file:") || strings.Contains(errField, "permission denied") {
+			addReadProblem(pathVal, mountPath, addProblem)
 		}
 	}
+}
+
+func addReadProblem(pathVal, mountPath string, addProblem func(string)) {
+	p := logparse.CleanPath(pathVal, mountPath)
+	if p == "" {
+		addProblem("Gitleaks could not read a target file")
+		return
+	}
+	addProblem("Gitleaks could not read " + p)
 }
 
 func isGitInternal(p string) bool {
 	return p == ".git" || strings.HasPrefix(p, ".git/")
-}
-
-func cleanPath(raw, mountPath string) string {
-	p := sarif.RelURI(raw, mountPath)
-	p = strings.Map(func(r rune) rune {
-		if r < 0x20 || (r >= 0x7f && r < 0xa0) || r == utf8.RuneError {
-			return -1
-		}
-		return r
-	}, strings.ToValidUTF8(p, ""))
-	return strings.TrimSpace(p)
-}
-
-func extractField(line, key string) string {
-	needle := key + "="
-	idx := 0
-	for {
-		pos := strings.Index(line[idx:], needle)
-		if pos < 0 {
-			return ""
-		}
-		start := idx + pos
-		if start > 0 && line[start-1] != ' ' && line[start-1] != '\t' {
-			idx = start + len(needle)
-			continue
-		}
-		val := line[start+len(needle):]
-		if val == "" {
-			return ""
-		}
-		if val[0] == '"' {
-			for i := 1; i < len(val); i++ {
-				if val[i] == '\\' {
-					i++
-					continue
-				}
-				if val[i] == '"' {
-					if uq, err := strconv.Unquote(val[:i+1]); err == nil {
-						return uq
-					}
-					return val[1:i]
-				}
-			}
-			return val[1:]
-		}
-		if end := strings.IndexAny(val, " \t\r\n"); end >= 0 {
-			return val[:end]
-		}
-		return val
-	}
 }

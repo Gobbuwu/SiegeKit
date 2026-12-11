@@ -53,7 +53,7 @@ Route coverage ledger (ledger.json): 15 route(s) (6 finding, 0 inconclusive, 0 r
   reset-limit          ran        0 finding(s) (tested from POST http://localhost:3000/rest/user/reset-password (from --reset-url)) (result: no limit seen in 20 requests, all answered 200 with no rate-limit header) (not proven complete) (20 request(s) answered by the target, 0 refused by SiegeKit)
   signup-limit         ran        0 finding(s) (tested from POST http://localhost:3000/api/Users (from --signup-url)) (result: no limit seen in 20 requests, all answered 200 with no rate-limit header) (not proven complete) (20 request(s) answered by the target, 0 refused by SiegeKit)
   code-limit           ran        1 finding(s) (tested from POST http://localhost:3000/rest/2fa/verify (from --code-url)) (result: no limit seen in 20 requests, all answered 200 with no rate-limit header) (not proven complete) (20 request(s) answered by the target, 0 refused by SiegeKit)
-  served-secrets       ran        0 finding(s) (tested from the start page http://localhost:3000/, the pages it links and their files) (result: scanned 2 file(s): 1 page, 1 script) (not proven complete) (2 request(s) answered by the target, 0 refused by SiegeKit)
+  served-secrets       ran        0 finding(s) (tested from the start page http://localhost:3000/, the pages it links and their files) (result: scanned 2 file(s): 1 page, 1 script) (2 request(s) answered by the target, 0 refused by SiegeKit)
   backend-live         ran        0 finding(s) (tested from Supabase https://abcdefghijklmnop.supabase.co/; 1 name(s) from the app's scripts, 1 from --source; public key from 002-main.js) (result: 1 tables tested: 0 readable, 1 empty or protected by row-level security) (not proven complete) (1 request(s) answered by the target, 0 refused by SiegeKit)
   storage-write        ran        2 finding(s) (tested from Supabase Storage http://127.0.0.1:<port>; 1 bucket(s) and 1 folder(s) from the app's scripts, 0 name(s) from --source; public key from 002-main.js) (result: 2 location(s) tested: 2 accepted an upload with no login, 2 read back; every test file was deleted) (not proven complete) (8 request(s) answered by the target, 0 refused by SiegeKit)
   public-maps          ran        1 finding(s) (tested from 11 spec path(s) on http://localhost:3000, and the source maps of the files the start page http://localhost:3000/ and its linked pages link) (result: found 1 API spec(s) at 11 path(s) tried, and 0 source map(s) for 1 script(s) and style(s)) (not proven complete) (11 request(s) answered by the target, 0 refused by SiegeKit)
@@ -329,7 +329,7 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "version": "0.0.0-dev"
     },
     {
-      "completeness": "not-proven",
+      "completeness": "complete",
       "family": "secrets",
       "findings": 0,
       "id": "served-secrets",

@@ -9,12 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/logparse"
 	"github.com/Gobbuwu/SiegeKit/internal/sarif"
 )
 
@@ -72,12 +71,6 @@ type Options struct {
 	// Suppressed, if set, receives the number of results the scanned code
 	// hid with "# nosec" comments.
 	Suppressed *int
-}
-
-// ToFindings reads a Bandit JSON report and converts every result.
-func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
-	fs, _, err := Parse(r, opt)
-	return fs, err
 }
 
 // Parse reads a Bandit JSON report and returns both findings and the files
@@ -144,39 +137,13 @@ func Parse(r io.Reader, opt Options) ([]findings.Finding, []ParseError, error) {
 		if len(errs) >= MaxParseErrors {
 			break
 		}
-		p := sarif.RelURI(e.Filename, opt.MountPath)
+		p := logparse.CleanPath(e.Filename, opt.MountPath)
 		if p == "" {
 			p = "."
 		}
-		errs = append(errs, ParseError{Path: p, Reason: cleanReason(e.Reason, opt.MountPath)})
+		errs = append(errs, ParseError{Path: p, Reason: logparse.CleanText(e.Reason, opt.MountPath, 200)})
 	}
 	return out, errs, nil
-}
-
-var reANSI = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
-
-func cleanReason(s, mount string) string {
-	s = reANSI.ReplaceAllString(s, "")
-	if mount != "" {
-		m := strings.TrimRight(mount, "/")
-		s = strings.ReplaceAll(s, m+"/", "")
-		s = strings.ReplaceAll(s, m, "")
-	}
-	s = strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\r' || r == '\t' {
-			return ' '
-		}
-		if r < 0x20 || (r >= 0x7f && r < 0xa0) || r == utf8.RuneError {
-			return -1
-		}
-		return r
-	}, strings.ToValidUTF8(s, ""))
-	s = strings.Join(strings.Fields(s), " ")
-	rs := []rune(s)
-	if len(rs) > 200 {
-		s = string(rs[:200]) + "…"
-	}
-	return s
 }
 
 func severity(s string) findings.Severity {

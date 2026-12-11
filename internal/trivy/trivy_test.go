@@ -198,16 +198,19 @@ func TestReadLog(t *testing.T) {
 		`2026-12-11T10:00:01Z	DEBUG	[fs] Walk error	file_path="/target/sub/poetry.lock" err="toml decode error"`,
 		`2026-12-11T10:00:02Z	DEBUG	[analyzer] Analysis error	err="failed to parse /target/go.mod: syntax error"`,
 		`2026-12-11T10:00:02Z	WARN	Unable to parse pyproject.toml	file_path="/target/pyproject.toml" err="unexpected EOF"`,
+		`2026-12-11T10:00:02Z	DEBUG	[analyzer] Analysis error	err="failed to parse /target/my app/go.mod: bad module"`,
+		`2026-12-11T10:00:02Z	DEBUG	[analyzer] Analysis error	err="unexpected analyzer failure"`,
+		`2026-12-11T10:00:02Z	DEBUG	[fs] Walk error	err="bad file_path=fake.lock" file_path="\x1b[31m/target/real\n.lock"`,
 		"\x1b[33m2026-12-11T10:00:03Z\tDEBUG\t[fs] Walk error\tfile_path=\"package-lock.json\" err=\"duplicate\"\x1b[0m",
 	}, "\n")
 	errs, err := ReadLog(strings.NewReader(log), "/target")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(errs) != 4 {
+	if len(errs) != 7 {
 		t.Fatalf("got %d parse errors: %+v", len(errs), errs)
 	}
-	wantPaths := []string{"package-lock.json", "sub/poetry.lock", "go.mod", "pyproject.toml"}
+	wantPaths := []string{"package-lock.json", "sub/poetry.lock", "go.mod", "pyproject.toml", "my app/go.mod", ".", "real.lock"}
 	for i, w := range wantPaths {
 		if errs[i].Path != w {
 			t.Errorf("errs[%d].Path = %q, want %q", i, errs[i].Path, w)
@@ -227,8 +230,13 @@ func FuzzTrivyLog(f *testing.F) {
 			return
 		}
 		for _, e := range errs {
-			if e.Path == "" {
-				t.Fatalf("empty path in %+v", e)
+			if e.Path == "" || strings.ContainsRune(e.Path, 0x1b) || len([]rune(e.Path)) > 1024 {
+				t.Fatalf("unsanitized path in %+v", e)
+			}
+			for _, r := range e.Path {
+				if r < 0x20 || (r >= 0x7f && r < 0xa0) {
+					t.Fatalf("control rune %U in path %+v", r, e)
+				}
 			}
 		}
 	})

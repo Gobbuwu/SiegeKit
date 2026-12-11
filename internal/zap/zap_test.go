@@ -2,9 +2,14 @@ package zap
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 )
+
+type failReader struct{}
+
+func (failReader) Read([]byte) (int, error) { return 0, errors.New("should not read") }
 
 func TestReadStatus(t *testing.T) {
 	limits := DurationLimits{SpiderMins: 5, PassiveWaitMins: 5, ActiveScanMins: 30}
@@ -21,9 +26,9 @@ func TestReadStatus(t *testing.T) {
 		}
 	})
 
-	t.Run("active scan stopped stat", func(t *testing.T) {
+	t.Run("active scan stopped stat skips stdout read", func(t *testing.T) {
 		stats := `{"statistics":{"stats.ascan.stopped":1},"afPlanErrors":[]}`
-		st, err := ReadStatus(strings.NewReader(stats), strings.NewReader(""), limits)
+		st, err := ReadStatus(strings.NewReader(stats), failReader{}, limits)
 		if err != nil {
 			t.Fatal(err)
 		}

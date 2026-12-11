@@ -332,6 +332,9 @@ func gitleaksStops(t *testing.T, s *Scan, leaks string, res *sandbox.Result) *[]
 		for _, e := range es {
 			scanned = append(scanned, e.Name())
 		}
+		if err := os.WriteFile(filepath.Join(sp.OutDir, "gitleaks-log.txt"), nil, 0o644); err != nil {
+			return res, err
+		}
 		return res, os.WriteFile(filepath.Join(sp.OutDir, "gitleaks.sarif"), []byte(leaks), 0o644)
 	})
 	return &scanned

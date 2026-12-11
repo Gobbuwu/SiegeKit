@@ -110,6 +110,35 @@ func TestReadLogHistoryAndErrors(t *testing.T) {
 			t.Fatalf("problems = %v", sum.Problems)
 		}
 	})
+	t.Run("filename spoofing and git warnings", func(t *testing.T) {
+		longName := strings.Repeat("c", 1100) + ".tgz"
+		log := strings.Join([]string{
+			`10:00AM DBG skipping binary file mime_type=application/gzip path="command aborted.tgz"`,
+			`10:00AM DBG skipping binary file mime_type=application/gzip path="global allowlist/app.tgz"`,
+			`10:00AM DBG skipping binary file mime_type=application/gzip path="0 commits scanned.tgz"`,
+			`10:00AM WRN could not open archive inner file error="bad path=fake.zip" path="\x1b[31m/target/real.zip"`,
+			`10:00AM DBG skipping binary file mime_type=application/gzip path="/target/` + longName + `"`,
+			`10:00AM WRN [git] warning: inexact rename detection was skipped`,
+			`10:00AM ERR [git] hint: use --remerge-diff`,
+			`10:00AM INF scan completed in 10ms`,
+		}, "\n")
+		sum, err := ReadLog(strings.NewReader(log), "/target", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sum.Aborted || sum.SawCommitsLine || len(sum.Problems) != 0 {
+			t.Fatalf("unexpected aborted=%v sawCommits=%v problems=%v", sum.Aborted, sum.SawCommitsLine, sum.Problems)
+		}
+		if len(sum.Skipped) != 5 {
+			t.Fatalf("got %d skipped: %+v", len(sum.Skipped), sum.Skipped)
+		}
+		if sum.Skipped[0].Path != "command aborted.tgz" || sum.Skipped[1].Path != "global allowlist/app.tgz" || sum.Skipped[2].Path != "0 commits scanned.tgz" || sum.Skipped[3].Path != "real.zip" {
+			t.Fatalf("unexpected paths: %+v", sum.Skipped)
+		}
+		if len([]rune(sum.Skipped[4].Path)) > 1024 {
+			t.Fatalf("long path not capped: %d", len([]rune(sum.Skipped[4].Path)))
+		}
+	})
 }
 
 func FuzzGitleaksLog(f *testing.F) {
@@ -122,8 +151,13 @@ func FuzzGitleaksLog(f *testing.F) {
 				continue
 			}
 			for _, s := range sum.Skipped {
-				if s.Path == "" {
-					t.Fatalf("empty path in %+v", s)
+				if s.Path == "" || strings.ContainsRune(s.Path, 0x1b) || len([]rune(s.Path)) > 1024 {
+					t.Fatalf("unsanitized path in %+v", s)
+				}
+				for _, r := range s.Path {
+					if r < 0x20 || (r >= 0x7f && r < 0xa0) {
+						t.Fatalf("control rune %U in %+v", r, s)
+					}
 				}
 			}
 		}

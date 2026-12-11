@@ -2,6 +2,7 @@ package report
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
@@ -170,17 +171,9 @@ func ValidateLedger(run *Run, l *Ledger) []string {
 }
 
 func gapCauseValid(c GapCause) bool {
-	switch c {
-	case GapTooLarge, GapTooDeep, GapNotParsed, GapOverLimit, GapNoAnswer, GapObjectGone:
-		return true
-	}
-	return false
+	return slices.Contains(GapCauses, c)
 }
 
 func stopValid(s Stop) bool {
-	switch s {
-	case StopTimeLimit, StopMemoryKill, StopProcessLimit, StopKilled, StopOutputLimit, StopCountersUnread, StopTargetStopped, StopFileLimit, StopHostBlocked:
-		return true
-	}
-	return false
+	return slices.Contains(Stops, s)
 }

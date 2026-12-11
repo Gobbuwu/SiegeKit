@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/Gobbuwu/SiegeKit/internal/logparse"
 	"github.com/Gobbuwu/SiegeKit/internal/sarif"
 )
 
@@ -66,6 +67,9 @@ func ReadParsingErrors(r io.Reader, mountPath string) ([]string, error) {
 		if rep.CheckType == "" && rep.Results == nil && rep.ParsingErrors == nil {
 			return nil, errors.New("decode Checkov JSON report: missing check_type, results, and parsing_errors summary")
 		}
+		if rep.Results == nil && rep.ParsingErrors != nil && *rep.ParsingErrors > 0 {
+			return nil, fmt.Errorf("decode Checkov JSON report: summary reports %d parsing errors without file paths", *rep.ParsingErrors)
+		}
 		reports = []frameworkReport{rep}
 	default:
 		return nil, errors.New("decode Checkov JSON report: expected JSON object or array")
@@ -81,7 +85,7 @@ func ReadParsingErrors(r io.Reader, mountPath string) ([]string, error) {
 			if len(out) >= MaxPaths {
 				break
 			}
-			p := sarif.RelURI(raw, mountPath)
+			p := logparse.CleanPath(raw, mountPath)
 			if p == "" || seen[p] {
 				continue
 			}

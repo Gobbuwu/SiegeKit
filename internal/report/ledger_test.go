@@ -427,3 +427,36 @@ func TestBuildLedgerEnrichesAllOpenAPIAndCodeRoutesWithNotRecorded(t *testing.T)
 		}
 	}
 }
+
+func TestValidateLedgerAcceptsAllStopsAndGapCauses(t *testing.T) {
+	for _, s := range Stops {
+		if !stopValid(s) {
+			t.Errorf("stopValid(%q) = false, want true", s)
+		}
+	}
+	for _, c := range GapCauses {
+		if !gapCauseValid(c) {
+			t.Errorf("gapCauseValid(%q) = false, want true", c)
+		}
+	}
+	l := &Ledger{
+		SchemaVersion: LedgerSchemaVersion,
+		Target:        "http://app.test:3000",
+		TotalRoutes:   1,
+		Summary:       LedgerSummary{Untested: 1},
+		Routes: []RouteEntry{{
+			Method:  "GET",
+			Path:    "/a",
+			Sources: []RouteSource{SourceOpenAPI},
+			Status:  RouteUntested,
+			Checks: []RouteCheckEntry{
+				{Check: "zap", Status: RouteUntested, Cause: string(StopToolLimit)},
+				{Check: "gitleaks", Status: RouteUntested, Cause: string(GapBinary)},
+				{Check: "gitleaks", Status: RouteUntested, Cause: string(GapSymlink)},
+			},
+		}},
+	}
+	if errs := ValidateLedger(&Run{Target: "http://app.test:3000"}, l); len(errs) > 0 {
+		t.Fatalf("ValidateLedger rejected valid stops/gaps: %v", errs)
+	}
+}

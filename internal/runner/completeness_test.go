@@ -3,7 +3,6 @@ package runner
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -190,56 +189,75 @@ func TestPassiveCompletenessSignals(t *testing.T) {
 	})
 
 	t.Run("gitleaks-history commit count backstop", func(t *testing.T) {
-		if _, err := exec.LookPath("git"); err != nil {
-			t.Skip("git not on PATH")
-		}
 		m := builtin(t, "gitleaks-history")
-		o := opts(t)
-		runGit := func(args ...string) {
-			t.Helper()
-			cmd := exec.Command("git", append([]string{"-C", o.TargetDir}, args...)...)
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("git %v: %v\n%s", args, err, out)
-			}
-		}
-		runGit("init", "-q")
-		runGit("config", "user.email", "t@example.com")
-		runGit("config", "user.name", "T")
-		write(t, o.TargetDir, "a.txt", "one\n")
-		runGit("add", "a.txt")
-		runGit("commit", "-q", "-m", "c1")
-		write(t, o.TargetDir, "b.txt", "two\n")
-		runGit("add", "b.txt")
-		runGit("commit", "-q", "-m", "c2")
-		runGit("rm", "-q", "b.txt")
-		runGit("commit", "-q", "-m", "c3 delete only")
-
-		// 2 non-delete commits out of 3 total commits -> complete!
-		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
-			write(t, s.OutDir, "gitleaks-history.sarif", gitleaksSARIF)
-			write(t, s.OutDir, "gitleaks-log.txt", "10:00AM INF 2 commits scanned.\n")
-			return &sandbox.Result{Status: sandbox.Completed}, nil
-		}}
-		r, err := Run(context.Background(), f, []*manifest.Manifest{m}, o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if p := r.Plugins[0]; p.Status() != report.Ran || p.Completeness() != report.Complete {
-			t.Fatalf("delete-only commit should still complete: %+v", p)
-		}
-
-		// 0 commits scanned when repo has non-delete commits -> StopToolLimit keeping findings.
-		fZero := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
-			write(t, s.OutDir, "gitleaks-history.sarif", gitleaksSARIF)
-			write(t, s.OutDir, "gitleaks-log.txt", "10:00AM INF no commits scanned\n")
-			return &sandbox.Result{Status: sandbox.Completed}, nil
-		}}
-		r, err = Run(context.Background(), fZero, []*manifest.Manifest{m}, o)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if p := r.Plugins[0]; p.Status() != report.Failed || p.Stop() != report.StopToolLimit || len(r.Findings) != 1 {
-			t.Fatalf("0 commits on non-empty repo should stop: %+v findings=%d", p, len(r.Findings))
+		for name, tc := range map[string]struct {
+			log        string
+			commits    string
+			gitFail    bool
+			wantStatus report.Status
+			wantStop   report.Stop
+			wantComp   report.Completeness
+			wantNote   string
+		}{
+			"complete with delete-only commit": {
+				log: "10:00AM INF 2 commits scanned.\n", commits: "3\n",
+				wantStatus: report.Ran, wantComp: report.Complete,
+			},
+			"zero scanned stops": {
+				log: "10:00AM INF no commits scanned\n", commits: "3\n",
+				wantStatus: report.Failed, wantStop: report.StopToolLimit,
+			},
+			"below 80 percent stops": {
+				log: "10:00AM INF 50 commits scanned.\n", commits: "100\n",
+				wantStatus: report.Failed, wantStop: report.StopToolLimit,
+			},
+			"git count failure stays not-proven": {
+				log: "10:00AM INF 2 commits scanned.\n", gitFail: true,
+				wantStatus: report.Ran, wantComp: report.NotProven, wantNote: "commit count",
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				o := opts(t)
+				if err := os.Mkdir(filepath.Join(o.TargetDir, ".git"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				var gitSpec *sandbox.Spec
+				f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+					if s.Entrypoint == "git" {
+						cp := s
+						gitSpec = &cp
+						if tc.gitFail {
+							return &sandbox.Result{Status: sandbox.Completed, ExitCode: 128, Stderr: "fatal: bad object\n"}, nil
+						}
+						write(t, s.OutDir, "commits.txt", tc.commits)
+						return &sandbox.Result{Status: sandbox.Completed}, nil
+					}
+					write(t, s.OutDir, "gitleaks-history.sarif", gitleaksSARIF)
+					write(t, s.OutDir, "gitleaks-log.txt", tc.log)
+					return &sandbox.Result{Status: sandbox.Completed}, nil
+				}}
+				r, err := Run(context.Background(), f, []*manifest.Manifest{m}, o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if gitSpec == nil {
+					t.Fatal("expected sandboxed git commit-count invocation")
+				}
+				if gitSpec.Network != "none" || gitSpec.StdoutFile != "commits.txt" ||
+					gitSpec.Env["GIT_CONFIG_NOSYSTEM"] != "1" || gitSpec.Env["GIT_CONFIG_GLOBAL"] != "/dev/null" ||
+					gitSpec.Env["GIT_CONFIG_KEY_0"] != "safe.directory" || gitSpec.Env["GIT_CONFIG_VALUE_0"] != sandbox.TargetMount ||
+					gitSpec.Env["GIT_CONFIG_KEY_1"] != "log.showSignature" || gitSpec.Env["GIT_CONFIG_VALUE_1"] != "false" ||
+					gitSpec.Env["GIT_CONFIG_KEY_2"] != "core.fsmonitor" || gitSpec.Env["GIT_CONFIG_VALUE_2"] != "false" {
+					t.Errorf("unexpected git sandbox spec: %+v", gitSpec)
+				}
+				p := r.Plugins[0]
+				if p.Status() != tc.wantStatus || p.Stop() != tc.wantStop || p.Completeness() != tc.wantComp || len(r.Findings) != 1 {
+					t.Fatalf("got status=%s stop=%s comp=%s reason=%q findings=%d", p.Status(), p.Stop(), p.Completeness(), p.Reason(), len(r.Findings))
+				}
+				if tc.wantNote != "" && !strings.Contains(p.Reason(), tc.wantNote) {
+					t.Errorf("reason %q does not mention %q", p.Reason(), tc.wantNote)
+				}
+			})
 		}
 	})
 }
@@ -276,6 +294,22 @@ func TestActiveCompletenessSignals(t *testing.T) {
 		}
 	})
 
+	t.Run("zap missing stdout log fails closed when not stopped", func(t *testing.T) {
+		zp := builtin(t, "zap")
+		r, err := RunURL(context.Background(), func(_ context.Context, sp sandbox.Spec, _ egress.Config) (*ActiveResult, error) {
+			write(t, sp.OutDir, "zap.json", zapReport)
+			write(t, sp.OutDir, "zap-stats.json", `{"statistics":{"stats.ascan.stopped":0},"afPlanErrors":[]}`)
+			return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 10}}, nil
+		}, []*manifest.Manifest{zp}, urlOpts(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := r.Plugins[0]
+		if p.Status() != report.Failed || !strings.Contains(p.Reason(), "ZAP's output log") {
+			t.Fatalf("got status=%s reason=%q", p.Status(), p.Reason())
+		}
+	})
+
 	t.Run("nuclei stats complete, tool-limit, unresponsive, missing", func(t *testing.T) {
 		m := builtin(t, "nuclei")
 		opt := urlOpts(t)
@@ -288,6 +322,7 @@ func TestActiveCompletenessSignals(t *testing.T) {
 		}{
 			"complete":     {`{"requests":"100","total":"100","percent":"100"}` + "\n", true, report.Ran, ""},
 			"partial":      {`{"requests":"50","total":"100","percent":"50"}` + "\n", true, report.Failed, report.StopToolLimit},
+			"max uint64":   {`{"requests":"18446744073709551614","total":"18446744073709551615"}` + "\n", true, report.Failed, report.StopToolLimit},
 			"unresponsive": {"[WRN] Skipped http://app.test:8000 from target list as found unresponsive permanently\n" + `{"requests":"5","total":"100"}` + "\n", true, report.Failed, report.StopTargetStopped},
 			"no stats":     {"[INF] banner\n", true, report.Failed, ""},
 			"missing file": {"", false, report.Failed, ""},
@@ -309,6 +344,9 @@ func TestActiveCompletenessSignals(t *testing.T) {
 				p := r.Plugins[0]
 				if p.Status() != tc.wantStatus || p.Stop() != tc.wantStop || len(r.Findings) != 1 {
 					t.Fatalf("got status=%s stop=%s reason=%q findings=%d", p.Status(), p.Stop(), p.Reason(), len(r.Findings))
+				}
+				if name == "max uint64" && !strings.Contains(p.Reason(), "(99%)") {
+					t.Errorf("max uint64 pct wrapped: %q", p.Reason())
 				}
 			})
 		}
@@ -382,4 +420,14 @@ func TestActiveCompletenessSignals(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestFailureOutputSeeksTail(t *testing.T) {
+	outDir := t.TempDir()
+	body := strings.Repeat("info line\n", 10000) + "FATAL tail line\n"
+	write(t, outDir, "zap-out.txt", body)
+	got := lastLine(failureOutput("", outDir, builtin(t, "zap")))
+	if got != "FATAL tail line" {
+		t.Fatalf("lastLine = %q, want %q", got, "FATAL tail line")
+	}
 }

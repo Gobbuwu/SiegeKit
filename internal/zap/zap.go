@@ -6,7 +6,6 @@
 package zap
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,8 +13,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
+	"github.com/Gobbuwu/SiegeKit/internal/logparse"
 	"github.com/Gobbuwu/SiegeKit/internal/sarif"
 )
 
@@ -52,7 +51,6 @@ type statsDoc struct {
 }
 
 var (
-	reANSI          = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 	reJobTerminated = regexp.MustCompile(`Job\s+([A-Za-z0-9_-]+)\s+terminated`)
 	reJobFinished   = regexp.MustCompile(`Job\s+([A-Za-z0-9_-]+)\s+finished,\s+time taken:\s+(\d{2}):(\d{2}):(\d{2})`)
 )
@@ -80,7 +78,7 @@ func ReadStatus(statsReader, outReader io.Reader, limits DurationLimits) (Status
 		if len(st.PlanErrors) >= MaxPlanErrors {
 			break
 		}
-		if c := clean(e); c != "" {
+		if c := logparse.CleanText(e, "", 200); c != "" {
 			st.PlanErrors = append(st.PlanErrors, c)
 		}
 	}
@@ -90,7 +88,7 @@ func ReadStatus(statsReader, outReader io.Reader, limits DurationLimits) (Status
 			st.Reason = "ZAP active scan stopped before finishing all rules"
 		}
 	}
-	if outReader != nil {
+	if outReader != nil && !st.Stopped {
 		if err := readStdout(outReader, limits, &st); err != nil {
 			return Status{}, err
 		}
@@ -99,56 +97,50 @@ func ReadStatus(statsReader, outReader io.Reader, limits DurationLimits) (Status
 }
 
 func readStdout(r io.Reader, limits DurationLimits, st *Status) error {
-	data, err := io.ReadAll(io.LimitReader(r, MaxOutSize+1))
-	if err != nil {
-		return fmt.Errorf("read ZAP stdout: %w", err)
-	}
-	if len(data) > MaxOutSize {
-		return fmt.Errorf("ZAP stdout larger than %d bytes", MaxOutSize)
-	}
-	for rem := data; len(rem) > 0 && !st.Stopped; {
-		var raw []byte
-		if idx := bytes.IndexByte(rem, '\n'); idx >= 0 {
-			raw, rem = rem[:idx], rem[idx+1:]
-		} else {
-			raw, rem = rem, nil
+	err := logparse.ScanLines(r, MaxOutSize, MaxOutLine, func(line string) bool {
+		if line == "" {
+			return true
 		}
-		if len(raw) > MaxOutLine {
-			raw = raw[:MaxOutLine]
-		}
-		line := strings.TrimRight(string(raw), "\r")
-		if line != "" {
-			l := reANSI.ReplaceAllString(line, "")
-			switch {
-			case strings.Contains(l, "Plan stopped after reaching maximum"):
-				st.Stopped = true
-				st.Reason = "ZAP plan stopped at its maximum duration"
-			case reJobTerminated.MatchString(l):
-				m := reJobTerminated.FindStringSubmatch(l)
+		l := logparse.StripANSI(line)
+		switch {
+		case strings.Contains(l, "Plan stopped after reaching maximum"):
+			st.Stopped = true
+			st.Reason = "ZAP plan stopped at its maximum duration"
+			return false
+		default:
+			if m := reJobTerminated.FindStringSubmatch(l); len(m) == 2 {
 				st.Stopped = true
 				st.Reason = fmt.Sprintf("ZAP %s job stopped at its duration limit", m[1])
-			case reJobFinished.MatchString(l):
-				m := reJobFinished.FindStringSubmatch(l)
+				return false
+			}
+			if m := reJobFinished.FindStringSubmatch(l); len(m) == 5 {
 				secs := parseHMS(m[2], m[3], m[4])
 				switch m[1] {
 				case "spider":
 					if limits.SpiderMins > 0 && secs >= limits.SpiderMins*60 {
 						st.Stopped = true
 						st.Reason = fmt.Sprintf("ZAP spider reached its %d-minute limit", limits.SpiderMins)
+						return false
 					}
 				case "passiveScan-wait":
 					if limits.PassiveWaitMins > 0 && secs >= limits.PassiveWaitMins*60 {
 						st.Stopped = true
 						st.Reason = fmt.Sprintf("ZAP passiveScan-wait reached its %d-minute limit", limits.PassiveWaitMins)
+						return false
 					}
 				case "activeScan":
 					if limits.ActiveScanMins > 0 && secs >= limits.ActiveScanMins*60 {
 						st.Stopped = true
 						st.Reason = fmt.Sprintf("ZAP activeScan reached its %d-minute limit", limits.ActiveScanMins)
+						return false
 					}
 				}
 			}
 		}
+		return true
+	})
+	if err != nil {
+		return fmt.Errorf("read ZAP stdout: %w", err)
 	}
 	return nil
 }
@@ -175,23 +167,4 @@ func parseInt64(raw json.RawMessage) (int64, bool) {
 		return v, err == nil
 	}
 	return 0, false
-}
-
-func clean(s string) string {
-	s = reANSI.ReplaceAllString(s, "")
-	s = strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\r' || r == '\t' {
-			return ' '
-		}
-		if r < 0x20 || (r >= 0x7f && r < 0xa0) || r == utf8.RuneError {
-			return -1
-		}
-		return r
-	}, strings.ToValidUTF8(s, ""))
-	s = strings.Join(strings.Fields(s), " ")
-	rs := []rune(s)
-	if len(rs) > 200 {
-		s = string(rs[:200]) + "…"
-	}
-	return s
 }

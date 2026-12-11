@@ -482,7 +482,6 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	var kept bool
 	var ignoreErr error
 	var sbom []byte
-	var meta reportMeta
 	// keep reads the tool's findings and does every step they need. Every
 	// path that keeps them, a run cut short included, goes through it.
 	keep := func() ([]findings.Finding, error) {
@@ -498,6 +497,7 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 			sbom = res.SBOM
 			f.SetResult(res.Summary)
 		} else {
+			var meta reportMeta
 			fs, meta, err = readReportWithMeta(filepath.Join(out, m.Output.File), m, &suppressed, reportContext{})
 			if err != nil {
 				return nil, err
@@ -561,7 +561,7 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 				f.MarkComplete()
 			}
 		} else {
-			applyPassiveCompleteness(ctx, f, m, out, opt.TargetDir, meta, len(fs))
+			applyPassiveCompleteness(ctx, ex, f, m, image, work, out, opt.TargetDir, len(fs))
 		}
 	}
 	if !kept {

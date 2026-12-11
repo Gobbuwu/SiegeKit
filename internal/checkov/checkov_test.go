@@ -44,15 +44,27 @@ func TestReadParsingErrors(t *testing.T) {
 			t.Fatalf("got %q, want %q", got, want)
 		}
 	})
+	t.Run("sanitizes ANSI, control chars, and overly long paths", func(t *testing.T) {
+		long := strings.Repeat("b", 1100) + ".tf"
+		doc := `{"check_type":"terraform","results":{"parsing_errors":["/target/\u001b[31mbad\r\n.tf","/target/` + long + `"]}}`
+		got, err := ReadParsingErrors(strings.NewReader(doc), "/target")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 2 || got[0] != "bad.tf" || len([]rune(got[1])) > 1024 {
+			t.Fatalf("got %q", got)
+		}
+	})
 	t.Run("rejects malformed", func(t *testing.T) {
 		for name, doc := range map[string]string{
-			"empty":     "",
-			"not json":  "{",
-			"number":    "42",
-			"string":    `"ok"`,
-			"null":      "null",
-			"trailing":  `{"parsing_errors":0} {}`,
-			"empty obj": `{}`,
+			"empty":               "",
+			"not json":            "{",
+			"number":              "42",
+			"string":              `"ok"`,
+			"null":                "null",
+			"trailing":            `{"parsing_errors":0} {}`,
+			"empty obj":           `{}`,
+			"summary nonzero err": `{"passed":0,"failed":0,"skipped":0,"parsing_errors":2}`,
 		} {
 			if _, err := ReadParsingErrors(strings.NewReader(doc), "/target"); err == nil {
 				t.Errorf("%s: expected error", name)
@@ -74,8 +86,13 @@ func FuzzCheckovJSON(f *testing.F) {
 			t.Fatalf("too many paths: %d", len(paths))
 		}
 		for _, p := range paths {
-			if p == "" {
-				t.Fatal("empty path returned")
+			if p == "" || strings.ContainsRune(p, 0x1b) || len([]rune(p)) > 1024 {
+				t.Fatalf("unsanitized path %q", p)
+			}
+			for _, r := range p {
+				if r < 0x20 || (r >= 0x7f && r < 0xa0) {
+					t.Fatalf("control rune %U in path %q", r, p)
+				}
 			}
 		}
 	})

@@ -15,7 +15,7 @@ backend-live: reading http://127.0.0.1:<port>/.
 No issues found by the 2 check(s) that ran. This does not mean the application is secure.
 Route coverage ledger (ledger.json): 1 route(s) (0 finding, 0 inconclusive, 0 refuted, 1 tested, 0 untested).
 
-  served-secrets       ran        0 finding(s) (tested from the start page http://localhost:3000/, the pages it links and their files) (result: scanned 2 file(s): 1 page, 1 script) (not proven complete) (2 request(s) answered by the target, 0 refused by SiegeKit)
+  served-secrets       ran        0 finding(s) (tested from the start page http://localhost:3000/, the pages it links and their files) (result: scanned 2 file(s): 1 page, 1 script) (2 request(s) answered by the target, 0 refused by SiegeKit)
   backend-live         ran        0 finding(s) (tested from Supabase http://127.0.0.1:<port>/; 1 name(s) from the app's scripts; public key from 002-main.js) (result: 1 tables tested: 0 readable, 1 empty or protected by row-level security) (not proven complete) (1 request(s) answered by the target, 0 refused by SiegeKit)
 
 Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
@@ -27,7 +27,7 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
   "mode": "local",
   "plugins": [
     {
-      "completeness": "not-proven",
+      "completeness": "complete",
       "family": "secrets",
       "findings": 0,
       "id": "served-secrets",

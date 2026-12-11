@@ -19,6 +19,10 @@ func gitleaksRun(t *testing.T, id string, target string) (report.PluginResult, s
 	t.Helper()
 	var config string
 	f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+		if s.Entrypoint == "git" {
+			write(t, s.OutDir, "commits.txt", "0\n")
+			return &sandbox.Result{Status: sandbox.Completed}, nil
+		}
 		if s.Env["GITLEAKS_CONFIG"] != sandbox.ConfigMountTOML || !strings.HasSuffix(s.ConfigFile, ".toml") {
 			t.Errorf("spec: env %v, config file %q", s.Env, s.ConfigFile)
 		}
@@ -31,6 +35,11 @@ func gitleaksRun(t *testing.T, id string, target string) (report.PluginResult, s
 		}
 		config = string(b)
 		write(t, s.OutDir, id+".sarif", `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks"}},"results":[]}]}`)
+		logLine := "10:00AM INF scan completed\n"
+		if id == "gitleaks-history" {
+			logLine = "10:00AM INF 0 commits scanned.\n"
+		}
+		write(t, s.OutDir, "gitleaks-log.txt", logLine)
 		return &sandbox.Result{Status: sandbox.Completed}, nil
 	}}
 	o := opts(t)
