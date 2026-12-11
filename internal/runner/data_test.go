@@ -3,6 +3,8 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -254,4 +256,56 @@ func TestRemoveLeftoversUsesWaiterOnPermissionDenied(t *testing.T) {
 	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
 		t.Errorf("leftover still present: %v", err)
 	}
+}
+
+func TestRemoveDataTreePropagatesRecoveryFailure(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can delete any file")
+	}
+	makeLocked := func(t *testing.T) string {
+		t.Helper()
+		dir := filepath.Join(t.TempDir(), ".osv-scanner-new-locked")
+		locked := filepath.Join(dir, "osv-scalibr")
+		if err := os.MkdirAll(locked, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(locked, "npm.zip"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+		return dir
+	}
+
+	t.Run("mkdirtemp error joined", func(t *testing.T) {
+		dir := makeLocked(t)
+		missingWork := filepath.Join(t.TempDir(), "does-not-exist")
+		err := removeDataTree(context.Background(), &fake{}, "img@sha256:0", "/data/osv", missingWork, dir)
+		if !errors.Is(err, fs.ErrPermission) || !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("got %v, want joined permission + not-exist error", err)
+		}
+	})
+
+	t.Run("runner error joined", func(t *testing.T) {
+		dir := makeLocked(t)
+		runErr := errors.New("engine down")
+		f := &fake{act: func(sandbox.Spec) (*sandbox.Result, error) { return nil, runErr }}
+		err := removeDataTree(context.Background(), f, "img@sha256:0", "/data/osv", t.TempDir(), dir)
+		if !errors.Is(err, fs.ErrPermission) || !errors.Is(err, runErr) {
+			t.Fatalf("got %v, want joined permission + runner error", err)
+		}
+	})
+
+	t.Run("failed container stderr included", func(t *testing.T) {
+		dir := makeLocked(t)
+		f := &fake{act: func(sandbox.Spec) (*sandbox.Result, error) {
+			return &sandbox.Result{Status: sandbox.Failed, ExitCode: 1, Stderr: "open data directory: chmod denied"}, nil
+		}}
+		err := removeDataTree(context.Background(), f, "img@sha256:0", "/data/osv", t.TempDir(), dir)
+		if !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "chmod denied") {
+			t.Fatalf("got %v, want permission error with chmod denied detail", err)
+		}
+	})
 }

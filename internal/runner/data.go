@@ -220,15 +220,24 @@ func removeDataTree(ctx context.Context, ex Executor, image, mount, work, dir st
 	}
 	out, merr := os.MkdirTemp(work, "open-data-")
 	if merr != nil {
-		return err
+		return errors.Join(err, merr)
 	}
 	defer os.RemoveAll(out)
-	_, _ = ex.Run(ctx, sandbox.Spec{
+	res, rerr := ex.Run(ctx, sandbox.Spec{
 		Image: image, OutDir: out, Network: "none",
 		DataDir: dir, DataMount: mount, DataWritable: true, OpenDataOnly: true,
 		CPUs: 1, MemoryMiB: 128, Timeout: 60 * time.Second,
 	})
-	return os.RemoveAll(dir)
+	if remErr := os.RemoveAll(dir); remErr != nil {
+		if rerr != nil {
+			return errors.Join(remErr, rerr)
+		}
+		if res != nil && res.Status != sandbox.Completed {
+			return fmt.Errorf("%w (open-data container %s: %s)", remErr, res.Status, lastLine(res.Stderr))
+		}
+		return remErr
+	}
+	return nil
 }
 
 // removeLeftovers deletes the new and old data directories that an
