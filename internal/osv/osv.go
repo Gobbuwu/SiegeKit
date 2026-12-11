@@ -145,6 +145,12 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 		uri := sarif.RelURI(res.Source.Path, opt.MountPath)
 		for _, p := range res.Packages {
 			dev := isDevOnly(p.DependencyGroups)
+			ver := p.Package.Version
+			if ver == "" {
+				ver = p.Package.Commit
+			}
+			pkgName := clipUTF8(p.Package.Name, maxFieldBytes)
+			pkgVer := clipUTF8(ver, maxFieldBytes)
 			if len(p.Groups) > 0 {
 				vulnIdx := indexVulns(p.Vulnerabilities)
 				used := make([]bool, len(p.Vulnerabilities))
@@ -159,7 +165,7 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 					if ruleID == "" {
 						return nil, errors.New("decode OSV-Scanner report: vulnerability group without an ID")
 					}
-					out = append(out, buildFinding(opt, uri, p, ruleID, al, g.MaxSeverity, matched, dev))
+					out = append(out, buildFinding(opt, uri, p.Package.Name, pkgName, pkgVer, ruleID, al, g.MaxSeverity, matched, dev))
 				}
 				continue
 			}
@@ -169,26 +175,22 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 				if ruleID == "" {
 					return nil, errors.New("decode OSV-Scanner report: vulnerability without an ID")
 				}
-				out = append(out, buildFinding(opt, uri, p, ruleID, al, "", []*vuln{v}, dev))
+				out = append(out, buildFinding(opt, uri, p.Package.Name, pkgName, pkgVer, ruleID, al, "", []*vuln{v}, dev))
 			}
 		}
 	}
 	return out, nil
 }
 
-func buildFinding(opt Options, uri string, p pkgVulns, ruleID string, aliases []string, maxSev string, vs []*vuln, dev bool) findings.Finding {
+func buildFinding(opt Options, uri, rawPkgName, pkgName, pkgVer, ruleID string, aliases []string, maxSev string, vs []*vuln, dev bool) findings.Finding {
 	sev := severity(maxSev, vs)
 	title := firstSummary(vs)
 	if title == "" {
 		title = ruleID
 	}
 	help := helpURI(vs)
-	fixed := fixedVersions(p.Package.Name, vs)
-	ver := p.Package.Version
-	if ver == "" {
-		ver = p.Package.Commit
-	}
-	msg := message(clipUTF8(p.Package.Name, maxFieldBytes), clipUTF8(ver, maxFieldBytes), ruleID, sev, fixed, help)
+	fixed := fixedVersions(rawPkgName, vs)
+	msg := message(pkgName, pkgVer, ruleID, sev, fixed, help)
 	if dev {
 		msg += trivy.DevNote
 	}
@@ -217,7 +219,7 @@ func pickIDs(ids, aliases []string) (string, []string) {
 	seenIDs := make(map[string]struct{}, len(ids))
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
-		if !reAlias.MatchString(id) {
+		if len(id) > 85 || !reAlias.MatchString(id) {
 			continue
 		}
 		if _, ok := seenIDs[id]; !ok {
@@ -228,7 +230,7 @@ func pickIDs(ids, aliases []string) (string, []string) {
 	seenAliases := make(map[string]struct{}, len(aliases))
 	for _, id := range aliases {
 		id = strings.TrimSpace(id)
-		if !reAlias.MatchString(id) {
+		if len(id) > 85 || !reAlias.MatchString(id) {
 			continue
 		}
 		if _, ok := seenAliases[id]; !ok {
@@ -391,7 +393,7 @@ func cwes(vs []*vuln) []string {
 	for _, v := range vs {
 		for _, id := range v.DatabaseSpecific.CWEIDs {
 			id = strings.TrimSpace(id)
-			if !reCWE.MatchString(id) {
+			if len(id) > 9 || !reCWE.MatchString(id) {
 				continue
 			}
 			if _, ok := seen[id]; !ok {
@@ -457,15 +459,31 @@ func fixedVersions(pkgName string, vs []*vuln) string {
 }
 
 func clipUTF8(s string, maxBytes int) string {
-	s = strings.ToValidUTF8(s, "\uFFFD")
-	if len(s) <= maxBytes {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes && utf8.ValidString(s) {
 		return s
 	}
-	i := maxBytes
-	for i > 0 && !utf8.RuneStart(s[i]) {
-		i--
+	var b strings.Builder
+	b.Grow(min(len(s), maxBytes))
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			if b.Len()+len("\uFFFD") > maxBytes {
+				break
+			}
+			b.WriteString("\uFFFD")
+			i++
+			continue
+		}
+		if b.Len()+size > maxBytes {
+			break
+		}
+		b.WriteString(s[i : i+size])
+		i += size
 	}
-	return s[:i]
+	return b.String()
 }
 
 func message(pkgName, version, ruleID string, sev findings.Severity, fixed, help string) string {

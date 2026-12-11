@@ -378,24 +378,29 @@ func TestAmplificationDoSBounded(t *testing.T) {
 }
 
 func TestPackageFieldAmplificationBounded(t *testing.T) {
-	bigName := strings.Repeat("a", 255) + "é" + strings.Repeat("b", 10000)
-	bigVer := strings.Repeat("1", 254) + "☃" + strings.Repeat("2", 10000)
+	bigName := strings.Repeat("a", 255) + "é" + strings.Repeat("b", 4<<20)
+	bigVer := strings.Repeat("1", 254) + "☃" + strings.Repeat("2", 4<<20)
 	var b strings.Builder
 	fmt.Fprintf(&b, `{"results":[{"source":{"path":"/target/package-lock.json","type":"lockfile"},"packages":[{"package":{"name":%q,"version":%q,"ecosystem":"npm"},"groups":[`, bigName, bigVer)
-	const n = 2000
+	const n = 20000
 	for i := 0; i < n; i++ {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		fmt.Fprintf(&b, `{"ids":["GHSA-0000-0000-%04d"]}`, i)
+		fmt.Fprintf(&b, `{"ids":["GHSA-0000-0000-%05d"]}`, i)
 	}
 	b.WriteString(`]}]}]}`)
+	start := time.Now()
 	fs, err := ToFindings(strings.NewReader(b.String()), Options{Plugin: "osv-scanner", Family: "sca", MountPath: "/target"})
+	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(fs) != n {
 		t.Fatalf("len(fs) = %d, want %d", len(fs), n)
+	}
+	if elapsed > 2*time.Second {
+		t.Errorf("package field amplification took %v, want linear time (<2s)", elapsed)
 	}
 	for i, f := range fs {
 		if !utf8.ValidString(f.Message) {
