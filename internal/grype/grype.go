@@ -365,16 +365,14 @@ func fixedVersions(versions []string) string {
 	sort.Strings(out)
 	var b strings.Builder
 	for i, v := range out {
+		sep := ""
 		if i > 0 {
-			if b.Len()+2 > maxFieldBytes {
-				break
-			}
-			b.WriteString(", ")
+			sep = ", "
 		}
-		if b.Len()+len(v) > maxFieldBytes {
-			b.WriteString(clipUTF8(v, maxFieldBytes-b.Len()))
+		if b.Len()+len(sep)+len(v) > maxFieldBytes {
 			break
 		}
+		b.WriteString(sep)
 		b.WriteString(v)
 	}
 	return b.String()

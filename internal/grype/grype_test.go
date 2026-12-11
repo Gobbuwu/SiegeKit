@@ -283,6 +283,25 @@ func TestAmplificationBounded(t *testing.T) {
 	}
 }
 
+func TestFixedVersionsBoundaries(t *testing.T) {
+	// Exactly 254 bytes followed by another version must NOT leave a dangling ", ".
+	v254 := strings.Repeat("1", 254)
+	if got := fixedVersions([]string{v254, "2.0.0"}); got != v254 {
+		t.Errorf("254-byte boundary: got %q (len=%d), want exact first version without trailing separator", got, len(got))
+	}
+	// 252 bytes + ", " + "4.17.21" (> 256) must NOT emit a partial version like "4.1".
+	v252 := strings.Repeat("1", 252)
+	if got := fixedVersions([]string{v252, "4.17.21"}); got != v252 {
+		t.Errorf("252-byte boundary: got %q (len=%d), want exact first version without partial next version", got, len(got))
+	}
+	// Exact fit at 256 bytes keeps both whole versions.
+	v247 := strings.Repeat("1", 247)
+	want := v247 + ", 4.17.21"
+	if got := fixedVersions([]string{v247, "4.17.21"}); got != want {
+		t.Errorf("256-byte exact fit: got %q (len=%d), want %q", got, len(got), want)
+	}
+}
+
 func FuzzGrype(f *testing.F) {
 	f.Add([]byte(sample))
 	f.Add([]byte(`{"matches":[]}`))

@@ -120,6 +120,23 @@ func TestRejects(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+	// Multi-KiB invalid bomFormat / specVersion must not amplify returned errors (T7).
+	bigVal := strings.Repeat("X", 60) + "é" + strings.Repeat("Y", 8192)
+	for name, doc := range map[string]string{
+		"huge bomFormat":   `{"bomFormat":"` + bigVal + `","specVersion":"1.6"}`,
+		"huge specVersion": `{"bomFormat":"CycloneDX","specVersion":"` + bigVal + `"}`,
+	} {
+		_, err := Parse(strings.NewReader(doc), Options{MountPath: "/target"})
+		if err == nil {
+			t.Fatalf("%s: accepted", name)
+		}
+		if len(err.Error()) >= 256 {
+			t.Errorf("%s: error too long (%d bytes): %.120s...", name, len(err.Error()), err.Error())
+		}
+		if !strings.Contains(err.Error(), "...") {
+			t.Errorf("%s: truncated error missing ellipsis: %q", name, err.Error())
+		}
+	}
 }
 
 func TestDepthBounded(t *testing.T) {

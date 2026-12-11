@@ -12,6 +12,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/Gobbuwu/SiegeKit/internal/sarif"
 )
@@ -58,11 +59,11 @@ func Parse(r io.Reader, opt Options) (Result, error) {
 	}
 	bomFormat, _ := doc["bomFormat"].(string)
 	if bomFormat != "CycloneDX" {
-		return Result{}, fmt.Errorf("decode Syft SBOM: unexpected bomFormat %q", bomFormat)
+		return Result{}, fmt.Errorf("decode Syft SBOM: unexpected bomFormat %q", clipErrValue(bomFormat, 64))
 	}
 	specVersion, _ := doc["specVersion"].(string)
 	if !reSpecVersion.MatchString(specVersion) {
-		return Result{}, fmt.Errorf("decode Syft SBOM: invalid specVersion %q", specVersion)
+		return Result{}, fmt.Errorf("decode Syft SBOM: invalid specVersion %q", clipErrValue(specVersion, 64))
 	}
 
 	mount := strings.TrimRight(opt.MountPath, "/")
@@ -232,4 +233,38 @@ func stripMount(val, mount string) string {
 		}
 	}
 	return val
+}
+
+func clipErrValue(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes && utf8.ValidString(s) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(min(len(s), maxBytes) + 3)
+	truncated := false
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			if b.Len()+len("\uFFFD") > maxBytes {
+				truncated = true
+				break
+			}
+			b.WriteString("\uFFFD")
+			i++
+			continue
+		}
+		if b.Len()+size > maxBytes {
+			truncated = true
+			break
+		}
+		b.WriteString(s[i : i+size])
+		i += size
+	}
+	if truncated {
+		b.WriteString("...")
+	}
+	return b.String()
 }
