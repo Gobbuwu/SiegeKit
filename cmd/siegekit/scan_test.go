@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/deps"
+	"github.com/Gobbuwu/SiegeKit/internal/files"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/runner"
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
@@ -77,17 +79,29 @@ func useExecutor(t *testing.T, ex runner.Executor, err error) {
 
 func useEngine(t *testing.T, e *fakeEngine, err error) {
 	t.Helper()
-	old, oldSizer, oldIn, oldTTY := newEngine, sizer, stdin, stdinIsTerminal
+	old, oldSizer, oldIn, oldTTY, oldFetch := newEngine, sizer, stdin, stdinIsTerminal, deps.FetchFile
 	newEngine = func(context.Context) (engine, error) {
 		if err != nil {
 			return nil, err
 		}
 		return e, nil
 	}
+	deps.FetchFile = func(_ context.Context, root string, a manifest.Artifact) error {
+		if e != nil && e.pullErr != nil {
+			return e.pullErr
+		}
+		dir := files.Dir(root, a)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(dir+".ok", []byte(a.Ref+"\n"), 0o600)
+	}
 	sizer = fakeSizer{}
 	stdin = strings.NewReader("")
 	stdinIsTerminal = func() bool { return false }
-	t.Cleanup(func() { newEngine, sizer, stdin, stdinIsTerminal = old, oldSizer, oldIn, oldTTY })
+	t.Cleanup(func() {
+		newEngine, sizer, stdin, stdinIsTerminal, deps.FetchFile = old, oldSizer, oldIn, oldTTY, oldFetch
+	})
 }
 
 // emptySARIF makes every plugin complete with no findings.
@@ -95,7 +109,7 @@ var emptySARIF = fakeExec(func(s sandbox.Spec) (*sandbox.Result, error) {
 	if s.DataWritable { // an update run
 		return &sandbox.Result{Status: sandbox.Completed}, os.WriteFile(filepath.Join(s.DataDir, "db"), []byte("x"), 0o644)
 	}
-	for _, name := range []string{"gitleaks.sarif", "results_sarif.sarif", "gosec.sarif"} {
+	for _, name := range []string{"gitleaks.sarif", "results_sarif.sarif", "gosec.sarif", "opengrep.sarif"} {
 		doc := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"x"}},"results":[]}]}`
 		if err := os.WriteFile(filepath.Join(s.OutDir, name), []byte(doc), 0o644); err != nil {
 			return nil, err
@@ -133,8 +147,8 @@ var emptySARIF = fakeExec(func(s sandbox.Spec) (*sandbox.Result, error) {
 func TestScan(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	target := t.TempDir()
-	// Bandit and gosec run only when there is Python or Go code.
-	for _, name := range []string{"app.py", "main.go"} {
+	// Bandit, gosec, and opengrep run only when matching source files exist.
+	for _, name := range []string{"app.py", "main.go", "web.js"} {
 		if err := os.WriteFile(filepath.Join(target, name), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -142,8 +156,8 @@ func TestScan(t *testing.T) {
 	reports := filepath.Join(t.TempDir(), "rep")
 	useExecutor(t, emptySARIF, nil)
 	var out, errb bytes.Buffer
-	// Without a terminal nothing is installed: grype, osv-scanner and trivy are skipped and say why.
-	if code := run([]string{"scan", target, "--no-save", "--report-dir", reports}, &out, &errb); code != exitOK || !strings.Contains(out.String(), "trivy data is not installed (no terminal to ask; use --yes)") || !strings.Contains(out.String(), "osv-scanner data is not installed (no terminal to ask; use --yes)") || !strings.Contains(out.String(), "grype data is not installed (no terminal to ask; use --yes)") {
+	// Without a terminal nothing is installed: grype, osv-scanner, trivy data and opengrep files are skipped and say why.
+	if code := run([]string{"scan", target, "--no-save", "--report-dir", reports}, &out, &errb); code != exitOK || !strings.Contains(out.String(), "trivy data is not installed (no terminal to ask; use --yes)") || !strings.Contains(out.String(), "osv-scanner data is not installed (no terminal to ask; use --yes)") || !strings.Contains(out.String(), "grype data is not installed (no terminal to ask; use --yes)") || !strings.Contains(out.String(), "opengrep 2.1.0 file") {
 		t.Fatalf("exit %d: %s %s", code, out.String(), errb.String())
 	}
 	// --require-all turns that into an incomplete run.
@@ -154,7 +168,7 @@ func TestScan(t *testing.T) {
 	if code := run([]string{"scan", "--yes", "--update", target, "--report-dir", reports}, &out, &errb); code != exitOK {
 		t.Fatalf("exit %d: %s %s", code, out.String(), errb.String())
 	}
-	if !strings.Contains(out.String(), "No issues found by the 10 check(s) that ran.") || !strings.Contains(out.String(), "Saved run") {
+	if !strings.Contains(out.String(), "No issues found by the 11 check(s) that ran.") || !strings.Contains(out.String(), "Languages detected: Go, JavaScript, Python. Code analyzers ran for: Go, JavaScript, Python.") || !strings.Contains(out.String(), "Saved run") {
 		t.Errorf("output: %s", out.String())
 	}
 	for _, name := range []string{"report.html", "report.json", "report.sarif", "sbom.cdx.json"} {
@@ -291,7 +305,7 @@ func TestScanDependencyConsent(t *testing.T) {
 				"trivy was found on your system at /usr/local/bin/trivy, but SiegeKit uses its own sandboxed, pinned copy.",
 				"bandit               ran", "gitleaks             skipped    0 finding(s) - you declined gitleaks 8.30.1 container image",
 				"trivy                skipped    0 finding(s) - you declined trivy 0.76.2 container image",
-				"Skipped because a dependency is not installed: checkov, gitleaks, gitleaks-history, gosec, grype, osv-scanner, syft, trivy.", "3. gitleaks 8.30.1 container image (42 MiB download), needed by: gitleaks, gitleaks-history\n  4. gosec"},
+				"Skipped because a dependency is not installed: checkov, gitleaks, gitleaks-history, gosec, grype, opengrep, osv-scanner, syft, trivy.", "3. gitleaks 8.30.1 container image (42 MiB download), needed by: gitleaks, gitleaks-history\n  4. gosec"},
 		},
 		{
 			name: "invalid answers then none", answer: "99\nx\nq\n",
@@ -301,7 +315,7 @@ func TestScanDependencyConsent(t *testing.T) {
 		{
 			name: "images installed, data accepted", answer: "a\n",
 			eng: &fakeEngine{run: emptySARIF}, code: exitOK,
-			want:    []string{"Already installed (not downloaded again): bandit 1.9.4 container image", "1. grype data (size not known in advance), needed by: grype", "2. osv-scanner data (size not known in advance), needed by: osv-scanner", "3. trivy data (size not known in advance), needed by: trivy", "grype                ran", "osv-scanner          ran", "syft                 ran", "trivy                ran"},
+			want:    []string{"Already installed (not downloaded again): bandit 1.9.4 container image", "1. grype data (size not known in advance), needed by: grype", "2. opengrep 2.1.0 file opengrep_linux_", "3. opengrep 2.1.0 file 1.2.0.tar.gz", "4. osv-scanner data (size not known in advance), needed by: osv-scanner", "5. trivy data (size not known in advance), needed by: trivy", "grype                ran", "osv-scanner          ran", "syft                 ran", "trivy                ran"},
 			wantNot: []string{"was found on your system", "Skipped because"},
 		},
 		{

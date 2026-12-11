@@ -50,6 +50,10 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 		// "bandit -r ." (issue #82, ADR 0068).
 		".bandit":                "[bandit]\nexclude = ./lib/vendor\n",
 		"lib/vendor/vendored.py": "import subprocess\n\ndef run(cmd):\n    return subprocess.call(cmd, shell=True)\n",
+		"web.js":                 "const cp = require('child_process');\nfunction runCmd(req) { cp.exec('sh -c ' + req.query.cmd); }\nfunction runModel(completion) { eval(completion.choices[0].message.content); }\nfunction ok(x) { eval(x); } // nosemgrep\n",
+		"MainActivity.java":      "class MyCallback extends BiometricPrompt.AuthenticationCallback {\n  void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {\n    unlock();\n  }\n}\n",
+		".opengrepignore":        "ignored/\n",
+		"ignored/skip.js":        "function ignored(x) { eval(x); }\n",
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(target, name)), 0o755); err != nil {
 			t.Fatal(err)
@@ -106,7 +110,8 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := Run(context.Background(), e, repo, Options{Version: "test", TargetDir: target, DataRoot: dataRoot, Checks: checks.Builtin()})
+	filesRoot := pinnedFiles(t, "opengrep")
+	r, err := Run(context.Background(), e, repo, Options{Version: "test", TargetDir: target, DataRoot: dataRoot, FilesRoot: filesRoot, Checks: checks.Builtin()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +120,7 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 			t.Fatalf("%s: %s %s", p.ID, p.Status(), p.Reason())
 		}
 	}
-	var secret, root, vuln, osvVuln, grypeVuln, py, gocode, firebase, supabase, envHistory, envIgnore bool
+	var secret, root, vuln, osvVuln, grypeVuln, py, gocode, jsCmd, llmEval, mobileBio, firebase, supabase, envHistory, envIgnore bool
 	for _, f := range r.Findings {
 		t.Logf("%s %s %s:%d", f.Severity, f.RuleID, f.Location.URI, f.Location.StartLine)
 		if strings.Contains(f.Snippet+f.Message, token[4:12]) {
@@ -136,6 +141,14 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 			py = true
 		case f.Sources[0].Plugin == "bandit" && strings.HasPrefix(f.Location.URI, "lib/vendor/"):
 			t.Errorf("excluded by .bandit: %+v", f)
+		case f.Sources[0].Plugin == "opengrep" && strings.HasPrefix(f.Location.URI, "ignored/"):
+			t.Errorf("excluded by .opengrepignore: %+v", f)
+		case f.Sources[0].Plugin == "opengrep" && f.RuleID == "siegekit.js-command-injection" && f.Location.URI == "web.js" && f.Severity == findings.High:
+			jsCmd = true
+		case f.Sources[0].Plugin == "opengrep" && f.RuleID == "siegekit.llm05-eval-output" && f.Location.URI == "web.js" && f.Severity == findings.High:
+			llmEval = true
+		case f.Sources[0].Plugin == "opengrep" && strings.HasSuffix(f.RuleID, "android_biometric_without_crypto") && f.Location.URI == "MainActivity.java" && f.Severity == findings.Medium:
+			mobileBio = true
 		case f.Sources[0].Plugin == "gosec" && f.Location.URI == "main.go":
 			gocode = true
 		case f.RuleID == "firebase-public-access" && f.Location.URI == "firestore.rules" && f.Location.StartLine == 5 && f.Severity == findings.Critical:
@@ -156,7 +169,7 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 	for _, p := range r.Plugins {
 		byID[p.ID] = p
 	}
-	for _, id := range []string{"bandit", "gosec", "checkov"} {
+	for _, id := range []string{"bandit", "gosec", "checkov", "opengrep"} {
 		if byID[id].Suppressed() < 1 {
 			t.Errorf("%s: planted suppression not counted: %+v", id, byID[id])
 		}
@@ -169,14 +182,17 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 	if p := byID["bandit"]; !slices.Contains(p.RepoSettings(), ".bandit") {
 		t.Errorf("bandit: .bandit not reported: %+v", p)
 	}
+	if p := byID["opengrep"]; !slices.Contains(p.RepoSettings(), ".opengrepignore") {
+		t.Errorf("opengrep: .opengrepignore not reported: %+v", p)
+	}
 	if p := byID["syft"]; !strings.HasPrefix(p.Result(), "CycloneDX ") {
 		t.Errorf("syft result = %q, want CycloneDX summary", p.Result())
 	}
 	if len(r.SBOM) == 0 || !strings.Contains(string(r.SBOM), `"django"`) || strings.Contains(string(r.SBOM), "/target") {
 		t.Errorf("syft SBOM missing django or leaked /target (len=%d)", len(r.SBOM))
 	}
-	if !secret || !root || !vuln || !osvVuln || !grypeVuln || !py || !gocode || !firebase || !supabase || !envHistory || !envIgnore {
-		t.Errorf("planted issues not found: secret=%v root-user=%v vulnerable-dependency=%v osv=%v grype=%v python=%v go=%v firebase=%v supabase=%v env-in-history=%v env-not-ignored=%v", secret, root, vuln, osvVuln, grypeVuln, py, gocode, firebase, supabase, envHistory, envIgnore)
+	if !secret || !root || !vuln || !osvVuln || !grypeVuln || !py || !gocode || !jsCmd || !llmEval || !mobileBio || !firebase || !supabase || !envHistory || !envIgnore {
+		t.Errorf("planted issues not found: secret=%v root-user=%v vulnerable-dependency=%v osv=%v grype=%v python=%v go=%v jsCmd=%v llmEval=%v mobileBio=%v firebase=%v supabase=%v env-in-history=%v env-not-ignored=%v", secret, root, vuln, osvVuln, grypeVuln, py, gocode, jsCmd, llmEval, mobileBio, firebase, supabase, envHistory, envIgnore)
 	}
 }
 
@@ -201,7 +217,7 @@ func TestPinnedImageVersions(t *testing.T) {
 		"gosec": {"-fmt", "sarif", "-out", "/out/v.sarif", "-no-fail", "/target/..."}, "grype": {"version"}, "osv-scanner": {"--version"}, "syft": {"version"}, "trivy": {"--version"}, "gitleaks-history": {"version"},
 		"zap": {"zap.sh", "-Xmx512m", "-cmd", "-silent", "-dir", "/tmp/zap", "-version"}, "zap-active": {"zap.sh", "-Xmx512m", "-cmd", "-silent", "-dir", "/tmp/zap", "-version"},
 		"nuclei": {"-version", "-duc"}, "nuclei-intrusive": {"-version", "-duc"}, "nuclei-default-login": {"-version", "-duc"},
-		"ffuf": {"/siegekit/files/ffuf/ffuf", "-V"}, "schemathesis": {"--version"},
+		"ffuf": {"/siegekit/files/ffuf/ffuf", "-V"}, "opengrep": {"/siegekit/files/opengrep/opengrep", "--version"}, "schemathesis": {"--version"},
 	}
 	all, err := plugins.Builtin()
 	if err != nil {

@@ -65,6 +65,11 @@
     "grype": {
       "status": "ran"
     },
+    "opengrep": {
+      "status": "ran",
+      "match": "exact",
+      "findings": []
+    },
     "osv-scanner": {
       "status": "ran"
     },

@@ -221,6 +221,32 @@ func TestFetch(t *testing.T) {
 	}
 }
 
+func TestFetchBinaryWithFile(t *testing.T) {
+	body := []byte("#!/bin/sh\necho ok\n")
+	sum := sha256.Sum256(body)
+	c := server(t, "opengrep_linux_x86", body)
+	root := t.TempDir()
+	a := manifest.Artifact{
+		Platform: "linux/amd64",
+		Kind:     "binary",
+		Ref:      "https://github.com/opengrep/opengrep/releases/download/v2.1.0/opengrep_linux_x86",
+		SHA256:   hex.EncodeToString(sum[:]),
+		Size:     int64(len(body)),
+		Mount:    "/siegekit/files/opengrep",
+		File:     "opengrep",
+	}
+	if err := Fetch(context.Background(), c, root, a); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	st, err := os.Stat(filepath.Join(Dir(root, a), "opengrep"))
+	if err != nil || st.Mode().Perm() != 0o755 {
+		t.Fatalf("unpacked opengrep: %v %v", st, err)
+	}
+	if _, err := os.Stat(filepath.Join(Dir(root, a), "opengrep_linux_x86")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("original asset name should not exist, err=%v", err)
+	}
+}
+
 // flaky serves, as if it were github.com, a file whose first fails requests
 // at path get answer (a status, or "drop" to close the connection, or "cut"
 // to end the body early) and later ones get body; and a redirect with a

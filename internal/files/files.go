@@ -83,8 +83,9 @@ func checkURL(u *url.URL) error {
 
 // Fetch downloads a with c, checks its size and SHA-256, and unpacks it into
 // Dir(root, a): an archive (.tar.gz, .tgz or .zip) as its regular files and
-// directories, a binary as one executable file named after the URL's last
-// path element. Nothing is kept if any check fails.
+// directories, a binary as one executable file named a.File when set or the
+// URL's last path element otherwise (ADR 0100). Nothing is kept if any check
+// fails.
 func Fetch(ctx context.Context, c *http.Client, root string, a manifest.Artifact) error {
 	u, err := url.Parse(a.Ref)
 	if err != nil {
@@ -114,7 +115,11 @@ func Fetch(ctx context.Context, c *http.Client, root string, a manifest.Artifact
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	if err := Unpack(body, u.Path, a.Kind, tmp); err != nil {
+	unpackPath := u.Path
+	if a.File != "" {
+		unpackPath = a.File
+	}
+	if err := Unpack(body, unpackPath, a.Kind, tmp); err != nil {
 		return fmt.Errorf("unpack %s: %w", a.Ref, err)
 	}
 	dst := Dir(root, a)

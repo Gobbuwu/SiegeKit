@@ -246,3 +246,46 @@ func TestGitleaksPublishableKey(t *testing.T) {
 		t.Errorf("plain SARIF: %+v", fs[0])
 	}
 }
+
+// Opengrep writes rule severities in reportingDescriptor.defaultConfiguration.level
+// and omits result.level per SARIF 2.1.0 §3.27.10 (ADR 0100).
+func TestDefaultConfigurationLevel(t *testing.T) {
+	doc := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"Opengrep","rules":[
+{"id":"siegekit.js-exec","shortDescription":{"text":"Command injection"},"helpUri":"https://cwe.mitre.org/data/definitions/78.html","defaultConfiguration":{"level":"error"},"properties":{"tags":["CWE-78: OS Command Injection","OWASP-A03:2021","security"]}},
+{"id":"siegekit.js-jwt","shortDescription":{"text":"Unverified JWT decode"},"defaultConfiguration":{"level":"warning"},"properties":{"tags":["CWE-347"]}},
+{"id":"siegekit.js-note","shortDescription":{"text":"Low severity note"},"defaultConfiguration":{"level":"note"}}
+]}},"results":[
+{"ruleId":"siegekit.js-exec","message":{"text":"shell command"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"web.js"},"region":{"startLine":4}}}]},
+{"ruleId":"siegekit.js-jwt","message":{"text":"jwt.decode"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"web.js"},"region":{"startLine":8}}}]},
+{"ruleId":"siegekit.js-note","message":{"text":"note"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"web.js"},"region":{"startLine":12}}}]},
+{"ruleId":"siegekit.js-exec","level":"note","message":{"text":"overridden"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"web.js"},"region":{"startLine":16}}}]},
+{"ruleId":"siegekit.js-exec","message":{"text":"suppressed"},"suppressions":[{"kind":"inSource"}],"locations":[{"physicalLocation":{"artifactLocation":{"uri":"web.js"},"region":{"startLine":20}}}]}
+]}]}`
+	l, err := Read(strings.NewReader(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var suppressed int
+	fs, err := ToFindings(l, Options{Plugin: "opengrep", Family: "sast", Suppressed: &suppressed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if suppressed != 1 {
+		t.Fatalf("suppressed = %d, want 1", suppressed)
+	}
+	if len(fs) != 4 {
+		t.Fatalf("len(fs) = %d, want 4", len(fs))
+	}
+	wantSev := []findings.Severity{findings.High, findings.Medium, findings.Low, findings.Low}
+	for i, w := range wantSev {
+		if fs[i].Severity != w {
+			t.Errorf("finding %d (%s): severity = %s, want %s", i, fs[i].RuleID, fs[i].Severity, w)
+		}
+	}
+	if !slices.Equal(fs[0].CWEs, []string{"CWE-78"}) {
+		t.Errorf("finding 0 CWEs = %v, want [CWE-78]", fs[0].CWEs)
+	}
+	if fs[0].HelpURI != "https://cwe.mitre.org/data/definitions/78.html" {
+		t.Errorf("finding 0 HelpURI = %q", fs[0].HelpURI)
+	}
+}

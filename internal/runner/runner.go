@@ -27,6 +27,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/grype"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 	"github.com/Gobbuwu/SiegeKit/internal/nuclei"
+	"github.com/Gobbuwu/SiegeKit/internal/opengrep"
 	"github.com/Gobbuwu/SiegeKit/internal/osv"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
@@ -312,12 +313,51 @@ func Run(ctx context.Context, ex Executor, selected []*manifest.Manifest, opt Op
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	run.Languages = runLanguages(ctx, opt.TargetDir, run.Plugins)
 	run.Findings = findings.Dedupe(all)
 	if run.Findings == nil {
 		run.Findings = []findings.Finding{}
 	}
 	run.Finished = time.Now().UTC()
 	return run, nil
+}
+
+// analyzerLanguages maps SAST plugin IDs to the canonical language names they
+// analyze when they run to completion (ADR 0009, ADR 0100).
+var analyzerLanguages = map[string][]string{
+	"bandit":   {"Python"},
+	"gosec":    {"Go"},
+	"opengrep": {"JavaScript", "TypeScript", "Java", "Kotlin", "Swift", "Objective-C"},
+}
+
+func runLanguages(ctx context.Context, targetDir string, results []report.PluginResult) *report.Languages {
+	detected, err := checks.DetectLanguages(ctx, targetDir)
+	if err != nil && !errors.Is(err, checks.ErrTooManyFiles) {
+		return nil
+	}
+	ranLangs := map[string]bool{}
+	for _, p := range results {
+		if p.Status() != report.Ran {
+			continue
+		}
+		for _, lang := range analyzerLanguages[p.ID] {
+			ranLangs[lang] = true
+		}
+	}
+	analyzed := []string{}
+	unanalyzed := []string{}
+	for _, lang := range detected {
+		if ranLangs[lang] {
+			analyzed = append(analyzed, lang)
+		} else {
+			unanalyzed = append(unanalyzed, lang)
+		}
+	}
+	return &report.Languages{
+		Detected:   detected,
+		Analyzed:   analyzed,
+		Unanalyzed: unanalyzed,
+	}
 }
 
 func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Options, work string, unread *unreadable) (*report.Finish, []findings.Finding, []byte) {
@@ -407,8 +447,15 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 			}
 		}()
 	}
+	var inputDir string
+	if m.ID == "opengrep" {
+		inputDir, err = opengrep.WriteInputDir(work)
+		if err != nil {
+			return fail("prepare opengrep rules: %v", err)
+		}
+	}
 	spec := sandbox.Spec{
-		Image: image, Args: args, Env: env, TargetDir: opt.TargetDir, OutDir: out, Network: m.Network,
+		Image: image, Args: args, Env: env, TargetDir: opt.TargetDir, OutDir: out, InputDir: inputDir, Network: m.Network,
 		DataDir: dataDir, DataMount: dataMount, Files: fileMounts, ConfigFile: configFile, ScratchDir: scratch,
 		CPUs: cpus, MemoryMiB: m.Resources.MemoryMiB, InTarget: m.Run.InRepoRoot,
 		Timeout:    time.Duration(m.Resources.TimeoutSeconds) * time.Second,

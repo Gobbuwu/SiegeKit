@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Gobbuwu/SiegeKit/internal/checks"
+	"github.com/Gobbuwu/SiegeKit/internal/files"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
@@ -825,4 +826,78 @@ func TestRunSyftSBOM(t *testing.T) {
 			t.Fatalf("symlink SBOM must fail: status=%v reason=%q sbom=%d", p.Status(), p.Reason(), len(r.SBOM))
 		}
 	})
+}
+
+func TestRunLanguages(t *testing.T) {
+	o := opts(t)
+	write(t, o.TargetDir, "app.py", "x = 1\n")
+	write(t, o.TargetDir, "main.go", "package main\n")
+	write(t, o.TargetDir, "web.js", "console.log(1)\n")
+	write(t, o.TargetDir, "lib.rs", "fn main() {}\n")
+	o.Unavailable = map[string]report.Unavailable{
+		"gosec": report.Skip(report.CauseDeclined, "declined"),
+	}
+	f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+		write(t, s.OutDir, "bandit.json", `{"results":[],"errors":[]}`)
+		return &sandbox.Result{Status: sandbox.Completed}, nil
+	}}
+	r, err := Run(context.Background(), f, []*manifest.Manifest{builtin(t, "bandit"), builtin(t, "gosec")}, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Languages == nil {
+		t.Fatal("r.Languages is nil")
+	}
+	if !slices.Equal(r.Languages.Detected, []string{"Go", "JavaScript", "Python", "Rust"}) {
+		t.Errorf("Detected = %v", r.Languages.Detected)
+	}
+	if !slices.Equal(r.Languages.Analyzed, []string{"Python"}) {
+		t.Errorf("Analyzed = %v, want [Python]", r.Languages.Analyzed)
+	}
+	if !slices.Equal(r.Languages.Unanalyzed, []string{"Go", "JavaScript", "Rust"}) {
+		t.Errorf("Unanalyzed = %v, want [Go JavaScript Rust]", r.Languages.Unanalyzed)
+	}
+}
+
+func TestRunOpengrepInputDir(t *testing.T) {
+	m := builtin(t, "opengrep")
+	o := opts(t)
+	o.FilesRoot = t.TempDir()
+	for _, a := range FilesFor(m) {
+		dir := files.Dir(o.FilesRoot, a)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir+".ok", []byte(a.Ref+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, o.TargetDir, "web.js", "console.log(1)\n")
+	var gotRules []byte
+	f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+		if s.InputDir == "" {
+			t.Error("opengrep spec.InputDir is empty")
+		} else {
+			b, err := os.ReadFile(filepath.Join(s.InputDir, "siegekit.yaml"))
+			if err != nil {
+				t.Errorf("read siegekit.yaml in InputDir: %v", err)
+			}
+			gotRules = b
+		}
+		write(t, s.OutDir, "opengrep.sarif", `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"Opengrep"}},"results":[]}]}`)
+		return &sandbox.Result{Status: sandbox.Completed}, nil
+	}}
+	r, err := Run(context.Background(), f, []*manifest.Manifest{m}, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Plugins[0].Status() != report.Ran {
+		t.Fatalf("opengrep status=%v reason=%q", r.Plugins[0].Status(), r.Plugins[0].Reason())
+	}
+	if !strings.Contains(string(gotRules), "siegekit.llm05-eval-output") {
+		t.Errorf("InputDir siegekit.yaml missing embedded SiegeKit rules (len=%d)", len(gotRules))
+	}
+	if r.Languages == nil || !slices.Equal(r.Languages.Analyzed, []string{"JavaScript"}) {
+		t.Errorf("Languages = %+v, want JavaScript analyzed", r.Languages)
+	}
 }

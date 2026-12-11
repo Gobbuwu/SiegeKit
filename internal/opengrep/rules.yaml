@@ -1,0 +1,247 @@
+# SPDX-License-Identifier: Apache-2.0
+# SiegeKit built-in Opengrep rules for JavaScript, TypeScript, and OWASP LLM05 (ADR 0100).
+rules:
+  - id: siegekit.js-dynamic-code-exec
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Dynamic code execution via eval() or new Function() with a non-literal
+      argument can allow arbitrary code execution if attacker-controlled input
+      reaches it.
+    metadata:
+      shortDescription: Dynamic code execution with eval or Function
+      cwe:
+        - "CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code"
+      owasp:
+        - "A03:2021 - Injection"
+      source: "https://cwe.mitre.org/data/definitions/95.html"
+    patterns:
+      - pattern-either:
+          - pattern: eval($X)
+          - pattern: new Function(..., $X)
+      - pattern-not: eval("...")
+      - pattern-not: new Function(..., "...")
+      - pattern-not: eval($LLM.choices[0].message.content)
+      - pattern-not: eval($LLM.output_text)
+      - pattern-not: new Function(..., $LLM.choices[0].message.content)
+      - pattern-not: new Function(..., $LLM.output_text)
+
+  - id: siegekit.js-command-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Shell command execution via child_process.exec or execSync with a dynamic
+      command string can allow OS command injection. Use execFile or spawn with
+      an argument array instead of a shell string.
+    metadata:
+      shortDescription: OS command injection in child_process shell call
+      cwe:
+        - "CWE-78: Improper Neutralization of Special Elements used in an OS Command"
+      owasp:
+        - "A03:2021 - Injection"
+      source: "https://cwe.mitre.org/data/definitions/78.html"
+    patterns:
+      - pattern-either:
+          - pattern: $CP.exec($CMD, ...)
+          - pattern: $CP.execSync($CMD, ...)
+      - pattern-not: $CP.exec("...", ...)
+      - pattern-not: $CP.execSync("...", ...)
+      - pattern-either:
+          - pattern: $CP.exec($A + $B, ...)
+          - pattern: $CP.execSync($A + $B, ...)
+          - pattern: $CP.exec(`...${$X}...`, ...)
+          - pattern: $CP.execSync(`...${$X}...`, ...)
+          - pattern: $CP.exec($REQ.$PROP, ...)
+          - pattern: $CP.execSync($REQ.$PROP, ...)
+      - metavariable-regex:
+          metavariable: $CP
+          regex: ^(child_process|cp|childProcess|proc)$
+
+  - id: siegekit.js-dom-xss
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Assigning a dynamic value to innerHTML, outerHTML, document.write, or
+      React dangerouslySetInnerHTML can introduce cross-site scripting (XSS)
+      unless the HTML is strictly sanitized.
+    metadata:
+      shortDescription: Potential DOM cross-site scripting (XSS)
+      cwe:
+        - "CWE-79: Improper Neutralization of Input During Web Page Generation"
+      owasp:
+        - "A03:2021 - Injection"
+      source: "https://cwe.mitre.org/data/definitions/79.html"
+    patterns:
+      - pattern-either:
+          - pattern: $EL.innerHTML = $VAL
+          - pattern: $EL.outerHTML = $VAL
+          - pattern: document.write($VAL)
+          - pattern: "{ __html: $VAL }"
+      - pattern-not: $EL.innerHTML = "..."
+      - pattern-not: $EL.outerHTML = "..."
+      - pattern-not: document.write("...")
+      - pattern-not: "{ __html: \"...\" }"
+      - pattern-not: $EL.innerHTML = DOMPurify.sanitize(...)
+      - pattern-not: $EL.outerHTML = DOMPurify.sanitize(...)
+      - pattern-not: "{ __html: DOMPurify.sanitize(...) }"
+      - pattern-not: $EL.innerHTML = $LLM.choices[0].message.content
+      - pattern-not: $EL.innerHTML = $LLM.output_text
+      - pattern-not: "{ __html: $LLM.choices[0].message.content }"
+      - pattern-not: "{ __html: $LLM.output_text }"
+
+  - id: siegekit.js-sql-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Building a SQL query with string concatenation or template interpolation
+      can allow SQL injection. Pass user values as parameterized query
+      placeholders instead.
+    metadata:
+      shortDescription: SQL query built with string concatenation or interpolation
+      cwe:
+        - "CWE-89: Improper Neutralization of Special Elements used in an SQL Command"
+      owasp:
+        - "A03:2021 - Injection"
+      source: "https://cwe.mitre.org/data/definitions/89.html"
+    patterns:
+      - pattern-either:
+          - pattern: $DB.query($Q, ...)
+          - pattern: $DB.execute($Q, ...)
+          - pattern: $DB.raw($Q, ...)
+      - pattern-not: $DB.query("...", ...)
+      - pattern-not: $DB.execute("...", ...)
+      - pattern-not: $DB.raw("...", ...)
+      - pattern-either:
+          - pattern: $DB.query($SQL + $VAR, ...)
+          - pattern: $DB.execute($SQL + $VAR, ...)
+          - pattern: $DB.raw($SQL + $VAR, ...)
+          - pattern: $DB.query(`...${$VAR}...`, ...)
+          - pattern: $DB.execute(`...${$VAR}...`, ...)
+          - pattern: $DB.raw(`...${$VAR}...`, ...)
+      - metavariable-regex:
+          metavariable: $Q
+          regex: (?is)^["'`]\s*(SELECT|INSERT|UPDATE|DELETE|WITH)\b
+
+  - id: siegekit.js-jwt-decode-no-verify
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      jwt.decode() parses a JWT payload without verifying its cryptographic
+      signature. Use jwt.verify() with an explicit key and allowed algorithm
+      before trusting token claims.
+    metadata:
+      shortDescription: JWT decoded without signature verification
+      cwe:
+        - "CWE-347: Improper Verification of Cryptographic Signature"
+      owasp:
+        - "A02:2021 - Cryptographic Failures"
+      source: "https://cwe.mitre.org/data/definitions/347.html"
+    pattern: jwt.decode(...)
+
+  - id: siegekit.js-path-traversal
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Passing HTTP request input directly into a filesystem read, write, or
+      sendFile call can allow path traversal outside the intended directory.
+      Resolve the path and verify it stays within an allowed base directory.
+    metadata:
+      shortDescription: Path traversal from HTTP request input to filesystem call
+      cwe:
+        - "CWE-22: Improper Limitation of a Pathname to a Restricted Directory"
+      owasp:
+        - "A01:2021 - Broken Access Control"
+      source: "https://cwe.mitre.org/data/definitions/22.html"
+    patterns:
+      - pattern-either:
+          - pattern: fs.readFile($REQ.$PART.$FIELD, ...)
+          - pattern: fs.readFileSync($REQ.$PART.$FIELD, ...)
+          - pattern: fs.writeFile($REQ.$PART.$FIELD, ...)
+          - pattern: fs.writeFileSync($REQ.$PART.$FIELD, ...)
+          - pattern: res.sendFile($REQ.$PART.$FIELD, ...)
+          - pattern: fs.readFile(path.join(..., $REQ.$PART.$FIELD, ...), ...)
+          - pattern: fs.readFileSync(path.join(..., $REQ.$PART.$FIELD, ...), ...)
+          - pattern: res.sendFile(path.join(..., $REQ.$PART.$FIELD, ...), ...)
+      - metavariable-regex:
+          metavariable: $PART
+          regex: ^(query|params|body)$
+
+  - id: siegekit.llm05-eval-output
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      OWASP LLM05 (Improper Output Handling): model output is passed directly to
+      eval() or new Function(). Treat LLM output as untrusted input and never
+      evaluate it as code.
+    metadata:
+      shortDescription: LLM output passed directly to eval or Function (LLM05)
+      cwe:
+        - "CWE-94: Improper Control of Generation of Code"
+      owasp:
+        - "LLM05:2025 - Improper Output Handling"
+      source: "https://genai.owasp.org/llmrisk/llm052025-improper-output-handling/"
+    pattern-either:
+      - pattern: eval($LLM.choices[0].message.content)
+      - pattern: eval($LLM.output_text)
+      - pattern: new Function(..., $LLM.choices[0].message.content)
+      - pattern: new Function(..., $LLM.output_text)
+
+  - id: siegekit.llm05-exec-output
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      OWASP LLM05 (Improper Output Handling): model output is passed directly to
+      a shell command execution call. Validate against an allowlist and avoid
+      shell execution of model-generated text.
+    metadata:
+      shortDescription: LLM output passed directly to shell command execution (LLM05)
+      cwe:
+        - "CWE-78: Improper Neutralization of Special Elements used in an OS Command"
+      owasp:
+        - "LLM05:2025 - Improper Output Handling"
+      source: "https://genai.owasp.org/llmrisk/llm052025-improper-output-handling/"
+    pattern-either:
+      - pattern: $CP.exec($LLM.choices[0].message.content, ...)
+      - pattern: $CP.execSync($LLM.choices[0].message.content, ...)
+      - pattern: $CP.exec($LLM.output_text, ...)
+      - pattern: $CP.execSync($LLM.output_text, ...)
+
+  - id: siegekit.llm05-sql-output
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      OWASP LLM05 (Improper Output Handling): model output is executed directly
+      as a SQL query. Never execute raw SQL generated by an LLM without strict
+      parameterization and read-only schema controls.
+    metadata:
+      shortDescription: LLM output executed directly as a SQL query (LLM05)
+      cwe:
+        - "CWE-89: Improper Neutralization of Special Elements used in an SQL Command"
+      owasp:
+        - "LLM05:2025 - Improper Output Handling"
+      source: "https://genai.owasp.org/llmrisk/llm052025-improper-output-handling/"
+    pattern-either:
+      - pattern: $DB.query($LLM.choices[0].message.content, ...)
+      - pattern: $DB.execute($LLM.choices[0].message.content, ...)
+      - pattern: $DB.query($LLM.output_text, ...)
+      - pattern: $DB.execute($LLM.output_text, ...)
+
+  - id: siegekit.llm05-html-output
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      OWASP LLM05 (Improper Output Handling): model output is rendered directly
+      as raw HTML via innerHTML or dangerouslySetInnerHTML. Sanitize or render
+      as plain text to prevent prompt-injected XSS.
+    metadata:
+      shortDescription: LLM output rendered directly as raw HTML (LLM05)
+      cwe:
+        - "CWE-79: Improper Neutralization of Input During Web Page Generation"
+      owasp:
+        - "LLM05:2025 - Improper Output Handling"
+      source: "https://genai.owasp.org/llmrisk/llm052025-improper-output-handling/"
+    pattern-either:
+      - pattern: $EL.innerHTML = $LLM.choices[0].message.content
+      - pattern: $EL.innerHTML = $LLM.output_text
+      - pattern: "{ __html: $LLM.choices[0].message.content }"
+      - pattern: "{ __html: $LLM.output_text }"

@@ -152,6 +152,11 @@
                 "type": "string",
                 "pattern": "^/siegekit/files/[a-z0-9][a-z0-9._-]*$",
                 "description": "Archives and binaries only: where the unpacked file is mounted read-only (ADR 0024)."
+              },
+              "file": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$",
+                "description": "Binaries only: the executable file name inside mount when the download URL carries a platform suffix (ADR 0100)."
               }
             },
             "allOf": [
@@ -179,6 +184,11 @@
                       {
                         "required": [
                           "mount"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "file"
                         ]
                       }
                     ]
@@ -221,6 +231,11 @@
                     "ref": {
                       "pattern": "\\.(tar\\.gz|tgz|zip)$"
                     }
+                  },
+                  "not": {
+                    "required": [
+                      "file"
+                    ]
                   }
                 }
               }

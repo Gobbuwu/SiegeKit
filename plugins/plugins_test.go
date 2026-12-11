@@ -18,7 +18,7 @@ func TestBuiltin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"bandit", "checkov", "ffuf", "gitleaks", "gitleaks-history", "gosec", "grype", "nuclei", "nuclei-default-login", "nuclei-intrusive", "osv-scanner", "schemathesis", "syft", "trivy", "zap", "zap-active"}
+	want := []string{"bandit", "checkov", "ffuf", "gitleaks", "gitleaks-history", "gosec", "grype", "nuclei", "nuclei-default-login", "nuclei-intrusive", "opengrep", "osv-scanner", "schemathesis", "syft", "trivy", "zap", "zap-active"}
 	if len(ms) != len(want) {
 		t.Fatalf("got %d plugins, want %v", len(ms), want)
 	}
@@ -59,6 +59,9 @@ func TestBuiltin(t *testing.T) {
 			}
 			if m.ID == "grype" {
 				checkGrype(t, m)
+			}
+			if m.ID == "opengrep" {
+				checkOpengrep(t, m)
 			}
 		case "active":
 			// Attack scans never run on deployed targets (ADR 0023, 0025).
@@ -282,6 +285,59 @@ func checkGrype(t *testing.T, m *manifest.Manifest) {
 	}
 	args := strings.Join(m.Run.Args, " ")
 	for _, want := range []string{"dir:{target}", "--by-cve", "-o json", "--file {outdir}/grype.json"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("%s: args lack %q", m.ID, want)
+		}
+	}
+}
+
+// checkOpengrep holds ADR 0100 and ADR 0033 Decision 4: pinned static binary
+// inside Alpine, SiegeKit's own Apache-2.0 rules + mobsfscan pure-LGPL Semgrep
+// rules, inRepoRoot with --no-git-ignore, SARIF suppressions (no marker double
+// counting), and version checks disabled.
+func checkOpengrep(t *testing.T, m *manifest.Manifest) {
+	t.Helper()
+	if img, _ := runner.ImageFor(m); img != sandbox.RelayImage {
+		t.Errorf("%s: runs in %s, not the pinned Alpine image", m.ID, img)
+	}
+	if !m.Run.InRepoRoot {
+		t.Errorf("%s: must set run.inRepoRoot", m.ID)
+	}
+	if m.RepoIgnores == nil || !slices.Contains(m.RepoIgnores.Files, ".opengrepignore") || !slices.Contains(m.RepoIgnores.Files, ".semgrepignore") || m.RepoIgnores.Marker != "" {
+		t.Errorf("%s: repoIgnores = %+v, want .opengrepignore/.semgrepignore files and empty marker", m.ID, m.RepoIgnores)
+	}
+	for k, want := range map[string]string{
+		"SEMGREP_ENABLE_VERSION_CHECK":  "0",
+		"OPENGREP_ENABLE_VERSION_CHECK": "0",
+	} {
+		if m.Run.Env[k] != want {
+			t.Errorf("%s: env %s = %q, want %q", m.ID, k, m.Run.Env[k], want)
+		}
+	}
+	var amd64Bin, arm64Bin, mobsf bool
+	for _, a := range m.Tool.Artifacts {
+		switch {
+		case a.Kind == "binary" && a.Platform == "linux/amd64" && a.File == "opengrep" && a.Mount == "/siegekit/files/opengrep":
+			amd64Bin = true
+		case a.Kind == "binary" && a.Platform == "linux/arm64" && a.File == "opengrep" && a.Mount == "/siegekit/files/opengrep":
+			arm64Bin = true
+		case a.Kind == "archive" && a.Platform == "any" && a.Mount == "/siegekit/files/mobsfscan":
+			mobsf = true
+		}
+	}
+	if !amd64Bin || !arm64Bin || !mobsf {
+		t.Errorf("%s: missing expected artifacts (amd64=%v arm64=%v mobsf=%v)", m.ID, amd64Bin, arm64Bin, mobsf)
+	}
+	args := strings.Join(m.Run.Args, " ")
+	for _, want := range []string{
+		"/siegekit/files/opengrep/opengrep scan",
+		"--disable-version-check",
+		"--no-git-ignore",
+		"--no-rewrite-rule-ids",
+		"--config /siegekit/input/siegekit.yaml",
+		"--config /siegekit/files/mobsfscan/mobsfscan-1.2.0/mobsfscan/rules/semgrep",
+		"--sarif-output={outdir}/opengrep.sarif",
+	} {
 		if !strings.Contains(args, want) {
 			t.Errorf("%s: args lack %q", m.ID, want)
 		}

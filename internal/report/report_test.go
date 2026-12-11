@@ -318,3 +318,43 @@ func TestFoundBy(t *testing.T) {
 		t.Errorf("HTML:\n%s", b.String())
 	}
 }
+
+func TestLanguagesReporting(t *testing.T) {
+	r := run(Ran)
+	r.Languages = &Languages{
+		Detected:   []string{"Go", "Python", "Rust"},
+		Analyzed:   []string{"Go", "Python"},
+		Unanalyzed: []string{"Rust"},
+	}
+	want := "Languages detected: Go, Python, Rust. Code analyzers ran for: Go, Python. No code analyzer ran for: Rust (dependencies, secrets and configuration files are still checked)."
+	if got := r.LanguagesSummaryLine(); got != want {
+		t.Fatalf("LanguagesSummaryLine = %q, want %q", got, want)
+	}
+	var j, h bytes.Buffer
+	if err := WriteJSON(&j, r); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{`"languages"`, `"detected"`, `"analyzed"`, `"unanalyzed"`, `"Rust"`} {
+		if !strings.Contains(j.String(), s) {
+			t.Errorf("report.json missing %s:\n%s", s, j.String())
+		}
+	}
+	if err := WriteHTML(&h, r); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(h.String(), want) {
+		t.Errorf("HTML missing languages summary:\n%s", h.String())
+	}
+	// Empty or nil Languages produces no summary line.
+	if got := (&Run{}).LanguagesSummaryLine(); got != "" {
+		t.Errorf("nil Languages: got %q", got)
+	}
+	if got := (&Run{Languages: &Languages{Detected: []string{}, Analyzed: []string{}, Unanalyzed: []string{}}}).LanguagesSummaryLine(); got != "" {
+		t.Errorf("empty Languages: got %q", got)
+	}
+	// All languages analyzed omits the unanalyzed sentence.
+	all := &Run{Languages: &Languages{Detected: []string{"Go"}, Analyzed: []string{"Go"}, Unanalyzed: []string{}}}
+	if got := all.LanguagesSummaryLine(); got != "Languages detected: Go. Code analyzers ran for: Go." {
+		t.Errorf("all analyzed: got %q", got)
+	}
+}
