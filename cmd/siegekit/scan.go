@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/checks"
 	"github.com/Gobbuwu/SiegeKit/internal/deps"
@@ -104,7 +106,13 @@ Flags:
                     and, on URL scans, ledger.json (default ./siegekit-report)
   --no-save         do not keep a copy of the run for later comparison
   --update          refresh downloaded tool data first (network access)
-  --yes             install missing dependencies without asking (for CI)
+  --yes             install missing dependencies without asking (for CI);
+                    does not accept Commons Clause license terms
+  --accept-commons-clause
+                    accept the Commons Clause License Condition v1.0 for
+                    opengrep-rules (LGPL-2.1 + Commons Clause) and enable the
+                    opt-in opengrep-community plugin (persisted unless
+                    --no-save; directory scans only)
   --no-install      install nothing; tests that need a missing dependency
                     are skipped. The install question also offers the
                     target's Go modules for gosec, downloaded from
@@ -266,6 +274,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	authorizedHost := fl.String("authorized-host", "", "")
 	doUpdate := fl.Bool("update", false, "")
 	yes := fl.Bool("yes", false, "")
+	acceptCommons := fl.Bool("accept-commons-clause", false, "")
 	noInstall := fl.Bool("no-install", false, "")
 	requireAll := fl.Bool("require-all", false, "")
 	requireComplete := fl.Bool("require-complete", false, "")
@@ -397,6 +406,10 @@ func scan(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprint(stderr, "siegekit scan: --update only applies to directory scans\n")
 			return exitUsage
 		}
+		if *acceptCommons {
+			fmt.Fprint(stderr, "siegekit scan: --accept-commons-clause only applies to directory scans\n")
+			return exitUsage
+		}
 		if *caFile != "" || *proxy != "" {
 			fmt.Fprint(stderr, "siegekit scan: --ca-file and --proxy only apply to directory scans and siegekit update\n")
 			return exitUsage
@@ -427,23 +440,60 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	selected, builtins, err := runner.Select(all, checks.Builtin(), "repo", splitList(*only), splitList(*skip))
+	onlyList, skipList := splitList(*only), splitList(*skip)
+	selected, builtins, err := runner.Select(all, checks.Builtin(), "repo", onlyList, skipList)
 	if err != nil {
 		return fail(err)
 	}
 	var roots deps.Roots
-	if dir, err := dataDir(); err == nil {
+	dir, dirErr := dataDir()
+	if dirErr == nil {
 		roots = rootsIn(dir)
 	} else if !*noSave {
-		return fail(fmt.Errorf("%w (or use --no-save)", err))
+		return fail(fmt.Errorf("%w (or use --no-save)", dirErr))
 	}
 	roots.Target, roots.Egress = target, egress
+	in := bufio.NewReader(stdin)
+	accepted := *acceptCommons || commonsClauseAccepted(dir)
+	if *acceptCommons && !*noSave && dir != "" {
+		if err := saveCommonsClauseAcceptance(dir); err != nil {
+			return fail(fmt.Errorf("save Commons Clause acceptance: %w", err))
+		}
+	}
+	if accepted && (len(onlyList) == 0 || slices.Contains(onlyList, "sast")) && !slices.Contains(skipList, commonsClausePluginID) && !slices.Contains(skipList, "sast") {
+		if !slices.ContainsFunc(selected, func(m *manifest.Manifest) bool { return m.ID == commonsClausePluginID }) {
+			if i := slices.IndexFunc(all, func(m *manifest.Manifest) bool { return m.ID == commonsClausePluginID }); i >= 0 {
+				selected = insertManifestSorted(selected, all[i])
+			}
+		}
+	}
+	toPrepare := selected
+	commonsSkipped := false
+	if !accepted && slices.ContainsFunc(selected, func(m *manifest.Manifest) bool { return m.ID == commonsClausePluginID }) {
+		if !*noInstall && stdinIsTerminal() && askCommonsClause(in, stdout) {
+			accepted = true
+			if !*noSave && dir != "" {
+				if err := saveCommonsClauseAcceptance(dir); err != nil {
+					return fail(fmt.Errorf("save Commons Clause acceptance: %w", err))
+				}
+			}
+		} else {
+			commonsSkipped = true
+			toPrepare = slices.DeleteFunc(slices.Clone(selected), func(m *manifest.Manifest) bool { return m.ID == commonsClausePluginID })
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	dataRoot := roots.Data
-	ex, unavailable, fetched, notes, err := prepare(ctx, selected, roots, consent{yes: *yes, none: *noInstall}, stdout)
+	ex, unavailable, fetched, notes, err := prepare(ctx, toPrepare, roots, consent{yes: *yes, none: *noInstall, in: in}, stdout)
 	if err != nil {
 		return fail(err)
+	}
+	if commonsSkipped {
+		if unavailable == nil {
+			unavailable = map[string]report.Unavailable{}
+		}
+		unavailable[commonsClausePluginID] = report.Skip(report.CauseNotConfirmed, "Commons Clause license not accepted (type \"accept commons clause\" in a terminal or pass --accept-commons-clause; --yes does not accept it)")
 	}
 	if *doUpdate && ex != nil {
 		if dataRoot == "" {
@@ -619,7 +669,11 @@ func finish(run *report.Run, reportDir string, noSave bool, name string, thresho
 
 // consent is the user's standing answer, if any, from the command line.
 // data means downloading tool data needs no question ('siegekit update').
-type consent struct{ yes, none, data bool }
+// in overrides stdin when a prior prompt already buffered it.
+type consent struct {
+	yes, none, data bool
+	in              io.Reader
+}
 
 // prepare finds the container engine and each plugin's dependencies, asks
 // before installing missing ones (ADR 0016), and returns the plugins that
@@ -706,7 +760,11 @@ func prepare(ctx context.Context, selected []*manifest.Manifest, roots deps.Root
 			return report.Skip(report.CauseMissingDependency, d.Name()+" is not installed (no terminal to ask; use --yes)")
 		}
 	default:
-		chosen = deps.Ask(stdin, out, missing)
+		askIn := c.in
+		if askIn == nil {
+			askIn = stdin
+		}
+		chosen = deps.Ask(askIn, out, missing)
 	}
 	chosen = append(chosen, auto...)
 	un, notes, err = deps.Install(ctx, eng, eng, all, chosen, roots, notChosen, out)
@@ -778,6 +836,67 @@ func dataDir() (string, error) {
 		return "", fmt.Errorf("cannot find a directory to save runs: %w", err)
 	}
 	return filepath.Join(home, ".local", "share", "siegekit"), nil
+}
+
+const (
+	commonsClausePluginID = "opengrep-community"
+	commonsClausePhrase   = "accept commons clause"
+)
+
+func commonsClauseStampPath(dir string) string {
+	return filepath.Join(dir, "consents", "opengrep-rules-commons-clause")
+}
+
+func commonsClauseAccepted(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	st, err := os.Lstat(commonsClauseStampPath(dir))
+	return err == nil && st.Mode().IsRegular()
+}
+
+func saveCommonsClauseAcceptance(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	p := commonsClauseStampPath(dir)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600) // #nosec G304 -- private SiegeKit data dir; symlinks refused
+	if err != nil {
+		return err
+	}
+	err = f.Chmod(0o600)
+	if err == nil {
+		_, err = fmt.Fprintf(f, "acceptedAt: %s\nlicense: LGPL-2.1 AND LicenseRef-Commons-Clause-1.0\npackage: opengrep/opengrep-rules\n", time.Now().UTC().Format(time.RFC3339))
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+func askCommonsClause(in *bufio.Reader, out io.Writer) bool {
+	fmt.Fprintln(out, "opengrep-community uses opengrep-rules (LGPL-2.1 with Commons Clause License Condition v1.0), which prohibits selling a product or service whose value derives substantially from those rules. --yes does not accept this restriction.")
+	fmt.Fprintf(out, "Type %q to accept and allow opengrep-community, or press Enter to skip: ", commonsClausePhrase)
+	line, err := in.ReadString('\n')
+	if err != nil && line == "" {
+		fmt.Fprintln(out)
+		return false
+	}
+	if err != nil {
+		fmt.Fprintln(out)
+	}
+	return strings.TrimSpace(line) == commonsClausePhrase
+}
+
+func insertManifestSorted(ms []*manifest.Manifest, m *manifest.Manifest) []*manifest.Manifest {
+	out := slices.Clone(ms)
+	i, _ := slices.BinarySearchFunc(out, m.ID, func(a *manifest.Manifest, id string) int {
+		return strings.Compare(a.ID, id)
+	})
+	return slices.Insert(out, i, m)
 }
 
 // writeReports writes the three report formats into dir (mode 0700, files

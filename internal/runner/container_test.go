@@ -200,6 +200,65 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 	}
 }
 
+// TestOpengrepCommunityFindsPlantedIssues verifies that the opt-in
+// opengrep-community plugin (ADR 0101) runs offline inside the sandbox on both
+// engines and architectures and detects planted PHP and C vulnerabilities using
+// pinned opengrep-rules.
+func TestOpengrepCommunityFindsPlantedIssues(t *testing.T) {
+	if os.Getenv("SIEGEKIT_CONTAINER_TESTS") != "1" {
+		t.Skip("set SIEGEKIT_CONTAINER_TESTS=1 to run container tests")
+	}
+	e, err := sandbox.Detect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := t.TempDir()
+	for name, body := range map[string]string{
+		"cmd.php": "<?php\n$c = $_GET['cmd'];\nsystem($c);\n?>\n",
+		"buf.c":   "#include <stdio.h>\nvoid read_in(char *buf) { gets(buf); }\n",
+	} {
+		if err := os.WriteFile(filepath.Join(target, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	all, err := plugins.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, _, err := Select(all, nil, "repo", []string{"opengrep-community"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pullAll(t, e, selected)
+	filesRoot := pinnedFiles(t, "opengrep-community")
+	r, err := Run(context.Background(), e, selected, Options{Version: "test", TargetDir: target, FilesRoot: filesRoot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Plugins) != 1 || r.Plugins[0].Status() != report.Ran {
+		t.Fatalf("opengrep-community: %+v", r.Plugins)
+	}
+	var phpExec, cGets bool
+	for _, f := range r.Findings {
+		t.Logf("%s %s %s:%d", f.Severity, f.RuleID, f.Location.URI, f.Location.StartLine)
+		switch {
+		case f.Sources[0].Plugin == "opengrep-community" && f.Location.URI == "cmd.php" && f.RuleID == "exec-use":
+			phpExec = true
+		case f.Sources[0].Plugin == "opengrep-community" && f.Location.URI == "buf.c" && f.RuleID == "insecure-use-gets-fn":
+			cGets = true
+		}
+	}
+	if !phpExec || !cGets {
+		t.Errorf("planted opengrep-community issues not found: phpExec=%v cGets=%v", phpExec, cGets)
+	}
+	if r.Languages == nil || !slices.Equal(r.Languages.Analyzed, []string{"C", "PHP"}) {
+		t.Errorf("Languages = %+v, want Analyzed=[C PHP]", r.Languages)
+	}
+}
+
 // TestPinnedImageVersions checks that each pinned image contains the tool
 // version its manifest claims. Some publishers tag images only as "latest",
 // so the digest alone does not say which version it is.
@@ -221,7 +280,7 @@ func TestPinnedImageVersions(t *testing.T) {
 		"gosec": {"-fmt", "sarif", "-out", "/out/v.sarif", "-no-fail", "/target/..."}, "grype": {"version"}, "osv-scanner": {"--version"}, "syft": {"version"}, "trivy": {"--version"}, "gitleaks-history": {"version"},
 		"zap": {"zap.sh", "-Xmx512m", "-cmd", "-silent", "-dir", "/tmp/zap", "-version"}, "zap-active": {"zap.sh", "-Xmx512m", "-cmd", "-silent", "-dir", "/tmp/zap", "-version"},
 		"nuclei": {"-version", "-duc"}, "nuclei-intrusive": {"-version", "-duc"}, "nuclei-default-login": {"-version", "-duc"},
-		"ffuf": {"/siegekit/files/ffuf/ffuf", "-V"}, "opengrep": {"/siegekit/files/opengrep/opengrep", "--version"}, "schemathesis": {"--version"},
+		"ffuf": {"/siegekit/files/ffuf/ffuf", "-V"}, "opengrep": {"/siegekit/files/opengrep/opengrep", "--version"}, "opengrep-community": {"/siegekit/files/opengrep/opengrep", "--version"}, "schemathesis": {"--version"},
 	}
 	all, err := plugins.Builtin()
 	if err != nil {

@@ -18,7 +18,7 @@ func TestBuiltin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"bandit", "checkov", "ffuf", "gitleaks", "gitleaks-history", "gosec", "grype", "nuclei", "nuclei-default-login", "nuclei-intrusive", "opengrep", "osv-scanner", "schemathesis", "syft", "trivy", "zap", "zap-active"}
+	want := []string{"bandit", "checkov", "ffuf", "gitleaks", "gitleaks-history", "gosec", "grype", "nuclei", "nuclei-default-login", "nuclei-intrusive", "opengrep", "opengrep-community", "osv-scanner", "schemathesis", "syft", "trivy", "zap", "zap-active"}
 	if len(ms) != len(want) {
 		t.Fatalf("got %d plugins, want %v", len(ms), want)
 	}
@@ -62,6 +62,9 @@ func TestBuiltin(t *testing.T) {
 			}
 			if m.ID == "opengrep" {
 				checkOpengrep(t, m)
+			}
+			if m.ID == "opengrep-community" {
+				checkOpengrepCommunity(t, m)
 			}
 		case "active":
 			// Attack scans never run on deployed targets (ADR 0023, 0025).
@@ -340,6 +343,62 @@ func checkOpengrep(t *testing.T, m *manifest.Manifest) {
 	} {
 		if !strings.Contains(args, want) {
 			t.Errorf("%s: args lack %q", m.ID, want)
+		}
+	}
+}
+
+// checkOpengrepCommunity holds ADR 0101: opt-in manifest with Commons Clause
+// license metadata, pinned static Opengrep binary shared with opengrep, pinned
+// opengrep-rules archive, and explicit OSS rule directories (no Pro apex/elixir
+// or yaml/semgrep meta-rules).
+func checkOpengrepCommunity(t *testing.T, m *manifest.Manifest) {
+	t.Helper()
+	if !m.OptIn {
+		t.Errorf("%s: must set optIn=true", m.ID)
+	}
+	if !strings.Contains(m.Tool.License, "Commons-Clause") {
+		t.Errorf("%s: license %q must note Commons Clause", m.ID, m.Tool.License)
+	}
+	if img, _ := runner.ImageFor(m); img != sandbox.RelayImage {
+		t.Errorf("%s: runs in %s, not the pinned Alpine image", m.ID, img)
+	}
+	if !m.Run.InRepoRoot {
+		t.Errorf("%s: must set run.inRepoRoot", m.ID)
+	}
+	if m.RepoIgnores == nil || !slices.Equal(m.RepoIgnores.Files, []string{".semgrepignore"}) || m.RepoIgnores.Marker != "" {
+		t.Errorf("%s: repoIgnores = %+v, want [.semgrepignore] and empty marker", m.ID, m.RepoIgnores)
+	}
+	var amd64Bin, arm64Bin, rulesArchive bool
+	for _, a := range m.Tool.Artifacts {
+		switch {
+		case a.Kind == "binary" && a.Platform == "linux/amd64" && a.File == "opengrep" && a.Mount == "/siegekit/files/opengrep":
+			amd64Bin = true
+		case a.Kind == "binary" && a.Platform == "linux/arm64" && a.File == "opengrep" && a.Mount == "/siegekit/files/opengrep":
+			arm64Bin = true
+		case a.Kind == "archive" && a.Platform == "any" && a.Mount == "/siegekit/files/opengrep-rules":
+			rulesArchive = true
+		}
+	}
+	if !amd64Bin || !arm64Bin || !rulesArchive {
+		t.Errorf("%s: missing expected artifacts (amd64=%v arm64=%v rules=%v)", m.ID, amd64Bin, arm64Bin, rulesArchive)
+	}
+	args := strings.Join(m.Run.Args, " ")
+	for _, want := range []string{
+		"/siegekit/files/opengrep/opengrep scan",
+		"--disable-version-check",
+		"--no-git-ignore",
+		"--no-rewrite-rule-ids",
+		"/siegekit/files/opengrep-rules/opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa/php",
+		"/siegekit/files/opengrep-rules/opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa/c",
+		"--sarif-output={outdir}/opengrep-community.sarif",
+	} {
+		if !strings.Contains(args, want) {
+			t.Errorf("%s: args lack %q", m.ID, want)
+		}
+	}
+	for _, bad := range []string{"/apex", "/elixir", "/yaml/semgrep"} {
+		if strings.Contains(args, bad) {
+			t.Errorf("%s: args must not include %q", m.ID, bad)
 		}
 	}
 }
