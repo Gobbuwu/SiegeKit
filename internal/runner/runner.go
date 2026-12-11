@@ -337,7 +337,7 @@ var analyzerLanguages = map[string][]string{
 	"bandit":             {"Python"},
 	"gosec":              {"Go"},
 	"opengrep":           {"JavaScript", "TypeScript", "Java", "Kotlin", "Swift", "Objective-C"},
-	"opengrep-community": {"C", "C#", "C++", "Dart", "Go", "Java", "JavaScript", "Kotlin", "PHP", "Python", "Ruby", "Rust", "Scala", "Shell", "Solidity", "Swift", "TypeScript"},
+	"opengrep-community": {"C", "C#", "Go", "Java", "JavaScript", "Kotlin", "PHP", "Python", "Ruby", "Rust", "Scala", "Shell", "Solidity", "Swift", "TypeScript"},
 }
 
 func runLanguages(ctx context.Context, targetDir string, results []report.PluginResult) *report.Languages {

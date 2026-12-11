@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/Gobbuwu/SiegeKit/internal/deps"
-	"github.com/Gobbuwu/SiegeKit/internal/files"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 )
@@ -133,17 +132,28 @@ func TestOpengrepCommunityCommonsClause(t *testing.T) {
 			t.Fatalf("consent stamp: %v %v", st, err)
 		}
 
-		// Subsequent non-TTY default scan picks up opengrep-community from the persisted stamp.
+		// Subsequent non-TTY default scan (empty --only) picks up opengrep-community from the persisted stamp.
 		stdinIsTerminal = func() bool { return false }
 		stdin = strings.NewReader("")
 		out.Reset()
 		errb.Reset()
 		reports2 := filepath.Join(t.TempDir(), "rep2")
-		if code := run([]string{"scan", "--yes", "--only", "sast", "--report-dir", reports2, target}, &out, &errb); code != exitOK {
-			t.Fatalf("second scan exit %d: %s %s", code, out.String(), errb.String())
+		if code := run([]string{"scan", "--yes", "--report-dir", reports2, target}, &out, &errb); code != exitOK {
+			t.Fatalf("default scan exit %d: %s %s", code, out.String(), errb.String())
 		}
 		if !strings.Contains(out.String(), "opengrep-community") || !strings.Contains(out.String(), "Code analyzers ran for: PHP.") {
-			t.Errorf("second scan did not run opengrep-community from persisted consent: %s", out.String())
+			t.Errorf("default scan did not run opengrep-community from persisted consent: %s", out.String())
+		}
+
+		// --only sast --skip bandit,gosec,opengrep must select opengrep-community once accepted (not "no plugins selected").
+		out.Reset()
+		errb.Reset()
+		reports2b := filepath.Join(t.TempDir(), "rep2b")
+		if code := run([]string{"scan", "--yes", "--only", "sast", "--skip", "bandit,gosec,opengrep", "--report-dir", reports2b, target}, &out, &errb); code != exitOK {
+			t.Fatalf("only-sast-skip-others exit %d: %s %s", code, out.String(), errb.String())
+		}
+		if !strings.Contains(out.String(), "opengrep-community") || !strings.Contains(out.String(), "Code analyzers ran for: PHP.") {
+			t.Errorf("only-sast-skip-others did not run opengrep-community: %s", out.String())
 		}
 
 		// --skip opengrep-community still excludes it even after acceptance.
@@ -253,6 +263,20 @@ func TestOpengrepCommunityCommonsClause(t *testing.T) {
 		if !strings.Contains(out.String(), "Not installing anything (--no-install)") {
 			t.Errorf("expected --no-install notice: %s", out.String())
 		}
-		_ = files.Dir
+	})
+
+	t.Run("invalid --only with --accept-commons-clause does not persist consent", func(t *testing.T) {
+		xdg := t.TempDir()
+		t.Setenv("XDG_DATA_HOME", xdg)
+		target := t.TempDir()
+		useExecutor(t, emptySARIF, nil)
+		var out, errb bytes.Buffer
+		if code := run([]string{"scan", "--accept-commons-clause", "--only", "nope", target}, &out, &errb); code != exitInvalid {
+			t.Fatalf("exit %d, want %d: %s %s", code, exitInvalid, out.String(), errb.String())
+		}
+		stamp := filepath.Join(xdg, "siegekit", "consents", "opengrep-rules-commons-clause")
+		if _, err := os.Lstat(stamp); err == nil {
+			t.Fatalf("invalid --only must not persist consent stamp at %s", stamp)
+		}
 	})
 }

@@ -388,6 +388,7 @@ func checkOpengrepCommunity(t *testing.T, m *manifest.Manifest) {
 		"--disable-version-check",
 		"--no-git-ignore",
 		"--no-rewrite-rule-ids",
+		"/siegekit/files/opengrep-rules/opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa/generic/nginx",
 		"/siegekit/files/opengrep-rules/opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa/php",
 		"/siegekit/files/opengrep-rules/opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa/c",
 		"--sarif-output={outdir}/opengrep-community.sarif",
@@ -396,9 +397,17 @@ func checkOpengrepCommunity(t *testing.T, m *manifest.Manifest) {
 			t.Errorf("%s: args lack %q", m.ID, want)
 		}
 	}
-	for _, bad := range []string{"/apex", "/elixir", "/yaml/semgrep"} {
+	for _, bad := range []string{"/apex", "/elixir", "/yaml/semgrep", "/generic/secrets"} {
 		if strings.Contains(args, bad) {
 			t.Errorf("%s: args must not include %q", m.ID, bad)
+		}
+	}
+	if slices.Contains(m.Run.Args, "/siegekit/files/opengrep-rules/opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa/generic") {
+		t.Errorf("%s: must list non-secret generic/ subdirs instead of generic/ root (T9)", m.ID)
+	}
+	for _, badExt := range []string{"*.cc", "*.cpp", "*.cxx", "*.hpp", "*.hh", "*.dart"} {
+		if slices.Contains(m.AppliesTo, badExt) {
+			t.Errorf("%s: appliesTo must not claim unsupported language pattern %q (T17)", m.ID, badExt)
 		}
 	}
 }

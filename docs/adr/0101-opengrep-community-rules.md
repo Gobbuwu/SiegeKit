@@ -9,7 +9,7 @@
 
 [ADR 0100](0100-opengrep-plugin.md) shipped the default `opengrep` plugin using only Apache-2.0 SiegeKit rules (JS/TS + `LLM05`) and `mobsfscan` `1.2.0` pure-`LGPL-3.0-or-later` Semgrep YAML rules so default scans and `--yes` CI workflows stay free of Commons Clause restrictions.
 
-`DoD 1.9` also calls for offering `opengrep-rules` (multi-language community SAST rules covering C, C#, C++, Clojure, Dart, Go, Java, JavaScript, Kotlin, OCaml, PHP, Python, Ruby, Rust, Scala, Shell, Solidity, Swift, TypeScript, Dockerfile, Terraform, HTML, JSON, and YAML) **only after explicit license acceptance**, with a negative test proving `opengrep-rules` is never downloaded without acceptance. `opengrep/opengrep-rules` carries `LGPL-2.1` subject to the Commons Clause License Condition v1.0, which prohibits selling a product or service whose value derives substantially from the rules (`DoD 4` lawyer review covers this license handling).
+`DoD 1.9` also calls for offering `opengrep-rules` (multi-language community SAST rules covering C, C#, Clojure, Go, Java, JavaScript, Kotlin, OCaml, PHP, Python, Ruby, Rust, Scala, Shell, Solidity, Swift, TypeScript, Dockerfile, Terraform, HTML, JSON, and YAML) **only after explicit license acceptance**, with a negative test proving `opengrep-rules` is never downloaded without acceptance. `opengrep/opengrep-rules` carries `LGPL-2.1` subject to the Commons Clause License Condition v1.0, which prohibits selling a product or service whose value derives substantially from the rules (`DoD 4` lawyer review covers this license handling).
 
 Two operational constraints shape the design:
 
@@ -25,7 +25,7 @@ Two operational constraints shape the design:
    - `id: "opengrep-community"`, `family: "sast"`, `mode: "passive"`, `destructive: false`, `optIn: true`, `targets: ["repo"]`, `network: "none"`, `run.inRepoRoot: true`, `output: {format: "sarif", parser: "sarif", file: "opengrep-community.sarif"}`, `repoIgnores: {files: [".semgrepignore"]}`.
    - Shares the exact pinned `alpine` OCI image and `Opengrep v2.1.0` static Linux binaries (`linux/amd64` and `linux/arm64`, `file: "opengrep"`) with `plugins/opengrep/plugin.json` so `files.Dir` and `deps.Plan` reuse the cached binary without downloading it twice.
    - Pins `opengrep/opengrep-rules` commit `f1d2b562b414783763fd02a6ed2736eaed622efa` (committed `2025-01-26`, > 7 days old per `ADR 0008`), `size: 1144289`, `sha256: 9a5f1cd5c625418cc1c776120123e2d4371df9bb66e099426b17c3488e13619d`, mounted read-only at `/siegekit/files/opengrep-rules`, license `"LGPL-2.1 AND LicenseRef-Commons-Clause-1.0"`.
-   - Passes explicit `--config` directories under `/siegekit/files/opengrep-rules/opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa/` for `ai`, `bash`, `c`, `clojure`, `csharp`, `dockerfile`, `generic`, `go`, `html`, `java`, `javascript`, `json`, `kotlin`, `ocaml`, `php`, `problem-based-packs`, `python`, `ruby`, `rust`, `scala`, `solidity`, `swift`, `terraform`, `typescript`, `yaml/argo`, `yaml/docker-compose`, `yaml/github-actions`, `yaml/gitlab`, `yaml/kubernetes`, and `yaml/openapi` (excluding `apex`, `elixir`, `stats`, `scripts`, `.github`, and `yaml/semgrep`).
+   - Passes explicit `--config` directories under `/siegekit/files/opengrep-rules/opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa/` for `ai`, `bash`, `c`, `clojure`, `csharp`, `dockerfile`, `generic/bicep`, `generic/ci`, `generic/dockerfile`, `generic/gradle`, `generic/html-templates`, `generic/hugo`, `generic/nginx`, `generic/unicode`, `generic/visualforce`, `go`, `html`, `java`, `javascript`, `json`, `kotlin`, `ocaml`, `php`, `problem-based-packs`, `python`, `ruby`, `rust`, `scala`, `solidity`, `swift`, `terraform`, `typescript`, `yaml/argo`, `yaml/docker-compose`, `yaml/github-actions`, `yaml/gitlab`, `yaml/kubernetes`, and `yaml/openapi` (excluding `apex`, `elixir`, `stats`, `scripts`, `.github`, `yaml/semgrep`, and `generic/secrets` so SAST findings never duplicate Gitleaks or bypass `T9` secret masking).
    - Registers `"opengrep-community"` in `runner.analyzerLanguages` so detected-vs-analyzed language reporting reflects its language coverage when it runs.
 3. **Dedicated Commons Clause consent (`cmd/siegekit/scan.go`, `docs/agents.md`):**
    - Add `--accept-commons-clause` flag to `siegekit scan` (directory scans only; refused on URL targets).
@@ -47,7 +47,7 @@ Two operational constraints shape the design:
 ## Consequences
 
 - Default CI and `--yes` scans remain 100% free of Commons Clause software and require zero changes to existing self-scan or 20-repository known answers.
-- Users who accept the Commons Clause terms gain multi-language SAST across 17+ languages offline inside `--network none`, reusing the cached `Opengrep v2.1.0` binary.
+- Users who accept the Commons Clause terms gain multi-language SAST across 15+ languages offline inside `--network none`, reusing the cached `Opengrep v2.1.0` binary.
 - `optIn: true` provides a reusable manifest primitive for future opt-in plugins (such as `sqlmap`).
 
 ## Alternatives considered

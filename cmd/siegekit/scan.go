@@ -440,11 +440,6 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
-	onlyList, skipList := splitList(*only), splitList(*skip)
-	selected, builtins, err := runner.Select(all, checks.Builtin(), "repo", onlyList, skipList)
-	if err != nil {
-		return fail(err)
-	}
 	var roots deps.Roots
 	dir, dirErr := dataDir()
 	if dirErr == nil {
@@ -453,25 +448,32 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		return fail(fmt.Errorf("%w (or use --no-save)", dirErr))
 	}
 	roots.Target, roots.Egress = target, egress
-	in := bufio.NewReader(stdin)
 	accepted := *acceptCommons || commonsClauseAccepted(dir)
+	available := all
+	if accepted {
+		available = slices.Clone(all)
+		for i, m := range available {
+			if m.ID == commonsClausePluginID && m.OptIn {
+				clone := *m
+				clone.OptIn = false
+				available[i] = &clone
+			}
+		}
+	}
+	selected, builtins, err := runner.Select(available, checks.Builtin(), "repo", splitList(*only), splitList(*skip))
+	if err != nil {
+		return fail(err)
+	}
 	if *acceptCommons && !*noSave && dir != "" {
 		if err := saveCommonsClauseAcceptance(dir); err != nil {
 			return fail(fmt.Errorf("save Commons Clause acceptance: %w", err))
 		}
 	}
-	if accepted && (len(onlyList) == 0 || slices.Contains(onlyList, "sast")) && !slices.Contains(skipList, commonsClausePluginID) && !slices.Contains(skipList, "sast") {
-		if !slices.ContainsFunc(selected, func(m *manifest.Manifest) bool { return m.ID == commonsClausePluginID }) {
-			if i := slices.IndexFunc(all, func(m *manifest.Manifest) bool { return m.ID == commonsClausePluginID }); i >= 0 {
-				selected = insertManifestSorted(selected, all[i])
-			}
-		}
-	}
+	in := bufio.NewReader(stdin)
 	toPrepare := selected
 	commonsSkipped := false
 	if !accepted && slices.ContainsFunc(selected, func(m *manifest.Manifest) bool { return m.ID == commonsClausePluginID }) {
 		if !*noInstall && stdinIsTerminal() && askCommonsClause(in, stdout) {
-			accepted = true
 			if !*noSave && dir != "" {
 				if err := saveCommonsClauseAcceptance(dir); err != nil {
 					return fail(fmt.Errorf("save Commons Clause acceptance: %w", err))
@@ -881,22 +883,10 @@ func askCommonsClause(in *bufio.Reader, out io.Writer) bool {
 	fmt.Fprintln(out, "opengrep-community uses opengrep-rules (LGPL-2.1 with Commons Clause License Condition v1.0), which prohibits selling a product or service whose value derives substantially from those rules. --yes does not accept this restriction.")
 	fmt.Fprintf(out, "Type %q to accept and allow opengrep-community, or press Enter to skip: ", commonsClausePhrase)
 	line, err := in.ReadString('\n')
-	if err != nil && line == "" {
-		fmt.Fprintln(out)
-		return false
-	}
 	if err != nil {
 		fmt.Fprintln(out)
 	}
 	return strings.TrimSpace(line) == commonsClausePhrase
-}
-
-func insertManifestSorted(ms []*manifest.Manifest, m *manifest.Manifest) []*manifest.Manifest {
-	out := slices.Clone(ms)
-	i, _ := slices.BinarySearchFunc(out, m.ID, func(a *manifest.Manifest, id string) int {
-		return strings.Compare(a.ID, id)
-	})
-	return slices.Insert(out, i, m)
 }
 
 // writeReports writes the three report formats into dir (mode 0700, files

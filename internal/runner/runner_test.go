@@ -921,6 +921,8 @@ func TestRunOpengrepCommunityAnalyzedLanguages(t *testing.T) {
 	write(t, o.TargetDir, "app.php", "<?php echo 1;\n")
 	write(t, o.TargetDir, "app.rb", "puts 1\n")
 	write(t, o.TargetDir, "app.c", "void f(void) {}\n")
+	write(t, o.TargetDir, "app.cpp", "void f() {}\n")
+	write(t, o.TargetDir, "app.dart", "void main() {}\n")
 	write(t, o.TargetDir, "app.ex", "defmodule A do end\n")
 	f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
 		if s.InputDir != "" {
@@ -936,7 +938,7 @@ func TestRunOpengrepCommunityAnalyzedLanguages(t *testing.T) {
 	if r.Plugins[0].Status() != report.Ran {
 		t.Fatalf("opengrep-community status=%v reason=%q", r.Plugins[0].Status(), r.Plugins[0].Reason())
 	}
-	if r.Languages == nil || !slices.Equal(r.Languages.Analyzed, []string{"C", "PHP", "Ruby"}) || !slices.Equal(r.Languages.Unanalyzed, []string{"Elixir"}) {
-		t.Errorf("Languages = %+v, want Analyzed=[C PHP Ruby] Unanalyzed=[Elixir]", r.Languages)
+	if r.Languages == nil || !slices.Equal(r.Languages.Analyzed, []string{"C", "PHP", "Ruby"}) || !slices.Equal(r.Languages.Unanalyzed, []string{"C++", "Dart", "Elixir"}) {
+		t.Errorf("Languages = %+v, want Analyzed=[C PHP Ruby] Unanalyzed=[C++ Dart Elixir]", r.Languages)
 	}
 }
