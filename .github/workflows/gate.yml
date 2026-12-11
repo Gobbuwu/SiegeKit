@@ -486,7 +486,7 @@ jobs:
   zap-juice-shop:
     # ADR 0104 (ADR 0067 Decision 7): zap and zap-active on OWASP Juice Shop
     # v20.4.0 without --har, exercising the shared GET URL list extracted from
-    # Juice Shop's start page and scripts. /rest/products/search?q=1 is found
+    # Juice Shop's start page and scripts. /rest/products/search?q= is found
     # from main.js without a browser recording and confirmed for SQLi (40018).
     name: Shared ZAP URL list on Juice Shop (${{ matrix.engine }}${{ matrix.os == 'ubuntu-24.04-arm' && ', arm64' || '' }})
     runs-on: ${{ matrix.os }}

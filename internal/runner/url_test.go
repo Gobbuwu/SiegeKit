@@ -512,15 +512,31 @@ func TestSeedURLs(t *testing.T) {
 		t.Errorf("recorded precedence plugin: input=%q gaps=%+v", p.Input(), p.Gaps())
 	}
 
-	// Empty SeedURLs: no import job, no mount.
+	// Empty SeedURLs with SeedGaps (e.g. an unreadable served script): no
+	// import job or mount, but SeedGaps are still recorded on the plugin.
 	got = nil
 	opt.Recorded = nil
 	opt.SeedURLs = nil
-	if _, err := RunURL(context.Background(), run, []*manifest.Manifest{zp}, opt); err != nil {
+	r, err = RunURL(context.Background(), run, []*manifest.Manifest{zp}, opt)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 1 || slices.Contains(got[0].jobs, "import") || got[0].urls != "" {
-		t.Errorf("empty seed URLs: %+v", got)
+		t.Errorf("empty seed URLs with gaps: %+v", got)
+	}
+	if p := r.Plugins[0]; p.Input() != "" || !slices.Equal(p.Gaps(), []report.Gap{over}) {
+		t.Errorf("empty seed URLs with gaps plugin: input=%q gaps=%+v", p.Input(), p.Gaps())
+	}
+
+	// Empty SeedURLs and empty SeedGaps: no import job, no mount, no gaps.
+	got = nil
+	opt.SeedGaps = nil
+	r, err = RunURL(context.Background(), run, []*manifest.Manifest{zp}, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || slices.Contains(got[0].jobs, "import") || got[0].urls != "" || len(r.Plugins[0].Gaps()) != 0 {
+		t.Errorf("empty seed URLs and gaps: %+v gaps=%+v", got, r.Plugins[0].Gaps())
 	}
 
 	// Newline in SeedURLs is refused before any tool runs (T7).

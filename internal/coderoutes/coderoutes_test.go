@@ -481,8 +481,8 @@ const q4 = '/explore?q=';
 	want := []string{
 		"/api/Challenges/",
 		"/api/Products",
-		"/api/a?x=1",
-		"/api/b?y=1",
+		"/api/a?x=",
+		"/api/b?y=",
 		"/api/chained",
 		"/api/version",
 		"/explore",
@@ -491,7 +491,7 @@ const q4 = '/explore?q=';
 		"/profile",
 		"/rest/deluxe-membership",
 		"/rest/products/",
-		"/rest/products/search?q=1",
+		"/rest/products/search?q=",
 	}
 	eq(t, got, want)
 

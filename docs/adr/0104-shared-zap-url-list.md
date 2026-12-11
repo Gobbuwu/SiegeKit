@@ -15,7 +15,7 @@ At the same time, SiegeKit already fetches the target's start page, up to 20 sam
 1. **Preserve template-literal pieces in `internal/coderoutes` (`jsroutes.go`) in linear $O(N)$ time.**
    - Static template literals (no `${...}`) continue to emit `tString`.
    - Dynamic template literals emit `tTemplate` for their first non-empty literal piece and `tTemplateTail` for later pieces (so trailing segments like `/reviews` or `/settings` after `${id}` are not emitted as root routes), `{`, the tokenized `${...}` expression, and `}`, writing directly to the tokenizer's output slice with a nesting cap of `maxTemplateNest = 64` (skipping deeper nesting iteratively without recursion).
-   - `coderoutes.ScriptPaths(src, origin)` extracts same-origin GET URLs from string literals and dynamic template literals in JavaScript bundles and inline `<script>` tags (`served.InlineScripts`), reconstructing query placeholders (such as `?q=1`) while skipping arguments to non-GET HTTP client calls (`post`/`put`/`patch`/`delete` or `{method: "POST"}`) in linear $O(N)$ time.
+   - `coderoutes.ScriptPaths(src, origin)` extracts same-origin GET URLs from string literals and dynamic template literals in JavaScript bundles and inline `<script>` tags (`served.InlineScripts`), keeping literal query keys (such as `?q=`) without inventing integer values while skipping arguments to non-GET HTTP client calls (`post`/`put`/`patch`/`delete` or `{method: "POST"}`) in linear $O(N)$ time.
    - `coderoutes.CleanSeedPath(raw, origin)` validates same-origin paths (`target.SendablePath`, ASCII printable without whitespace/control/unescaped characters, valid `url.ParseRequestURI`, no `.`/`..` dot segments, not bare `/`), and filters out static extensions (`authz.IsStaticPath`) and action-word paths/queries (`authz.ActionReason`).
    - `coderoutes.DedupeSeedPaths(paths)` sorts deterministically and keeps at most one URL per `(path, sorted unique query-parameter key set)` so value-only query variants do not crowd out distinct routes.
 
@@ -37,7 +37,7 @@ At the same time, SiegeKit already fetches the target's start page, up to 20 sam
 
 ## Consequences
 
-- Running `siegekit scan` without `--har` against single-page apps now gives both passive `zap` and active `zap-active` script-referenced GET routes (including query parameters such as Juice Shop's `/rest/products/search?q=1`), finding and confirming SQL injection (`40018`) without requiring a browser recording.
+- Running `siegekit scan` without `--har` against single-page apps now gives both passive `zap` and active `zap-active` script-referenced GET routes (including query parameters such as Juice Shop's `/rest/products/search?q=`), finding and confirming SQL injection (`40018`) without requiring a browser recording.
 - Both `zap` and `zap-active` inspect the same deterministic, action-filtered, static-filtered, capped URL list, while any overflow past 200 routes is reported explicitly in `gaps` and `ledger.json`.
 - A new parallel `zap-juice-shop` gate job (`testdata/known-answers/juice-shop-no-har.json`) checks this path on every real-repo gate run across rootless Podman and rootful Docker on amd64 and arm64.
 - Template literals with dynamically computed hostnames or paths assembled across multiple statements remain out of scope for static extraction and still benefit from `--har`.

@@ -338,7 +338,7 @@ func TestZAPSharedURLListFindsPlantedIssue(t *testing.T) {
 			seedURLs = append(seedURLs, origin+p)
 		}
 	}
-	wantSeed := origin + "/rest/catalog/search?q=1"
+	wantSeed := origin + "/rest/catalog/search?q="
 	if !slices.Contains(seedURLs, wantSeed) {
 		t.Fatalf("seed URLs %v missing %q", seedURLs, wantSeed)
 	}

@@ -267,11 +267,7 @@ func (t *jsTokenizer) template() {
 			return
 		case c == '$' && t.i+1 < len(t.src) && t.src[t.i+1] == '{':
 			dynamic = true
-			piece := b.String()
-			if strings.Contains(piece, "?") && strings.HasSuffix(piece, "=") {
-				piece += "1"
-			}
-			emitPiece(piece)
+			emitPiece(b.String())
 			b.Reset()
 			t.i += 2
 			t.out = append(t.out, jsTok{tPunct, "{"})

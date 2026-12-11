@@ -1025,14 +1025,14 @@ func TestScanURLSharedZAPURLs(t *testing.T) {
 		return origActive(ctx, s, c)
 	}
 	var out, errb bytes.Buffer
-	code := run([]string{"scan", "--no-save", "--authorized-host", "localhost", "--only", "zap,zap-active", "http://localhost:3000/"}, &out, &errb)
+	code := run([]string{"scan", "--no-save", "--fail-on", "medium", "--authorized-host", "localhost", "--only", "zap,zap-active", "http://localhost:3000/"}, &out, &errb)
 	if code != report.ExitFindings {
 		t.Fatalf("exit %d\n%s%s", code, out.String(), errb.String())
 	}
 	if len(f.servedCfg) != 1 {
 		t.Fatalf("servedCollect called %d times, want 1", len(f.servedCfg))
 	}
-	wantList := "http://localhost:3000/about\nhttp://localhost:3000/rest/products/search?q=1\n"
+	wantList := "http://localhost:3000/about\nhttp://localhost:3000/rest/products/search?q=\n"
 	if !slices.Equal(seenURLs, []string{wantList, wantList}) || !slices.Equal(importKinds, []string{"url", "url"}) {
 		t.Errorf("without --har: urls=%q kinds=%v", seenURLs, importKinds)
 	}
@@ -1047,7 +1047,7 @@ func TestScanURLSharedZAPURLs(t *testing.T) {
 	out.Reset()
 	errb.Reset()
 	har := writeHAR(t, "http://localhost:3000/rest/basket/1")
-	code = run([]string{"scan", "--no-save", "--authorized-host", "localhost", "--only", "zap,zap-active", "--har", har, "http://localhost:3000/"}, &out, &errb)
+	code = run([]string{"scan", "--no-save", "--fail-on", "medium", "--authorized-host", "localhost", "--only", "zap,zap-active", "--har", har, "http://localhost:3000/"}, &out, &errb)
 	if code != report.ExitFindings {
 		t.Fatalf("with --har exit %d\n%s%s", code, out.String(), errb.String())
 	}

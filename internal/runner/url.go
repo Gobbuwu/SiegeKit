@@ -250,6 +250,8 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	if seeded {
 		fileMounts = append(fileMounts, sandbox.FileMount{Host: seedDir, Mount: URLListMount})
 		f.SetInput(fmt.Sprintf("%d GET URL(s) from the app's pages and scripts", len(opt.SeedURLs)))
+	}
+	if !recorded && UsesSeedURLs(m) && len(opt.SeedGaps) > 0 {
 		f.AddGaps(opt.SeedGaps...)
 	}
 	cpus := min(m.Resources.CPUs, runtime.NumCPU())

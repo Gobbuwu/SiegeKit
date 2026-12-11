@@ -54,7 +54,7 @@ func TestSeedURLsExtractedWithoutURLChecks(t *testing.T) {
 		"http://localhost:3000/api/inline",
 		"http://localhost:3000/catalog",
 		"http://localhost:3000/docs?lang=en",
-		"http://localhost:3000/rest/products/search?q=1",
+		"http://localhost:3000/rest/products/search?q=",
 	}
 	if !slices.Equal(urls, want) || len(gaps) != 0 {
 		t.Errorf("SeedURLs = %v, gaps = %+v; want %v", urls, gaps, want)
@@ -94,7 +94,7 @@ func TestSeedURLsSharesStartPageFetch(t *testing.T) {
 	// Start page itself (/app) is excluded; only additional routes remain.
 	want := []string{
 		"http://localhost:3000/items",
-		"http://localhost:3000/rest/catalog/search?q=1",
+		"http://localhost:3000/rest/catalog/search?q=",
 	}
 	if !slices.Equal(urls, want) || len(gaps) != 0 {
 		t.Errorf("SeedURLs = %v, gaps = %+v; want %v", urls, gaps, want)
@@ -130,8 +130,11 @@ func TestSeedURLsSkipsNonPageScriptFiles(t *testing.T) {
 		t.Fatalf("run error: %v", o.err)
 	}
 	urls, gaps := s.SeedURLs()
-	if !slices.Equal(urls, []string{"http://localhost:3000/api/only-script"}) || len(gaps) != 0 {
-		t.Errorf("SeedURLs = %v, gaps = %+v; want [http://localhost:3000/api/only-script]", urls, gaps)
+	if !slices.Equal(urls, []string{"http://localhost:3000/api/only-script"}) {
+		t.Errorf("SeedURLs = %v; want [http://localhost:3000/api/only-script]", urls)
+	}
+	if len(gaps) != 1 || gaps[0].Cause != report.GapNotParsed || gaps[0].Path != "/missing.js" || !strings.Contains(gaps[0].Detail, "served file could not be read for routes:") {
+		t.Errorf("gaps = %+v; want 1 GapNotParsed for /missing.js", gaps)
 	}
 	if s.files != nil {
 		t.Errorf("s.files retained after Run (%d entries)", len(s.files))

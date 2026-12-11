@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/Gobbuwu/SiegeKit/internal/coderoutes"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
@@ -317,6 +318,7 @@ func (s *Scan) buildSeedURLs(ctx context.Context) error {
 			addRaw(f.URL)
 			body, err := readFile(f.Name)
 			if err != nil {
+				s.seedGaps = append(s.seedGaps, report.URLGap(report.GapNotParsed, seedFileGapPath(f.URL), "served file could not be read for routes: "+err.Error()))
 				continue
 			}
 			base, err := url.Parse(f.URL)
@@ -342,6 +344,7 @@ func (s *Scan) buildSeedURLs(ctx context.Context) error {
 		case served.Script:
 			body, err := readFile(f.Name)
 			if err != nil {
+				s.seedGaps = append(s.seedGaps, report.URLGap(report.GapNotParsed, seedFileGapPath(f.URL), "served file could not be read for routes: "+err.Error()))
 				continue
 			}
 			paths = append(paths, coderoutes.ScriptPaths(body, origin)...)
@@ -356,13 +359,8 @@ func (s *Scan) buildSeedURLs(ctx context.Context) error {
 		filtered = append(filtered, p)
 	}
 	if len(filtered) > MaxSeedURLs {
-		s.seedGaps = make([]report.Gap, 0, len(filtered)-MaxSeedURLs)
 		for _, p := range filtered[MaxSeedURLs:] {
-			s.seedGaps = append(s.seedGaps, report.Gap{
-				Cause:  report.GapOverLimit,
-				Path:   report.URLGapPath(p),
-				Detail: fmt.Sprintf("GET not sent to ZAP: over the %d-URL limit on extracted routes", MaxSeedURLs),
-			})
+			s.seedGaps = append(s.seedGaps, report.URLGap(report.GapOverLimit, p, fmt.Sprintf("GET not sent to ZAP: over the %d-URL limit on extracted routes", MaxSeedURLs)))
 		}
 		filtered = filtered[:MaxSeedURLs]
 	}
@@ -374,4 +372,14 @@ func (s *Scan) buildSeedURLs(ctx context.Context) error {
 		s.seedURLs[i] = origin + p
 	}
 	return nil
+}
+
+func seedFileGapPath(raw string) string {
+	if u, err := url.Parse(raw); err == nil && u.EscapedPath() != "" {
+		return u.EscapedPath()
+	}
+	if strings.HasPrefix(raw, "/") {
+		return raw
+	}
+	return "/"
 }

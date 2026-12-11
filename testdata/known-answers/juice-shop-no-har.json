@@ -17,7 +17,7 @@
     "zap-active": {
       "status": "ran",
       "match": "includes",
-      "why": "Without --har, SiegeKit extracts same-origin GET URLs from Juice Shop's start page and scripts and imports them into ZAP before its spider (ADR 0104, ADR 0067 Decision 7). /rest/products/search?q=1 is extracted from main.js and confirmed for SQL injection (40018). minRequests 10000 is a conservative floor until measured across all four gate runners.",
+      "why": "Without --har, SiegeKit extracts same-origin GET URLs from Juice Shop's start page and scripts and imports them into ZAP before its spider (ADR 0104, ADR 0067 Decision 7). /rest/products/search?q= is extracted from main.js and confirmed for SQL injection (40018). minRequests 10000 is a conservative floor until measured across all four gate runners.",
       "findings": [
         "40018 /rest/products/search"
       ],
