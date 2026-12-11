@@ -218,11 +218,14 @@ func TestOpengrepCommunityFindsPlantedIssues(t *testing.T) {
 	// secret rules in opengrep-community.
 	k8sSecret := "k8s-secret-" + strings.Repeat("Z9y8X7", 3)
 	awsSecret := "aws-secret-" + strings.Repeat("Q1w2E3", 3)
+	jwtSecret := "jwt-secret-" + strings.Repeat("M4n5B6", 3)
+	flaskSecret := "flask-secret-" + strings.Repeat("P7q8R9", 3)
 	for name, body := range map[string]string{
 		"cmd.php":        "<?php\n$c = $_GET['cmd'];\nsystem($c);\n?>\n",
 		"buf.c":          "#include <stdio.h>\nvoid read_in(char *buf) { gets(buf); }\n",
 		"k8s-secret.yml": "apiVersion: v1\nkind: Secret\nmetadata:\n  name: app\ndata:\n  token: " + k8sSecret + "\n",
 		"lambda.tf":      "resource \"aws_lambda_function\" \"fn\" {\n  environment {\n    variables = {\n      AWS_SECRET_ACCESS_KEY = \"" + awsSecret + "\"\n    }\n  }\n}\n",
+		"app.py":         "import jwt\nfrom flask import Flask\napp = Flask(__name__)\napp.config['SECRET_KEY'] = '" + flaskSecret + "'\njwt.encode({'a': 1}, '" + jwtSecret + "', algorithm='HS256')\n",
 		"README.md":      "# Notes\nUses claude and openai documentation.\n",
 	} {
 		if err := os.WriteFile(filepath.Join(target, name), []byte(body), 0o644); err != nil {
@@ -252,8 +255,10 @@ func TestOpengrepCommunityFindsPlantedIssues(t *testing.T) {
 	var phpExec, cGets bool
 	for _, f := range r.Findings {
 		t.Logf("%s %s %s:%d", f.Severity, f.RuleID, f.Location.URI, f.Location.StartLine)
-		if strings.Contains(f.Snippet+f.Message, k8sSecret) || strings.Contains(f.Snippet+f.Message, awsSecret) {
-			t.Errorf("unmasked secret leaked in finding %+v", f)
+		for _, secret := range []string{k8sSecret, awsSecret, jwtSecret, flaskSecret} {
+			if strings.Contains(f.Snippet+f.Message, secret) {
+				t.Errorf("unmasked secret leaked in finding %+v", f)
+			}
 		}
 		if f.Location.URI == "README.md" {
 			t.Errorf("unexpected non-security finding on README.md: %+v", f)
@@ -268,8 +273,8 @@ func TestOpengrepCommunityFindsPlantedIssues(t *testing.T) {
 	if !phpExec || !cGets {
 		t.Errorf("planted opengrep-community issues not found: phpExec=%v cGets=%v", phpExec, cGets)
 	}
-	if r.Languages == nil || !slices.Equal(r.Languages.Analyzed, []string{"C", "PHP"}) {
-		t.Errorf("Languages = %+v, want Analyzed=[C PHP]", r.Languages)
+	if r.Languages == nil || !slices.Equal(r.Languages.Analyzed, []string{"C", "PHP", "Python"}) {
+		t.Errorf("Languages = %+v, want Analyzed=[C PHP Python]", r.Languages)
 	}
 }
 
