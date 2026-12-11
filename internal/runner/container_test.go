@@ -228,6 +228,8 @@ func TestOpengrepCommunityFindsPlantedIssues(t *testing.T) {
 	pyramidSecret := "pyramid-secret-" + strings.Repeat("N7m8P9", 3)
 	mongoSecret := "mongo-secret-" + strings.Repeat("W2x3Y4", 3)
 	jsJwtSecret := "js-jwt-secret-" + strings.Repeat("J5k6L7", 3)
+	nodeCryptoSecret := "node-crypto-secret-" + strings.Repeat("S4t5U6", 3)
+	jwtSimpleSecret := "jwt-simple-secret-" + strings.Repeat("X8y9Z1", 3)
 	swiftSecret := "swift-secret-" + strings.Repeat("V5w6Y7", 3)
 	rustSecret := "rust-secret-" + strings.Repeat("C1b2A3", 3)
 	for name, body := range map[string]string{
@@ -243,10 +245,13 @@ func TestOpengrepCommunityFindsPlantedIssues(t *testing.T) {
 			"logger.info(\"api_key=\\\n" + logContSecret + " %s\", 'x')\n" +
 			"requests.get('http://api.example.com/v1', auth=('admin', '" + httpAuthSecret + "'))\n" +
 			"AuthTktCookieHelper(secret='" + pyramidSecret + "')\n" +
+			"AuthTktCookieHelper('" + pyramidSecret + "', httponly=False, secure=False, samesite=None)\n" +
 			"pymongo.MongoClient('example.com', username='u', password='" + mongoSecret + "', authMechanism='MONGODB-CR')\n" +
 			"def tok(u):\n    return jwt.encode(u, '" + jwtSecret + "', algorithm='HS256')\n",
 		"tokens.js": "function useJose() {\n  const jose = require(\"jose\");\n  const { JWT } = jose;\n  return JWT.sign({a: 1}, \"" + jsJwtSecret + "\");\n}\n" +
-			"function useJsonWebToken() {\n  const jsonwt = require(\"jsonwebtoken\");\n  return jsonwt.sign({a: 1}, \"" + jsJwtSecret + "\");\n}\n",
+			"function useJsonWebToken() {\n  const jsonwt = require(\"jsonwebtoken\");\n  return jsonwt.sign({a: 1}, \"" + jsJwtSecret + "\");\n}\n" +
+			"function useNodeCrypto(iv) {\n  const crypto = require(\"crypto\");\n  const d = crypto.createDecipheriv(\"aes-256-gcm\", \"" + nodeCryptoSecret + "\", iv);\n  return d.update(\"x\");\n}\n" +
+			"function useJwtSimple(tok) {\n  const jwtSimple = require(\"jwt-simple\");\n  return jwtSimple.decode(tok, \"" + jwtSimpleSecret + "\", true);\n}\n",
 		"Store.swift": "import Foundation\nUserDefaults.standard.set(\"" + swiftSecret + "\", forKey: \"apiKey\")\n",
 		"client.rs":   "use reqwest::header;\nfn mk() {\n    let mut headers = header::HeaderMap::new();\n    let val = header::HeaderValue::from_static(\"Bearer " + rustSecret + "\");\n    headers.insert(header::AUTHORIZATION, val);\n}\n",
 		"README.md":   "# Notes\nUses claude and openai documentation.\nConnect via ws://example.com/socket\n<meta name=\"robots\" content=\"noindex\">\n",
@@ -284,7 +289,7 @@ func TestOpengrepCommunityFindsPlantedIssues(t *testing.T) {
 		if strings.Contains(f.RuleID+f.Title, "siegekit.files") {
 			t.Errorf("container files prefix leaked in finding %+v", f)
 		}
-		for _, secret := range []string{railsSecret, awsSecret, jwtSecret, flaskSecret, logSecret, logEscSecret, logMultiSecret, logContSecret, httpAuthSecret, pyramidSecret, mongoSecret, jsJwtSecret, swiftSecret, rustSecret} {
+		for _, secret := range []string{railsSecret, awsSecret, jwtSecret, flaskSecret, logSecret, logEscSecret, logMultiSecret, logContSecret, httpAuthSecret, pyramidSecret, mongoSecret, jsJwtSecret, nodeCryptoSecret, jwtSimpleSecret, swiftSecret, rustSecret} {
 			if strings.Contains(f.Snippet+f.Message, secret) {
 				t.Errorf("unmasked secret leaked in finding %+v", f)
 			}

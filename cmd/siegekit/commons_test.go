@@ -266,6 +266,42 @@ func TestOpengrepCommunityCommonsClause(t *testing.T) {
 		}
 	})
 
+	t.Run("symlink consents directory is refused", func(t *testing.T) {
+		xdg := t.TempDir()
+		t.Setenv("XDG_DATA_HOME", xdg)
+		outsideDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(outsideDir, "opengrep-rules-commons-clause"), []byte("ok\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(xdg, "siegekit"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideDir, filepath.Join(xdg, "siegekit", "consents")); err != nil {
+			t.Fatal(err)
+		}
+		target := t.TempDir()
+		if err := os.WriteFile(filepath.Join(target, "app.php"), []byte("<?php echo 1;\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		useExecutor(t, emptySARIF, nil)
+		deps.FetchFile = func(_ context.Context, _ string, a manifest.Artifact) error {
+			t.Fatalf("symlink consents dir must not authorize download: %s", a.Ref)
+			return nil
+		}
+		var out, errb bytes.Buffer
+		if code := run([]string{"scan", "--yes", "--only", "opengrep-community", "--no-save", "--report-dir", filepath.Join(t.TempDir(), "rep"), target}, &out, &errb); code != report.ExitIncomplete {
+			t.Fatalf("exit %d, want %d: %s %s", code, report.ExitIncomplete, out.String(), errb.String())
+		}
+		if !strings.Contains(out.String(), "skipped") {
+			t.Errorf("expected skipped when consents dir is symlink: %s", out.String())
+		}
+		out.Reset()
+		errb.Reset()
+		if code := run([]string{"scan", "--yes", "--accept-commons-clause", "--only", "opengrep-community", "--report-dir", filepath.Join(t.TempDir(), "rep2"), target}, &out, &errb); code == exitOK {
+			t.Fatalf("expected error writing consent stamp into symlinked consents dir, got exit 0")
+		}
+	})
+
 	t.Run("--accept-commons-clause rejected on URL targets", func(t *testing.T) {
 		var out, errb bytes.Buffer
 		if code := run([]string{"scan", "--accept-commons-clause", "http://127.0.0.1:8080"}, &out, &errb); code != exitUsage {

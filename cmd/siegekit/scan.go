@@ -853,8 +853,11 @@ func commonsClauseAccepted(dir string) bool {
 	if dir == "" {
 		return false
 	}
-	st, err := os.Lstat(commonsClauseStampPath(dir))
-	return err == nil && st.Mode().IsRegular()
+	p := commonsClauseStampPath(dir)
+	rootSt, rootErr := os.Lstat(dir)
+	dirSt, dirErr := os.Lstat(filepath.Dir(p))
+	st, err := os.Lstat(p)
+	return rootErr == nil && rootSt.IsDir() && dirErr == nil && dirSt.IsDir() && err == nil && st.Mode().IsRegular()
 }
 
 func saveCommonsClauseAcceptance(dir string) error {
@@ -862,8 +865,16 @@ func saveCommonsClauseAcceptance(dir string) error {
 		return nil
 	}
 	p := commonsClauseStampPath(dir)
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+	parent := filepath.Dir(p)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return err
+	}
+	for _, d := range []string{dir, parent} {
+		if st, err := os.Lstat(d); err != nil {
+			return err
+		} else if !st.IsDir() {
+			return fmt.Errorf("consent directory %s is not a regular directory", d)
+		}
 	}
 	f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600) // #nosec G304 -- private SiegeKit data dir; symlinks refused
 	if err != nil {

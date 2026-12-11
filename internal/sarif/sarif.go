@@ -212,7 +212,7 @@ func ToFindings(l *Log, opt Options) ([]findings.Finding, error) {
 			f := findings.Finding{
 				Verdict:  findings.Tool,
 				RuleID:   ruleID,
-				Title:    reOpengrepFilesPrefix.ReplaceAllString(title(rule, rawRuleID), ""),
+				Title:    cleanRuleID(title(rule, rawRuleID)),
 				Message:  stripMount(res.Message.Text, opt.MountPath),
 				Severity: adjust(opt.Parser, ruleID, severity(res, rule)),
 				CWEs:     cwes(rule),

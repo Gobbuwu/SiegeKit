@@ -145,6 +145,36 @@ func TestRedactCredentialsSlice(t *testing.T) {
 	if fs[5].Snippet != "safe_call()" || fs[6].Snippet != "other_call()" {
 		t.Errorf("unrelated snippets changed: %q %q", fs[5].Snippet, fs[6].Snippet)
 	}
+
+	// Multi-line credential finding overlapping a subsequent single-line
+	// non-credential finding (both single-pass and two-pass readReport -> Run).
+	multiCred := Finding{
+		RuleID: "no-auth-over-http", Family: "sast", CWEs: []string{"CWE-523"},
+		Location: Location{URI: "multi.py", StartLine: 10},
+		Snippet:  "requests.get(\n  'http://a',\n  auth=('u', 'SUPER_SECRET'),\n)",
+	}
+	onLine12 := Finding{
+		RuleID: "generic-rule", Family: "sast",
+		Location: Location{URI: "multi.py", StartLine: 12},
+		Snippet:  "  auth=('u', 'SUPER_SECRET'),",
+	}
+	onLine14 := Finding{
+		RuleID: "generic-rule", Family: "sast",
+		Location: Location{URI: "multi.py", StartLine: 14},
+		Snippet:  "after()",
+	}
+	single := []Finding{multiCred, onLine12, onLine14}
+	RedactCredentialsSlice(single)
+	if single[1].Snippet != removed || single[2].Snippet != "after()" {
+		t.Errorf("single-pass multiline cred overlap: line12=%q line14=%q", single[1].Snippet, single[2].Snippet)
+	}
+	pluginA := []Finding{multiCred}
+	RedactCredentialsSlice(pluginA)
+	combined := append(pluginA, onLine12, onLine14)
+	RedactCredentialsSlice(combined)
+	if combined[1].Snippet != removed || combined[2].Snippet != "after()" {
+		t.Errorf("two-pass multiline cred overlap: line12=%q line14=%q", combined[1].Snippet, combined[2].Snippet)
+	}
 }
 
 func TestSafeHelpURI(t *testing.T) {

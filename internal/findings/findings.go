@@ -114,6 +114,10 @@ type Finding struct {
 	// different issues, such as two Server Actions posted to one page's
 	// URL (issue #95). It is part of the key only.
 	Variant string `json:"-"`
+	// credEndLine remembers the original inclusive end line of a credential
+	// finding's snippet before RedactCredentials replaces it, so cross-plugin
+	// RedactCredentialsSlice passes still cover multi-line credential spans.
+	credEndLine int
 }
 
 // Verdict says who stands behind a finding (ADR 0089).
@@ -411,6 +415,13 @@ func (f *Finding) isCredential() bool {
 	return false
 }
 
+func (f *Finding) endLine() int {
+	if f.Snippet == "" || f.Snippet == redactedSnippet {
+		return f.Location.StartLine
+	}
+	return f.Location.StartLine + strings.Count(strings.TrimRight(f.Snippet, "\r\n"), "\n")
+}
+
 // RedactCredentials removes credential values from findings about
 // credentials, whichever tool reported them (ADR 0007, threat model T9).
 // Code scanners quote the value they flag, for example Bandit's "Possible
@@ -420,6 +431,9 @@ func (f *Finding) isCredential() bool {
 func (f *Finding) RedactCredentials() {
 	if !f.isCredential() {
 		return
+	}
+	if f.Location.StartLine > 0 && f.credEndLine == 0 {
+		f.credEndLine = f.endLine()
 	}
 	if f.Family != "secrets" && f.Snippet != "" {
 		f.Snippet = redactedSnippet
@@ -434,25 +448,42 @@ func (f *Finding) RedactCredentials() {
 	})
 }
 
+type lineSpan struct{ start, end int }
+
 // RedactCredentialsSlice runs RedactCredentials on every finding and also
 // strips snippets from any non-secrets finding whose source lines overlap a
 // credential finding in the same file (threat model T9). That stops a generic
 // SAST rule (for example a missing-timeout or plain-HTTP check) from quoting
 // an inline secret that another rule or secret scanner already flagged on the
-// same line.
+// same or overlapping lines.
 func RedactCredentialsSlice(fs []Finding) {
-	var credLines map[string][]int
+	var spans map[string][]lineSpan
 	for i := range fs {
 		fs[i].RedactCredentials()
 		if fs[i].isCredential() && fs[i].Location.URI != "" && fs[i].Location.StartLine > 0 {
-			if credLines == nil {
-				credLines = map[string][]int{}
+			if spans == nil {
+				spans = map[string][]lineSpan{}
 			}
-			credLines[fs[i].Location.URI] = append(credLines[fs[i].Location.URI], fs[i].Location.StartLine)
+			start := fs[i].Location.StartLine
+			end := max(start, fs[i].credEndLine)
+			spans[fs[i].Location.URI] = append(spans[fs[i].Location.URI], lineSpan{start: start, end: end})
 		}
 	}
-	if len(credLines) == 0 {
+	if len(spans) == 0 {
 		return
+	}
+	for uri, s := range spans {
+		slices.SortFunc(s, func(a, b lineSpan) int { return a.start - b.start })
+		merged := s[:1]
+		for _, cur := range s[1:] {
+			last := &merged[len(merged)-1]
+			if cur.start <= last.end {
+				last.end = max(last.end, cur.end)
+			} else {
+				merged = append(merged, cur)
+			}
+		}
+		spans[uri] = merged
 	}
 	for i := range fs {
 		if fs[i].Family == "secrets" || fs[i].Snippet == "" || fs[i].Snippet == redactedSnippet {
@@ -461,13 +492,14 @@ func RedactCredentialsSlice(fs []Finding) {
 		if fs[i].Location.URI == "" || fs[i].Location.StartLine <= 0 {
 			continue
 		}
-		lines := credLines[fs[i].Location.URI]
-		if len(lines) == 0 {
+		merged := spans[fs[i].Location.URI]
+		if len(merged) == 0 {
 			continue
 		}
 		start := fs[i].Location.StartLine
-		end := start + strings.Count(strings.TrimRight(fs[i].Snippet, "\r\n"), "\n")
-		if slices.ContainsFunc(lines, func(ln int) bool { return start <= ln && ln <= end }) {
+		end := fs[i].endLine()
+		k := sort.Search(len(merged), func(k int) bool { return merged[k].end >= start })
+		if k < len(merged) && merged[k].start <= end {
 			fs[i].Snippet = redactedSnippet
 		}
 	}

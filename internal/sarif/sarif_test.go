@@ -322,17 +322,19 @@ func TestOpengrepFilesPrefixStripped(t *testing.T) {
 	const prefix = "siegekit.files.opengrep-rules.opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa."
 	doc := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"Opengrep","rules":[
 {"id":"` + prefix + `php.lang.security.exec-use","name":"` + prefix + `php.lang.security.exec-use","shortDescription":{"text":"Opengrep Finding: ` + prefix + `php.lang.security.exec-use"},"defaultConfiguration":{"level":"error"}},
-{"id":"` + prefix + `","shortDescription":{"text":"Opengrep Finding: ` + prefix + `"}}
+{"id":"` + prefix + `","shortDescription":{"text":"Opengrep Finding: ` + prefix + `"}},
+{"id":"` + prefix + `"}
 ]}},"results":[
 {"ruleId":"` + prefix + `php.lang.security.exec-use","message":{"text":"exec"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"cmd.php"},"region":{"startLine":3}}}]},
-{"ruleId":"` + prefix + `","message":{"text":"degenerate"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"cmd.php"},"region":{"startLine":4}}}]}
+{"ruleId":"` + prefix + `","ruleIndex":1,"message":{"text":"degenerate"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"cmd.php"},"region":{"startLine":4}}}]},
+{"ruleId":"` + prefix + `","ruleIndex":2,"message":{"text":"bare prefix"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"cmd.php"},"region":{"startLine":5}}}]}
 ]}]}`
 	l, err := Read(strings.NewReader(doc))
 	if err != nil {
 		t.Fatal(err)
 	}
 	fs, err := ToFindings(l, Options{Plugin: "opengrep-community", Family: "sast"})
-	if err != nil || len(fs) != 2 {
+	if err != nil || len(fs) != 3 {
 		t.Fatalf("got %+v, err %v", fs, err)
 	}
 	if fs[0].RuleID != "php.lang.security.exec-use" || fs[0].Sources[0].RuleID != "php.lang.security.exec-use" {
@@ -343,5 +345,8 @@ func TestOpengrepFilesPrefixStripped(t *testing.T) {
 	}
 	if fs[1].RuleID == "" {
 		t.Errorf("degenerate prefix produced empty RuleID: %+v", fs[1])
+	}
+	if fs[2].RuleID == "" || fs[2].Title == "" {
+		t.Errorf("bare prefix produced empty RuleID or Title: %+v", fs[2])
 	}
 }
