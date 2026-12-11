@@ -298,7 +298,13 @@ func TestOpengrepCommunityFindsPlantedIssues(t *testing.T) {
 			t.Errorf("unexpected finding on excluded non-SAST file %s: %+v", f.Location.URI, f)
 		}
 		switch {
-		case f.Sources[0].Plugin == "opengrep-community" && f.Location.URI == "cmd.php" && f.RuleID == "php.lang.security.exec-use":
+		case f.Location.URI == "cmd.php" && f.Severity == findings.High &&
+			slices.ContainsFunc(f.Sources, func(s findings.Source) bool {
+				return s.Plugin == "opengrep-community" && s.RuleID == "php.lang.security.exec-use"
+			}) &&
+			slices.ContainsFunc(f.Sources, func(s findings.Source) bool {
+				return s.Plugin == "opengrep-community" && s.RuleID == "php.lang.security.tainted-exec"
+			}):
 			phpExec = true
 		case f.Sources[0].Plugin == "opengrep-community" && f.Location.URI == "buf.c" && f.RuleID == "c.lang.security.insecure-use-gets-fn":
 			cGets = true
