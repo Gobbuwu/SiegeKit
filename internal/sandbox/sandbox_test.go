@@ -1586,3 +1586,37 @@ func TestTailBufferConcurrent(t *testing.T) {
 		t.Fatalf("len = %d, want %d", n, tailMax)
 	}
 }
+
+func TestEngineHungBreakerState(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "engine")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 60\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := MetaLimit
+	t.Cleanup(func() { MetaLimit = old })
+
+	e := &Engine{Bin: bin}
+	img := "docker.io/library/alpine@sha256:" + strings.Repeat("a", 64)
+	if got := e.Hung(); got != "" {
+		t.Fatalf("fresh engine Hung() = %q, want empty", got)
+	}
+	// Caller's own deadline or cancel must not trip the engine breaker.
+	MetaLimit = time.Minute
+	cctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := e.HasImage(cctx, img); err == nil {
+		t.Fatal("expected caller deadline error")
+	}
+	if got := e.Hung(); got != "" {
+		t.Fatalf("caller deadline tripped Hung() = %q", got)
+	}
+
+	// MetaLimit engine timeout trips Hung().
+	MetaLimit = 200 * time.Millisecond
+	if _, err := e.HasImage(context.Background(), img); !errors.Is(err, errkind.ErrTimeout) {
+		t.Fatalf("HasImage err = %v, want ErrTimeout", err)
+	}
+	if got := e.Hung(); !strings.Contains(got, "the engine did not answer within 200ms") {
+		t.Fatalf("Hung() = %q, want engine timeout message", got)
+	}
+}

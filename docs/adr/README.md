@@ -105,6 +105,7 @@ Each significant design decision is recorded as a short ADR before code is writt
 | [0102](0102-tool-completeness-signals.md) | Tool completeness signals, skipped-file gaps, and early-stop detection across Bandit, Checkov, Trivy, Gitleaks, ZAP, Nuclei, Schemathesis, and ffuf (`StopToolLimit`, `GapBinary`, `GapSymlink`, manifest `stdoutFile`/`stderrFile`; ADR 0067 Build PR 2, amends 0007, 0043, 0067) | Accepted |
 | [0103](0103-peak-limits-and-rules-not-run.md) | Measured `80%` peak memory/process gate bar (`knownanswers.Compare`), Nuclei `2256 MiB` (`1.5×` peak), `notTested` in `report.json`, and `GapNotRun` (`not-run`) for ZAP, Schemathesis (`--report-junit-path`), and Nuclei (ADR 0067 Build PRs 3 & 4, amends 0067) | Accepted |
 | [0104](0104-shared-zap-url-list.md) | Shared GET URL list for ZAP plugins extracted once from the start page, linked pages, inline scripts, and JS bundles (`manifest.URLListMount`, `MaxSeedURLs = 200`, action/static filtering, `zap-juice-shop` no-HAR gate; ADR 0067 Build PR 5, amends 0047, 0048, 0053, 0067) | Accepted |
+| [0105](0105-porchlet-checks-and-engine-breaker.md) | Porchlet checks (`--code-page` + `SIEGEKIT_SESSION_CODE` for `#125`, `setup-page` + `--setup-path` for `#132`), dynamic `plugins list`, and container-engine hang circuit breaker (`Engine.Hung()`, amends 0055, 0069, 0076) | Accepted |
 
 ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 

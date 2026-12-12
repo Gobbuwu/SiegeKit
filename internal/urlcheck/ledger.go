@@ -12,6 +12,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/ratelimit"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/served"
+	"github.com/Gobbuwu/SiegeKit/internal/setuppage"
 )
 
 // LedgerEvents collects the HTTP routes discovered and checked by s for
@@ -54,6 +55,9 @@ func (s *Scan) LedgerEvents() []report.RouteEvent {
 
 	// 6. Flag / HAR throttle and auth-page endpoints.
 	events = append(events, s.throttleLedgerEvents()...)
+
+	// 7. User-named --setup-path routes (issue #132, ADR 0105).
+	events = append(events, s.setupLedgerEvents()...)
 
 	return events
 }
@@ -216,6 +220,29 @@ func (s *Scan) throttleLedgerEvents() []report.RouteEvent {
 				Source: src, Check: p.ID(), Status: st, Cause: cause,
 			})
 		}
+	}
+	return events
+}
+
+func (s *Scan) setupLedgerEvents() []report.RouteEvent {
+	if len(s.SetupPaths) == 0 {
+		return nil
+	}
+	pr, ok := s.results[setuppage.ID]
+	if !ok {
+		return nil
+	}
+	st, cause := checkDisposition(pr)
+	events := make([]report.RouteEvent, 0, len(s.SetupPaths))
+	for _, p := range s.SetupPaths {
+		events = append(events, report.RouteEvent{
+			Method: http.MethodGet,
+			Path:   report.URLGapPath(p),
+			Source: report.SourceFlag,
+			Check:  setuppage.ID,
+			Status: st,
+			Cause:  cause,
+		})
 	}
 	return events
 }

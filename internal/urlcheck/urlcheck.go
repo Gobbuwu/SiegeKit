@@ -38,6 +38,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/runner"
 	"github.com/Gobbuwu/SiegeKit/internal/served"
+	"github.com/Gobbuwu/SiegeKit/internal/setuppage"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 )
 
@@ -134,14 +135,14 @@ type Check struct {
 // after the read replay (ADR 0049).
 var checkList = []*Check{
 	loginCheck, sprayCheck, rateCheck, pageChecks[0], pageChecks[1], pageChecks[2],
-	servedCheck, backendCheck, storageCheck, mapsCheck, authzCheck, writeCheck,
+	servedCheck, backendCheck, storageCheck, mapsCheck, setupCheck, authzCheck, writeCheck,
 }
 
 // planOrder is the order of the plan's lines and of the warnings before
 // "Type yes".
 var planOrder = []string{
 	login.ID, ratelimit.ID, login.SprayID, ratelimit.ResetID, ratelimit.SignUpID, ratelimit.CodeID,
-	served.ID, publicmaps.ID, backend.ID, backend.StorageID, authz.ID, authz.WriteID,
+	served.ID, publicmaps.ID, setuppage.ID, backend.ID, backend.StorageID, authz.ID, authz.WriteID,
 }
 
 // Checks returns the URL checks in run order.
@@ -204,6 +205,8 @@ type Inputs struct {
 	RateRequests  int
 	Pages         map[ratelimit.Page]*ratelimit.Endpoint
 	HARPages      ratelimit.HARPages
+	CodeSession   http.Header // SIEGEKIT_SESSION_CODE (issue #125, ADR 0105)
+	SetupPaths    []string    // --setup-path (issue #132, ADR 0105)
 	CatcherURL    *target.URL
 	Backend       *backend.Backend
 	Storage       *backend.Storage
@@ -240,6 +243,7 @@ type Deps struct {
 	StorageWrite func(context.Context, *egress.Session, backend.StorageKind, string, []backend.Location, int) (backend.StorageResult, error)
 	AuthzCheck   func(context.Context, *egress.Session, []authz.Request, authz.Accounts, float64) (authz.Result, error)
 	WriteCheck   func(context.Context, *egress.Session, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error)
+	SetupCheck   func(context.Context, *egress.Session, []string, http.Header, float64) (setuppage.Result, error)
 	// ConfirmStorage asks the person before storage-write's first upload
 	// and returns the audit entry's values, or why it does not run.
 	ConfirmStorage func(StorageAsk, io.Writer) (verification, confirmed, reason string)

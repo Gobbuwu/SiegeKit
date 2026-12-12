@@ -37,6 +37,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/runner"
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
 	"github.com/Gobbuwu/SiegeKit/internal/served"
+	"github.com/Gobbuwu/SiegeKit/internal/setuppage"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 	"github.com/Gobbuwu/SiegeKit/internal/urlcheck"
 	"github.com/Gobbuwu/SiegeKit/internal/verify"
@@ -113,15 +114,18 @@ type urlScan struct {
 	rateLimit       rateLimitFlags
 	pageFlags       map[ratelimit.Page]*pageFlag // --reset-url and the like (ADR 0055)
 	mailCatcher     string                       // --mail-catcher (ADR 0056)
+	setupPath       string                       // --setup-path (issue #132, ADR 0105)
 	backendURL      string                       // --backend-url (ADR 0037)
 	storageURL      string                       // --storage-url (ADR 0058)
 	source          string                       // --source: the app's repository (ADR 0037)
 
-	// Read from --har, SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C before
-	// any request.
+	// Read from --har, SIEGEKIT_SESSION_B, SIEGEKIT_SESSION_C and
+	// SIEGEKIT_SESSION_CODE before any request.
 	harRequests *authz.HAR
 	sessionB    http.Header
 	sessionC    http.Header   // an account outside A's shared spaces (ADR 0051)
+	codeSession http.Header   // signed-in session for code-limit (issue #125, ADR 0105)
+	setupPaths  []string      // validated --setup-path paths (issue #132, ADR 0105)
 	writes      *authz.Writes // read only with --replay-writes
 	// Read from --rate-limit-url and --rate-limit-body before any request.
 	rateEndpoint *ratelimit.Endpoint
@@ -291,6 +295,12 @@ func scanURL(raw string, o urlScan, stdout, stderr io.Writer) int {
 			return refuse("%v", err)
 		}
 	}
+	// So are any extra first-run setup/install paths (issue #132, ADR 0105).
+	if o.setupPath != "" {
+		if o.setupPaths, err = setuppage.ParsePaths(o.setupPath, u); err != nil {
+			return refuse("%v", err)
+		}
+	}
 	// So are the backend URL and the repository (ADR 0037).
 	if o.backendURL != "" {
 		if o.backend, err = backend.Parse(o.backendURL); err != nil {
@@ -349,17 +359,31 @@ func scanURL(raw string, o urlScan, stdout, stderr io.Writer) int {
 			if o.sessionB, err = authz.ParseSession(s); err != nil {
 				return refuse("%v", err)
 			}
-		}
-		if s, ok := os.LookupEnv(authz.SessionEnvC); ok {
-			if o.sessionC, err = authz.ParseSessionFrom(authz.SessionEnvC, s); err != nil {
-				return refuse("%v", err)
+			if deployed && u.Scheme != "https" {
+				return refuse("%s is sent to a deployed target only over https; %s would send it unencrypted", authz.SessionEnv, u.Origin())
 			}
+		}
+	}
+	// Outsider account C (SIEGEKIT_SESSION_C) is used by access-control and
+	// setup-page, so read it even when --har is not given (ADR 0051, ADR 0105).
+	if s, ok := os.LookupEnv(authz.SessionEnvC); ok {
+		if o.sessionC, err = authz.ParseSessionFrom(authz.SessionEnvC, s); err != nil {
+			return refuse("%v", err)
+		}
+		if deployed && u.Scheme != "https" {
+			return refuse("%s is sent to a deployed target only over https; %s would send it unencrypted", authz.SessionEnvC, u.Origin())
+		}
+	}
+	// Signed-in session for second-factor code-limit requests (issue #125, ADR 0105).
+	if s, ok := os.LookupEnv(ratelimit.CodeSessionEnv); ok {
+		if o.codeSession, err = authz.ParseSessionFrom(ratelimit.CodeSessionEnv, s); err != nil {
+			return refuse("%v", err)
 		}
 	}
 	// So are the extra headers (ADR 0070), after the sessions, whose
 	// header names they may not set.
 	if s, ok := os.LookupEnv(egress.ExtraHeadersEnv); ok {
-		if o.extraHeaders, err = extraHeaders(s, u, deployed, o.sessionB, o.sessionC); err != nil {
+		if o.extraHeaders, err = extraHeaders(s, u, deployed, o.sessionB, o.sessionC, o.codeSession); err != nil {
 			return refuse("%v", err)
 		}
 	}
@@ -450,7 +474,7 @@ func extraHeaders(s string, u *target.URL, deployed bool, sessions ...http.Heade
 	}
 	for _, k := range slices.Sorted(maps.Keys(h)) {
 		if authz.IsSessionHeader(k, sessions...) {
-			return nil, fmt.Errorf("%s cannot set %s: it carries a login, and the access-control check's requests with no login would be signed in; give sessions in %s and %s", egress.ExtraHeadersEnv, k, authz.SessionEnv, authz.SessionEnvC)
+			return nil, fmt.Errorf("%s cannot set %s: it carries a login, and the access-control check's requests with no login would be signed in; give sessions in %s, %s and %s", egress.ExtraHeadersEnv, k, authz.SessionEnv, authz.SessionEnvC, ratelimit.CodeSessionEnv)
 		}
 	}
 	if deployed && u.Scheme != "https" {
@@ -459,11 +483,16 @@ func extraHeaders(s string, u *target.URL, deployed bool, sessions ...http.Heade
 	return h, nil
 }
 
-// extraValues are h's values, which Run.Hide removes from the reports.
-func extraValues(h http.Header) []string {
+// hideableValues returns h's values long enough (>= egress.MinExtraValue) to
+// pass to Run.Hide without clobbering short unrelated report text.
+func hideableValues(h http.Header) []string {
 	var v []string
 	for _, vs := range h {
-		v = append(v, vs...)
+		for _, s := range vs {
+			if len(s) >= egress.MinExtraValue {
+				v = append(v, s)
+			}
+		}
 	}
 	return v
 }
@@ -681,14 +710,14 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	urls := urlcheck.New(urlcheck.Inputs{
 		Target: u, Addrs: addrs, Mode: mode, Profile: o.profile, HostOS: hostOS, Version: version, Limits: limits, Header: o.extraHeaders,
 		Login: lg, LoginAttempts: o.login.attempts, LoginPassword: o.loginPassword,
-		RateEndpoint: o.rateEndpoint, RateRequests: o.rateLimit.requests, Pages: o.pageEndpoints, HARPages: o.harPages, CatcherURL: o.catcherURL,
+		RateEndpoint: o.rateEndpoint, RateRequests: o.rateLimit.requests, Pages: o.pageEndpoints, HARPages: o.harPages, CodeSession: o.codeSession, SetupPaths: o.setupPaths, CatcherURL: o.catcherURL,
 		Backend: o.backend, Storage: o.storage, SupabaseKey: o.supabaseKey, Source: o.source, Repo: o.repo, Code: o.code, CodeErr: o.codeErr,
 		HAR: o.har, HARUser: o.harUser, HARRequests: o.harRequests, SessionB: o.sessionB, SessionC: o.sessionC, ReplayWrites: o.replayWrites, Writes: o.writes,
 		Gitleaks: gitleaks,
 	}, urlcheck.Deps{
 		Resolver: resolver, LoginCheck: loginCheck, SprayCheck: sprayCheck, RateLimitCheck: rateLimitCheck, OpenCatcher: openCatcher,
 		Collect: servedCollect, SpecSend: specSend, Send: checkSend, BackendCheck: backendCheck, KeyCheck: keyCheck, StorageWrite: storageWrite,
-		AuthzCheck: authzCheck, WriteCheck: writeCheck, ConfirmStorage: o.confirmStorage,
+		AuthzCheck: authzCheck, WriteCheck: writeCheck, SetupCheck: setupCheck, ConfirmStorage: o.confirmStorage,
 	}, ownSelected)
 	if id := urls.QuickSkipped(o.only); id != "" {
 		return fail(fmt.Errorf("--only names %s, which --profile %s does not run", id, o.profile))
@@ -892,12 +921,16 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	var recordedRequests []authz.RecordedRequest
 	var recordedGaps []report.Gap
 	if len(ids) > 0 || recordedPlanned {
+		usesAuthz := slices.Contains(ids, authz.ID) || slices.Contains(ids, authz.WriteID)
+		usesHAR := recordedPlanned || usesAuthz
 		accounts := "account A (the HAR file's session)"
 		if len(ids) > 0 {
 			switch {
-			case o.sessionB != nil && o.sessionC != nil:
+			case !usesHAR && o.sessionC != nil:
+				accounts = "account C (" + authz.SessionEnvC + ")"
+			case usesAuthz && o.sessionB != nil && o.sessionC != nil:
 				accounts = "accounts A (the HAR file's session), B (" + authz.SessionEnv + ") and C (" + authz.SessionEnvC + ")"
-			case o.sessionB != nil:
+			case usesAuthz && o.sessionB != nil:
 				accounts = "accounts A (the HAR file's session) and B (" + authz.SessionEnv + ")"
 			case o.sessionC != nil:
 				accounts = "accounts A (the HAR file's session) and C (" + authz.SessionEnvC + ")"
@@ -1029,6 +1062,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	}
 	seedURLs, seedGaps := urls.SeedURLs()
 	var active runner.ActiveRunner
+	var engineHung func() string
 	if e, ok := ex.(*sandbox.Engine); ok {
 		bin, err := os.Executable()
 		if err != nil {
@@ -1037,6 +1071,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		active = func(ctx context.Context, s sandbox.Spec, c egress.Config) (*runner.ActiveResult, error) {
 			return runner.RunTargetOnly(ctx, e, s, c, "", bin)
 		}
+		engineHung = e.Hung
 	} else if ex != nil {
 		active = activeRunner // tests
 	}
@@ -1046,6 +1081,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		Recorded: recordedRequests, RecordedGaps: recordedGaps, RecordedFrom: filepath.Base(o.har), Header: o.extraHeaders, Watch: watch, OpenAPIGaps: specGaps,
 		SeedURLs: seedURLs, SeedGaps: seedGaps,
 		OriginTest: origin,
+		EngineHung: engineHung,
 	})
 	if errors.Is(err, context.Canceled) {
 		return fail(urlcheck.ErrInterrupted)
@@ -1062,7 +1098,8 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	}
 	run.Ledger = report.BuildLedger(run, u.Origin(), urls.LedgerEvents())
 	// An app that echoes request headers puts the value in tool output.
-	run.Hide(extraValues(o.extraHeaders), "[hidden: "+egress.ExtraHeadersEnv+" value]")
+	run.Hide(hideableValues(o.extraHeaders), "[hidden: "+egress.ExtraHeadersEnv+" value]")
+	run.Hide(hideableValues(o.codeSession), "[hidden: "+ratelimit.CodeSessionEnv+" value]")
 	return finish(run, o.reportDir, o.noSave, u.Host, o.threshold, o.requireAll, o.requireComplete, stdout, stderr)
 }
 
@@ -1084,6 +1121,9 @@ var authzCheck = authz.Check
 
 // writeCheck is authz.WriteCheck; tests replace it.
 var writeCheck = authz.WriteCheck
+
+// setupCheck is setuppage.Check; tests replace it.
+var setupCheck = setuppage.Check
 
 // readHAR reads the HAR file, refusing anything but a regular file of at
 // most authz.MaxHARSize bytes.

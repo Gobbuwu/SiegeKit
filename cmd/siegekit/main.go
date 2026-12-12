@@ -12,15 +12,10 @@ import (
 	"syscall"
 
 	"github.com/Gobbuwu/SiegeKit/docs"
-	"github.com/Gobbuwu/SiegeKit/internal/authz"
-	"github.com/Gobbuwu/SiegeKit/internal/backend"
 	"github.com/Gobbuwu/SiegeKit/internal/checks"
-	"github.com/Gobbuwu/SiegeKit/internal/login"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
-	"github.com/Gobbuwu/SiegeKit/internal/publicmaps"
-	"github.com/Gobbuwu/SiegeKit/internal/ratelimit"
 	"github.com/Gobbuwu/SiegeKit/internal/relay"
-	"github.com/Gobbuwu/SiegeKit/internal/served"
+	"github.com/Gobbuwu/SiegeKit/internal/urlcheck"
 	"github.com/Gobbuwu/SiegeKit/plugins"
 )
 
@@ -130,16 +125,12 @@ func list(stdout, stderr io.Writer) int {
 	for _, c := range checks.Builtin() {
 		fmt.Fprintf(stdout, "%-20s %-8s %-8s built into SiegeKit %s\n", c.ID, c.Family, "passive", version)
 	}
-	fmt.Fprintf(stdout, "%-20s %-8s %-8s built into SiegeKit %s\n", login.ID, login.Family, "active", version)
-	fmt.Fprintf(stdout, "%-20s %-8s %-8s built into SiegeKit %s\n", login.SprayID, login.Family, "active", version)
-	fmt.Fprintf(stdout, "%-20s %-8s %-8s built into SiegeKit %s\n", ratelimit.ID, ratelimit.Family, "active", version)
-	for _, p := range ratelimit.Pages {
-		fmt.Fprintf(stdout, "%-20s %-8s %-8s built into SiegeKit %s\n", p.ID(), ratelimit.Family, "active", version)
+	for _, c := range urlcheck.Checks() {
+		note := ""
+		if c.Tool != "" {
+			note = ", reads with " + c.Tool
+		}
+		fmt.Fprintf(stdout, "%-20s %-8s %-8s built into SiegeKit %s%s\n", c.ID, c.Family, "active", version, note)
 	}
-	fmt.Fprintf(stdout, "%-20s %-8s %-8s built into SiegeKit %s\n", backend.ID, backend.Family, "active", version)
-	fmt.Fprintf(stdout, "%-20s %-8s %-8s built into SiegeKit %s\n", backend.StorageID, backend.StorageFamily, "active", version)
-	fmt.Fprintf(stdout, "%-20s %-8s %-8s built into SiegeKit %s\n", authz.ID, authz.Family, "active", version)
-	fmt.Fprintf(stdout, "%-20s %-8s %-8s built into SiegeKit %s\n", publicmaps.ID, publicmaps.Family, "active", version)
-	fmt.Fprintf(stdout, "%-20s %-8s %-8s built into SiegeKit %s, reads with gitleaks\n", served.ID, served.Family, "active", version)
 	return exitOK
 }

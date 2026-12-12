@@ -38,6 +38,10 @@ const (
 	ResetID  = "reset-limit"
 	SignUpID = "signup-limit"
 	CodeID   = "code-limit"
+	// CodeSessionEnv holds optional session headers (one "Name: value" per
+	// line) for a second-factor code page that sits behind a first-factor
+	// login (issue #125, ADR 0105).
+	CodeSessionEnv = "SIEGEKIT_SESSION_CODE"
 )
 
 // ID is the page's check ID.

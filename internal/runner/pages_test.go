@@ -65,23 +65,32 @@ func TestPagesFindPlantedIssues(t *testing.T) {
 	for _, c := range []struct {
 		p           ratelimit.Page
 		path, body  string
+		form        bool
+		session     http.Header
 		limited     bool
 		wantFinding bool
 		mail        bool
 	}{
-		{ratelimit.Reset, "/account/forgot-password-mailed", "email=tester%40shop.test", false, true, true},
-		{ratelimit.Reset, "/account/forgot-password-mail-limited", "email=tester%40shop.test", false, false, true},
-		{ratelimit.Reset, "/account/forgot-password", "email=tester%40shop.test", false, true, false},
-		{ratelimit.Reset, "/account/forgot-password-limited", "email=tester%40shop.test", true, false, false},
-		{ratelimit.SignUp, "/account/sign-up", "username={new}&password=Passw0rd%21", false, true, false},
-		{ratelimit.Code, "/account/2fa", `{"code":"{wrong}"}`, false, true, false},
-		{ratelimit.Code, "/account/2fa-limited", `{"code":"{wrong}"}`, true, false, false},
-		{ratelimit.Code, "/account/2fa-loose", `{"code":"{wrong}"}`, true, true, false},
+		{ratelimit.Reset, "/account/forgot-password-mailed", "email=tester%40shop.test", false, nil, false, true, true},
+		{ratelimit.Reset, "/account/forgot-password-mail-limited", "email=tester%40shop.test", false, nil, false, false, true},
+		{ratelimit.Reset, "/account/forgot-password", "email=tester%40shop.test", false, nil, false, true, false},
+		{ratelimit.Reset, "/account/forgot-password-limited", "email=tester%40shop.test", false, nil, true, false, false},
+		{ratelimit.SignUp, "/account/sign-up", "username={new}&password=Passw0rd%21", false, nil, false, true, false},
+		{ratelimit.Code, "/account/2fa", `{"code":"{wrong}"}`, false, nil, false, true, false},
+		{ratelimit.Code, "/account/2fa-limited", `{"code":"{wrong}"}`, false, nil, true, false, false},
+		{ratelimit.Code, "/account/2fa-loose", `{"code":"{wrong}"}`, false, nil, true, true, false},
+		{ratelimit.Code, "/account/form-2fa", "code={wrong}", true, http.Header{"Cookie": {"aal1=1"}}, false, true, false},
 	} {
-		e, err := ratelimit.ParsePage(c.p, srv.URL+c.path, c.body, tu)
+		var e *ratelimit.Endpoint
+		if c.form {
+			e, err = ratelimit.ParsePageForm(c.p, srv.URL+c.path, c.body, tu)
+		} else {
+			e, err = ratelimit.ParsePage(c.p, srv.URL+c.path, c.body, tu)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
+		e.Session = c.session
 		var mark mailcatcher.Mark
 		if c.mail {
 			if mark, err = catcher.Mark(context.Background()); err != nil {

@@ -3,6 +3,7 @@ package urlcheck
 import (
 	"context"
 	"errors"
+	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -395,5 +396,61 @@ func TestRateLimitTooLargeIsGap(t *testing.T) {
 	want := []report.Gap{{Cause: report.GapTooLarge, Path: "/search", Detail: "an answer over 2 MiB: its status was read, not its text, so a limit message in it was not seen"}}
 	if p := o.get(t, ratelimit.ID); len(calls) != 1 || !slices.Equal(p.Gaps(), want) {
 		t.Errorf("gaps %+v\n%s", p.Gaps(), o.out)
+	}
+}
+
+func TestCodePageWithSession(t *testing.T) {
+	u := mustURL(t, site)
+	// No-input skip reason names --code-page alongside --code-url.
+	o := run(t, newScan(t, Inputs{}, Deps{}, ratelimit.CodeID))
+	if p := o.get(t, ratelimit.CodeID); p.Status() != report.Skipped || !strings.Contains(p.Reason(), "pass --code-url (or --code-page) and --code-body") {
+		t.Errorf("no input reason: %+v", p)
+	}
+
+	codePage, err := ratelimit.ParsePageForm(ratelimit.Code, "http://localhost:3000/2fa", "code={wrong}", u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secretCookie = "aal1=super-secret-2fa-cookie"
+	in := Inputs{
+		Pages:       map[ratelimit.Page]*ratelimit.Endpoint{ratelimit.Code: codePage},
+		CodeSession: http.Header{"Cookie": {secretCookie}},
+	}
+	var calls []rateCall
+	s := newScan(t, in, Deps{RateLimitCheck: rateLimit(ratelimit.Result{
+		Requests: 20, Baseline: 303, Accepted: 20,
+		Form: `sent to http://localhost:3000/2fa as multipart/form-data, button "Verify"`,
+	}, nil, &calls)}, ratelimit.CodeID)
+	s.Prepare(t.Context(), nil)
+	needs := s.Needs(ratelimit.CodeID)
+	if len(needs) != 1 || needs[0].Kind != ChangesData || !strings.Contains(needs[0].Text, ratelimit.CodeSessionEnv) || strings.Contains(needs[0].Text, secretCookie) {
+		t.Fatalf("needs = %+v", needs)
+	}
+	// namedPages omits an authenticated --code-page so served-secrets does not
+	// send an unauthenticated GET to an auth-gated 2FA form.
+	if got := s.namedPages(); len(got) != 0 {
+		t.Errorf("namedPages with CodeSession = %v, want empty", got)
+	}
+	// Without CodeSession, an unauthenticated --code-page is included.
+	sNoSess := newScan(t, Inputs{Pages: map[ratelimit.Page]*ratelimit.Endpoint{ratelimit.Code: codePage}}, Deps{}, ratelimit.CodeID)
+	if got := sNoSess.namedPages(); !slices.Equal(got, []string{"http://localhost:3000/2fa"}) {
+		t.Errorf("namedPages without CodeSession = %v, want [http://localhost:3000/2fa]", got)
+	}
+
+	o = run(t, s)
+	if o.err != nil || len(calls) != 1 {
+		t.Fatalf("run: %v, %d calls\n%s", o.err, len(calls), o.out)
+	}
+	if calls[0].e.Session.Get("Cookie") != secretCookie {
+		t.Errorf("Endpoint.Session = %v, want Cookie %q", calls[0].e.Session, secretCookie)
+	}
+	if codePage.Session != nil {
+		t.Errorf("original codePage.Session was mutated: %v", codePage.Session)
+	}
+	if !strings.Contains(o.out, ratelimit.CodeSessionEnv) || strings.Contains(o.out, secretCookie) {
+		t.Errorf("plan output should name %s and hide value:\n%s", ratelimit.CodeSessionEnv, o.out)
+	}
+	if p := o.get(t, ratelimit.CodeID); p.Status() != report.Ran || !strings.Contains(p.Input(), ratelimit.CodeSessionEnv) || strings.Contains(p.Input(), secretCookie) {
+		t.Errorf("plugin = %+v", p)
 	}
 }

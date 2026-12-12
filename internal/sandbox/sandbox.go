@@ -232,6 +232,26 @@ type Engine struct {
 
 	mu   sync.Mutex
 	left []error // containers forceRemove could not remove (Left)
+	hung string  // first MetaLimit timeout on this engine, "" while responsive (ADR 0105)
+}
+
+// trip records the first MetaLimit timeout on e (engine-hang circuit breaker,
+// M2.md, ADR 0105).
+func (e *Engine) trip(why string) {
+	e.mu.Lock()
+	if e.hung == "" {
+		e.hung = why
+	}
+	e.mu.Unlock()
+}
+
+// Hung returns the first MetaLimit timeout seen on e, or "" if no engine
+// metadata command has timed out. Multi-plugin loops read it to stop waiting
+// out another 30–60 s per remaining container check after the engine hangs.
+func (e *Engine) Hung() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.hung
 }
 
 // EngineEnv names the environment variable that picks the engine when both
@@ -1249,6 +1269,7 @@ var errEngineLimit = errors.New("engine time limit")
 // engineCmd is an engine command with its own time limit.
 type engineCmd struct {
 	*exec.Cmd
+	engine *Engine
 	ctx    context.Context // the command's, ended by limit
 	limit  time.Duration
 	cancel context.CancelFunc
@@ -1260,7 +1281,7 @@ type engineCmd struct {
 // rootless Podman looked for the container in another store, did not find
 // it, and a timed-out container kept running (ADR 0066 build).
 func (e *Engine) command(ctx context.Context, limit time.Duration, args ...string) *engineCmd {
-	c := &engineCmd{limit: limit, ctx: ctx, cancel: func() {}}
+	c := &engineCmd{engine: e, limit: limit, ctx: ctx, cancel: func() {}}
 	if limit > 0 {
 		c.ctx, c.cancel = context.WithTimeoutCause(ctx, limit, errEngineLimit)
 	}
@@ -1279,7 +1300,11 @@ func (e *Engine) command(ctx context.Context, limit time.Duration, args ...strin
 // error is only "signal: killed"), otherwise the last line of out.
 func (c *engineCmd) failure(out string, err error) error {
 	if c.limit > 0 && errors.Is(context.Cause(c.ctx), errEngineLimit) {
-		return fmt.Errorf("the engine did not answer within %s: %w", c.limit, errkind.ErrTimeout)
+		msg := fmt.Sprintf("the engine did not answer within %s", c.limit)
+		if c.engine != nil {
+			c.engine.trip(msg)
+		}
+		return fmt.Errorf("%s: %w", msg, errkind.ErrTimeout)
 	}
 	return errors.New(lastLine(out, err))
 }

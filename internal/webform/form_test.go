@@ -282,3 +282,48 @@ func TestBuildTag(t *testing.T) {
 		}
 	}
 }
+
+func TestHasNonLoginPostForm(t *testing.T) {
+	tu := mustTarget(t, "http://127.0.0.1:3100/")
+	for _, c := range []struct {
+		name string
+		url  string
+		page string
+		want bool
+	}{
+		{"setup post form", "http://127.0.0.1:3100/setup", `<form method="post" action="/setup"><input name="admin"></form>`, true},
+		{"nextjs server action form", "http://127.0.0.1:3100/setup", `<form><input name="admin"><button name="$ACTION_ID_1" formAction="" formMethod="POST">Claim admin</button></form>`, true},
+		{"get search form", "http://127.0.0.1:3100/setup", `<form method="get" action="/search"><input name="q"></form>`, false},
+		{"login action form", "http://127.0.0.1:3100/setup", `<form method="post" action="/login"><input name="email"><input type="password" name="pw"></form>`, false},
+		{"empty action on login page", "http://127.0.0.1:3100/login", `<form method="post"><input name="email"><input type="password" name="pw"></form>`, false},
+		{"off-origin post form", "http://127.0.0.1:3100/setup", `<form method="post" action="https://other.example/post"><input name="a"></form>`, false},
+		{"disabled first submit button", "http://127.0.0.1:3100/setup", `<form method="post"><button type="submit" disabled>Setup</button></form>`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			pu, err := url.Parse(c.url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := Read([]byte(c.page)).HasNonLoginPostForm(pu, tu); got != c.want {
+				t.Errorf("HasNonLoginPostForm(%q): %v, want %v", c.page, got, c.want)
+			}
+		})
+	}
+}
+
+func TestMergeCookiesAndStripTokens(t *testing.T) {
+	if got := MergeCookies("aal1=ok;csrf=old", "csrf=new"); got != "aal1=ok; csrf=new" {
+		t.Errorf("MergeCookies no-space = %q, want %q", got, "aal1=ok; csrf=new")
+	}
+	if got := MergeCookies("aal1=ok;  csrf=old; ", "csrf=new"); got != "aal1=ok; csrf=new" {
+		t.Errorf("MergeCookies multi-space = %q, want %q", got, "aal1=ok; csrf=new")
+	}
+	long := strings.Repeat("a", 2500) + " nonce-12345678 tail"
+	if got := Strip(long); len(got) != 2048 {
+		t.Errorf("Strip len = %d, want 2048", len(got))
+	}
+	got := StripTokens(long)
+	if !strings.HasPrefix(got, strings.Repeat("a", 2500)) || !strings.HasSuffix(got, " * tail") {
+		t.Errorf("StripTokens did not preserve full body and replace token: len=%d suffix=%q", len(got), got[max(0, len(got)-20):])
+	}
+}
