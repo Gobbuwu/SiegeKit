@@ -249,7 +249,7 @@ func TestScanURLPages(t *testing.T) {
 	useActive(t)
 	useData(t)
 	t.Setenv(ratelimit.CodeSessionEnv, "X-MFA: 1")
-	calls = useRateLimit(t, ratelimit.Result{
+	useRateLimit(t, ratelimit.Result{
 		Requests: 5, Baseline: 303, Accepted: 5, Limited: true, Signal: "answered 429",
 		Form: `sent to http://localhost:3000/2fa as multipart/form-data, button "Verify"`,
 	}, nil)
