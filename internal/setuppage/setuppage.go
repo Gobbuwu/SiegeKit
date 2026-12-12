@@ -378,6 +378,7 @@ func Findings(r Result) []findings.Finding {
 			Title:    "First-run setup or install page is reachable",
 			Message:  msg,
 			Severity: sev,
+			Verdict:  findings.CheckByHand,
 			CWEs:     cwes,
 			Location: findings.Location{URI: uri},
 			Family:   Family,
