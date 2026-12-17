@@ -567,7 +567,7 @@ jobs:
     # DoD 1.16 / ADR 0106: opt-in --zap-browser on OWASP Juice Shop v20.4.0,
     # verifying headless Firefox runs rule 40026 (no not-run gap for 40026,
     # omitted from report.json notTested), enforcing the 80% memory/process peak
-    # bar on 4 GiB / 1024 pids, and recording wall-clock and peak costs on
+    # bar on 6 GiB / 2048 pids, and recording wall-clock and peak costs on
     # podman and docker across amd64 and arm64.
     name: ZAP browser DOM XSS on Juice Shop (${{ matrix.engine }}${{ matrix.os == 'ubuntu-24.04-arm' && ', arm64' || '' }})
     runs-on: ${{ matrix.os }}
@@ -618,7 +618,7 @@ jobs:
           r="$RUNNER_TEMP/report/report.json"
           jq -e --arg e "$EXPECT_ENGINE" '.environment.engine | (.name + (if .rootless then " rootless" else " rootful" end)) == $e' "$r"
           jq '.plugins[] | {id, status, reason, input, requests, findings, usage, gaps}' "$r"
-          jq -e '[.plugins[] | select(.id == "zap-active" and .status == "ran" and .usage.memoryLimit == 4294967296 and .usage.processLimit == 1024)] | length == 1' "$r"
+          jq -e '[.plugins[] | select(.id == "zap-active" and .status == "ran" and .usage.memoryLimit == 6442450944 and .usage.processLimit == 2048)] | length == 1' "$r"
           jq -e '[.plugins[] | select(.id == "zap-active") | .gaps // [] | .[] | select(.cause == "not-run" and (.path | startswith("rule 40026")))] | length == 0' "$r"
           jq -e '[.notTested[] | select(contains("40026"))] | length == 0' "$r"
           jq '[.findings[] | {ruleId, verdict, severity, uri: .location.uri}]' "$r"

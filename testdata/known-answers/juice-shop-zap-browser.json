@@ -5,7 +5,7 @@
     "zap-active": {
       "status": "ran",
       "match": "includes",
-      "why": "With --zap-browser (ADR 0106), zap-active mounts /tmp exec, /dev/shm 512 MiB noexec, 1024 processes, and 4096 MiB memory so headless Firefox runs rule 40026 alongside the shared GET URL list (ADR 0104). /rest/products/search?q= is confirmed for SQL injection (40018); knownanswers.Compare also enforces the 80% memory and process peak bar (ADR 0103).",
+      "why": "With --zap-browser (ADR 0106), zap-active mounts /tmp exec, /dev/shm 512 MiB noexec, 2048 processes, and 6144 MiB memory so headless Firefox runs rule 40026 alongside the shared GET URL list (ADR 0104). /rest/products/search?q= is confirmed for SQL injection (40018); knownanswers.Compare also enforces the 80% memory and process peak bar (ADR 0103).",
       "findings": [
         "40018 /rest/products/search"
       ],

@@ -413,8 +413,17 @@ func TestZAPBrowserFindsPlantedDOMXSS(t *testing.T) {
 		}
 	}
 	bin := relayBin(t)
+	var zapStderr string
+	var zapLog []byte
 	run := func(ctx context.Context, s sandbox.Spec, c egress.Config) (*ActiveResult, error) {
-		return RunTargetOnly(ctx, e, s, c, t.TempDir(), bin)
+		res, err := RunTargetOnly(ctx, e, s, c, t.TempDir(), bin)
+		if res != nil && res.Result != nil {
+			zapStderr = res.Stderr
+		}
+		if s.OutDir != "" && s.StdoutFile != "" {
+			zapLog, _ = os.ReadFile(filepath.Join(s.OutDir, s.StdoutFile))
+		}
+		return res, err
 	}
 	start := time.Now()
 	r, err := RunURL(context.Background(), run, []*manifest.Manifest{m}, URLOptions{
@@ -427,9 +436,11 @@ func TestZAPBrowserFindsPlantedDOMXSS(t *testing.T) {
 	t.Logf("zap-active --zap-browser (%s): status=%s reqs=%d findings=%d usage=%+v gaps=%+v dur=%s",
 		e.Bin, p.Status(), p.Requests(), p.Findings(), p.Usage(), p.Gaps(), time.Since(start).Round(time.Second))
 	if p.Status() != report.Ran || p.Stop() != "" || p.Requests() == 0 {
+		t.Logf("zap stderr:\n%s\nzap stdout:\n%s", zapStderr, zapLog)
 		t.Fatalf("zap-active did not complete cleanly: status=%s stop=%q reason=%q reqs=%d", p.Status(), p.Stop(), p.Reason(), p.Requests())
 	}
 	if !r.DOMXSSTested {
+		t.Logf("zap stderr:\n%s\nzap stdout:\n%s", zapStderr, zapLog)
 		t.Error("r.DOMXSSTested = false, want true")
 	}
 	u := p.Usage()

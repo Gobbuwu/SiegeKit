@@ -811,6 +811,9 @@ func TestRunURLZAPBrowserSandboxIsolation(t *testing.T) {
 		if sp.ExecTmp || sp.MemoryMiB != 2048 || sp.TmpMiB != 1024 || sp.ShmMiB != 0 || sp.PidsLimit != 0 || sp.Timeout != 45*time.Minute {
 			t.Errorf("default zap-active spec weakened: %+v", sp)
 		}
+		if sp.Env["MOZ_DISABLE_CONTENT_SANDBOX"] != "" || sp.Env["MOZ_ASSUME_USER_NS"] != "" {
+			t.Errorf("default zap-active unexpectedly set MOZ_* env: %v", sp.Env)
+		}
 		if slices.Contains(sp.Args, "rules.domxss.browserid=firefox-headless") {
 			t.Errorf("default zap-active args unexpectedly set browserid: %v", sp.Args)
 		}
@@ -825,9 +828,32 @@ func TestRunURLZAPBrowserSandboxIsolation(t *testing.T) {
 		if !r.DOMXSSTested {
 			t.Error("run.DOMXSSTested = false when 40026 started, want true")
 		}
+		if ZAPBrowserMemoryMiB != 6144 || ZAPBrowserPidsLimit != 2048 {
+			t.Errorf("ZAPBrowser limits = (%d MiB, %d pids), want (6144 MiB, 2048 pids)", ZAPBrowserMemoryMiB, ZAPBrowserPidsLimit)
+		}
 		sp := specs["zap-active"]
 		if !sp.ExecTmp || sp.MemoryMiB != ZAPBrowserMemoryMiB || sp.TmpMiB != ZAPBrowserTmpMiB || sp.ShmMiB != ZAPBrowserShmMiB || sp.PidsLimit != ZAPBrowserPidsLimit || sp.Timeout != ZAPBrowserTimeout {
 			t.Errorf("zap-active browser spec = %+v", sp)
+		}
+		if err := sandbox.CheckEnv(sp.Env); err != nil {
+			t.Errorf("zap-active browser env failed CheckEnv: %v", err)
+		}
+		wantEnv := map[string]string{
+			"MOZ_ASSUME_USER_NS":                 "0",
+			"MOZ_DISABLE_CONTENT_SANDBOX":        "1",
+			"MOZ_DISABLE_GMP_SANDBOX":            "1",
+			"MOZ_DISABLE_RDD_SANDBOX":            "1",
+			"MOZ_DISABLE_SOCKET_PROCESS_SANDBOX": "1",
+			"MOZ_DISABLE_UTILITY_SANDBOX":        "1",
+			"MOZ_CRASHREPORTER_DISABLE":          "1",
+		}
+		for k, want := range wantEnv {
+			if got := sp.Env[k]; got != want {
+				t.Errorf("zap-active browser env[%q] = %q, want %q", k, got, want)
+			}
+			if got := zapActiveM.Run.Env[k]; got != "" {
+				t.Errorf("manifest zap-active Run.Env mutated with %s=%q", k, got)
+			}
 		}
 		idxCfg := slices.Index(sp.Args, "rules.domxss.browserid=firefox-headless")
 		idxAuto := slices.Index(sp.Args, "-autorun")
@@ -845,7 +871,7 @@ func TestRunURLZAPBrowserSandboxIsolation(t *testing.T) {
 		}
 		for _, id := range []string{"zap", "nuclei", "ffuf"} {
 			other := specs[id]
-			if other.ExecTmp || other.ShmMiB != 0 || other.PidsLimit != 0 {
+			if other.ExecTmp || other.ShmMiB != 0 || other.PidsLimit != 0 || other.Env["MOZ_DISABLE_CONTENT_SANDBOX"] != "" || other.Env["MOZ_ASSUME_USER_NS"] != "" {
 				t.Errorf("%s unexpectedly received looser browser sandbox: %+v", id, other)
 			}
 		}

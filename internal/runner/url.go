@@ -46,10 +46,10 @@ var (
 // Opt-in ZAP browser sandbox and scan limits applied solely to zap-active when
 // --zap-browser is enabled for DOM XSS rule 40026 (DoD 1.16, ADR 0106).
 const (
-	ZAPBrowserMemoryMiB = 4096
+	ZAPBrowserMemoryMiB = 6144
 	ZAPBrowserTmpMiB    = 1024
 	ZAPBrowserShmMiB    = 512
-	ZAPBrowserPidsLimit = 1024
+	ZAPBrowserPidsLimit = 2048
 	ZAPBrowserRuleMins  = 15
 	ZAPBrowserScanMins  = 45
 	ZAPBrowserTimeout   = 60 * time.Minute
@@ -112,7 +112,7 @@ type URLOptions struct {
 	// own limits (ADR 0105).
 	EngineHung func() string
 	// ZAPBrowser enables headless Firefox for zap-active's DOM XSS rule 40026
-	// on local targets (executable /tmp, 1024 processes, 4096 MiB memory;
+	// on local targets (executable /tmp, 2048 processes, 6144 MiB memory;
 	// DoD 1.16, ADR 0106). All other plugins keep the strict noexec sandbox.
 	ZAPBrowser bool
 	// originSend replaces the Origin test's transport in tests.
@@ -351,6 +351,7 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		spec.ShmMiB = ZAPBrowserShmMiB
 		spec.PidsLimit = ZAPBrowserPidsLimit
 		spec.Timeout = ZAPBrowserTimeout
+		spec.Env = withZAPBrowserEnv(m.Run.Env)
 	}
 	res, err := run(ctx, spec, cfg)
 	if res != nil {
@@ -454,6 +455,25 @@ func withZAPBrowserConfig(c map[string]any) {
 		p["maxRuleDurationInMins"] = ZAPBrowserRuleMins
 		p["maxScanDurationInMins"] = ZAPBrowserScanMins
 	}
+}
+
+// withZAPBrowserEnv returns a fresh environment map for zap-active when
+// --zap-browser is set. Rootless Podman's seccomp allows CLONE_NEWUSER inside
+// a --cap-drop ALL no-new-privileges container, causing Firefox's inner nested
+// namespace/process sandboxes to crash child processes; SiegeKit's outer OCI
+// container sandbox (target-only relay, read-only rootfs, no-new-privileges,
+// noexec /dev/shm, cgroup caps) isolates the entire browser (ADR 0106).
+func withZAPBrowserEnv(base map[string]string) map[string]string {
+	out := make(map[string]string, len(base)+7)
+	maps.Copy(out, base)
+	out["MOZ_ASSUME_USER_NS"] = "0"
+	out["MOZ_DISABLE_CONTENT_SANDBOX"] = "1"
+	out["MOZ_DISABLE_GMP_SANDBOX"] = "1"
+	out["MOZ_DISABLE_RDD_SANDBOX"] = "1"
+	out["MOZ_DISABLE_SOCKET_PROCESS_SANDBOX"] = "1"
+	out["MOZ_DISABLE_UTILITY_SANDBOX"] = "1"
+	out["MOZ_CRASHREPORTER_DISABLE"] = "1"
+	return out
 }
 
 // substituteURL replaces placeholders for an active run. The manifest

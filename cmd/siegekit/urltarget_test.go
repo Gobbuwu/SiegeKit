@@ -1291,7 +1291,7 @@ func TestScanURLZAPBrowser(t *testing.T) {
 		if !opt.ZAPBrowser {
 			t.Error("opt.ZAPBrowser = false, want true")
 		}
-		wantPlan := "with headless Firefox for DOM XSS (rule 40026; executable /tmp, 1024 processes, 4096 MiB memory)"
+		wantPlan := "with headless Firefox for DOM XSS (rule 40026; executable /tmp, 2048 processes, 6144 MiB memory)"
 		if !strings.Contains(stdout, wantPlan) {
 			t.Errorf("plan missing %q:\n%s", wantPlan, stdout)
 		}

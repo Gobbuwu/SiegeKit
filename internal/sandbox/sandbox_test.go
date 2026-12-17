@@ -959,9 +959,9 @@ probe write-var-tmp 'echo x > /var/tmp/x'
 probe write-target 'echo x > /target/x'
 probe write-out 'echo x > /out/x'
 probe write-tmp 'echo x > /tmp/x'
-probe exec-tmp 'cp /bin/busybox /tmp/bb && /tmp/bb true'
+probe exec-tmp 'cp /bin/busybox /tmp/busybox && chmod +x /tmp/busybox && /tmp/busybox true'
 probe write-dev-shm 'echo x > /dev/shm/x'
-probe exec-dev-shm 'cp /bin/busybox /dev/shm/bb && /dev/shm/bb true'
+probe exec-dev-shm 'cp /bin/busybox /dev/shm/busybox && chmod +x /dev/shm/busybox && /dev/shm/busybox true'
 grep -E ' /(tmp|run|var/tmp|dev/shm) ' /proc/mounts | sed 's/^/mount: /'
 `
 	r := run(t, e, spec(t, "sh", "-c", script))
@@ -997,7 +997,7 @@ func TestSameOnEveryEngineArgs(t *testing.T) {
 	if !slices.ContainsFunc(a, func(x string) bool { return strings.HasPrefix(x, "/tmp:") && strings.Contains(x, ",noexec,") }) {
 		t.Errorf("/tmp is not mounted noexec: %v", a)
 	}
-	if !slices.ContainsFunc(a, func(x string) bool { return x == "/dev/shm:rw,nosuid,nodev,noexec,size=64m" }) {
+	if !slices.ContainsFunc(a, func(x string) bool { return x == "/dev/shm:rw,nosuid,nodev,noexec,mode=1777,size=64m" }) {
 		t.Errorf("/dev/shm default mount changed: %v", a)
 	}
 }
@@ -1017,7 +1017,7 @@ func TestEngineArgsExecTmpAndShm(t *testing.T) {
 	joined := strings.Join(a, " ")
 	for _, want := range []string{
 		"--tmpfs /tmp:rw,nosuid,nodev,exec,mode=1777,size=1024m",
-		"--tmpfs /dev/shm:rw,nosuid,nodev,noexec,size=512m",
+		"--tmpfs /dev/shm:rw,nosuid,nodev,noexec,mode=1777,size=512m",
 		"--pids-limit 1024",
 		"--memory 4096m",
 		"--memory-swap 4096m",
@@ -1037,8 +1037,8 @@ func TestExecTmpOnEveryEngine(t *testing.T) {
 	e := engine(t)
 	script := `
 probe() { if (eval "$2") >/dev/null 2>&1; then echo "$1=yes"; else echo "$1=no"; fi; }
-probe exec-tmp 'cp /bin/busybox /tmp/bb && chmod +x /tmp/bb && /tmp/bb true'
-probe exec-dev-shm 'cp /bin/busybox /dev/shm/bb && chmod +x /dev/shm/bb && /dev/shm/bb true'
+probe exec-tmp 'cp /bin/busybox /tmp/busybox && chmod +x /tmp/busybox && /tmp/busybox true'
+probe exec-dev-shm 'cp /bin/busybox /dev/shm/busybox && chmod +x /dev/shm/busybox && /dev/shm/busybox true'
 `
 	s := spec(t, "sh", "-c", script)
 	s.TargetDir = ""

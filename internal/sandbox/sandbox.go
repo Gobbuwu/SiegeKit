@@ -550,8 +550,10 @@ func (s *Spec) EngineArgs(name string, uid, gid int) ([]string, error) {
 		// UID 65532 write access to /tmp on both Docker and Podman (ADR 0099).
 		"--tmpfs", fmt.Sprintf("/tmp:rw,nosuid,nodev,%s,mode=1777,size=%dm", tmpExec, tmp),
 		// /dev/shm as Docker mounts it by default; Podman's is read-only
-		// with --read-only-tmpfs=false (measured, ADR 0039). Always noexec.
-		"--tmpfs", fmt.Sprintf("/dev/shm:rw,nosuid,nodev,noexec,size=%dm", shm),
+		// with --read-only-tmpfs=false (measured, ADR 0039). mode=1777
+		// keeps crun 1.11+ from inheriting 0755 root ownership from an
+		// image rootfs and blocking non-root shm_open (ADR 0106). Always noexec.
+		"--tmpfs", fmt.Sprintf("/dev/shm:rw,nosuid,nodev,noexec,mode=1777,size=%dm", shm),
 		"--pids-limit", strconv.Itoa(pids),
 		"--memory", fmt.Sprintf("%dm", s.MemoryMiB),
 		"--memory-swap", fmt.Sprintf("%dm", s.MemoryMiB),
