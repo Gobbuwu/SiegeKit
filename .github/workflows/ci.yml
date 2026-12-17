@@ -153,3 +153,6 @@ jobs:
       - name: OSV-Scanner
         if: matrix.engine == 'podman'
         run: .github/osv-scan.sh
+      - name: Verify pinned image signatures
+        if: matrix.engine == 'podman'
+        run: .github/verify-signatures.sh

@@ -1,6 +1,12 @@
 package docs_test
 
 import (
+	"crypto/ecdsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -249,6 +255,152 @@ func TestWorkflowSupplyChain(t *testing.T) {
 			if !strings.Contains(string(b), wantCmd) {
 				t.Errorf("%s missing %q", doc, wantCmd)
 			}
+		}
+	})
+
+	t.Run("ci.yml and verify-signatures.sh contract", func(t *testing.T) {
+		ci := docs["ci.yml"]
+		testJob := mapVal(mapVal(ci, "jobs"), "test")
+		if testJob == nil {
+			t.Fatal("ci.yml: missing jobs.test")
+		}
+		foundSigStep := false
+		if steps := mapVal(testJob, "steps"); steps != nil {
+			for _, step := range steps.Content {
+				if scalarVal(mapVal(step, "name")) == "Verify pinned image signatures" {
+					foundSigStep = true
+					if got := scalarVal(mapVal(step, "if")); got != "matrix.engine == 'podman'" {
+						t.Errorf("ci.yml: Verify pinned image signatures if = %q, want matrix.engine == 'podman'", got)
+					}
+					if got := strings.TrimSpace(scalarVal(mapVal(step, "run"))); got != ".github/verify-signatures.sh" {
+						t.Errorf("ci.yml: Verify pinned image signatures run = %q, want .github/verify-signatures.sh", got)
+					}
+				}
+			}
+		}
+		if !foundSigStep {
+			t.Error("ci.yml: jobs.test missing Verify pinned image signatures step")
+		}
+
+		// Collect every unique pinned OCI image digest across built-in manifests + sandbox.RelayImage.
+		pinned := map[string]bool{}
+		manifests, err := filepath.Glob(filepath.Join("..", "plugins", "*", "plugin.json"))
+		if err != nil || len(manifests) == 0 {
+			t.Fatalf("glob plugins: %v (%d)", err, len(manifests))
+		}
+		for _, mp := range manifests {
+			b, err := os.ReadFile(mp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var doc struct {
+				Tool struct {
+					Artifacts []struct {
+						Kind string `json:"kind"`
+						Ref  string `json:"ref"`
+					} `json:"artifacts"`
+				} `json:"tool"`
+			}
+			if err := json.Unmarshal(b, &doc); err != nil {
+				t.Fatalf("parse %s: %v", mp, err)
+			}
+			for _, a := range doc.Tool.Artifacts {
+				if a.Kind == "oci-image" {
+					pinned[a.Ref] = true
+				}
+			}
+		}
+		sbBytes, err := os.ReadFile(filepath.Join("..", "internal", "sandbox", "sandbox.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		reRelayConst := regexp.MustCompile(`RelayImage\s*=\s*"([^"]+@sha256:[a-f0-9]{64})"`)
+		m := reRelayConst.FindSubmatch(sbBytes)
+		if len(m) != 2 {
+			t.Fatal("could not locate RelayImage constant in internal/sandbox/sandbox.go")
+		}
+		pinned[string(m[1])] = true
+
+		sigBytes, err := os.ReadFile(filepath.Join("..", ".github", "verify-signatures.sh"))
+		if err != nil {
+			t.Fatalf("read .github/verify-signatures.sh: %v", err)
+		}
+		script := strings.ReplaceAll(string(sigBytes), "\r\n", "\n")
+		cosignImg := "ghcr.io/sigstore/cosign/cosign@sha256:7d08ec40d6f6fd9ced81a498c367ee6d4dd90d73218f58a791f78661bdbef769"
+		for _, want := range []string{
+			cosignImg,
+			`WANT_VERSION="v3.1.6"`,
+			"--pull=never",
+			"--read-only",
+			"--read-only-tmpfs=false",
+			"--cap-drop=ALL",
+			"--security-opt=no-new-privileges",
+			"--user 65532:65532",
+			"--tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777,size=64m",
+			"version --json",
+			".github/keys/gosec-cosign.pub",
+		} {
+			if !strings.Contains(script, want) {
+				t.Errorf(".github/verify-signatures.sh missing %q", want)
+			}
+		}
+
+		// Every OCI image digest in .github/verify-signatures.sh (other than cosign itself)
+		// must match the exact set of pinned images (no missing, no stale digests).
+		reOCI := regexp.MustCompile(`[a-z0-9.-]+/[a-z0-9._/-]+@sha256:[a-f0-9]{64}`)
+		inScript := map[string]bool{}
+		for _, ref := range reOCI.FindAllString(script, -1) {
+			if ref == cosignImg {
+				continue
+			}
+			inScript[ref] = true
+		}
+		for ref := range pinned {
+			if !inScript[ref] {
+				t.Errorf(".github/verify-signatures.sh missing pinned image %s", ref)
+			}
+		}
+		for ref := range inScript {
+			if !pinned[ref] {
+				t.Errorf(".github/verify-signatures.sh lists stale image %s not pinned by any built-in plugin or RelayImage", ref)
+			}
+		}
+
+		// THIRD_PARTY.md must carry a Signature / provenance column and cover every pinned image.
+		tpBytes, err := os.ReadFile(filepath.Join("..", "THIRD_PARTY.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tp := strings.ReplaceAll(string(tpBytes), "\r\n", "\n")
+		if !strings.Contains(tp, "| Plugin | Image | Tag resolved | Signature / provenance |") {
+			t.Error("THIRD_PARTY.md Pinned images table missing Signature / provenance column")
+		}
+		for ref := range pinned {
+			if !strings.Contains(tp, ref) {
+				t.Errorf("THIRD_PARTY.md missing pinned image %s", ref)
+			}
+		}
+
+		// .github/keys/gosec-cosign.pub must be securego/gosec's exact ECDSA public key.
+		pubBytes, err := os.ReadFile(filepath.Join("..", ".github", "keys", "gosec-cosign.pub"))
+		if err != nil {
+			t.Fatalf("read .github/keys/gosec-cosign.pub: %v", err)
+		}
+		blk, _ := pem.Decode(pubBytes)
+		if blk == nil || blk.Type != "PUBLIC KEY" {
+			t.Fatalf(".github/keys/gosec-cosign.pub is not a PUBLIC KEY PEM block")
+		}
+		pub, err := x509.ParsePKIXPublicKey(blk.Bytes)
+		if err != nil {
+			t.Fatalf("parse gosec public key: %v", err)
+		}
+		if _, ok := pub.(*ecdsa.PublicKey); !ok {
+			t.Fatalf("gosec public key type = %T, want *ecdsa.PublicKey", pub)
+		}
+		sum := sha256.Sum256(blk.Bytes)
+		const wantHint = "xwn3IPXzCD0V8sCJh+Q/MWHTtXLBJRYWNJ9RoPrhklg="
+		if got := base64.StdEncoding.EncodeToString(sum[:]); got != wantHint {
+			t.Errorf("gosec-cosign.pub SPKI SHA-256 hint = %q, want %q", got, wantHint)
 		}
 	})
 }

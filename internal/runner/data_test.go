@@ -21,7 +21,7 @@ func TestUpdateReplacesDataOnlyOnSuccess(t *testing.T) {
 	m := builtin(t, "trivy")
 	root := filepath.Join(t.TempDir(), "data")
 	write1 := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
-		if s.Network != "egress" || s.TargetDir != "" || !s.DataWritable || s.DataMount != "/tmp/trivy/db" || s.TmpMiB != 1024 {
+		if s.Network != "egress" || s.TargetDir != "" || !s.DataWritable || s.DataMount != "/tmp/trivy/db" || s.TmpMiB != 1024 || !slices.Equal(s.AllowedHosts, m.Data.AllowedHosts) {
 			t.Errorf("unsafe update spec %+v", s)
 		}
 		if strings.Join(s.Args, " ") != "image --cache-dir /tmp/trivy --download-db-only --no-progress" {
@@ -152,7 +152,7 @@ func TestUpdateOSVScanner(t *testing.T) {
 	var gotEnv string
 	var gotEcosystems []string
 	write := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
-		if s.Network != "egress" || s.TargetDir != "" || !s.DataWritable || s.DataMount != "/data/osv" || s.InputDir == "" {
+		if s.Network != "egress" || s.TargetDir != "" || !s.DataWritable || s.DataMount != "/data/osv" || s.InputDir == "" || !slices.Equal(s.AllowedHosts, m.Data.AllowedHosts) {
 			t.Errorf("unsafe osv update spec %+v", s)
 		}
 		gotEnv = s.Env["TEST_UPDATE_ENV"]
@@ -329,7 +329,7 @@ func TestUpdateGrype(t *testing.T) {
 	if err != nil || len(res) != 1 || res[0].Err != nil {
 		t.Fatalf("%+v %v", res, err)
 	}
-	if got.Network != "egress" || got.TargetDir != "" || !got.DataWritable || got.DataMount != "/data/grype" {
+	if got.Network != "egress" || got.TargetDir != "" || !got.DataWritable || got.DataMount != "/data/grype" || !slices.Equal(got.AllowedHosts, m.Data.AllowedHosts) {
 		t.Errorf("unsafe grype update spec %+v", got)
 	}
 	if got.MemoryMiB != 3072 || got.TmpMiB != 1536 {

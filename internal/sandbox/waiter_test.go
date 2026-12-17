@@ -109,7 +109,7 @@ func TestWithWaiter(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	got, err := withWaiter(args, s, []string{"/bin/tool", "sub"}, dir)
+	got, err := withWaiter(args, s, []string{"/bin/tool", "sub"}, dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestWithWaiter(t *testing.T) {
 	if !slices.Equal(got[:len(before)], before) {
 		t.Fatalf("options changed:\n%q\n%q", got[:len(before)], before)
 	}
-	if _, err := withWaiter(args, s, nil, "relative"); err == nil {
+	if _, err := withWaiter(args, s, nil, "relative", ""); err == nil {
 		t.Error("want a refusal of a relative waiter directory")
 	}
 	// A writable plugin data update (no custom entrypoint) passes --open-data
@@ -148,7 +148,7 @@ func TestWithWaiter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ugot, err := withWaiter(uargs, u, []string{"/osv-scanner"}, dir)
+	ugot, err := withWaiter(uargs, u, []string{"/osv-scanner"}, dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,13 +157,31 @@ func TestWithWaiter(t *testing.T) {
 	if ui < 0 || !slices.Equal(ugot[ui:], uwant) {
 		t.Fatalf("update after image: %q, want %q", ugot[ui:], uwant)
 	}
+	// With relayDir set (restricted data update on Linux), withWaiter mounts
+	// relayDir read-only at /run/siegekit and passes --relay before --open-data.
+	rdir := t.TempDir()
+	rgot, err := withWaiter(uargs, u, []string{"/osv-scanner"}, dir, rdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ri := slices.Index(rgot, u.Image)
+	rwant := []string{u.Image, "--relay=127.0.0.1:8080," + relayMount + "/" + RelaySocket, "--open-data=/data/osv", OutMount + "/" + StatusFile, "/osv-scanner", "update"}
+	if ri < 0 || !slices.Equal(rgot[ri:], rwant) {
+		t.Fatalf("update with relay after image: %q, want %q", rgot[ri:], rwant)
+	}
+	if !slices.Contains(rgot[:ri], "type=bind,source="+rdir+",target="+relayMount+",readonly") {
+		t.Fatalf("relay mount missing: %q", rgot[:ri])
+	}
+	if _, err := withWaiter(uargs, u, []string{"/osv-scanner"}, dir, "relative"); err == nil {
+		t.Error("want a refusal of a relative relay directory")
+	}
 	// Custom entrypoint (e.g. go mod download) does not pass --open-data.
 	u.Entrypoint = "go"
 	uargs2, err := u.EngineArgs("n", 1000, 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ugot2, err := withWaiter(uargs2, u, []string{"go"}, dir)
+	ugot2, err := withWaiter(uargs2, u, []string{"go"}, dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +196,7 @@ func TestWithWaiter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ogot, err := withWaiter(oargs, o, nil, dir)
+	ogot, err := withWaiter(oargs, o, nil, dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}

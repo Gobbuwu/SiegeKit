@@ -75,7 +75,10 @@
       "--format=json",
       "/siegekit/input/osv-scanner-custom.json"
     ],
-    "maxAgeDays": 7
+    "maxAgeDays": 7,
+    "allowedHosts": [
+      "osv-vulnerabilities.storage.googleapis.com"
+    ]
   },
   "output": {
     "format": "json",

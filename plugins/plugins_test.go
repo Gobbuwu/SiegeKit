@@ -42,6 +42,16 @@ func TestBuiltin(t *testing.T) {
 			if *m.Destructive || m.Network != "none" || !slices.Equal(m.Targets, []string{"repo"}) {
 				t.Errorf("%s: passive built-ins must be non-destructive, offline and scan directories", m.ID)
 			}
+			if m.Data != nil {
+				if len(m.Data.AllowedHosts) == 0 {
+					t.Errorf("%s: data.allowedHosts must list publisher hosts", m.ID)
+				}
+				for _, h := range m.Data.AllowedHosts {
+					if strings.HasSuffix(h, ".invalid") || strings.HasSuffix(h, ".test") {
+						t.Errorf("%s: placeholder allowedHost %q", m.ID, h)
+					}
+				}
+			}
 			// gosec 2.30.0 checks packages at the same time by default and
 			// then, now and then, sees type errors that are not there and
 			// skips those packages' taint rules with no error in its
@@ -303,6 +313,10 @@ func checkTrivy(t *testing.T, m *manifest.Manifest) {
 	if m.Output.StderrFile != "trivy-log.txt" {
 		t.Errorf("%s: output.stderrFile = %q, want trivy-log.txt", m.ID, m.Output.StderrFile)
 	}
+	wantHosts := []string{"ghcr.io", "mirror.gcr.io", "pkg-containers.githubusercontent.com"}
+	if !slices.Equal(m.Data.AllowedHosts, wantHosts) {
+		t.Errorf("%s: data.allowedHosts = %v, want %v", m.ID, m.Data.AllowedHosts, wantHosts)
+	}
 }
 
 // checkGitleaks holds ADR 0067 / ADR 0102 and threat model T9: scan archives
@@ -346,6 +360,10 @@ func checkOSVScanner(t *testing.T, m *manifest.Manifest) {
 		if !strings.Contains(args, want) {
 			t.Errorf("%s: args lack %q", m.ID, want)
 		}
+	}
+	wantHosts := []string{"osv-vulnerabilities.storage.googleapis.com"}
+	if !slices.Equal(m.Data.AllowedHosts, wantHosts) {
+		t.Errorf("%s: data.allowedHosts = %v, want %v", m.ID, m.Data.AllowedHosts, wantHosts)
 	}
 }
 
@@ -393,6 +411,10 @@ func checkGrype(t *testing.T, m *manifest.Manifest) {
 		if !strings.Contains(args, want) {
 			t.Errorf("%s: args lack %q", m.ID, want)
 		}
+	}
+	wantHosts := []string{"grype.anchore.io"}
+	if !slices.Equal(m.Data.AllowedHosts, wantHosts) {
+		t.Errorf("%s: data.allowedHosts = %v, want %v", m.ID, m.Data.AllowedHosts, wantHosts)
 	}
 }
 

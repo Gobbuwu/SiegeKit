@@ -55,7 +55,10 @@
       "db",
       "update"
     ],
-    "maxAgeDays": 7
+    "maxAgeDays": 7,
+    "allowedHosts": [
+      "grype.anchore.io"
+    ]
   },
   "output": {
     "format": "json",

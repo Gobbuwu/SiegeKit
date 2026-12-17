@@ -76,7 +76,10 @@ func forward(ctx context.Context, c net.Conn, socket string) {
 	go pipe(c, up)
 	select {
 	case <-done:
-		<-done
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
 	case <-ctx.Done():
 	}
 }

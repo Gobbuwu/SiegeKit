@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -161,7 +162,8 @@ func updateOne(ctx context.Context, ex Executor, m *manifest.Manifest, root, wor
 	}
 	res, err := ex.Run(ctx, sandbox.Spec{
 		Image: image, Args: args, Env: m.Run.Env, OutDir: out, InputDir: inputDir, Network: "egress", Egress: egress,
-		DataDir: fresh, DataMount: m.Data.Mount, DataWritable: true,
+		AllowedHosts: slices.Clone(m.Data.AllowedHosts),
+		DataDir:      fresh, DataMount: m.Data.Mount, DataWritable: true,
 		CPUs: cpus, MemoryMiB: m.Resources.MemoryMiB,
 		// Downloads are staged in /tmp (Trivy keeps two copies of its
 		// 134 MiB archive), so updates get half the memory limit there.
