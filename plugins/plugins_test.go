@@ -238,6 +238,9 @@ func checkZAP(t *testing.T, m *manifest.Manifest) {
 	if m.Output.StdoutFile != "zap-out.txt" {
 		t.Errorf("%s: output.stdoutFile = %q, want zap-out.txt", m.ID, m.Output.StdoutFile)
 	}
+	if !slices.Equal(m.Run.FindingsExitCodes, []int{2}) {
+		t.Errorf("%s: findingsExitCodes = %v, want [2] for ZAP -autorun warning exit code when failOnWarning is false", m.ID, m.Run.FindingsExitCodes)
+	}
 	// ADR 0067 / ADR 0102: never cap passive alerts per rule, and write
 	// zap-stats.json via traditional-json-plus with statistics and afstate.
 	jobs, _ := m.Run.Config["jobs"].([]any)

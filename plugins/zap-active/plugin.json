@@ -119,7 +119,10 @@
         }
       ]
     },
-    "recordedRequests": true
+    "recordedRequests": true,
+    "findingsExitCodes": [
+      2
+    ]
   },
   "output": {
     "format": "sarif",

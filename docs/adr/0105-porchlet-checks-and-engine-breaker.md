@@ -39,6 +39,9 @@ Five open Porchlet-derived GitHub issues and one reliability item in `docs/miles
 4. **Dynamic `siegekit plugins list`**:
    - Drive the active URL check rows of `siegekit plugins list` directly from `urlcheck.Checks()` so every built-in URL check (`access-control-write`, `setup-page`, and future checks) is always listed.
 
+5. **ZAP Automation Framework warning exit code `2`**:
+   - Add `"findingsExitCodes": [2]` to `plugins/zap/plugin.json` and `plugins/zap-active/plugin.json` (which already set `"failOnError": true, "failOnWarning": false`). In ZAP 2.17.0 `-cmd -autorun`, exit code `1` signals plan errors and exit code `2` signals a completed plan with warnings even when `failOnWarning` is `false` (observed during ADR 0104's 90-URL `import` job on Juice Shop). Accepting exit `2` lets `applyActiveCompleteness` inspect `zap-stats.json` and `zap-out.txt` — still failing on `afPlanErrors`, still marking `StopToolLimit` on job/scan caps, and still recording skipped rules as `GapNotRun` gaps — while exit `1` continues to fail immediately.
+
 ## Consequences
 
 - **Positive**: Second-factor HTML forms behind first-factor sessions can be rate-limit tested; leftover first-run setup wizards are checked on every URL scan (local and deployed) with SPA catch-all suppression; hung container engines fail fast instead of stalling for minutes; `siegekit plugins list` stays aligned with `urlcheck.Checks()`.
