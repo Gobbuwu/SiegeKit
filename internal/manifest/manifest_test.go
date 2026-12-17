@@ -600,3 +600,18 @@ func TestOptInField(t *testing.T) {
 		t.Fatalf("schema missing boolean optIn property: %v", optIn)
 	}
 }
+
+func TestBuiltinZAPAcceptsWarningExitCode(t *testing.T) {
+	// ZAP -cmd -autorun exits 2 when a plan completes with warnings even with
+	// failOnWarning=false; accepting exit 2 lets applyActiveCompleteness inspect
+	// zap-stats.json and zap-out.txt while exit 1 (plan error) still fails.
+	for _, id := range []string{"zap", "zap-active"} {
+		m, err := Load(filepath.Join("..", "..", "plugins", id, "plugin.json"))
+		if err != nil {
+			t.Fatalf("Load(%s): %v", id, err)
+		}
+		if !slices.Equal(m.Run.FindingsExitCodes, []int{2}) {
+			t.Errorf("%s: findingsExitCodes = %v, want [2]", id, m.Run.FindingsExitCodes)
+		}
+	}
+}

@@ -94,6 +94,11 @@ type URLOptions struct {
 	// OriginTest says whether the forms ZAP flags for no anti-CSRF token
 	// may be posted to test the app's Origin check (ADR 0088).
 	OriginTest OriginTest
+	// EngineHung, when non-nil, returns a non-empty reason once the container
+	// engine has timed out on a metadata call during this scan, so remaining
+	// active container plugins fail immediately instead of waiting out their
+	// own limits (ADR 0105).
+	EngineHung func() string
 	// originSend replaces the Origin test's transport in tests.
 	originSend egress.Sender
 	// recheckSend replaces the re-check's transport in tests (ADR 0091).
@@ -196,6 +201,18 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	if !ok {
 		return skip(report.CausePlatform, "no container image for linux/%s", runtime.GOARCH)
 	}
+	if UsesOpenAPI(m) && opt.OpenAPI == nil {
+		reason := opt.NoOpenAPI
+		if reason == "" {
+			reason = "no OpenAPI spec was given"
+		}
+		return skip(report.CauseNoInput, "%s", reason)
+	}
+	if opt.EngineHung != nil {
+		if why := opt.EngineHung(); why != "" {
+			return fail("not started, because an earlier container check timed out waiting for the engine (%s)", why)
+		}
+	}
 	fileMounts, err := FileMounts(m, opt.FilesRoot)
 	if err != nil {
 		return fail("%v", err)
@@ -219,13 +236,6 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	rc := reportContext{Origin: opt.Target.Origin()}
 	specFile := ""
 	if UsesOpenAPI(m) {
-		if opt.OpenAPI == nil {
-			reason := opt.NoOpenAPI
-			if reason == "" {
-				reason = "no OpenAPI spec was given"
-			}
-			return skip(report.CauseNoInput, "%s", reason)
-		}
 		dir, name, err := writeSpec(work, m.ID, opt.OpenAPI)
 		if err != nil {
 			return fail("write OpenAPI spec: %v", err)

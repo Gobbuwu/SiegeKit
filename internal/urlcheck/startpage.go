@@ -93,14 +93,15 @@ func (s *Scan) collect(ctx context.Context, cfg egress.Config) *collected {
 }
 
 // namedPages are the form pages the person named, read with the start
-// page (ADR 0088): --login-page, --reset-page and --signup-page.
+// page (ADR 0088): --login-page, --reset-page, --signup-page and
+// unauthenticated --code-page.
 func (s *Scan) namedPages() []string {
 	var out []string
 	if s.Login != nil && s.Login.Page {
 		out = append(out, s.Login.URL)
 	}
 	for _, p := range ratelimit.Pages {
-		if e := s.Pages[p]; e != nil && e.Form {
+		if e := s.Pages[p]; e != nil && e.Form && (p != ratelimit.Code || len(s.CodeSession) == 0 && len(e.Session) == 0) {
 			out = append(out, e.URL)
 		}
 	}
@@ -133,7 +134,7 @@ func (s *Scan) appFiles() (map[string][]byte, error) {
 
 var servedCheck = &Check{
 	ID: served.ID, Name: served.Name, Family: served.Family, Watch: StartPage, Tool: servedTool,
-	NotTested:   "The served-secrets check scans for keys only the start page, the pages named by --login-page, --reset-page and --signup-page, up to 20 same-origin pages these link (not those whose path names an action, such as /logout or /signup), and the same-origin scripts, styles, JSON files and source maps all of them link (at most 200 requests, 10 MiB each), with Gitleaks' rules: scripts loaded later by other scripts, pages reached only through JavaScript or a form, files on other origins such as CDNs, inline source maps and files behind a login are not scanned.",
+	NotTested:   "The served-secrets check scans for keys only the start page, the pages named by --login-page, --reset-page, --signup-page and unauthenticated --code-page, up to 20 same-origin pages these link (not those whose path names an action, such as /logout or /signup), and the same-origin scripts, styles, JSON files and source maps all of them link (at most 200 requests, 10 MiB each), with Gitleaks' rules: scripts loaded later by other scripts, pages reached only through JavaScript or a form, files on other origins such as CDNs, inline source maps and files behind a login are not scanned.",
 	unavailable: func(_ context.Context, s *Scan) (report.Unavailable, bool) { return s.platform() },
 	plan: func(s *Scan, w io.Writer) {
 		fmt.Fprintf(w, "  %-20s %s %s: GET the start page, the pages named by flags, up to %d same-origin pages they link, and the same-origin scripts, styles, JSON files and source maps of these pages (at most %d requests), then scan them for secrets\n",

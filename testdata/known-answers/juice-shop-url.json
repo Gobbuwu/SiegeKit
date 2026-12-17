@@ -151,6 +151,10 @@
       "status": "ran",
       "minRequests": 15
     },
+    "setup-page": {
+      "status": "ran",
+      "minRequests": 11
+    },
     "signup-limit": {
       "status": "skipped",
       "reason": "no sign-up page was given or found in a.har",

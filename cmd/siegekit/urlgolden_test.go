@@ -132,7 +132,7 @@ func TestURLChecksGolden(t *testing.T) {
 			return only("login-throttle,login-spray", loginArgs...)
 		}},
 		{name: "login-profile-quick", env: map[string]string{login.PasswordEnv: "right-password"}, set: func(t *testing.T, g *goldenEnv) []string {
-			return only("dast", append([]string{"--profile", "quick", "--skip", "zap,zap-active,nuclei,nuclei-intrusive,nuclei-default-login,ffuf,schemathesis,served-secrets,public-maps"}, loginArgs...)...)
+			return only("dast", append([]string{"--profile", "quick", "--skip", "zap,zap-active,nuclei,nuclei-intrusive,nuclei-default-login,ffuf,schemathesis,served-secrets,public-maps,setup-page"}, loginArgs...)...)
 		}},
 
 		// rate-limit.
@@ -390,7 +390,7 @@ func TestURLChecksGolden(t *testing.T) {
 			set: func(t *testing.T, g *goldenEnv) []string {
 				args := []string{"--profile", "quick", "--storage-url", "http://127.0.0.1:54321", "--har", writesHAR(t), "--replay-writes"}
 				args = append(append(append(args, loginArgs...), rateArgs...), pageArgs[:len(pageArgs)-2]...)
-				return append(args, "--skip", "zap,nuclei,ffuf,served-secrets,public-maps,access-control", site)
+				return append(args, "--skip", "zap,nuclei,ffuf,served-secrets,public-maps,setup-page,access-control", site)
 			}},
 		{name: "only-names-quick-skipped", set: func(t *testing.T, g *goldenEnv) []string {
 			return only("access-control-write,storage-write,login-throttle", "--profile", "quick")

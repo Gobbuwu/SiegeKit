@@ -695,3 +695,36 @@ func TestHostBlockedAccessControl(t *testing.T) {
 		t.Errorf("refuted %+v", got)
 	}
 }
+
+func TestRunURLStopsLaterPluginsWhenEngineHangs(t *testing.T) {
+	zapM := builtin(t, "zap")
+	schemaM := builtin(t, "schemathesis") // no OpenAPI spec -> must stay skipped, not failed
+	zapActiveM := builtin(t, "zap-active")
+	hung := ""
+	calls := 0
+	opt := urlOpts(t)
+	opt.EngineHung = func() string { return hung }
+	r, err := RunURL(context.Background(), func(_ context.Context, _ sandbox.Spec, _ egress.Config) (*ActiveResult, error) {
+		calls++
+		hung = "the engine did not answer within 30s"
+		return nil, errors.New("start relay: the engine did not answer within 30s")
+	}, []*manifest.Manifest{zapM, schemaM, zapActiveM}, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatalf("ActiveRunner called %d times, want 1", calls)
+	}
+	if len(r.Plugins) != 3 {
+		t.Fatalf("plugins %d, want 3", len(r.Plugins))
+	}
+	if p := r.Plugins[0]; p.Status() != report.Failed {
+		t.Errorf("plugin 0 (%s): status %v, want failed", p.ID, p.Status())
+	}
+	if p := r.Plugins[1]; p.Status() != report.Skipped || p.Cause() != report.CauseNoInput {
+		t.Errorf("plugin 1 (%s): status=%v cause=%q, want skipped/no-input", p.ID, p.Status(), p.Cause())
+	}
+	if p := r.Plugins[2]; p.Status() != report.Failed || !strings.Contains(p.Reason(), "not started, because an earlier container check timed out waiting for the engine") {
+		t.Errorf("plugin 2 (%s): status=%v reason=%q", p.ID, p.Status(), p.Reason())
+	}
+}

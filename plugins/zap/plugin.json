@@ -118,7 +118,10 @@
           }
         }
       ]
-    }
+    },
+    "findingsExitCodes": [
+      2
+    ]
   },
   "output": {
     "format": "sarif",

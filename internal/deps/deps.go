@@ -503,6 +503,10 @@ func Install(ctx context.Context, eng Engine, ex runner.Executor, deps, chosen [
 		case roots.Data == "":
 			return nil, nil, errors.New("cannot find a directory for downloaded data")
 		default:
+			if h, ok := ex.(interface{ Hung() string }); ok && h.Hung() != "" {
+				note = "The Go module download was not started: an earlier container command timed out waiting for the engine (" + h.Hung() + ")."
+				break
+			}
 			fmt.Fprintf(out, "Downloading %s (network access, only copies of your go.mod, go.sum, go.work and go.work.sum files)...\n", d.Name())
 			if err := gomod.Download(ctx, ex, d.Go, goJob(d.Plugin, roots)); err != nil {
 				if ctx.Err() != nil {

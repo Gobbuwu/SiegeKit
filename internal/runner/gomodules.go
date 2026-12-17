@@ -102,6 +102,9 @@ func removeScratch(ex Executor, image, dir string) error {
 	if dir == "" || os.RemoveAll(dir) == nil {
 		return nil
 	}
+	if why := engineHung(ex); why != "" {
+		return fmt.Errorf("SiegeKit could not delete the tool's scratch folder %s because the container engine stopped answering (%s)", dir, why)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	out, err := os.MkdirTemp(filepath.Dir(dir), "cleanup-")

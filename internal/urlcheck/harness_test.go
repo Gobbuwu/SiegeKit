@@ -31,6 +31,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/runner"
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
 	"github.com/Gobbuwu/SiegeKit/internal/served"
+	"github.com/Gobbuwu/SiegeKit/internal/setuppage"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 	"github.com/Gobbuwu/SiegeKit/plugins"
 )
@@ -161,6 +162,12 @@ func newScan(t *testing.T, in Inputs, d Deps, ids ...string) *Scan {
 		d.ConfirmStorage = func(StorageAsk, io.Writer) (string, string, string) {
 			unexpected("ConfirmStorage")
 			return "", "", "not asked"
+		}
+	}
+	if d.SetupCheck == nil {
+		d.SetupCheck = func(context.Context, *egress.Session, []string, http.Header, float64) (setuppage.Result, error) {
+			unexpected("SetupCheck")
+			return setuppage.Result{}, nil
 		}
 	}
 	return New(in, d, func(id string) bool { return slices.Contains(ids, id) })

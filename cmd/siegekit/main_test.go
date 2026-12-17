@@ -6,6 +6,9 @@ import (
 	"testing"
 
 	"github.com/Gobbuwu/SiegeKit/docs"
+	"github.com/Gobbuwu/SiegeKit/internal/checks"
+	"github.com/Gobbuwu/SiegeKit/internal/urlcheck"
+	"github.com/Gobbuwu/SiegeKit/plugins"
 )
 
 func TestRun(t *testing.T) {
@@ -43,5 +46,32 @@ func TestAgentsCommand(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run([]string{"agents"}, &out, &errb); code != exitOK || out.String() != docs.Agents || !strings.Contains(out.String(), "Never confirm a target for the person") {
 		t.Fatalf("exit %d, %d bytes", code, out.Len())
+	}
+}
+
+func TestPluginsListIncludesEveryCheck(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := run([]string{"plugins", "list"}, &out, &errb); code != exitOK {
+		t.Fatalf("exit %d (stderr: %s)", code, errb.String())
+	}
+	listed := out.String()
+	all, err := plugins.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range all {
+		if !strings.Contains(listed, m.ID) {
+			t.Errorf("plugins list missing plugin %q", m.ID)
+		}
+	}
+	for _, c := range checks.Builtin() {
+		if !strings.Contains(listed, c.ID) {
+			t.Errorf("plugins list missing passive check %q", c.ID)
+		}
+	}
+	for _, c := range urlcheck.Checks() {
+		if !strings.Contains(listed, c.ID) {
+			t.Errorf("plugins list missing URL check %q", c.ID)
+		}
 	}
 }

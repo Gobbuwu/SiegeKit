@@ -20,12 +20,12 @@ func TestOrders(t *testing.T) {
 		run = append(run, c.ID)
 	}
 	want := []string{"login-throttle", "login-spray", "rate-limit", "reset-limit", "signup-limit", "code-limit",
-		"served-secrets", "backend-live", "storage-write", "public-maps", "access-control", "access-control-write"}
+		"served-secrets", "backend-live", "storage-write", "public-maps", "setup-page", "access-control", "access-control-write"}
 	if !slices.Equal(run, want) {
 		t.Errorf("run order %v, want %v", run, want)
 	}
 	wantPlan := []string{"login-throttle", "rate-limit", "login-spray", "reset-limit", "signup-limit", "code-limit",
-		"served-secrets", "public-maps", "backend-live", "storage-write", "access-control", "access-control-write"}
+		"served-secrets", "public-maps", "setup-page", "backend-live", "storage-write", "access-control", "access-control-write"}
 	if !slices.Equal(planOrder, wantPlan) {
 		t.Errorf("plan order %v, want %v", planOrder, wantPlan)
 	}
@@ -59,7 +59,7 @@ func TestDeclarations(t *testing.T) {
 		"login-throttle": BeforeOnly, "login-spray": BeforeOnly, "rate-limit": BeforeOnly,
 		"reset-limit": BeforeOnly, "signup-limit": BeforeOnly, "code-limit": BeforeOnly,
 		"served-secrets": StartPage, "backend-live": StartPage, "storage-write": StartPage, "public-maps": StartPage,
-		"access-control": WholeRun, "access-control-write": WholeRun,
+		"setup-page": WholeRun, "access-control": WholeRun, "access-control-write": WholeRun,
 	} {
 		if watch[id] != w {
 			t.Errorf("%s watch variant %d, want %d", id, watch[id], w)

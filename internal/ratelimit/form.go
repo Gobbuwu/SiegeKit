@@ -19,26 +19,18 @@ import (
 // before each request SiegeKit reads the page and sends its form, as the
 // login checks do with --login-page (ADR 0062).
 
-// PageFlag is the page's page flag, such as --signup-page, "" for a page
-// that has none (the code page).
-func (p Page) PageFlag() string {
-	if p == Code {
-		return ""
-	}
-	return "--" + string(p) + "-page"
-}
+// PageFlag is the page's page flag, such as --signup-page or --code-page
+// (ADR 0069, ADR 0105).
+func (p Page) PageFlag() string { return "--" + string(p) + "-page" }
 
 // ParsePageForm checks a page's --<page>-page and --<page>-body values
-// (ADR 0069). The page must be on the target's origin and may have a
+// (ADR 0069, ADR 0105). The page must be on the target's origin and may have a
 // query. The body names the form's fields as a form body, such as
 // "email={new}@example.com&password=...", with the placeholders of
 // ParsePage in values only: SiegeKit fills them in and sends the page's
 // form with its other fields as the page has them.
 func ParsePageForm(p Page, rawPage, body string, t *target.URL) (*Endpoint, error) {
 	flag, bodyFlag := p.PageFlag(), "--"+string(p)+"-body"
-	if flag == "" {
-		return nil, fmt.Errorf("the %s has no page flag", p.What())
-	}
 	u, query, err := target.OnOrigin(t, rawPage, flag, true)
 	if err != nil {
 		return nil, err
@@ -48,8 +40,11 @@ func ParsePageForm(p Page, rawPage, body string, t *target.URL) (*Endpoint, erro
 	}
 	if startsJSON(body) {
 		ex := "email=you%40example.com"
-		if p == SignUp {
+		switch p {
+		case SignUp:
 			ex = "email={new}%40example.com&password=..."
+		case Code:
+			ex = "code={wrong}"
 		}
 		return nil, fmt.Errorf("with %s, %s names the form's fields as a form body, such as '%s'", flag, bodyFlag, ex)
 	}
@@ -84,20 +79,45 @@ type shot struct {
 	tooLarge []string
 }
 
+// withSession clones base, adds non-Cookie headers from session, and merges
+// session's Cookie header with extraCookie (with extraCookie taking precedence
+// on duplicate names).
+func withSession(base, session http.Header, extraCookie string) (http.Header, string) {
+	h := base.Clone()
+	if h == nil {
+		h = http.Header{}
+	}
+	var sessCookie string
+	for k, vs := range session {
+		if http.CanonicalHeaderKey(k) == "Cookie" {
+			sessCookie = strings.Join(vs, "; ")
+			continue
+		}
+		h[k] = slices.Clone(vs)
+	}
+	sent := webform.MergeCookies(sessCookie, extraCookie)
+	if sent != "" {
+		h.Set("Cookie", sent)
+	}
+	return h, sent
+}
+
 // try sends one request with wrong and name as the values of {wrong} and
-// {new}. With a page flag it first reads the page, with no cookie, then
-// sends its form with the cookies the page set and the target's Origin,
-// as a browser with no JavaScript does. A reset's or sign-up's redirect
-// is followed once. An answer longer than MaxAnswer is still a usable
-// try (usable).
+// {new}. With a page flag it first reads the page (with e.Session if set),
+// then sends its form with the merged cookies and the target's Origin, as a
+// browser with no JavaScript does. A page check's 301/302/303 redirect is
+// followed once (except a code-page login wall). An answer longer than
+// MaxAnswer is still a usable try (usable).
 func (e *Endpoint) try(ctx context.Context, sess *egress.Session, wrong, name string) (*shot, error) {
 	s := &shot{}
 	method, path, h, body, from, sent := e.Method, e.Path, http.Header{}, e.bodyFor(wrong, name), e.URL, ""
 	if ct := e.ContentType(); ct != "" {
 		h.Set("Content-Type", ct)
 	}
+	h, sent = withSession(h, e.Session, "")
 	if e.Form {
-		pa, _, err := sess.Send(ctx, http.MethodGet, e.Path, http.Header{"Accept": {webform.HTMLAccept}}, nil, MaxAnswer)
+		gh, _ := withSession(http.Header{"Accept": {webform.HTMLAccept}}, e.Session, "")
+		pa, _, err := sess.Send(ctx, http.MethodGet, e.Path, gh, nil, MaxAnswer)
 		if err != nil {
 			return nil, err
 		}
@@ -109,10 +129,8 @@ func (e *Endpoint) try(ctx context.Context, sess *egress.Session, wrong, name st
 			return s, nil
 		}
 		method, path, body, from = http.MethodPost, s.form.Path, s.form.Body, s.form.URL
-		h = http.Header{"Content-Type": {s.form.ContentType}, "Origin": {e.target.Origin()}, "Accept": {webform.HTMLAccept}}
-		if sent = webform.Cookies(pa.Header, e.target.Host, e.pageURL.Path, path, sess.Now()); sent != "" {
-			h.Set("Cookie", sent)
-		}
+		pageCookie := webform.Cookies(pa.Header, e.target.Host, e.pageURL.Path, path, sess.Now())
+		h, sent = withSession(http.Header{"Content-Type": {s.form.ContentType}, "Origin": {e.target.Origin()}, "Accept": {webform.HTMLAccept}}, e.Session, pageCookie)
 	}
 	a, o, err := sess.Send(ctx, method, path, h, body, MaxAnswer)
 	if !usable(a, o, err) {
@@ -122,14 +140,14 @@ func (e *Endpoint) try(ctx context.Context, sess *egress.Session, wrong, name st
 		s.tooLarge = append(s.tooLarge, path)
 	}
 	s.a = a
-	if e.Page != Reset && e.Page != SignUp {
+	if e.Page == "" || (e.Page == Code && e.wall(a)) {
 		return s, nil
 	}
 	next, cookie, ok := webform.Next(e.target, a, from, path, sent, sess.Now())
 	if !ok {
 		return s, nil
 	}
-	nh := http.Header{"Accept": {webform.HTMLAccept}}
+	nh, _ := withSession(http.Header{"Accept": {webform.HTMLAccept}}, e.Session, "")
 	if cookie != "" {
 		nh.Set("Cookie", cookie)
 	}

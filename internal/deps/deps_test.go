@@ -573,7 +573,21 @@ func TestGoModules(t *testing.T) {
 	if err != nil || un["gosec"].Status() != report.Skipped || len(notes) != 0 || len(g.specs) != 0 {
 		t.Errorf("image declined: %v %v %v %d", un, notes, err, len(g.specs))
 	}
+	// Engine already hung: Go module download is skipped without launching a container.
+	ds = plan(&eng{have: map[string]bool{image: true}}, g, roots)
+	hg := &hungGoExec{goExec: &goExec{}, why: "the engine did not answer within 30s"}
+	un, notes, err = Install(ctx, &eng{have: map[string]bool{image: true}}, hg, ds, ds[1:], roots, declined, &out)
+	if err != nil || len(un) != 0 || len(hg.specs) != 0 || !strings.Contains(notes["gosec"], "an earlier container command timed out waiting for the engine") {
+		t.Errorf("hung engine: un=%v notes=%v err=%v specs=%d", un, notes, err, len(hg.specs))
+	}
 }
+
+type hungGoExec struct {
+	*goExec
+	why string
+}
+
+func (h *hungGoExec) Hung() string { return h.why }
 
 // timeoutSizer times out on every image and counts the calls.
 type timeoutSizer struct{ calls int }

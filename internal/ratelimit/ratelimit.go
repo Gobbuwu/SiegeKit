@@ -58,10 +58,14 @@ type Endpoint struct {
 	// {wrong} and {new} are filled in anew for each request.
 	Page Page
 	From string // where the page came from: its flag or the HAR file
-	// Form is set for --reset-page and --signup-page (ADR 0069): URL is
-	// the page, read before each request, and its form is sent with the
-	// fields the body names.
-	Form    bool
+	// Form is set for --reset-page, --signup-page and --code-page (ADR 0069,
+	// ADR 0105): URL is the page, read before each request, and its form is
+	// sent with the fields the body names.
+	Form bool
+	// Session holds optional session headers (for example from
+	// SIEGEKIT_SESSION_CODE) sent on code-limit requests (issue #125,
+	// ADR 0105).
+	Session http.Header
 	body    []byte
 	json    bool
 	fields  []webform.Field
@@ -349,6 +353,16 @@ func Check(ctx context.Context, sess *egress.Session, e *Endpoint, n int) (Resul
 				return r, nil
 			}
 			switch {
+			case i == 0 && e.Page == Code && e.wall(p):
+				if len(e.Session) == 0 {
+					return r, fmt.Errorf("%s redirected to a login page (%s): it needs a login; set %s to a signed-in test account's session headers", what, webform.Redirect(p), CodeSessionEnv)
+				}
+				return r, fmt.Errorf("%s redirected to a login page (%s) even with %s: check that the session is signed in at the second-factor step", what, webform.Redirect(p), CodeSessionEnv)
+			case i == 0 && e.Page == Code && (p.Status == http.StatusUnauthorized || p.Status == http.StatusForbidden):
+				if len(e.Session) == 0 {
+					return r, fmt.Errorf("%s answered %d: it needs a login; set %s to a signed-in test account's session headers", what, p.Status, CodeSessionEnv)
+				}
+				return r, fmt.Errorf("%s answered %d even with %s: check that the session is signed in at the second-factor step", what, p.Status, CodeSessionEnv)
 			case i == 0 && p.Status != http.StatusOK:
 				return r, fmt.Errorf("%s answered %d; %s must be the page with the form itself (SiegeKit does not follow redirects)", what, p.Status, e.From)
 			case i == 0 && s.formErr != nil:
@@ -391,8 +405,10 @@ func Check(ctx context.Context, sess *egress.Session, e *Endpoint, n int) (Resul
 			}
 		}
 		loc := ""
-		if r.guarded() {
+		if e.Page != "" {
 			loc = location(a, own(wrong, name))
+		}
+		if r.guarded() {
 			// An answer of 400 or more is a refusal, which a CSRF check
 			// gives before the app's code runs (Django 5.2.8's reset
 			// answered 403 to 20 posts and sent no email, measured), so
@@ -406,6 +422,11 @@ func Check(ctx context.Context, sess *egress.Session, e *Endpoint, n int) (Resul
 			switch {
 			case (a.Status == http.StatusUnauthorized || a.Status == http.StatusForbidden) && !guess:
 				return r, fmt.Errorf("the URL answered %d: it needs a login, which this check does not send; name a URL that answers without one", a.Status)
+			case e.wall(a) && e.Page == Code:
+				if len(e.Session) == 0 {
+					return r, fmt.Errorf("the URL redirected to a login page (%s): it needs a login; set %s to a signed-in test account's session headers", webform.Redirect(a), CodeSessionEnv)
+				}
+				return r, fmt.Errorf("the URL redirected to a login page (%s) even with %s: check that the session is signed in at the second-factor step", webform.Redirect(a), CodeSessionEnv)
 			case e.wall(a):
 				return r, fmt.Errorf("the URL redirected to a login page (%s): it needs a login, which this check does not send; name a URL that answers without one", webform.Redirect(a))
 			case a.Status == http.StatusNotFound || a.Status == http.StatusMethodNotAllowed || a.Status == http.StatusNotImplemented:

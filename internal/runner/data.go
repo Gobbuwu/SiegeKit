@@ -112,6 +112,10 @@ func Update(ctx context.Context, ex Executor, selected []*manifest.Manifest, roo
 		if err := ctx.Err(); err != nil {
 			return out, err
 		}
+		if why := engineHung(ex); why != "" {
+			out = append(out, UpdateResult{ID: m.ID, Err: fmt.Errorf("not started, because an earlier update timed out waiting for the engine (%s)", why)})
+			continue
+		}
 		out = append(out, UpdateResult{ID: m.ID, Err: updateOne(ctx, ex, m, root, work, egress)})
 	}
 	return out, ctx.Err()
@@ -215,7 +219,7 @@ func updateOne(ctx context.Context, ex Executor, m *manifest.Manifest, root, wor
 // directly (ADR 0098).
 func removeDataTree(ctx context.Context, ex Executor, image, mount, work, dir string) error {
 	err := os.RemoveAll(dir)
-	if err == nil || !errors.Is(err, fs.ErrPermission) || ex == nil || image == "" || mount == "" || work == "" || ctx.Err() != nil {
+	if err == nil || !errors.Is(err, fs.ErrPermission) || ex == nil || engineHung(ex) != "" || image == "" || mount == "" || work == "" || ctx.Err() != nil {
 		return err
 	}
 	out, merr := os.MkdirTemp(work, "open-data-")

@@ -506,6 +506,34 @@ func vulnApp() http.Handler {
 	mux.HandleFunc("POST /account/2fa", code("", 0))
 	mux.HandleFunc("POST /account/2fa-limited", code("5", 24*time.Hour))
 	mux.HandleFunc("POST /account/2fa-loose", code("100", 5*time.Minute))
+	// Second-factor HTML form behind a first-factor session cookie (issue #125,
+	// ADR 0105): GET/POST without aal1=1 redirect to the login form; with
+	// aal1=1, unlimited wrong codes redirect back with an error.
+	mux.HandleFunc("/account/form-2fa", func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("Cookie"), "aal1=1") {
+			http.Redirect(w, r, "/account/form-sign-in", http.StatusFound)
+			return
+		}
+		if r.Method == http.MethodPost {
+			http.Redirect(w, r, "/account/form-2fa?error=wrong-code", http.StatusSeeOther)
+			return
+		}
+		page(w, `<form method="post" action="/account/form-2fa" enctype="multipart/form-data"><input type="hidden" name="$ACTION_ID_2fa" value="1"><input name="code"><button type="submit">Verify</button></form>`)
+	})
+	// First-run setup wizards left reachable after setup (issue #132, ADR 0105):
+	// /_setup is open anonymously; /admin/setup refuses anonymous requests (401)
+	// but answers 200 with a setup POST form to outsider account C. Neither path
+	// is in ffuf's wordlist.
+	mux.HandleFunc("GET /_setup", func(w http.ResponseWriter, r *http.Request) {
+		page(w, `<h1>Initial setup</h1><form method="post" action="/_setup"><input name="admin_user"><button type="submit">Create admin</button></form>`)
+	})
+	mux.HandleFunc("GET /admin/setup", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer token-c" {
+			http.Error(w, "login required", http.StatusUnauthorized)
+			return
+		}
+		page(w, `<h1>Admin setup</h1><form method="post" action="/admin/setup"><input name="site_name"><button type="submit">Finish setup</button></form>`)
+	})
 	return mux
 }
 
@@ -612,6 +640,12 @@ var vulnAppIssues = map[string]map[string]string{
 	"code-limit": {
 		"code-not-limited /account/2fa":      "wrong second-factor codes are not limited at POST /account/2fa",
 		"code-limit-high /account/2fa-loose": "POST /account/2fa-loose allows 100 wrong codes every 5 minutes, 28,800 a day",
+		"code-not-limited /account/form-2fa": "wrong second-factor codes are not limited on the form at /account/form-2fa",
+	},
+	// setup-page runs in the test process (TestSetupPageFindsPlantedIssues, ADR 0105).
+	"setup-page": {
+		"open-setup-page /_setup":      "first-run setup wizard left open at /_setup",
+		"open-setup-page /admin/setup": "admin setup wizard left open to outsider account C at /admin/setup",
 	},
 	"login-spray": {
 		"spray-not-limited /account/sign-in-limited": "POST /account/sign-in-limited locks one account but not one password tried on many",

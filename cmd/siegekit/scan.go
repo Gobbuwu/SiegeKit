@@ -206,13 +206,20 @@ Flags:
                     sign-up page: up to 20 accounts are made). Without
                     these flags, the pages are taken from --har when the
                     recording used them
-  --reset-page URL, --signup-page URL
-                    instead of --reset-url or --signup-url: the page with
-                    the form (a Next.js Server Action, or a form with a
-                    CSRF token). Before each request SiegeKit reads the
-                    page and sends its form as a browser without
-                    JavaScript does; the body names the fields to fill in,
-                    such as 'email={new}%40example.com&password=...'
+  --reset-page URL, --signup-page URL, --code-page URL
+                    instead of --reset-url, --signup-url or --code-url: the
+                    page with the form (a Next.js Server Action, or a form
+                    with a CSRF token). Before each request SiegeKit reads the
+                    page and sends its form as a browser without JavaScript
+                    does; the body names the fields to fill in, such as
+                    'email={new}%40example.com&password=...' or 'code={wrong}'.
+                    For a second-factor page behind a first-factor login, set
+                    SIEGEKIT_SESSION_CODE to that test account's session
+                    headers ("Name: value", one per line)
+  --setup-path PATH[,PATH...]
+                    extra first-run setup or install paths on the target's
+                    origin for the setup-page check (at most 20, GET only),
+                    in addition to the 10 common paths it always checks
   --mail-catcher URL
                     a local Mailpit (its web address, such as
                     http://127.0.0.1:8025/) that the app sends its mail
@@ -295,12 +302,11 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		f := &pageFlag{}
 		fl.StringVar(&f.url, string(p)+"-url", "", "")
 		fl.StringVar(&f.body, string(p)+"-body", "", "")
-		if p.PageFlag() != "" {
-			fl.StringVar(&f.page, strings.TrimPrefix(p.PageFlag(), "--"), "", "")
-		}
+		fl.StringVar(&f.page, strings.TrimPrefix(p.PageFlag(), "--"), "", "")
 		pages[p] = f
 	}
 	mailCatcher := fl.String("mail-catcher", "", "")
+	setupPath := fl.String("setup-path", "", "")
 	har := fl.String("har", "", "")
 	harUser := fl.String("har-user", "", "")
 	replayWrites := fl.Bool("replay-writes", false, "")
@@ -358,11 +364,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "siegekit scan: %s and %s cannot be used together: %s reads the URL from the page's form\n", p.Flag(), p.PageFlag(), p.PageFlag())
 			return exitUsage
 		case f.body != "" && f.url == "" && f.page == "":
-			if p.PageFlag() == "" {
-				fmt.Fprintf(stderr, "siegekit scan: --%s-body needs %s\n", p, p.Flag())
-			} else {
-				fmt.Fprintf(stderr, "siegekit scan: --%s-body needs %s or %s\n", p, p.Flag(), p.PageFlag())
-			}
+			fmt.Fprintf(stderr, "siegekit scan: --%s-body needs %s or %s\n", p, p.Flag(), p.PageFlag())
 			return exitUsage
 		}
 		anyPage = anyPage || f.url != "" || f.page != ""
@@ -420,7 +422,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 			reportDir: *reportDir, noSave: *noSave, consent: consent{yes: *yes, none: *noInstall},
 			requireAll: *requireAll, requireComplete: *requireComplete, openAPI: *openAPI, profile: *profile, login: lf,
 			har: *har, harUser: *harUser, replayWrites: *replayWrites, rateLimit: rl, pageFlags: pages,
-			mailCatcher: *mailCatcher, backendURL: *backendURL, storageURL: *storageURL, source: *source,
+			mailCatcher: *mailCatcher, setupPath: *setupPath, backendURL: *backendURL, storageURL: *storageURL, source: *source,
 		}, stdout, stderr)
 	}
 	egress, err := egressFrom(*caFile, *proxy)
@@ -428,8 +430,8 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "siegekit scan: %v\n", err)
 		return exitUsage
 	}
-	if *deployed || *authorizedHost != "" || *openAPI != "" || lf.url != "" || lf.page != "" || attemptsSet || *har != "" || *replayWrites || rl.url != "" || anyPage || *mailCatcher != "" || *backendURL != "" || *storageURL != "" || *source != "" {
-		fmt.Fprint(stderr, "siegekit scan: --deployed, --authorized-host, --openapi, --har, --replay-writes, --backend-url, --storage-url, --source, --mail-catcher, the --login flags, the --rate-limit flags and the --reset, --signup and --code flags only apply to URL targets\n")
+	if *deployed || *authorizedHost != "" || *openAPI != "" || lf.url != "" || lf.page != "" || attemptsSet || *har != "" || *replayWrites || rl.url != "" || anyPage || *mailCatcher != "" || *setupPath != "" || *backendURL != "" || *storageURL != "" || *source != "" {
+		fmt.Fprint(stderr, "siegekit scan: --deployed, --authorized-host, --openapi, --har, --replay-writes, --backend-url, --storage-url, --source, --setup-path, --mail-catcher, the --login flags, the --rate-limit flags and the --reset, --signup and --code flags only apply to URL targets\n")
 		return exitUsage
 	}
 	target, err := resolveDir(pos[0])
