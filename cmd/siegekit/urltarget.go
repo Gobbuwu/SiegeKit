@@ -111,6 +111,7 @@ type urlScan struct {
 	loginPassword   string // SIEGEKIT_LOGIN_PASSWORD (ADR 0062)
 	har, harUser    string // --har and --har-user (ADR 0035)
 	replayWrites    bool   // --replay-writes (ADR 0049)
+	zapBrowser      bool   // --zap-browser (DoD 1.16, ADR 0106)
 	rateLimit       rateLimitFlags
 	pageFlags       map[ratelimit.Page]*pageFlag // --reset-url and the like (ADR 0055)
 	mailCatcher     string                       // --mail-catcher (ADR 0056)
@@ -794,6 +795,9 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		if runner.TestsOrigin(m) && !o.deployed {
 			fmt.Fprintf(stdout, "  %-20s then SiegeKit posts each form it flags for no anti-CSRF token (at most %d) with another site's Origin and the app's own, when the run is confirmed for data changes (ADR 0088)\n", "", runner.MaxOriginForms)
 		}
+		if o.zapBrowser && m.ID == zapActive {
+			fmt.Fprintf(stdout, "  %-20s with headless Firefox for DOM XSS (rule 40026; executable /tmp, %d processes, %d MiB memory)\n", "", runner.ZAPBrowserPidsLimit, runner.ZAPBrowserMemoryMiB)
+		}
 	}
 	planned = append(planned, urls.Plan(stdout)...)
 	reach := strings.TrimSuffix(u.String(), u.Path)
@@ -1082,6 +1086,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		SeedURLs: seedURLs, SeedGaps: seedGaps,
 		OriginTest: origin,
 		EngineHung: engineHung,
+		ZAPBrowser: o.zapBrowser,
 	})
 	if errors.Is(err, context.Canceled) {
 		return fail(urlcheck.ErrInterrupted)

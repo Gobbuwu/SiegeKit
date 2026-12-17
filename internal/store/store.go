@@ -3,6 +3,7 @@
 package store
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -245,6 +246,9 @@ func Compare(prev, cur *report.Run) Diff {
 		}
 		recheck := false
 		for _, s := range f.Sources {
+			if s.Plugin == "zap-active" && cmp.Or(s.RuleID, f.RuleID) == "40026" && !cur.DOMXSSTested {
+				continue
+			}
 			if ranInCur[s.Plugin] {
 				recheck = true
 			}

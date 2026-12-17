@@ -200,7 +200,7 @@
     {
       "check": "zap-active",
       "finding": "40026 /",
-      "needs": "ZAP's browser (design question 4, decided after part 3's sizing) and the #/search route in the shared URL list (part 5)",
+      "needs": "opt-in --zap-browser (ADR 0106, off by default on this job) and the Angular hash route /#/search?q=",
       "confirmed": "2026-11-20 by hand: Playwright Chromium on /#/search?q=<iframe src=\"javascript:alert(`xss-ka`)\"> raised the alert"
     }
   ]

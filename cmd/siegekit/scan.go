@@ -184,6 +184,10 @@ Flags:
                     Record every kind of change the app has (create,
                     edit and delete each kind of object, send each form,
                     finish a purchase): what A never did is not tested
+  --zap-browser     allow ZAP's attack scan (zap-active, local targets only)
+                    to start headless Firefox for DOM-based cross-site
+                    scripting (rule 40026); gives zap-active only an
+                    executable /tmp, 2048 processes and 6144 MiB of memory
   --rate-limit-url URL
                     an expensive URL on the target's origin, such as a
                     search, for the rate-limit check (local targets only);
@@ -310,6 +314,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	har := fl.String("har", "", "")
 	harUser := fl.String("har-user", "", "")
 	replayWrites := fl.Bool("replay-writes", false, "")
+	zapBrowser := fl.Bool("zap-browser", false, "")
 	backendURL := fl.String("backend-url", "", "")
 	storageURL := fl.String("storage-url", "", "")
 	source := fl.String("source", "", "")
@@ -397,6 +402,11 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, "siegekit scan: --storage-url uploads files to the app's storage, so it runs only on local targets, not with --deployed\n")
 		return exitUsage
 	}
+	// ZAP's attack scan (zap-active) is local-only (ADR 0106).
+	if *zapBrowser && *deployed {
+		fmt.Fprint(stderr, "siegekit scan: --zap-browser enables ZAP's attack-scan browser (zap-active), which runs only on local targets, not with --deployed\n")
+		return exitUsage
+	}
 	if sc := otherScheme(pos[0]); sc != "" {
 		if _, err := os.Stat(pos[0]); err != nil {
 			fmt.Fprintf(stderr, "siegekit scan: %s:// URLs cannot be scanned; give an http:// or https:// URL or a directory\n", sc)
@@ -421,7 +431,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 			only: splitList(*only), skip: splitList(*skip), threshold: threshold,
 			reportDir: *reportDir, noSave: *noSave, consent: consent{yes: *yes, none: *noInstall},
 			requireAll: *requireAll, requireComplete: *requireComplete, openAPI: *openAPI, profile: *profile, login: lf,
-			har: *har, harUser: *harUser, replayWrites: *replayWrites, rateLimit: rl, pageFlags: pages,
+			har: *har, harUser: *harUser, replayWrites: *replayWrites, zapBrowser: *zapBrowser, rateLimit: rl, pageFlags: pages,
 			mailCatcher: *mailCatcher, setupPath: *setupPath, backendURL: *backendURL, storageURL: *storageURL, source: *source,
 		}, stdout, stderr)
 	}
@@ -430,8 +440,8 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "siegekit scan: %v\n", err)
 		return exitUsage
 	}
-	if *deployed || *authorizedHost != "" || *openAPI != "" || lf.url != "" || lf.page != "" || attemptsSet || *har != "" || *replayWrites || rl.url != "" || anyPage || *mailCatcher != "" || *setupPath != "" || *backendURL != "" || *storageURL != "" || *source != "" {
-		fmt.Fprint(stderr, "siegekit scan: --deployed, --authorized-host, --openapi, --har, --replay-writes, --backend-url, --storage-url, --source, --setup-path, --mail-catcher, the --login flags, the --rate-limit flags and the --reset, --signup and --code flags only apply to URL targets\n")
+	if *deployed || *authorizedHost != "" || *openAPI != "" || lf.url != "" || lf.page != "" || attemptsSet || *har != "" || *replayWrites || *zapBrowser || rl.url != "" || anyPage || *mailCatcher != "" || *setupPath != "" || *backendURL != "" || *storageURL != "" || *source != "" {
+		fmt.Fprint(stderr, "siegekit scan: --deployed, --authorized-host, --openapi, --har, --replay-writes, --zap-browser, --backend-url, --storage-url, --source, --setup-path, --mail-catcher, the --login flags, the --rate-limit flags and the --reset, --signup and --code flags only apply to URL targets\n")
 		return exitUsage
 	}
 	target, err := resolveDir(pos[0])
@@ -910,7 +920,7 @@ func askCommonsClause(in *bufio.Reader, out io.Writer) bool {
 // writeReports writes the three report formats into dir (mode 0700, files
 // 0600, because findings can point at secrets).
 func writeReports(dir string, run *report.Run) ([]string, error) {
-	run.NotTested = report.NotTested(urlcheck.NotTested())
+	run.NotTested = report.NotTested(urlcheck.NotTested(), run.DOMXSSTested)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}

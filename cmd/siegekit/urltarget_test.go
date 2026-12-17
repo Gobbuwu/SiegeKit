@@ -1203,3 +1203,121 @@ func TestScanURLSetupPage(t *testing.T) {
 		t.Errorf("deployed http with SessionC: exit %d\n%s%s", code, out.String(), errb.String())
 	}
 }
+
+func TestScanURLZAPBrowser(t *testing.T) {
+	oldRes := resolver
+	resolver = fakeResolver{"localhost": "127.0.0.1"}
+	t.Cleanup(func() { resolver = oldRes })
+
+	// Refused on directory targets and with --deployed before any lookup.
+	var out, errb bytes.Buffer
+	if code := run([]string{"scan", "--zap-browser", t.TempDir()}, &out, &errb); code != exitUsage || !strings.Contains(errb.String(), "--zap-browser") || !strings.Contains(errb.String(), "only apply to URL targets") {
+		t.Errorf("dir with --zap-browser: exit %d\n%s%s", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"scan", "--deployed", "--zap-browser", "https://nowhere.example/"}, &out, &errb); code != exitUsage || !strings.Contains(errb.String(), "--zap-browser") || !strings.Contains(errb.String(), "not with --deployed") {
+		t.Errorf("--deployed with --zap-browser: exit %d\n%s%s", code, out.String(), errb.String())
+	}
+
+	readNotTested := func(t *testing.T, dir string) ([]string, string) {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(dir, "report.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			NotTested []string `json:"notTested"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		htmlRaw, err := os.ReadFile(filepath.Join(dir, "report.html"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doc.NotTested, string(htmlRaw)
+	}
+
+	runScan := func(t *testing.T, args []string, domTested, zapActiveFailed bool, wantExit int) (runner.URLOptions, string, []string, string) {
+		t.Helper()
+		useActive(t)
+		useData(t)
+		var gotOpt runner.URLOptions
+		prev := runPlugins
+		runPlugins = func(_ context.Context, _ runner.ActiveRunner, selected []*manifest.Manifest, opt runner.URLOptions) (*report.Run, error) {
+			gotOpt = opt
+			r := &report.Run{SiegeKitVersion: opt.Version, Target: opt.Target.String(), Mode: "local", DOMXSSTested: domTested}
+			for _, m := range selected {
+				f := report.NewFinish(m.ID, m.Family, m.Tool.Name, m.Tool.Version)
+				f.AddRequests(3)
+				if m.ID == zapActive && zapActiveFailed {
+					f.Stop(report.StopToolLimit, "ZAP activeScan reached its 45-minute limit")
+					f.Keep(0)
+				} else {
+					f.Ran(0)
+				}
+				r.Plugins = append(r.Plugins, f.Done())
+			}
+			return r, nil
+		}
+		t.Cleanup(func() { runPlugins = prev })
+		rdir := t.TempDir()
+		var o, e bytes.Buffer
+		full := append([]string{"scan", "--no-save", "--authorized-host", "localhost", "--report-dir", rdir}, args...)
+		full = append(full, "http://localhost:3000/")
+		if code := run(full, &o, &e); code != wantExit {
+			t.Fatalf("scan %v: exit %d, want %d\n%s%s", args, code, wantExit, o.String(), e.String())
+		}
+		nt, htmlDoc := readNotTested(t, rdir)
+		return gotOpt, o.String(), nt, htmlDoc
+	}
+
+	t.Run("default lists DOM XSS as not tested", func(t *testing.T) {
+		opt, stdout, nt, htmlDoc := runScan(t, []string{"--only", "zap,zap-active"}, false, false, report.ExitClean)
+		if opt.ZAPBrowser {
+			t.Error("opt.ZAPBrowser = true, want false")
+		}
+		if strings.Contains(stdout, "headless Firefox") {
+			t.Errorf("default plan should not mention headless Firefox:\n%s", stdout)
+		}
+		if !slices.Contains(nt, report.DOMXSSNotTested) || !strings.Contains(htmlDoc, "rule 40026") {
+			t.Errorf("default report should list DOM XSS as not tested: %v", nt)
+		}
+	})
+
+	t.Run("opt-in passes flag, notes plan, and clears notTested when 40026 ran", func(t *testing.T) {
+		opt, stdout, nt, htmlDoc := runScan(t, []string{"--zap-browser", "--only", "zap,zap-active"}, true, false, report.ExitClean)
+		if !opt.ZAPBrowser {
+			t.Error("opt.ZAPBrowser = false, want true")
+		}
+		wantPlan := "with headless Firefox for DOM XSS (rule 40026; executable /tmp, 2048 processes, 6144 MiB memory)"
+		if !strings.Contains(stdout, wantPlan) {
+			t.Errorf("plan missing %q:\n%s", wantPlan, stdout)
+		}
+		if strings.Contains(strings.Join(nt, "\n"), "40026") || strings.Contains(htmlDoc, "DOM XSS, ZAP rule 40026") {
+			t.Errorf("report should omit DOM XSS from notTested when 40026 ran: %v", nt)
+		}
+	})
+
+	t.Run("opt-in keeps DOM XSS in notTested if 40026 did not run", func(t *testing.T) {
+		_, _, nt, _ := runScan(t, []string{"--zap-browser", "--only", "zap-active"}, false, false, report.ExitClean)
+		if !slices.Contains(nt, report.DOMXSSNotTested) {
+			t.Errorf("report should keep DOM XSS in notTested when DOMXSSTested is false: %v", nt)
+		}
+	})
+
+	t.Run("opt-in keeps DOM XSS in notTested if zap-active stopped early", func(t *testing.T) {
+		_, _, nt, htmlDoc := runScan(t, []string{"--zap-browser", "--only", "zap-active"}, false, true, report.ExitIncomplete)
+		if !slices.Contains(nt, report.DOMXSSNotTested) || !strings.Contains(htmlDoc, "rule 40026") {
+			t.Errorf("report should keep DOM XSS in notTested when zap-active stopped early: %v", nt)
+		}
+	})
+
+	t.Run("opt-in keeps DOM XSS in notTested if zap-active was not selected", func(t *testing.T) {
+		_, _, nt, _ := runScan(t, []string{"--zap-browser", "--only", "zap"}, false, false, report.ExitClean)
+		if !slices.Contains(nt, report.DOMXSSNotTested) {
+			t.Errorf("report should keep DOM XSS in notTested when zap-active did not run: %v", nt)
+		}
+	})
+}

@@ -378,7 +378,7 @@ func TestCompletenessVocabulary(t *testing.T) {
 }
 
 func TestWriteJSONIncludesNotTested(t *testing.T) {
-	want := NotTested([]string{"extra url item"})
+	want := NotTested([]string{"extra url item"}, false)
 	var with bytes.Buffer
 	if err := WriteJSON(&with, &Run{NotTested: want}); err != nil {
 		t.Fatal(err)
@@ -398,5 +398,25 @@ func TestWriteJSONIncludesNotTested(t *testing.T) {
 	}
 	if strings.Contains(empty.String(), `"notTested"`) {
 		t.Fatalf("empty NotTested should be omitted from report.json, got %s", empty.String())
+	}
+}
+
+func TestNotTestedDOMXSS(t *testing.T) {
+	urlItems := []string{"extra url item"}
+	notRun := NotTested(urlItems, false)
+	if len(notRun) < 3 || notRun[1] != DOMXSSNotTested {
+		t.Fatalf("expected DOMXSSNotTested at index 1, got %v", notRun)
+	}
+	for _, want := range []string{"DOM XSS", "40026", "--zap-browser"} {
+		if !strings.Contains(DOMXSSNotTested, want) {
+			t.Errorf("DOMXSSNotTested missing %q: %q", want, DOMXSSNotTested)
+		}
+	}
+	tested := NotTested(urlItems, true)
+	if strings.Contains(strings.Join(tested, "\n"), "40026") || strings.Contains(strings.Join(tested, "\n"), "DOM XSS") {
+		t.Fatalf("NotTested(..., true) should omit DOM XSS item, got %v", tested)
+	}
+	if len(tested) != len(notRun)-1 || tested[0] != notRun[0] || tested[1] != "extra url item" {
+		t.Fatalf("unexpected NotTested(..., true) order: %v", tested)
 	}
 }

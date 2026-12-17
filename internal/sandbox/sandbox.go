@@ -113,6 +113,13 @@ type Spec struct {
 	// TmpMiB is the size of the in-memory /tmp; 0 means 256. Its pages count
 	// against MemoryMiB, so it cannot exceed the memory limit.
 	TmpMiB int
+	// ExecTmp mounts /tmp with exec instead of noexec. Only allowed when no
+	// target directory or writable data is mounted and network is not egress
+	// (opt-in --zap-browser for ZAP DOM XSS rule 40026, ADR 0106).
+	ExecTmp bool
+	// ShmMiB is the size of the in-memory /dev/shm (always mounted noexec);
+	// 0 means 64.
+	ShmMiB int
 	// StdoutFile, if set, is a plain file name inside OutDir that receives
 	// the tool's standard output, which is then not mixed into Stderr
 	// (ADR 0040). It counts against OutputLimit.
@@ -413,11 +420,20 @@ func (s *Spec) validate() error {
 			return fmt.Errorf("file directory: %w", err)
 		}
 	}
+	if s.ExecTmp && (s.TargetDir != "" || s.ScratchDir != "" || s.DataWritable || s.Network == "egress") {
+		return errors.New("executable /tmp is not allowed with a target or scratch directory, writable data, or egress network")
+	}
 	if s.CPUs < 1 || s.MemoryMiB < 64 || s.Timeout <= 0 {
 		return errors.New("cpus, memory and timeout must be set")
 	}
 	if s.TmpMiB < 0 || s.TmpMiB > s.MemoryMiB {
 		return errors.New("tmp size must be between 0 and the memory limit")
+	}
+	if s.ShmMiB < 0 || s.ShmMiB > s.MemoryMiB {
+		return errors.New("shm size must be between 0 and the memory limit")
+	}
+	if s.TmpMiB > 0 && s.ShmMiB > 0 && s.TmpMiB+s.ShmMiB > s.MemoryMiB {
+		return errors.New("tmp and shm sizes together cannot exceed the memory limit")
 	}
 	for _, d := range []struct {
 		name, path string
@@ -476,6 +492,14 @@ func (s *Spec) EngineArgs(name string, uid, gid int) ([]string, error) {
 	if tmp == 0 {
 		tmp = 256
 	}
+	tmpExec := "noexec"
+	if s.ExecTmp {
+		tmpExec = "exec"
+	}
+	shm := s.ShmMiB
+	if shm == 0 {
+		shm = 64
+	}
 	workdir := "/tmp"
 	if s.InTarget {
 		workdir = TargetMount
@@ -524,10 +548,12 @@ func (s *Spec) EngineArgs(name string, uid, gid int) ([]string, error) {
 		// mode=1777 ensures FROM scratch images (such as grype and syft),
 		// whose rootfs lacks a world-writable /tmp, still grant non-root
 		// UID 65532 write access to /tmp on both Docker and Podman (ADR 0099).
-		"--tmpfs", fmt.Sprintf("/tmp:rw,nosuid,nodev,noexec,mode=1777,size=%dm", tmp),
+		"--tmpfs", fmt.Sprintf("/tmp:rw,nosuid,nodev,%s,mode=1777,size=%dm", tmpExec, tmp),
 		// /dev/shm as Docker mounts it by default; Podman's is read-only
-		// with --read-only-tmpfs=false (measured, ADR 0039).
-		"--tmpfs", "/dev/shm:rw,nosuid,nodev,noexec,size=64m",
+		// with --read-only-tmpfs=false (measured, ADR 0039). mode=1777
+		// keeps crun 1.11+ from inheriting 0755 root ownership from an
+		// image rootfs and blocking non-root shm_open (ADR 0106). Always noexec.
+		"--tmpfs", fmt.Sprintf("/dev/shm:rw,nosuid,nodev,noexec,mode=1777,size=%dm", shm),
 		"--pids-limit", strconv.Itoa(pids),
 		"--memory", fmt.Sprintf("%dm", s.MemoryMiB),
 		"--memory-swap", fmt.Sprintf("%dm", s.MemoryMiB),

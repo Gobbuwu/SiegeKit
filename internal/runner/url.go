@@ -43,6 +43,18 @@ var (
 	DeployedLimits = Limits{Rate: 10, Burst: 5, MaxConns: 8, MaxServerErrors: 10}
 )
 
+// Opt-in ZAP browser sandbox and scan limits applied solely to zap-active when
+// --zap-browser is enabled for DOM XSS rule 40026 (DoD 1.16, ADR 0106).
+const (
+	ZAPBrowserMemoryMiB = 6144
+	ZAPBrowserTmpMiB    = 1024
+	ZAPBrowserShmMiB    = 512
+	ZAPBrowserPidsLimit = 2048
+	ZAPBrowserRuleMins  = 15
+	ZAPBrowserScanMins  = 45
+	ZAPBrowserTimeout   = 60 * time.Minute
+)
+
 // ActiveRunner runs one target-only spec behind an egress proxy configured
 // by cfg. Production uses RunTargetOnly; tests replace it.
 type ActiveRunner func(ctx context.Context, s sandbox.Spec, cfg egress.Config) (*ActiveResult, error)
@@ -99,6 +111,10 @@ type URLOptions struct {
 	// active container plugins fail immediately instead of waiting out their
 	// own limits (ADR 0105).
 	EngineHung func() string
+	// ZAPBrowser enables headless Firefox for zap-active's DOM XSS rule 40026
+	// on local targets (executable /tmp, 2048 processes, 6144 MiB memory;
+	// DoD 1.16, ADR 0106). All other plugins keep the strict noexec sandbox.
+	ZAPBrowser bool
 	// originSend replaces the Origin test's transport in tests.
 	originSend egress.Sender
 	// recheckSend replaces the re-check's transport in tests (ADR 0091).
@@ -143,11 +159,15 @@ func RunURL(ctx context.Context, run ActiveRunner, selected []*manifest.Manifest
 			out.Plugins = append(out.Plugins, u.Result(m.ID, m.Family, m.Tool.Name, m.Tool.Version))
 			continue
 		}
-		f, fs := runActive(ctx, run, m, opt, org, work, seedDir)
+		f, fs, domXSSRan := runActive(ctx, run, m, opt, org, work, seedDir)
 		for i := range fs {
 			fs[i].Replay = nil // it can hold a session (ADR 0091)
 		}
-		out.Plugins = append(out.Plugins, f.Done())
+		pr := f.Done()
+		if opt.ZAPBrowser && m.ID == "zap-active" && domXSSRan && pr.Status() == report.Ran && pr.Stop() == "" {
+			out.DOMXSSTested = true
+		}
+		out.Plugins = append(out.Plugins, pr)
 		all = append(all, fs...)
 	}
 	if err := ctx.Err(); err != nil {
@@ -182,17 +202,17 @@ func SkipCause(m *manifest.Manifest) report.Cause {
 	return report.CauseTargetMode
 }
 
-func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt URLOptions, org *originRun, work, seedDir string) (*report.Finish, []findings.Finding) {
+func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt URLOptions, org *originRun, work, seedDir string) (*report.Finish, []findings.Finding, bool) {
 	// The caller renders its reason from the finish's facts (ADR 0075,
 	// ADR 0077).
 	f := report.NewFinish(m.ID, m.Family, m.Tool.Name, m.Tool.Version)
-	fail := func(format string, a ...any) (*report.Finish, []findings.Finding) {
+	fail := func(format string, a ...any) (*report.Finish, []findings.Finding, bool) {
 		f.Fail("", fmt.Sprintf(format, a...))
-		return f, nil
+		return f, nil, false
 	}
-	skip := func(cause report.Cause, format string, a ...any) (*report.Finish, []findings.Finding) {
+	skip := func(cause report.Cause, format string, a ...any) (*report.Finish, []findings.Finding, bool) {
 		f.Skip(cause, fmt.Sprintf(format, a...))
-		return f, nil
+		return f, nil, false
 	}
 	if r := SkipReason(m, opt.Deployed); r != "" {
 		return skip(SkipCause(m), "%s", r)
@@ -266,8 +286,13 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	}
 	cpus := min(m.Resources.CPUs, runtime.NumCPU())
 	u := opt.Target.String()
+	zapBrowser := opt.ZAPBrowser && m.ID == "zap-active"
 	args := substituteURL(m.Run.Args, opt.Target, cpus, opt.Limits.Rate, specFile)
+	if zapBrowser {
+		args = withZAPBrowserArgs(args)
+	}
 	var configFile string
+	var cfgMap map[string]any
 	if m.Run.Config != nil {
 		c := configFor(m.Run.Config, u).(map[string]any)
 		switch {
@@ -276,6 +301,10 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		case seeded:
 			c["jobs"] = withImport(c["jobs"].([]any), "url", URLListMount+"/"+urlListFile)
 		}
+		if zapBrowser {
+			withZAPBrowserConfig(c)
+		}
+		cfgMap = c
 		b, err := json.Marshal(c)
 		if err != nil {
 			return fail("write tool configuration: %v", err)
@@ -295,7 +324,7 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	// another page gets no requests from this plugin.
 	watch := opt.Watch.Begin(ctx)
 	if b := watch.Block(); b != nil {
-		return f, HostBlocked(f, b, nil)
+		return f, HostBlocked(f, b, nil), false
 	}
 	cfg := egress.Config{
 		Watch:  watch,
@@ -314,6 +343,15 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		TmpMiB:     m.Resources.MemoryMiB / 2,
 		StdoutFile: stdoutFile(m),
 		StderrFile: stderrFile(m),
+	}
+	if zapBrowser {
+		spec.ExecTmp = true
+		spec.MemoryMiB = ZAPBrowserMemoryMiB
+		spec.TmpMiB = ZAPBrowserTmpMiB
+		spec.ShmMiB = ZAPBrowserShmMiB
+		spec.PidsLimit = ZAPBrowserPidsLimit
+		spec.Timeout = ZAPBrowserTimeout
+		spec.Env = withZAPBrowserEnv(m.Run.Env)
 	}
 	res, err := run(ctx, spec, cfg)
 	if res != nil {
@@ -356,13 +394,13 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 		if err != nil {
 			f.Lost(err.Error())
 		}
-		return f, HostBlocked(f, blocked, cutShort(fs, blocked.Reason))
+		return f, HostBlocked(f, blocked, cutShort(fs, blocked.Reason)), false
 	case res.Stopped != "":
 		// SiegeKit's proxy stopped the run: the target kept failing (ADR
 		// 0018). A run cut short (ADR 0067).
-		return f, cutShort(stopped(f, report.StopTargetStopped, "stopped by SiegeKit: "+res.Stopped, readFindings), res.Stopped)
+		return f, cutShort(stopped(f, report.StopTargetStopped, "stopped by SiegeKit: "+res.Stopped, readFindings), res.Stopped), false
 	case res.Stop != "":
-		return f, cutShort(stopped(f, report.Stop(res.Stop), res.StopReason, readFindings), res.StopReason)
+		return f, cutShort(stopped(f, report.Stop(res.Stop), res.StopReason, readFindings), res.StopReason), false
 	case res.Status == sandbox.Failed:
 		return fail("%s", lastLine(failureOutput(res.Stderr, outDir, m)))
 	case res.ExitCode != 0 && !slices.Contains(m.Run.FindingsExitCodes, res.ExitCode):
@@ -376,16 +414,66 @@ func runActive(ctx context.Context, run ActiveRunner, m *manifest.Manifest, opt 
 	if err != nil {
 		return fail("%v", err)
 	}
-	if toolStopped, stopReason := applyActiveCompleteness(f, m, outDir, res, meta, wordlistCount, len(fs)); toolStopped {
-		return f, cutShort(fs, stopReason)
+	toolStopped, stopReason, domXSSRan := applyActiveCompleteness(f, m, cfgMap, outDir, res, meta, wordlistCount, len(fs))
+	if toolStopped {
+		return f, cutShort(fs, stopReason), false
 	}
 	// The tool's findings SiegeKit can send again (ADR 0091).
 	fs, hostBlocked := recheckFindings(ctx, m, opt, cfg, f, fs)
 	if TestsOrigin(m) && !hostBlocked {
 		// The forms ZAP flagged for no anti-CSRF token (ADR 0088).
-		return f, org.run(ctx, opt, cfg, f, fs)
+		return f, org.run(ctx, opt, cfg, f, fs), domXSSRan
 	}
-	return f, fs
+	return f, fs, domXSSRan && !hostBlocked
+}
+
+// withZAPBrowserArgs pins ZAP's DOM XSS rule (40026) to headless Firefox
+// before -autorun (ADR 0106).
+func withZAPBrowserArgs(args []string) []string {
+	out := slices.Clone(args)
+	if i := slices.Index(out, "-autorun"); i >= 0 {
+		return slices.Insert(out, i, "-config", "rules.domxss.browserid=firefox-headless")
+	}
+	return append(out, "-config", "rules.domxss.browserid=firefox-headless")
+}
+
+// withZAPBrowserConfig raises activeScan's per-rule and total minute budgets
+// in the freshly constructed Automation Framework plan so browser-driven DOM
+// XSS (40026) is not truncated at the default 5-minute rule limit (ADR 0106).
+func withZAPBrowserConfig(c map[string]any) {
+	jobs, _ := c["jobs"].([]any)
+	for _, j := range jobs {
+		jm, _ := j.(map[string]any)
+		if jm["type"] != "activeScan" {
+			continue
+		}
+		p, _ := jm["parameters"].(map[string]any)
+		if p == nil {
+			p = map[string]any{}
+			jm["parameters"] = p
+		}
+		p["maxRuleDurationInMins"] = ZAPBrowserRuleMins
+		p["maxScanDurationInMins"] = ZAPBrowserScanMins
+	}
+}
+
+// withZAPBrowserEnv returns a fresh environment map for zap-active when
+// --zap-browser is set. Rootless Podman's seccomp allows CLONE_NEWUSER inside
+// a --cap-drop ALL no-new-privileges container, causing Firefox's inner nested
+// namespace/process sandboxes to crash child processes; SiegeKit's outer OCI
+// container sandbox (target-only relay, read-only rootfs, no-new-privileges,
+// noexec /dev/shm, cgroup caps) isolates the entire browser (ADR 0106).
+func withZAPBrowserEnv(base map[string]string) map[string]string {
+	out := make(map[string]string, len(base)+7)
+	maps.Copy(out, base)
+	out["MOZ_ASSUME_USER_NS"] = "0"
+	out["MOZ_DISABLE_CONTENT_SANDBOX"] = "1"
+	out["MOZ_DISABLE_GMP_SANDBOX"] = "1"
+	out["MOZ_DISABLE_RDD_SANDBOX"] = "1"
+	out["MOZ_DISABLE_SOCKET_PROCESS_SANDBOX"] = "1"
+	out["MOZ_DISABLE_UTILITY_SANDBOX"] = "1"
+	out["MOZ_CRASHREPORTER_DISABLE"] = "1"
+	return out
 }
 
 // substituteURL replaces placeholders for an active run. The manifest

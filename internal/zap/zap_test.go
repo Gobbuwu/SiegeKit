@@ -216,4 +216,72 @@ func TestReadStatusRulesAndBodyCaps(t *testing.T) {
 			t.Fatalf("overflowing/fractional float accepted: %+v", st)
 		}
 	})
+
+	t.Run("DOMXSSRan requires positive started without skipped", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			stats string
+			want  bool
+		}{
+			{"ran", `{"statistics":{"stats.ascan.started":1,"stats.ascan.40026.started":1},"afPlanErrors":[]}`, true},
+			{"skipped", `{"statistics":{"stats.ascan.started":1,"stats.ascan.40026.started":1,"stats.ascan.40026.skipped":1},"afPlanErrors":[]}`, false},
+			{"ascan not started", `{"statistics":{"stats.ascan.started":0,"stats.ascan.40026.started":1},"afPlanErrors":[]}`, false},
+			{"ascan absent", `{"statistics":{"stats.ascan.40026.started":1},"afPlanErrors":[]}`, false},
+			{"40026 absent", `{"statistics":{"stats.ascan.started":1},"afPlanErrors":[]}`, false},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				st, err := ReadStatus(strings.NewReader(tc.stats), nil, limits)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if st.DOMXSSRan != tc.want {
+					t.Errorf("DOMXSSRan = %v, want %v", st.DOMXSSRan, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("skipped rule at maxRuleDurationInMins reports rule-limit reason and keeps DOMXSSRan false", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			ruleMins   int
+			timeMs     int64
+			wantReason string
+		}{
+			{"hit 15m rule cap", 15, 900500, "stopped at 15-minute rule limit"},
+			{"within 1s clock slack of 15m cap", 15, 899000, "stopped at 15-minute rule limit"},
+			{"startup browser failure stays skipped", 15, 1200, "skipped"},
+			{"zero RuleMins stays skipped", 0, 900500, "skipped"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				m := map[string]int64{
+					"stats.ascan.started":       1,
+					"stats.ascan.40026.skipped": 1,
+					"stats.ascan.40026.time":    tc.timeMs,
+				}
+				for id := range defaultActiveRules {
+					m[fmt.Sprintf("stats.ascan.%d.started", id)] = 1
+				}
+				raw, err := json.Marshal(map[string]any{"statistics": m, "afPlanErrors": []string{}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				lim := limits
+				lim.RuleMins = tc.ruleMins
+				st, err := ReadStatus(bytes.NewReader(raw), nil, lim)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := []SkippedRule{{ID: 40026, Name: "Cross Site Scripting (DOM Based)", Reason: tc.wantReason}}
+				if !slices.Equal(st.SkippedRules, want) {
+					t.Fatalf("SkippedRules = %+v, want %+v", st.SkippedRules, want)
+				}
+				if st.DOMXSSRan {
+					t.Errorf("DOMXSSRan = true when 40026 was skipped (%s), want false", tc.wantReason)
+				}
+			})
+		}
+	})
 }
