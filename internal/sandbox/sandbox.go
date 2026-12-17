@@ -15,6 +15,8 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -145,6 +147,10 @@ type Spec struct {
 	// Egress is how an "egress" run reaches the internet through a proxy
 	// or TLS inspection (ADR 0066).
 	Egress Egress
+	// AllowedHosts restricts an "egress" data-update container on Linux to
+	// HTTPS (port 443) connections to these exact DNS hosts via --network none
+	// and SiegeKit's host allowlist proxy (ADR 0107).
+	AllowedHosts []string
 }
 
 // Egress is the person's proxy and extra CA certificate for the containers
@@ -372,6 +378,22 @@ func (s *Spec) validate() error {
 	if s.Egress != (Egress{}) && s.Network != "egress" {
 		return errors.New("a proxy or extra CA file is only for egress runs")
 	}
+	if len(s.AllowedHosts) > 0 {
+		if s.Network != "egress" || !s.DataWritable {
+			return errors.New("allowed hosts are only for egress data updates")
+		}
+		if len(s.AllowedHosts) > 16 {
+			return errors.New("allowed hosts has more than 16 entries")
+		}
+		for i, h := range s.AllowedHosts {
+			if err := CheckAllowedHost(h); err != nil {
+				return err
+			}
+			if slices.Index(s.AllowedHosts, h) != i {
+				return fmt.Errorf("allowed host %q is duplicated", h)
+			}
+		}
+	}
 	if s.Egress.CAFile != "" {
 		if err := checkMountFile("CA file", s.Egress.CAFile); err != nil {
 			return err
@@ -510,9 +532,28 @@ func (s *Spec) EngineArgs(name string, uid, gid int) ([]string, error) {
 		// Images are pulled only after the user agrees (ADR 0016).
 		"--pull", "never",
 	}
-	// "egress" uses the engine's default network, so no flag is passed.
+	// "egress" uses the engine's default network unless restricted by
+	// AllowedHosts on Linux, which runs --network none behind the waiter's
+	// loopback relay and SiegeKit's host allowlist proxy (ADR 0107).
 	switch s.Network {
 	case "egress":
+		if len(s.AllowedHosts) > 0 && goos == "linux" {
+			proxy := "http://127.0.0.1:" + strconv.Itoa(RelayPort)
+			args = append(args, "--network", "none")
+			for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
+				args = append(args, "--env", k+"="+proxy)
+			}
+			args = append(args, "--env", "NO_PROXY=", "--env", "no_proxy=")
+			if s.Egress.CAFile != "" {
+				args = append(args, "--mount", "type=bind,source="+s.Egress.CAFile+",target="+CAMount+",readonly")
+				for _, k := range []string{"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"} {
+					args = append(args, "--env", k+"="+CAMount)
+				}
+			}
+			break
+		}
+		// shortcut: darwin containers run in a Linux VM that cannot connect to
+		// host AF_UNIX sockets; upgrade with the M4 darwin VM relay (Step 4.1).
 		if p := s.Egress.Proxy; p != "" {
 			for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
 				args = append(args, "--env", k+"="+p)
@@ -640,7 +681,61 @@ func (e *Engine) Run(ctx context.Context, s Spec) (*Result, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(wdir)
-	if args, err = withWaiter(args, s, entry, wdir); err != nil {
+	var relayDir string
+	var ap *allowlistProxy
+	var apServed chan struct{}
+	var apServeErr error
+	if len(s.AllowedHosts) > 0 && goos == "linux" {
+		var err error
+		ap, err = newAllowlistProxy(allowlistConfig{
+			hosts:       s.AllowedHosts,
+			egress:      s.Egress,
+			lookupIP:    allowlistLookup,
+			dialContext: allowlistDial,
+		})
+		if err != nil {
+			return nil, err
+		}
+		outer, err := MkdirTemp("", "sk-up-")
+		if err != nil {
+			return nil, err
+		}
+		defer os.RemoveAll(outer)
+		// Keep outer 0700 so other local users on a shared host cannot reach
+		// the 0666 Unix socket; mount only the 0711 child directory into the
+		// container (matching installWaiter).
+		relayDir = filepath.Join(outer, "r")
+		if err := os.Mkdir(relayDir, 0o711); err != nil { // #nosec G301 -- traverse only, for the container user; outer is 0700
+			return nil, err
+		}
+		if err := os.Chmod(relayDir, 0o711); err != nil { // #nosec G302 -- traverse only, for the container user; outer is 0700
+			return nil, err
+		}
+		sock := filepath.Join(relayDir, RelaySocket)
+		if len(sock) > 100 {
+			return nil, fmt.Errorf("update proxy socket path %s is too long", sock)
+		}
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.Chmod(sock, 0o666); err != nil { // #nosec G302 -- container user connects; parent dir is 0711
+			_ = ln.Close()
+			return nil, err
+		}
+		apServed = make(chan struct{})
+		go func() {
+			defer close(apServed)
+			if err := ap.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				apServeErr = err
+			}
+		}()
+		defer func() {
+			_ = ap.Close()
+			<-apServed
+		}()
+	}
+	if args, err = withWaiter(args, s, entry, wdir, relayDir); err != nil {
 		return nil, err
 	}
 	args = e.sameOnEveryEngine(args)
@@ -692,6 +787,16 @@ func (e *Engine) Run(ctx context.Context, s Spec) (*Result, error) {
 	}
 	start := time.Now()
 	runErr := cmd.Run()
+	if ap != nil {
+		_ = ap.Close()
+		<-apServed
+		if apServeErr != nil {
+			_, _ = fmt.Fprintf(&stderr, "\nSiegeKit update egress proxy error: %s\n", clipRefusal(apServeErr.Error()))
+		}
+		if refused := ap.RefusedTo(); len(refused) > 0 {
+			_, _ = fmt.Fprintf(&stderr, "\nSiegeKit update egress proxy refused: %s\n", strings.Join(refused, ", "))
+		}
+	}
 	res := &Result{Duration: time.Since(start), Stderr: stderr.String()}
 
 	if runCtx.Err() == context.DeadlineExceeded {
@@ -821,10 +926,17 @@ func installWaiter(parent string) (string, error) {
 
 // withWaiter changes engine arguments made by EngineArgs so the waiter in
 // dir runs first and starts entry (the image's entrypoint, or the spec's)
-// with the spec's arguments, as the engine itself would have.
-func withWaiter(args []string, s Spec, entry []string, dir string) ([]string, error) {
+// with the spec's arguments, as the engine itself would have. When relayDir is
+// non-empty, it also bind-mounts relayDir read-only at relayMount and passes
+// --relay to the waiter so it forwards 127.0.0.1:RelayPort to RelaySocket.
+func withWaiter(args []string, s Spec, entry []string, dir, relayDir string) ([]string, error) {
 	if err := checkMountPath(dir); err != nil {
 		return nil, fmt.Errorf("waiter directory: %w", err)
+	}
+	if relayDir != "" {
+		if err := checkMountPath(relayDir); err != nil {
+			return nil, fmt.Errorf("relay directory: %w", err)
+		}
 	}
 	img := len(args) - len(s.Args) - 1
 	if img < 0 || args[img] != s.Image {
@@ -838,12 +950,18 @@ func withWaiter(args []string, s Spec, entry []string, dir string) ([]string, er
 		}
 		out = append(out, args[i])
 	}
+	if relayDir != "" {
+		out = append(out, "--mount", "type=bind,source="+relayDir+",target="+relayMount+",readonly")
+	}
 	out = append(out,
 		"--mount", "type=bind,source="+dir+",target="+WaiterMount+",readonly",
 		"--entrypoint", WaiterMount+"/"+waiterFile,
 		s.Image)
 	if s.OpenDataOnly {
 		return append(out, "--open-data-only="+s.DataMount, OutMount+"/"+StatusFile), nil
+	}
+	if relayDir != "" {
+		out = append(out, fmt.Sprintf("--relay=127.0.0.1:%d,%s/%s", RelayPort, relayMount, RelaySocket))
 	}
 	if s.DataWritable && s.DataMount != "" && s.Entrypoint == "" {
 		// Plugin data updates may create subdirectories (e.g. osv-scalibr 0750,
@@ -1583,6 +1701,22 @@ var reEntrypoint = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 // GoProxy is the only module proxy a tool may be pointed at: Go's own
 // (ADR 0066). GOPROXY=off is allowed too.
 const GoProxy = "https://proxy.golang.org"
+
+// reAllowedHost matches an exact lowercase DNS host name (no wildcards, ports,
+// schemes, single-label names, or numeric IPv4 literals).
+var reAllowedHost = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
+
+// CheckAllowedHost validates one host in manifest data.allowedHosts or
+// Spec.AllowedHosts (ADR 0107).
+func CheckAllowedHost(h string) error {
+	if len(h) > 253 || !reAllowedHost.MatchString(h) {
+		return fmt.Errorf("allowed host %q must be a lowercase DNS host name with no port, wildcard or IP literal", h)
+	}
+	if strings.HasSuffix(h, ".local") || strings.HasSuffix(h, ".localhost") {
+		return fmt.Errorf("allowed host %q must not name a local domain", h)
+	}
+	return nil
+}
 
 // CheckProxy checks a proxy URL for Egress: http or https, a host, no user
 // name or password (it would sit in the container's environment, ADR

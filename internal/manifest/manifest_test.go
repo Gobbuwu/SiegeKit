@@ -212,6 +212,70 @@ func TestRejections(t *testing.T) {
 			d["maxAgeDays"] = 0
 			m["data"] = d
 		},
+		"data missing allowedHosts": func(m map[string]any) {
+			d := dataSection("/tmp/db")
+			delete(d, "allowedHosts")
+			m["data"] = d
+		},
+		"data empty allowedHosts": func(m map[string]any) {
+			d := dataSection("/tmp/db")
+			d["allowedHosts"] = []string{}
+			m["data"] = d
+		},
+		"data duplicate allowedHosts": func(m map[string]any) {
+			d := dataSection("/tmp/db")
+			d["allowedHosts"] = []string{"db.example.com", "db.example.com"}
+			m["data"] = d
+		},
+		"data uppercase allowedHost": func(m map[string]any) {
+			d := dataSection("/tmp/db")
+			d["allowedHosts"] = []string{"DB.example.com"}
+			m["data"] = d
+		},
+		"data wildcard allowedHost": func(m map[string]any) {
+			d := dataSection("/tmp/db")
+			d["allowedHosts"] = []string{"*.example.com"}
+			m["data"] = d
+		},
+		"data allowedHost with port": func(m map[string]any) {
+			d := dataSection("/tmp/db")
+			d["allowedHosts"] = []string{"db.example.com:443"}
+			m["data"] = d
+		},
+		"data allowedHost with scheme": func(m map[string]any) {
+			d := dataSection("/tmp/db")
+			d["allowedHosts"] = []string{"https://db.example.com"}
+			m["data"] = d
+		},
+		"data allowedHost IPv4 literal": func(m map[string]any) {
+			d := dataSection("/tmp/db")
+			d["allowedHosts"] = []string{"1.2.3.4"}
+			m["data"] = d
+		},
+		"data allowedHost localhost": func(m map[string]any) {
+			d := dataSection("/tmp/db")
+			d["allowedHosts"] = []string{"localhost"}
+			m["data"] = d
+		},
+		"data allowedHost .local": func(m map[string]any) {
+			d := dataSection("/tmp/db")
+			d["allowedHosts"] = []string{"db.local"}
+			m["data"] = d
+		},
+		"data allowedHost .localhost": func(m map[string]any) {
+			d := dataSection("/tmp/db")
+			d["allowedHosts"] = []string{"db.localhost"}
+			m["data"] = d
+		},
+		"data too many allowedHosts": func(m map[string]any) {
+			d := dataSection("/tmp/db")
+			hosts := make([]string, 17)
+			for i := range hosts {
+				hosts[i] = string(rune('a'+i)) + ".example.com"
+			}
+			d["allowedHosts"] = hosts
+			m["data"] = d
+		},
 		"unknown nested field": func(m map[string]any) {
 			m["run"].(map[string]any)["shell"] = "/bin/sh"
 		},
@@ -381,7 +445,12 @@ func FuzzParse(f *testing.F) {
 }
 
 func dataSection(mount string) map[string]any {
-	return map[string]any{"mount": mount, "updateArgs": []string{"update", "--dir", "{data}"}, "maxAgeDays": 7}
+	return map[string]any{
+		"mount":        mount,
+		"updateArgs":   []string{"update", "--dir", "{data}"},
+		"maxAgeDays":   7,
+		"allowedHosts": []string{"db.example.com"},
+	}
 }
 
 func TestAcceptsDataSection(t *testing.T) {
@@ -564,7 +633,7 @@ func TestGoModulesRules(t *testing.T) {
 	}{
 		{"url target", func(m map[string]any) { m["targets"] = []string{"repo", "url"} }, "run.goModules is only for passive plugins whose only target is repo"},
 		{"data section", func(m map[string]any) {
-			m["data"] = map[string]any{"mount": "/tmp/x", "updateArgs": []string{"u"}, "maxAgeDays": 7}
+			m["data"] = map[string]any{"mount": "/tmp/x", "updateArgs": []string{"u"}, "maxAgeDays": 7, "allowedHosts": []string{"db.example.com"}}
 		}, "run.goModules is only for passive plugins whose only target is repo, with no data section"},
 		{"env sets GOCACHE", func(m map[string]any) { m["run"].(map[string]any)["env"].(map[string]any)["GOCACHE"] = "/tmp/c" }, "must not set GOCACHE"},
 		{"env sets GOFLAGS", func(m map[string]any) { m["run"].(map[string]any)["env"].(map[string]any)["GOFLAGS"] = "-mod=mod" }, "must not set GOFLAGS"},

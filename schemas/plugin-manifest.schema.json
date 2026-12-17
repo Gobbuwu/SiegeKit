@@ -387,9 +387,10 @@
       "required": [
         "mount",
         "updateArgs",
-        "maxAgeDays"
+        "maxAgeDays",
+        "allowedHosts"
       ],
-      "description": "Data the tool needs but does not ship, such as a vulnerability database. 'siegekit update' downloads it in a separate container that has network access but no target (ADR 0014). Scans mount it read-only.",
+      "description": "Data the tool needs but does not ship, such as a vulnerability database. 'siegekit update' downloads it in a separate container restricted to allowedHosts on Linux and with no target (ADR 0014, ADR 0107). Scans mount it read-only.",
       "properties": {
         "mount": {
           "type": "string",
@@ -410,6 +411,21 @@
           "minimum": 1,
           "maximum": 90,
           "description": "Reports warn when the data is older than this."
+        },
+        "allowedHosts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 253,
+            "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$",
+            "not": {
+              "pattern": "\\.(local|localhost)$"
+            }
+          },
+          "description": "Exact lowercase HTTPS (port 443) publisher host names the update container may contact (ADR 0107)."
         }
       }
     },

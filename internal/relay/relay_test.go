@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -118,5 +119,55 @@ func TestMainArgs(t *testing.T) {
 	go io.Copy(io.Discard, pr)
 	if code := <-done; code != 0 || err != nil || !strings.HasPrefix(line, "listening on 127.0.0.1:") {
 		t.Errorf("Main exit %d, first line %q (%v), stderr %q", code, line, err, errb.String())
+	}
+}
+
+func TestServeStopsOnCancelWithHalfClosedUpstream(t *testing.T) {
+	dir, err := os.MkdirTemp("", "sk-relay-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "hold.sock")
+	ul, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ul.Close()
+	release := make(chan struct{})
+	defer close(release)
+	go func() {
+		c, err := ul.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		_, _ = io.Copy(io.Discard, c) // wait for client EOF, then hold write side open
+		<-release
+	}()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, l, sock) }()
+
+	c, err := net.Dial("tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(c, "hi")
+	_ = c.Close()
+	// Give pipe(up, c) a moment to observe client EOF and enter the wait for the other direction.
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Serve returned %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve deadlocked waiting on half-closed upstream after cancel")
 	}
 }

@@ -7,7 +7,10 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"net"
+	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1116,6 +1119,233 @@ func TestEgressSpec(t *testing.T) {
 	}
 	if strings.Contains(joined, "--network") {
 		t.Errorf("egress uses the engine's default network: %s", joined)
+	}
+}
+
+func TestAllowedHostsSpec(t *testing.T) {
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	prev := goos
+	goos = "linux"
+	t.Cleanup(func() { goos = prev })
+
+	s := Spec{
+		Image: testImage, Args: []string{"db", "update"}, OutDir: t.TempDir(), Network: "egress",
+		DataDir: t.TempDir(), DataMount: "/data/grype", DataWritable: true,
+		AllowedHosts: []string{"grype.anchore.io"},
+		CPUs:         1, MemoryMiB: 128, Timeout: time.Minute,
+		Egress: Egress{CAFile: ca, Proxy: "http://corp.example:3128"},
+	}
+	args, err := s.EngineArgs("n", 1000, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"--network none",
+		"--env HTTP_PROXY=http://127.0.0.1:8080",
+		"--env HTTPS_PROXY=http://127.0.0.1:8080",
+		"--env http_proxy=http://127.0.0.1:8080",
+		"--env https_proxy=http://127.0.0.1:8080",
+		"--env NO_PROXY=",
+		"--env no_proxy=",
+		"source=" + ca + ",target=" + CAMount + ",readonly",
+		"--env SSL_CERT_FILE=" + CAMount,
+		"--env REQUESTS_CA_BUNDLE=" + CAMount,
+		"--env CURL_CA_BUNDLE=" + CAMount,
+		"--env NODE_EXTRA_CA_CERTS=" + CAMount,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("linux AllowedHosts missing %q in %s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "corp.example:3128") {
+		t.Errorf("container env must not expose upstream proxy directly: %s", joined)
+	}
+
+	// On darwin, until M4 adds the VM relay, AllowedHosts keeps default egress.
+	goos = "darwin"
+	dargs, err := s.EngineArgs("n", 1000, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	djoined := strings.Join(dargs, " ")
+	if strings.Contains(djoined, "--network none") || !strings.Contains(djoined, "HTTPS_PROXY=http://corp.example:3128") {
+		t.Errorf("darwin AllowedHosts fallback unexpected: %s", djoined)
+	}
+	goos = "linux"
+
+	// Validation rejections.
+	for name, mutate := range map[string]func(*Spec){
+		"allowedHosts on none": func(x *Spec) { x.Network = "none"; x.DataWritable = false; x.Egress = Egress{} },
+		"allowedHosts on target-only": func(x *Spec) {
+			x.Network = "target-only"
+			x.Relay = "siegekit-relay-0123456789abcdef"
+			x.DataWritable = false
+			x.Egress = Egress{}
+		},
+		"invalid host":   func(x *Spec) { x.AllowedHosts = []string{"*.anchore.io"} },
+		"duplicate host": func(x *Spec) { x.AllowedHosts = []string{"grype.anchore.io", "grype.anchore.io"} },
+		"too many hosts": func(x *Spec) {
+			x.AllowedHosts = make([]string, 17)
+			for i := range x.AllowedHosts {
+				x.AllowedHosts[i] = string(rune('a'+i)) + ".example.com"
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bad := s
+			bad.AllowedHosts = append([]string(nil), s.AllowedHosts...)
+			mutate(&bad)
+			if _, err := bad.EngineArgs("n", 1000, 1000); err == nil {
+				t.Errorf("%s: expected rejection", name)
+			}
+		})
+	}
+}
+
+func TestContainerUpdateAllowlist(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("update allowlist proxy runs on Linux only until M4 (ADR 0107)")
+	}
+	e := engine(t)
+	srv, _, caFile := makeTestTLSServer(t, "allowed.example", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "db-ok")
+	}))
+	prevLookup, prevDial := allowlistLookup, allowlistDial
+	allowlistLookup = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	allowlistDial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != "93.184.216.34:443" {
+			return nil, errors.New("unexpected addr: " + addr)
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, srv.Listener.Addr().String())
+	}
+	t.Cleanup(func() { allowlistLookup, allowlistDial = prevLookup, prevDial })
+
+	parent := t.TempDir()
+	if err := os.Chmod(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outDir := filepath.Join(parent, "out")
+	dataDir := filepath.Join(parent, "data")
+	if err := os.Mkdir(outDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Build a static Linux Go probe so the container exercises Go's real
+	// HTTPS_PROXY + SSL_CERT_FILE + TLS SNI behavior (matching Trivy,
+	// OSV-Scanner and Grype) inside a --network none container.
+	probeSrc := `package main
+import (
+	"bufio"
+	"crypto/tls"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"time"
+)
+func main() {
+	if c, err := net.DialTimeout("tcp", "1.1.1.1:443", 2*time.Second); err == nil {
+		_ = c.Close()
+		fmt.Fprintln(os.Stderr, "DIRECT_NET_REACHABLE")
+		os.Exit(11)
+	}
+	resp, err := http.Get("https://allowed.example/db")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ALLOWED_FAILED: %v\n", err)
+		os.Exit(12)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 || string(b) != "db-ok" {
+		fmt.Fprintf(os.Stderr, "ALLOWED_BAD: %d %q\n", resp.StatusCode, b)
+		os.Exit(13)
+	}
+	if err := os.WriteFile("/data/db/ok.txt", b, 0o644); err != nil {
+		fmt.Fprintf(os.Stderr, "WRITE_FAILED: %v\n", err)
+		os.Exit(14)
+	}
+	if r, err := http.Get("https://blocked.example/db"); err == nil {
+		_ = r.Body.Close()
+		fmt.Fprintln(os.Stderr, "BLOCKED_HOST_REACHABLE")
+		os.Exit(15)
+	}
+	if r, err := http.Get("http://allowed.example/db"); err == nil {
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusForbidden {
+			fmt.Fprintf(os.Stderr, "PLAIN_HTTP_STATUS: %d\n", r.StatusCode)
+			os.Exit(16)
+		}
+	}
+	// SNI mismatch probe: CONNECT allowed.example:443 then send SNI evil.example.
+	c, err := net.DialTimeout("tcp", "127.0.0.1:8080", 3*time.Second)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "RELAY_DIAL: %v\n", err)
+		os.Exit(17)
+	}
+	defer c.Close()
+	_, _ = io.WriteString(c, "CONNECT allowed.example:443 HTTP/1.1\r\nHost: allowed.example:443\r\n\r\n")
+	if r, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect}); err != nil || r.StatusCode != 200 {
+		fmt.Fprintf(os.Stderr, "CONNECT_SETUP: %v %v\n", r, err)
+		os.Exit(18)
+	}
+	if err := tls.Client(c, &tls.Config{ServerName: "evil.example", InsecureSkipVerify: true}).Handshake(); err == nil {
+		fmt.Fprintln(os.Stderr, "SNI_MISMATCH_REACHABLE")
+		os.Exit(19)
+	}
+}
+`
+	probeDir := filepath.Join(parent, "probe")
+	if err := os.Mkdir(probeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	srcDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcDir, "go.mod"), []byte("module probe\ngo 1.24\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srcDir, "main.go"), []byte(probeSrc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	probeBin := filepath.Join(probeDir, "probe")
+	build := exec.Command("go", "build", "-o", probeBin, ".")
+	build.Dir = srcDir
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH)
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build probe: %v\n%s", err, out)
+	}
+	if err := os.Chmod(probeBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := Spec{
+		Image: testImage, Entrypoint: "sh", Args: []string{"-c", "/siegekit/files/probe/probe"},
+		OutDir: outDir, Network: "egress", Egress: Egress{CAFile: caFile},
+		AllowedHosts: []string{"allowed.example"},
+		Files:        []FileMount{{Host: probeDir, Mount: FilesMount + "/probe"}},
+		DataDir:      dataDir, DataMount: "/data/db", DataWritable: true,
+		CPUs: 1, MemoryMiB: 128, Timeout: 60 * time.Second,
+	}
+	res, err := e.Run(context.Background(), s)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Status != Completed || res.ExitCode != 0 {
+		t.Fatalf("status=%s exit=%d stderr=%q", res.Status, res.ExitCode, res.Stderr)
+	}
+	if b, err := os.ReadFile(filepath.Join(dataDir, "ok.txt")); err != nil || string(b) != "db-ok" {
+		t.Fatalf("downloaded file = %q (%v), want db-ok", b, err)
+	}
+	for _, want := range []string{"SiegeKit update egress proxy refused:", "CONNECT blocked.example:443", "GET http://allowed.example", "SNI evil.example"} {
+		if !strings.Contains(res.Stderr, want) {
+			t.Errorf("expected %q in stderr, got %q", want, res.Stderr)
+		}
 	}
 }
 

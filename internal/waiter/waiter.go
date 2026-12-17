@@ -18,11 +18,13 @@ package waiter
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -34,6 +36,8 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Gobbuwu/SiegeKit/internal/relay"
 )
 
 // StatusVersion is the version of the status file's format.
@@ -104,13 +108,18 @@ func Main(args []string) int {
 		}
 		return runOpenDataOnly(dir, args[1])
 	}
+	var relaySpec string
+	if len(args) >= 1 && strings.HasPrefix(args[0], "--relay=") {
+		relaySpec = strings.TrimPrefix(args[0], "--relay=")
+		args = args[1:]
+	}
 	var openData string
 	if len(args) >= 1 && strings.HasPrefix(args[0], "--open-data=") {
 		openData = strings.TrimPrefix(args[0], "--open-data=")
 		args = args[1:]
 	}
 	if len(args) < 2 || args[0] == "" || args[1] == "" {
-		fmt.Fprintln(os.Stderr, "siegekit-waiter: usage: siegekit-waiter [--open-data=DIR] STATUS-FILE PROGRAM [ARG...]")
+		fmt.Fprintln(os.Stderr, "siegekit-waiter: usage: siegekit-waiter [--relay=127.0.0.1:PORT,SOCKET] [--open-data=DIR] STATUS-FILE PROGRAM [ARG...]")
 		return 127
 	}
 	statusPath, argv := args[0], args[1:]
@@ -118,6 +127,16 @@ func Main(args []string) int {
 	// one processor keeps them few. The tool is not affected: GOMAXPROCS
 	// is not set in its environment.
 	runtime.GOMAXPROCS(1)
+	var stopRelay func()
+	if relaySpec != "" {
+		var err error
+		_, stopRelay, err = startRelay(relaySpec)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "siegekit-waiter: %v\n", err)
+			return 127
+		}
+		defer stopRelay()
+	}
 	cg := findCgroup()
 	st := Status{Version: StatusVersion, Cgroup: cg.version}
 	if cg.err != nil {
@@ -163,6 +182,9 @@ func Main(args []string) int {
 		}()
 	}
 	st.Exit, st.Signal = reap(proc.Pid)
+	if stopRelay != nil {
+		stopRelay()
+	}
 	close(stop)
 	wg.Wait()
 	if cg.err == nil {
@@ -181,6 +203,43 @@ func Main(args []string) int {
 }
 
 const maxOpenDataError = 2048
+
+// startRelay parses "127.0.0.1:PORT,SOCKET", opens the loopback TCP listener
+// before the tool starts, and forwards accepted connections to the Unix socket
+// using internal/relay until the returned stop function is called (ADR 0107).
+func startRelay(spec string) (string, func(), error) {
+	listenAddr, sockPath, ok := strings.Cut(spec, ",")
+	if !ok || sockPath == "" {
+		return "", nil, fmt.Errorf("relay %q must be 127.0.0.1:PORT,SOCKET", spec)
+	}
+	host, portStr, err := net.SplitHostPort(listenAddr)
+	if err != nil || host != "127.0.0.1" {
+		return "", nil, fmt.Errorf("relay listen address %q must be 127.0.0.1:PORT", listenAddr)
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 0 || port > 65535 {
+		return "", nil, fmt.Errorf("relay port %q is invalid", portStr)
+	}
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return "", nil, fmt.Errorf("relay listen %s: %w", listenAddr, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = relay.Serve(ctx, ln, sockPath)
+	}()
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			cancel()
+			_ = ln.Close()
+			<-done
+		})
+	}
+	return ln.Addr().String(), stop, nil
+}
 
 func clipOpenDataError(err error) string {
 	msg := strings.ToValidUTF8(err.Error(), "\uFFFD")

@@ -122,7 +122,7 @@ func TestEgressReachesOnlyNetworkContainers(t *testing.T) {
 		t.Fatalf("update specs %+v", specs)
 	}
 	for _, s := range specs {
-		if s.Network != "egress" || s.Egress != want || s.TargetDir != "" {
+		if s.Network != "egress" || s.Egress != want || s.TargetDir != "" || len(s.AllowedHosts) == 0 {
 			t.Fatalf("update spec %+v", s)
 		}
 	}
@@ -142,7 +142,7 @@ func TestEgressReachesOnlyNetworkContainers(t *testing.T) {
 		switch {
 		case s.Network == "egress":
 			download++
-			if s.Egress != want || s.Entrypoint != "go" || s.TargetDir != "" {
+			if s.Egress != want || s.Entrypoint != "go" || s.TargetDir != "" || len(s.AllowedHosts) != 0 {
 				t.Errorf("download spec %+v", s)
 			}
 		case s.Egress != (sandbox.Egress{}):

@@ -118,9 +118,10 @@ type RepoIgnores struct {
 // Data is downloadable data the tool needs, such as a vulnerability
 // database (ADR 0014).
 type Data struct {
-	Mount      string   `json:"mount"`      // path inside the container
-	UpdateArgs []string `json:"updateArgs"` // arguments for the update run
-	MaxAgeDays int      `json:"maxAgeDays"` // warn when older
+	Mount        string   `json:"mount"`        // path inside the container
+	UpdateArgs   []string `json:"updateArgs"`   // arguments for the update run
+	MaxAgeDays   int      `json:"maxAgeDays"`   // warn when older
+	AllowedHosts []string `json:"allowedHosts"` // exact HTTPS hosts update may contact (ADR 0107)
 }
 
 // Tool is the upstream tool a plugin runs.
@@ -386,6 +387,18 @@ func (m *Manifest) Validate() error {
 		}
 		if m.Data.MaxAgeDays < 1 || m.Data.MaxAgeDays > 90 {
 			add("data.maxAgeDays must be 1 to 90")
+		}
+		if len(m.Data.AllowedHosts) == 0 {
+			add("data.allowedHosts must list at least one host")
+		} else if len(m.Data.AllowedHosts) > 16 {
+			add("data.allowedHosts has more than 16 entries")
+		}
+		for i, h := range m.Data.AllowedHosts {
+			if err := sandbox.CheckAllowedHost(h); err != nil {
+				add("data.allowedHosts[%d]: %v", i, err)
+			} else if slices.Index(m.Data.AllowedHosts, h) != i {
+				add("data.allowedHosts[%d] %q is duplicated", i, h)
+			}
 		}
 	} else if m.Run != nil {
 		for i, a := range m.Run.Args {

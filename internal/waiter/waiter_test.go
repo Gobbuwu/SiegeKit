@@ -3,6 +3,8 @@ package waiter
 import (
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -197,6 +199,70 @@ func TestMainOpenDataOnly(t *testing.T) {
 		if code := Main(bad); code != 127 {
 			t.Errorf("Main(%q) = %d, want 127", bad, code)
 		}
+	}
+}
+
+func TestWaiterRelayLoopbackToUnixSocket(t *testing.T) {
+	// Use a short directory under os.TempDir so the Unix socket path stays well
+	// under UNIX_PATH_MAX on macOS and Linux runners.
+	dir, err := os.MkdirTemp("", "sk-waiter-relay-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	sock := filepath.Join(dir, "proxy.sock")
+	ul, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ul.Close()
+	go func() {
+		for {
+			c, err := ul.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_, _ = io.Copy(c, c)
+			}()
+		}
+	}()
+	addr, stop, err := startRelay("127.0.0.1:0," + sock)
+	if err != nil {
+		t.Fatalf("startRelay: %v", err)
+	}
+	defer stop()
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("dial relay %s: %v", addr, err)
+	}
+	defer conn.Close()
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+	}
+	got, err := io.ReadAll(conn)
+	if err != nil || string(got) != "ping" {
+		t.Fatalf("echo = %q (%v), want ping", got, err)
+	}
+
+	for _, bad := range []string{
+		"",
+		"127.0.0.1:8080",
+		"0.0.0.0:8080," + sock,
+		"localhost:8080," + sock,
+		"127.0.0.1:8080,",
+		"127.0.0.1:notaport," + sock,
+	} {
+		if _, _, err := startRelay(bad); err == nil {
+			t.Errorf("startRelay(%q) succeeded, want error", bad)
+		}
+	}
+	if code := Main([]string{"--relay=0.0.0.0:8080," + sock, filepath.Join(t.TempDir(), "s"), "true"}); code != 127 {
+		t.Errorf("Main bad --relay = %d, want 127", code)
 	}
 }
 

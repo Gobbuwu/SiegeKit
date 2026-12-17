@@ -63,7 +63,12 @@
       "--download-db-only",
       "--no-progress"
     ],
-    "maxAgeDays": 7
+    "maxAgeDays": 7,
+    "allowedHosts": [
+      "ghcr.io",
+      "mirror.gcr.io",
+      "pkg-containers.githubusercontent.com"
+    ]
   },
   "output": {
     "format": "json",

@@ -49,7 +49,10 @@
       "--db",
       "{data}"
     ],
-    "maxAgeDays": 7
+    "maxAgeDays": 7,
+    "allowedHosts": [
+      "db.example.invalid"
+    ]
   },
   "output": {
     "format": "sarif",
