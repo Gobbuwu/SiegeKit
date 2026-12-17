@@ -109,6 +109,7 @@ type DurationLimits struct {
 	SpiderMins      int
 	PassiveWaitMins int
 	ActiveScanMins  int
+	RuleMins        int
 }
 
 // Status holds the early-stop, plan-error, and rule-skip signals extracted
@@ -192,10 +193,18 @@ func ReadStatus(statsReader, outReader io.Reader, limits DurationLimits) (Status
 		}
 		if n, ok := parseInt64(raw); ok && n > 0 {
 			skippedIDs[id] = true
+			reason := "skipped"
+			if limits.RuleMins > 0 {
+				if traw, ok := doc.Statistics[fmt.Sprintf("stats.ascan.%d.time", id)]; ok {
+					if tms, ok := parseInt64(traw); ok && tms >= int64(limits.RuleMins)*60_000-1000 {
+						reason = fmt.Sprintf("stopped at %d-minute rule limit", limits.RuleMins)
+					}
+				}
+			}
 			st.SkippedRules = append(st.SkippedRules, SkippedRule{
 				ID:     id,
 				Name:   defaultActiveRules[id],
-				Reason: "skipped",
+				Reason: reason,
 			})
 		}
 	}

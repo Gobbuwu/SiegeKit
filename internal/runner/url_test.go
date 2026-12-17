@@ -771,8 +771,12 @@ func TestRunURLZAPBrowserSandboxIsolation(t *testing.T) {
 					st = zapStats
 				}
 				write(t, s.OutDir, "zap-stats.json", st)
-				if m.ID == "zap-active" && zapOut != "" {
-					write(t, s.OutDir, m.Output.StdoutFile, zapOut)
+				if m.Output.StdoutFile != "" {
+					out := "Job activeScan finished, time taken: 00:01:00\n"
+					if m.ID == "zap-active" && zapOut != "" {
+						out = zapOut
+					}
+					write(t, s.OutDir, m.Output.StdoutFile, out)
 				}
 			case "nuclei-jsonl":
 				write(t, s.OutDir, m.Output.File, "")
@@ -906,6 +910,29 @@ func TestRunURLZAPBrowserSandboxIsolation(t *testing.T) {
 		r, _, _ := runCase(t, true, `{"statistics":{},"afPlanErrors":[]}`, "", nil)
 		if r.DOMXSSTested {
 			t.Error("run.DOMXSSTested = true when stats.ascan.started is absent, want false")
+		}
+	})
+
+	t.Run("rule 40026 hitting 15m per-rule cap records rule-limit gap and keeps DOMXSSTested false", func(t *testing.T) {
+		r, _, _ := runCase(t, true, `{"statistics":{"stats.ascan.started":1,"stats.ascan.40026.started":1,"stats.ascan.40026.skipped":1,"stats.ascan.40026.time":901000},"afPlanErrors":[]}`, "", nil)
+		if r.DOMXSSTested {
+			t.Error("run.DOMXSSTested = true when 40026 stopped at 15m rule limit, want false")
+		}
+		want := report.Gap{
+			Cause:  report.GapNotRun,
+			Path:   "rule 40026 (Cross Site Scripting (DOM Based))",
+			Detail: "stopped at 15-minute rule limit",
+		}
+		for _, pr := range r.Plugins {
+			if pr.ID != "zap-active" {
+				continue
+			}
+			if pr.Status() != report.Ran {
+				t.Errorf("zap-active status = %q (%q), want %q", pr.Status(), pr.Reason(), report.Ran)
+			}
+			if !slices.Contains(pr.Gaps(), want) {
+				t.Errorf("zap-active gaps = %+v, want %+v", pr.Gaps(), want)
+			}
 		}
 	})
 }

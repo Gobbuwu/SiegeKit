@@ -375,6 +375,7 @@ func zapDurationLimitsFromConfig(cfg map[string]any) zap.DurationLimits {
 			lim.PassiveWaitMins = jsonInt(p["maxDuration"])
 		case "activeScan":
 			lim.ActiveScanMins = jsonInt(p["maxScanDurationInMins"])
+			lim.RuleMins = jsonInt(p["maxRuleDurationInMins"])
 		}
 	}
 	return lim

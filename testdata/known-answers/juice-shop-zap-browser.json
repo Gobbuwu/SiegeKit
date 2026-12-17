@@ -1,18 +1,18 @@
 {
   "fixture": "juice-shop v20.4.0 by URL with --zap-browser, no recording (docker.io/bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b)",
-  "measured": "Opt-in --zap-browser measurement on Juice Shop without --har (DoD 1.16, ADR 0106); to be populated with measured duration, memoryPeak, and processPeak across podman/docker x amd64/arm64 on PR #146",
+  "measured": "PR #146 gate run 50071198767 (2026-12-17, commit 58240f9) across all 4 runners (cgroup v2): podman 5.7.0 rootless amd64 (30,579 reqs, 1,342s, 3,301.8 MiB peak, 982 pids), podman 4.9.3 rootless arm64 (37,531 reqs, 1,365s, 3,560.7 MiB peak, 1,003 pids), docker 29.4.2 rootful amd64 (29,749 reqs, 1,402s, 3,119.3 MiB peak, 1,003 pids), docker 28.0.4 rootful arm64 (37,269 reqs, 1,312s, 3,567.2 MiB peak, 1,036 pids). minRequests 26774 is 90% of 29,749 (ADR 0039), well above the 18,722 requests sent when Firefox does not run.",
   "checks": {
     "zap-active": {
       "status": "ran",
       "match": "includes",
-      "why": "With --zap-browser (ADR 0106), zap-active mounts /tmp exec, /dev/shm 512 MiB noexec, 2048 processes, and 6144 MiB memory so headless Firefox runs rule 40026 alongside the shared GET URL list (ADR 0104). /rest/products/search?q= is confirmed for SQL injection (40018); knownanswers.Compare also enforces the 80% memory and process peak bar (ADR 0103).",
+      "why": "With --zap-browser (ADR 0106), zap-active mounts /tmp exec, /dev/shm 512 MiB noexec mode=1777, 2048 processes, 6144 MiB memory, and scoped MOZ_* env so headless Firefox runs rule 40026 alongside the 90 shared GET URLs (ADR 0104). On Juice Shop's ~50 SPA HTML shell routes, rule 40026 runs for its full 15-minute maxRuleDurationInMins budget (29,749-37,531 requests, 21.9-23.4 min wall time incl. image pull, 3,119-3,567 MiB peak memory, 982-1,036 peak processes). /rest/products/search?q= is confirmed for SQL injection (40018); knownanswers.Compare also enforces the 80% memory and process peak bar (ADR 0103).",
       "findings": [
         "40018 /rest/products/search"
       ],
       "verdicts": {
         "40018 /rest/products/search": "confirmed"
       },
-      "minRequests": 10000
+      "minRequests": 26774
     }
   }
 }
