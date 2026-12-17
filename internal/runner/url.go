@@ -36,8 +36,8 @@ type Limits struct {
 	MaxServerErrors int // consecutive 5xx or unreachable answers before the run stops
 }
 
-// Provisional limits until M2.10 measures them (ADR 0023). Deployed targets
-// get a low rate and stop early; local targets are the user's own copy.
+// Measured default limits (ADR 0023, ADR 0108). Deployed targets keep a low
+// rate and stop early; local targets are the user's own copy.
 var (
 	LocalLimits    = Limits{Rate: 100, Burst: 20, MaxConns: 16, MaxServerErrors: 100}
 	DeployedLimits = Limits{Rate: 10, Burst: 5, MaxConns: 8, MaxServerErrors: 10}
@@ -187,9 +187,9 @@ func SkipReason(m *manifest.Manifest, deployed bool) string {
 	case m.Mode != "active" || m.Network != "target-only":
 		return "only active plugins scan URLs"
 	case deployed && m.LocalOnly:
-		return "runs only on local targets: deployed targets get passive checks until request limits are measured (M2.10)"
+		return "runs only on local targets: attack and data-changing scans do not run on deployed targets (ADR 0108)"
 	case deployed && *m.Destructive:
-		return "can change data on the target, so it does not run on deployed targets (no opt-in before request limits are measured in M2.10)"
+		return "can change data on the target, so it runs only on local targets (ADR 0108)"
 	}
 	return ""
 }

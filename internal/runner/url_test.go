@@ -155,18 +155,27 @@ func TestConfigForKeepsTargetAString(t *testing.T) {
 }
 
 func TestSkipReason(t *testing.T) {
+	if LocalLimits != (Limits{Rate: 100, Burst: 20, MaxConns: 16, MaxServerErrors: 100}) {
+		t.Errorf("LocalLimits = %+v", LocalLimits)
+	}
+	if DeployedLimits != (Limits{Rate: 10, Burst: 5, MaxConns: 8, MaxServerErrors: 10}) {
+		t.Errorf("DeployedLimits = %+v", DeployedLimits)
+	}
 	zap, active, gitleaks := builtin(t, "zap"), builtin(t, "zap-active"), builtin(t, "gitleaks")
 	if SkipReason(zap, false) != "" || SkipReason(zap, true) != "" || SkipReason(active, false) != "" {
 		t.Error("runnable plugin skipped")
 	}
-	if !strings.Contains(SkipReason(active, true), "only on local targets") || !strings.Contains(SkipReason(gitleaks, false), "only active plugins") {
+	if got := SkipReason(active, true); got != "runs only on local targets: attack and data-changing scans do not run on deployed targets (ADR 0108)" {
+		t.Errorf("local-only skip reason = %q", got)
+	}
+	if !strings.Contains(SkipReason(gitleaks, false), "only active plugins") {
 		t.Error("missing skip reason")
 	}
 	destructive := *zap
 	d := true
 	destructive.Destructive = &d
-	if !strings.Contains(SkipReason(&destructive, true), "does not run on deployed targets") {
-		t.Error("destructive plugin not skipped on a deployed target")
+	if got := SkipReason(&destructive, true); got != "can change data on the target, so it runs only on local targets (ADR 0108)" {
+		t.Errorf("destructive skip reason = %q", got)
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 	"github.com/Gobbuwu/SiegeKit/internal/openapi"
 	"github.com/Gobbuwu/SiegeKit/internal/publicmaps"
+	"github.com/Gobbuwu/SiegeKit/internal/ratelimit"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/runner"
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
@@ -359,6 +360,65 @@ func TestScanURLDeployed(t *testing.T) {
 	if code != exitOK && code != report.ExitFindings || !slices.Equal(f.got, publicmaps.Paths()) ||
 		!strings.Contains(out, "public-maps          ran        1 finding(s)") || !strings.Contains(out, "schemathesis         skipped") {
 		t.Errorf("deployed public-maps: exit %d, spec requests %v\n%s", code, f.got, out)
+	}
+
+	// Deployed opt-in GET rate-limit (<= 20 requests) runs under deployed
+	// confirmation with ReadOnly=true and VerifyTLS=true (ADR 0108).
+	rcalls := useRateLimit(t, ratelimit.Result{Requests: 20, Baseline: 200}, nil)
+	code, out = scan(true, "shop.example\n", "--only", "rate-limit", "--rate-limit-url", "https://shop.example/search?q=apple", "--report-dir", t.TempDir(), "https://shop.example/")
+	if code != exitOK || len(*rcalls) != 1 || !(*rcalls)[0].cfg.ReadOnly || !(*rcalls)[0].cfg.VerifyTLS || (*rcalls)[0].n != ratelimit.DefaultRequests ||
+		!strings.Contains(out, "Limits: at most 10 requests per second, stop after 10 failed requests in a row") ||
+		!strings.Contains(out, "rate-limit           ran") {
+		t.Errorf("deployed GET rate-limit: exit %d, calls %+v\n%s", code, *rcalls, out)
+	}
+
+	// Deployed opt-in login-throttle (<= 20 attempts, HTTPS) requires typing
+	// "lock test account" after seeing the plan (--yes never bypasses it);
+	// login-spray stays local-only.
+	depLoginArgs := []string{"--only", "login-throttle,login-spray", "--login-url", "https://shop.example/rest/user/login", "--login-user", "tester", "--login-body", `{"email":"{user}","password":"{password}"}`}
+	lcalls := useLogin(t, login.Result{Attempts: 4, Limited: true, Signal: "answered 429", Baseline: 401, Right: "answered 200"}, 5, nil)
+	code, out = scan(true, "shop.example\nno\n", append(slices.Clone(depLoginArgs), "--yes", "--report-dir", t.TempDir(), "https://shop.example/")...)
+	if code != exitOK || len(*lcalls) != 0 ||
+		!strings.Contains(out, "Only GET and HEAD requests are allowed, except login-throttle's POST logins to https://shop.example/rest/user/login (after confirmation below).") ||
+		!strings.Contains(out, `not confirmed: "lock test account" was not typed`) ||
+		!strings.Contains(out, "login-spray          skipped") {
+		t.Errorf("deployed login-throttle declined: exit %d, calls %+v\n%s", code, *lcalls, out)
+	}
+	code, out = scan(true, "shop.example\nlock test account\n", append(slices.Clone(depLoginArgs), "--report-dir", t.TempDir(), "https://shop.example/")...)
+	if code != exitOK || len(*lcalls) != 1 || (*lcalls)[0].ReadOnly || !(*lcalls)[0].VerifyTLS ||
+		!strings.Contains(out, "Limits: at most 10 requests per second, stop after 10 failed requests in a row") ||
+		!strings.Contains(out, "login-throttle       ran") || !strings.Contains(out, "login-spray          skipped") {
+		t.Errorf("deployed login-throttle confirmed: exit %d, calls %+v\n%s", code, *lcalls, out)
+	}
+	// --login-page names the form on the page in both the deployed plan and prompt.
+	depLoginPageArgs := []string{"--only", "login-throttle", "--login-page", "https://shop.example/login", "--login-user", "tester", "--login-body", "email={user}&password={password}"}
+	*lcalls = nil
+	code, out = scan(true, "shop.example\nno\n", append(slices.Clone(depLoginPageArgs), "--report-dir", t.TempDir(), "https://shop.example/")...)
+	if code != exitOK || len(*lcalls) != 0 ||
+		!strings.Contains(out, "Only GET and HEAD requests are allowed, except login-throttle's POST logins to the form on https://shop.example/login (after confirmation below).") ||
+		!strings.Contains(out, "(the form on https://shop.example/login)") {
+		t.Errorf("deployed login-page plan/prompt: exit %d, calls %+v\n%s", code, *lcalls, out)
+	}
+
+	// Deployed flag caps and plain-HTTP login-throttle refusal fire before any DNS lookup.
+	for _, tc := range []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{"login >20", []string{"--login-url", "https://nowhere.example/login", "--login-user", "tester", "--login-body", "u={user}&p={password}", "--login-attempts", "21", "https://nowhere.example/"}, exitUsage, "--login-attempts over 20"},
+		{"rate POST", []string{"--rate-limit-url", "https://nowhere.example/search", "--rate-limit-body", "q=a", "https://nowhere.example/"}, exitUsage, "--rate-limit-body"},
+		{"rate >20", []string{"--rate-limit-url", "https://nowhere.example/search", "--rate-limit-requests", "21", "https://nowhere.example/"}, exitUsage, "--rate-limit-requests over 20"},
+		{"login plain http", []string{"--login-url", "http://nowhere.example/login", "--login-user", "tester", "--login-body", "u={user}&p={password}", "http://nowhere.example/"}, exitInvalid, "only over https"},
+		{"login-page plain http", []string{"--login-page", "http://nowhere.example/login", "--login-user", "tester", "--login-body", "email={user}&password={password}", "http://nowhere.example/"}, exitInvalid, "only over https"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, out := scan(false, "", tc.args...)
+			if code != tc.code || !strings.Contains(out, tc.want) || strings.Contains(out, "no such host") || strings.Contains(out, testPassword) {
+				t.Errorf("exit %d (want %d)\n%s", code, tc.code, out)
+			}
+		})
 	}
 
 	// Without a terminal, or with the flag, nothing is sent to the target.

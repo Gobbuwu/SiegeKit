@@ -3,12 +3,12 @@ package urlcheck
 import (
 	"context"
 	"fmt"
-	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
 
+	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/login"
 	"github.com/Gobbuwu/SiegeKit/internal/mailcatcher"
@@ -18,37 +18,47 @@ import (
 )
 
 // The throttle checks: login-throttle, login-spray, rate-limit and the
-// reset, sign-up and code pages. Each runs only on local targets and only
-// with its input; each sends many requests, so --profile quick leaves it
-// out.
+// reset, sign-up and code pages. Each runs only with its input and sends many
+// requests, so --profile quick leaves it out. On deployed targets only capped
+// (<= 20) HTTPS login-throttle (with typed confirmation) and capped (<= 20)
+// GET rate-limit run; the other checks stay local-only (ADR 0108).
 
-// localOnly is why a throttle check does not run on a deployed target.
-const localOnly = "runs only on local targets until request limits are measured (M2.10)"
-
-// loginLocalOnly is localOnly as the login checks say it.
-const loginLocalOnly = "runs only on local targets: deployed targets get only GET and HEAD requests until request limits are measured (M2.10)"
+// localOnly is why a data-changing or multi-account throttle check does not
+// run on a deployed target.
+const localOnly = "runs only on local targets: data-changing and multi-account checks do not run on deployed targets (ADR 0108)"
 
 // throttleSession is a throttle check's session on the target: writes
-// are allowed on local targets only.
+// are allowed on local targets only (GET rate-limit stays ReadOnly on deployed).
 func (s *Scan) throttleSession() *egress.Session {
 	c := s.config()
 	c.ReadOnly = s.deployed()
 	return s.newSession(c)
 }
 
+// loginSession is login-throttle's session on the target: it sends POST logins
+// (and GETs for --login-page and redirects) to the target's origin, allowed on
+// deployed HTTPS targets up to login.DefaultAttempts after confirmation (ADR 0108).
+func (s *Scan) loginSession() *egress.Session {
+	c := s.config()
+	c.ReadOnly = false
+	return s.newSession(c)
+}
+
 var loginCheck = &Check{
 	ID: login.ID, Name: login.Name, Family: login.Family, Attack: true, Watch: BeforeOnly,
-	NotTested: "The login throttling check runs only on local targets and only with a login given by --login-url, --login-user and --login-body; it does not see a limit set above the number of attempts it sends (20 by default), one per IP address, or one across many accounts.",
+	NotTested: "The login throttling check runs only with a login given by --login-url (or --login-page), --login-user, --login-body and SIEGEKIT_LOGIN_PASSWORD (up to 50 wrong-password attempts on local targets, at most 20 over https on deployed targets after confirmation); it does not see a limit set above the number of attempts it sends (20 by default), one per IP address, or one across many accounts.",
 	unavailable: func(_ context.Context, s *Scan) (report.Unavailable, bool) {
 		switch {
-		case s.deployed():
-			return report.Skip(report.CauseTargetMode, loginLocalOnly), true
 		case runner.ProfileSkip(true, s.Profile) != "":
 			return report.Skip(report.CauseProfile, runner.ProfileSkip(true, s.Profile)), true
 		case s.Login == nil:
 			return report.Skip(report.CauseNoInput, "no login was given: pass --login-url (or --login-page), --login-user and --login-body to test whether failed logins are limited"), true
 		case s.LoginPassword == "":
 			return report.Skip(report.CauseNoInput, "no password was given: set "+login.PasswordEnv+" to the test account's password; one login with it first shows that the check's logins reach the app's login code (ADR 0062)"), true
+		case s.deployed() && (s.Target == nil || s.Target.Scheme != "https"):
+			return report.Skip(report.CauseTargetMode, "runs on deployed targets only over https so "+login.PasswordEnv+" is not sent unencrypted (ADR 0108)"), true
+		case s.deployed() && s.LoginAttempts > login.DefaultAttempts:
+			return report.Skip(report.CauseTargetMode, fmt.Sprintf("deployed targets allow at most %d wrong-password login attempts (ADR 0108)", login.DefaultAttempts)), true
 		}
 		return s.platform()
 	},
@@ -56,8 +66,17 @@ var loginCheck = &Check{
 		fmt.Fprintf(w, "  %-20s siegekit %s: 1 login for %q with its password from %s, then %d with a random wrong password, %s, one per second; the account may be locked\n",
 			login.ID, s.Version, s.Login.User, login.PasswordEnv, s.LoginAttempts, loginTarget(s.Login))
 	},
-	// The login check can lock the test account (ADR 0010).
+	// The login check can lock the test account (ADR 0010, ADR 0108).
 	needs: func(s *Scan) []Need {
+		if s.deployed() {
+			return []Need{{
+				Kind:   WriteList,
+				Phrase: login.DeployedPhrase,
+				Text: fmt.Sprintf("%s sends 1 login with the password from %s and up to %d wrong-password logins for %q (%s), which can lock that account on this deployed target. Type %q to run %s: ",
+					login.ID, login.PasswordEnv, s.LoginAttempts, s.Login.User, loginTarget(s.Login), login.DeployedPhrase, login.ID),
+				NoTerminal: "sends POST logins that can lock the test account on a deployed target, so a person must confirm it in a terminal; no flag skips this",
+			}}
+		}
 		return []Need{{Kind: ChangesData, Text: fmt.Sprintf("%s can lock the test account %q.", login.ID, s.Login.User)}}
 	},
 	run: func(ctx context.Context, s *Scan, f *report.Finish, w io.Writer) (*report.Finish, []findings.Finding, error) {
@@ -67,7 +86,7 @@ var loginCheck = &Check{
 		lg := s.Login
 		f.SetInput(fmt.Sprintf("%s as %q", loginTarget(lg), lg.User))
 		fmt.Fprintf(w, "%s: sending 1 login with the right password, then %d with a wrong one, one per second.\n", login.ID, s.LoginAttempts)
-		res, err := s.LoginCheck(ctx, s.throttleSession(), lg, s.LoginAttempts, s.LoginPassword)
+		res, err := s.LoginCheck(ctx, s.loginSession(), lg, s.LoginAttempts, s.LoginPassword)
 		if ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}
@@ -94,7 +113,7 @@ var sprayCheck = &Check{
 		_, loginOff := s.unavailable[login.ID]
 		switch {
 		case s.deployed():
-			return report.Skip(report.CauseTargetMode, loginLocalOnly), true
+			return report.Skip(report.CauseTargetMode, localOnly), true
 		case runner.ProfileSkip(true, s.Profile) != "":
 			return report.Skip(report.CauseProfile, runner.ProfileSkip(true, s.Profile)), true
 		case s.Login == nil:
@@ -151,15 +170,17 @@ func loginTarget(lg *login.Login) string {
 
 var rateCheck = &Check{
 	ID: ratelimit.ID, Name: ratelimit.Name, Family: ratelimit.Family, Attack: true, Watch: BeforeOnly,
-	NotTested: "The rate-limit check runs only on local targets, on one URL given by --rate-limit-url that answers without a login; it does not see a limit set above the number of requests it sends (20 by default), one per IP address, one that only slows answers, or one that shows no 429 or 503 and no rate-limit header.",
+	NotTested: "The rate-limit check runs only on one URL given by --rate-limit-url that answers without a login (GET or POST up to 50 requests on local targets; GET only, at most 20 requests, on deployed targets); it does not see a limit set above the number of requests it sends (20 by default), one per IP address, one that only slows answers, or one that shows no 429 or 503 and no rate-limit header.",
 	unavailable: func(_ context.Context, s *Scan) (report.Unavailable, bool) {
 		switch {
-		case s.deployed():
-			return report.Skip(report.CauseTargetMode, localOnly), true
 		case runner.ProfileSkip(true, s.Profile) != "":
 			return report.Skip(report.CauseProfile, runner.ProfileSkip(true, s.Profile)), true
 		case s.RateEndpoint == nil:
 			return report.Skip(report.CauseNoInput, "no URL was given: pass --rate-limit-url (an expensive URL such as a search) to test whether its requests are limited"), true
+		case s.deployed() && s.RateEndpoint.Method != http.MethodGet:
+			return report.Skip(report.CauseTargetMode, "POST rate-limit requests can change data, so they run only on local targets (ADR 0108)"), true
+		case s.deployed() && s.RateRequests > ratelimit.DefaultRequests:
+			return report.Skip(report.CauseTargetMode, fmt.Sprintf("deployed targets allow at most %d rate-limit requests (ADR 0108)", ratelimit.DefaultRequests)), true
 		}
 		return s.platform()
 	},
