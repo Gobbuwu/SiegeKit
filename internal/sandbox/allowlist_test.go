@@ -165,17 +165,50 @@ func TestAllowlistProxyRefusesUnlistedNon443AndPlainHTTP(t *testing.T) {
 		},
 	})
 	pu, _ := url.Parse(proxyAddr)
-	for name, rawReq := range map[string]string{
-		"unlisted host":          "CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n",
-		"port 8443":              "CONNECT allowed.example:8443 HTTP/1.1\r\nHost: allowed.example:8443\r\n\r\n",
-		"port 80":                "CONNECT allowed.example:80 HTTP/1.1\r\nHost: allowed.example:80\r\n\r\n",
-		"plain HTTP":             "GET http://allowed.example/db HTTP/1.1\r\nHost: allowed.example\r\n\r\n",
-		"host mismatch":          "CONNECT allowed.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n",
-		"non-authority path":     "CONNECT /foo HTTP/1.1\r\nHost: allowed.example:443\r\n\r\n",
-		"authority with path":    "CONNECT allowed.example:443/foo HTTP/1.1\r\nHost: allowed.example:443\r\n\r\n",
-		"userinfo in authority":  "CONNECT user@allowed.example:443 HTTP/1.1\r\nHost: allowed.example:443\r\n\r\n",
-		"double-slash authority": "CONNECT //allowed.example:443 HTTP/1.1\r\nHost: allowed.example:443\r\n\r\n",
-		"fragment in authority":  "CONNECT allowed.example:443#frag HTTP/1.1\r\nHost: allowed.example:443\r\n\r\n",
+	for name, tc := range map[string]struct {
+		rawReq string
+		status int
+	}{
+		"unlisted host": {
+			rawReq: "CONNECT evil.example:443 HTTP/1.1\r\nHost: evil.example:443\r\n\r\n",
+			status: http.StatusForbidden,
+		},
+		"port 8443": {
+			rawReq: "CONNECT allowed.example:8443 HTTP/1.1\r\nHost: allowed.example:8443\r\n\r\n",
+			status: http.StatusForbidden,
+		},
+		"port 80": {
+			rawReq: "CONNECT allowed.example:80 HTTP/1.1\r\nHost: allowed.example:80\r\n\r\n",
+			status: http.StatusForbidden,
+		},
+		"plain HTTP": {
+			rawReq: "GET http://allowed.example/db HTTP/1.1\r\nHost: allowed.example\r\n\r\n",
+			status: http.StatusForbidden,
+		},
+		"unlisted target with allowed host header": {
+			rawReq: "CONNECT evil.example:443 HTTP/1.1\r\nHost: allowed.example:443\r\n\r\n",
+			status: http.StatusForbidden,
+		},
+		"non-authority path": {
+			rawReq: "CONNECT /foo HTTP/1.1\r\nHost: allowed.example:443\r\n\r\n",
+			status: http.StatusForbidden,
+		},
+		"authority with path": {
+			rawReq: "CONNECT allowed.example:443/foo HTTP/1.1\r\nHost: allowed.example:443\r\n\r\n",
+			status: http.StatusForbidden,
+		},
+		"userinfo in authority": {
+			rawReq: "CONNECT user@allowed.example:443 HTTP/1.1\r\nHost: allowed.example:443\r\n\r\n",
+			status: http.StatusForbidden,
+		},
+		"double-slash authority": {
+			rawReq: "CONNECT //allowed.example:443 HTTP/1.1\r\nHost: allowed.example:443\r\n\r\n",
+			status: http.StatusForbidden,
+		},
+		"fragment in authority": {
+			rawReq: "CONNECT allowed.example:443#frag HTTP/1.1\r\nHost: allowed.example:443\r\n\r\n",
+			status: http.StatusBadRequest,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, err := net.Dial("tcp", pu.Host)
@@ -183,7 +216,7 @@ func TestAllowlistProxyRefusesUnlistedNon443AndPlainHTTP(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer c.Close()
-			if _, err := io.WriteString(c, rawReq); err != nil {
+			if _, err := io.WriteString(c, tc.rawReq); err != nil {
 				t.Fatal(err)
 			}
 			resp, err := http.ReadResponse(bufio.NewReader(c), &http.Request{Method: http.MethodConnect})
@@ -191,8 +224,8 @@ func TestAllowlistProxyRefusesUnlistedNon443AndPlainHTTP(t *testing.T) {
 				t.Fatalf("read response: %v", err)
 			}
 			_ = resp.Body.Close()
-			if resp.StatusCode != http.StatusForbidden {
-				t.Errorf("status = %d, want 403", resp.StatusCode)
+			if resp.StatusCode != tc.status {
+				t.Errorf("status = %d, want %d", resp.StatusCode, tc.status)
 			}
 		})
 	}
