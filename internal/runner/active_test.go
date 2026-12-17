@@ -389,6 +389,88 @@ func TestZAPSharedURLListFindsPlantedIssue(t *testing.T) {
 	noRelaysLeft(t, e, *relays)
 }
 
+// TestZAPBrowserFindsPlantedDOMXSS checks DoD 1.16 / ADR 0106 end to end with
+// the pinned ZAP container on both Docker and Podman: with ZAPBrowser enabled,
+// headless Firefox starts, rule 40026 is not skipped, and the planted DOM XSS
+// at /dom is reported.
+func TestZAPBrowserFindsPlantedDOMXSS(t *testing.T) {
+	relays := startedRelays(t)
+	e, cfg, _, _ := activeSetup(t, http.StatusOK)
+	srv := httptest.NewServer(vulnApp())
+	t.Cleanup(srv.Close)
+	su, _ := url.Parse(srv.URL)
+	tu, err := target.Parse("http://app.test:" + su.Port() + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := builtin(t, "zap-active")
+	img, _ := ImageFor(m)
+	if has, err := e.HasImage(context.Background(), img); err != nil {
+		t.Fatal(err)
+	} else if !has {
+		if err := e.Pull(context.Background(), img); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin := relayBin(t)
+	run := func(ctx context.Context, s sandbox.Spec, c egress.Config) (*ActiveResult, error) {
+		return RunTargetOnly(ctx, e, s, c, t.TempDir(), bin)
+	}
+	start := time.Now()
+	r, err := RunURL(context.Background(), run, []*manifest.Manifest{m}, URLOptions{
+		Version: "test", Target: tu, Addrs: cfg.Addrs, Limits: LocalLimits, ZAPBrowser: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := r.Plugins[0]
+	t.Logf("zap-active --zap-browser (%s): status=%s reqs=%d findings=%d usage=%+v gaps=%+v dur=%s",
+		e.Bin, p.Status(), p.Requests(), p.Findings(), p.Usage(), p.Gaps(), time.Since(start).Round(time.Second))
+	if p.Status() != report.Ran || p.Stop() != "" || p.Requests() == 0 {
+		t.Fatalf("zap-active did not complete cleanly: status=%s stop=%q reason=%q reqs=%d", p.Status(), p.Stop(), p.Reason(), p.Requests())
+	}
+	if !r.DOMXSSTested {
+		t.Error("r.DOMXSSTested = false, want true")
+	}
+	u := p.Usage()
+	if u == nil {
+		t.Fatal("missing usage counters")
+	}
+	if u.MemoryLimit != int64(ZAPBrowserMemoryMiB)<<20 || u.ProcessLimit != ZAPBrowserPidsLimit {
+		t.Errorf("usage limits = (%d, %d), want (%d, %d)", u.MemoryLimit, u.ProcessLimit, int64(ZAPBrowserMemoryMiB)<<20, ZAPBrowserPidsLimit)
+	}
+	if u.MemoryPeak > (u.MemoryLimit/5)*4 {
+		t.Errorf("memoryPeak %d exceeded 80%% of %d", u.MemoryPeak, u.MemoryLimit)
+	}
+	if u.ProcessPeak > (u.ProcessLimit/5)*4 {
+		t.Errorf("processPeak %d exceeded 80%% of %d", u.ProcessPeak, u.ProcessLimit)
+	}
+	for _, g := range p.Gaps() {
+		if g.Cause == report.GapNotRun && strings.HasPrefix(g.Path, "rule 40026") {
+			t.Errorf("rule 40026 was still skipped with --zap-browser: %+v", g)
+		}
+	}
+	var foundDOMXSS bool
+	for _, f := range r.Findings {
+		fu, err := url.Parse(f.Location.URI)
+		if err != nil || fu.Path != "/dom" {
+			continue
+		}
+		for _, s := range f.Sources {
+			if s.Plugin == "zap-active" && s.RuleID == "40026" {
+				foundDOMXSS = true
+				if s.Verdict != findings.Tool {
+					t.Errorf("40026 verdict = %q, want %q", s.Verdict, findings.Tool)
+				}
+			}
+		}
+	}
+	if !foundDOMXSS {
+		t.Errorf("zap-active with --zap-browser missed planted DOM XSS (40026 /dom); findings: %+v", r.Findings)
+	}
+	noRelaysLeft(t, e, *relays)
+}
+
 // TestNucleiFindsPlantedIssues runs nuclei, nuclei-intrusive and
 // nuclei-default-login with the pinned image and templates (downloaded and
 // checked as in ADR 0024) against the vulnerable test app (M2.5b, M2.6b). SIEGEKIT_TEST_FILES_ROOT names a

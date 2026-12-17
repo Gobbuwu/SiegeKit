@@ -304,6 +304,10 @@ type Run struct {
 	// NotTested lists what SiegeKit does not test, for report.json and
 	// report.html; the writer of the reports sets it (NotTested, ADR 0067).
 	NotTested []string `json:"notTested,omitempty"`
+	// DOMXSSTested records that zap-active ran to completion with --zap-browser
+	// and ZAP's own statistics positively confirmed rule 40026 started without
+	// being skipped (ADR 0106).
+	DOMXSSTested bool `json:"-"`
 }
 
 // Languages summarizes repository languages detected versus those covered by
@@ -438,12 +442,19 @@ var notTested = []string{
 	"Systems that were not scanned: cloud accounts, third-party services, infrastructure outside the target.",
 }
 
+// DOMXSSNotTested is included in NotTested whenever ZAP's attack scan did not
+// run with --zap-browser to execute rule 40026 (ADR 0106).
+const DOMXSSNotTested = "DOM-based cross-site scripting (DOM XSS, ZAP rule 40026): ZAP's attack scan runs without a browser by default (/tmp is mounted noexec); pass --zap-browser on a local URL scan to allow ZAP's headless browser and run rule 40026."
+
 // NotTested lists what automated checks cannot cover (ADR 0009 item 3):
-// the general entries, with the sentences of SiegeKit's URL checks, each
-// declared by its check (plan 02, Q18), after the first. Every report
-// shows it.
-func NotTested(urlChecks []string) []string {
-	return slices.Concat(notTested[:1], urlChecks, notTested[1:])
+// the general entries, with the sentences of SiegeKit's URL checks after the
+// first, omitting DOMXSSNotTested only when domXSSTested is true (zap-active
+// ran to completion with --zap-browser and positively ran rule 40026, ADR 0106).
+func NotTested(urlChecks []string, domXSSTested bool) []string {
+	if domXSSTested {
+		return slices.Concat(notTested[:1], urlChecks, notTested[1:])
+	}
+	return slices.Concat(notTested[:1], []string{DOMXSSNotTested}, urlChecks, notTested[1:])
 }
 
 // Complete reports whether every selected plugin ran to completion.

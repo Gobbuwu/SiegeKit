@@ -118,6 +118,7 @@ type Status struct {
 	Reason         string
 	PlanErrors     []string
 	SkippedRules   []SkippedRule
+	DOMXSSRan      bool
 	ReqBodyTooBig  int64
 	RespBodyTooBig int64
 }
@@ -207,6 +208,9 @@ func ReadStatus(statsReader, outReader io.Reader, limits DurationLimits) (Status
 				startedKey := fmt.Sprintf("stats.ascan.%d.started", id)
 				if sraw, ok := doc.Statistics[startedKey]; ok {
 					if sn, ok := parseInt64(sraw); ok && sn > 0 {
+						if id == 40026 {
+							st.DOMXSSRan = true
+						}
 						continue
 					}
 				}

@@ -353,11 +353,18 @@ func zapHasStatsReport(m *manifest.Manifest) bool {
 // zapDurationLimits reads the configured minute caps of ZAP's spider,
 // passiveScan-wait, and activeScan jobs from m.Run.Config.
 func zapDurationLimits(m *manifest.Manifest) zap.DurationLimits {
+	if m.Run == nil {
+		return zap.DurationLimits{}
+	}
+	return zapDurationLimitsFromConfig(m.Run.Config)
+}
+
+func zapDurationLimitsFromConfig(cfg map[string]any) zap.DurationLimits {
 	var lim zap.DurationLimits
-	if m.Run == nil || m.Run.Config == nil {
+	if cfg == nil {
 		return lim
 	}
-	jobs, _ := m.Run.Config["jobs"].([]any)
+	jobs, _ := cfg["jobs"].([]any)
 	for _, j := range jobs {
 		job, _ := j.(map[string]any)
 		p, _ := job["parameters"].(map[string]any)
@@ -388,7 +395,7 @@ func jsonInt(v any) int {
 // itself hit an internal cap or stopped early, it records f.Stop + f.Keep and
 // returns (true, stopReason) so the caller can run cutShort and skip post-run
 // active probes on the incomplete crawl.
-func applyActiveCompleteness(f *report.Finish, m *manifest.Manifest, outDir string, res *ActiveResult, meta reportMeta, wordlistCount, found int) (bool, string) {
+func applyActiveCompleteness(f *report.Finish, m *manifest.Manifest, cfgMap map[string]any, outDir string, res *ActiveResult, meta reportMeta, wordlistCount, found int) (bool, string, bool) {
 	switch m.Output.Parser {
 	case "schemathesis-json":
 		if st := meta.schemathesis; st != nil {
@@ -400,7 +407,7 @@ func applyActiveCompleteness(f *report.Finish, m *manifest.Manifest, outDir stri
 				reason := fmt.Sprintf("Schemathesis stopped before finishing (%s): tested %d of %d selected operations", why, st.Tested, st.Selected)
 				f.Stop(report.StopToolLimit, reason)
 				f.Keep(found)
-				return true, reason
+				return true, reason, false
 			}
 			f.Ran(found)
 			for _, op := range meta.schemathesisSkipped {
@@ -422,10 +429,10 @@ func applyActiveCompleteness(f *report.Finish, m *manifest.Manifest, outDir stri
 			} else if st.Skipped == 0 && st.Tested == st.Selected && st.Selected > 0 {
 				f.MarkComplete()
 			}
-			return false, ""
+			return false, "", false
 		}
 		f.Ran(found)
-		return false, ""
+		return false, "", false
 	case "ffuf-json":
 		un := res.Stats.Unreached
 		unanswered := un.Timeout + un.Refused + un.Reset + un.Other
@@ -434,62 +441,62 @@ func applyActiveCompleteness(f *report.Finish, m *manifest.Manifest, outDir stri
 			reason := fmt.Sprintf("ffuf sent %d of %d wordlist requests", attempted, wordlistCount)
 			f.Stop(report.StopToolLimit, reason)
 			f.Keep(found)
-			return true, reason
+			return true, reason, false
 		}
 		f.Ran(found)
 		if wordlistCount > 0 && unanswered == 0 {
 			f.MarkComplete()
 		}
-		return false, ""
+		return false, "", false
 	case "nuclei-jsonl":
 		if m.Output.StderrFile == "" {
 			f.Ran(found)
-			return false, ""
+			return false, "", false
 		}
 		sf, err := openOutput(filepath.Join(outDir, m.Output.StderrFile))
 		if err != nil {
 			f.Ran(found)
 			f.Problem("could not read Nuclei's statistics log: " + err.Error())
-			return false, ""
+			return false, "", false
 		}
 		defer sf.Close()
 		st, err := nuclei.ReadStats(sf)
 		if err != nil {
 			f.Ran(found)
 			f.Problem("could not read Nuclei's statistics log: " + err.Error())
-			return false, ""
+			return false, "", false
 		}
 		addNucleiTemplateGaps(f, st)
 		if st.TargetUnresponsive {
 			reason := "Nuclei stopped testing the target after repeated request failures"
 			f.Stop(report.StopTargetStopped, reason)
 			f.Keep(found)
-			return true, reason
+			return true, reason, false
 		}
 		if !st.HasStats {
 			f.Ran(found)
 			f.Problem("Nuclei wrote no final statistics line")
-			return false, ""
+			return false, "", false
 		}
 		if st.Total > 0 && st.Requests < st.Total {
 			pct := min(99, max(0, int(float64(st.Requests)*100/float64(st.Total))))
 			reason := fmt.Sprintf("Nuclei finished at %d of %d planned requests (%d%%)", st.Requests, st.Total, pct)
 			f.Stop(report.StopToolLimit, reason)
 			f.Keep(found)
-			return true, reason
+			return true, reason, false
 		}
 		f.Ran(found)
-		return false, ""
+		return false, "", false
 	case "sarif-zap":
 		if !zapHasStatsReport(m) {
 			f.Ran(found)
-			return false, ""
+			return false, "", false
 		}
 		sf, err := openOutput(filepath.Join(outDir, "zap-stats.json"))
 		if err != nil {
 			f.Ran(found)
 			f.Problem("could not read ZAP's statistics report: " + err.Error())
-			return false, ""
+			return false, "", false
 		}
 		defer sf.Close()
 		var of io.Reader
@@ -503,31 +510,36 @@ func applyActiveCompleteness(f *report.Finish, m *manifest.Manifest, outDir stri
 				of = fOut
 			}
 		}
-		zst, err := zap.ReadStatus(sf, of, zapDurationLimits(m))
+		limits := zapDurationLimits(m)
+		if cfgMap != nil {
+			limits = zapDurationLimitsFromConfig(cfgMap)
+		}
+		zst, err := zap.ReadStatus(sf, of, limits)
 		if err != nil {
 			f.Ran(found)
 			f.Problem("could not read ZAP's statistics report: " + err.Error())
-			return false, ""
+			return false, "", false
 		}
 		addZAPGaps(f, zst)
 		if zst.Stopped {
 			f.Stop(report.StopToolLimit, zst.Reason)
 			f.Keep(found)
-			return true, zst.Reason
+			return true, zst.Reason, false
 		}
 		if outErr != nil {
 			f.Ran(found)
 			f.Problem("could not read ZAP's output log: " + outErr.Error())
-			return false, ""
+			return false, "", false
 		}
 		f.Ran(found)
 		if len(zst.PlanErrors) > 0 {
 			f.Problem("ZAP automation error: " + strings.Join(zst.PlanErrors, "; "))
+			return false, "", false
 		}
-		return false, ""
+		return false, "", zst.DOMXSSRan
 	default:
 		f.Ran(found)
-		return false, ""
+		return false, "", false
 	}
 }
 

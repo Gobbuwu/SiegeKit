@@ -160,6 +160,21 @@ func TestSpecRejections(t *testing.T) {
 		"data dir comma": func(s *Spec) {
 			s.DataDir, s.DataMount = s.TargetDir+",readonly=false", "/tmp/db"
 		},
+		"exec tmp with target": func(s *Spec) { s.ExecTmp = true },
+		"exec tmp with writable data": func(s *Spec) {
+			s.TargetDir, s.DataDir, s.DataMount, s.DataWritable, s.ExecTmp = "", s.OutDir, "/tmp/db", true, true
+		},
+		"exec tmp with egress": func(s *Spec) {
+			s.TargetDir, s.Network, s.DataDir, s.DataMount, s.DataWritable, s.ExecTmp = "", "egress", s.OutDir, "/tmp/db", true, true
+		},
+		"exec tmp with scratch": func(s *Spec) {
+			s.TargetDir, s.ScratchDir, s.ExecTmp = "", s.OutDir, true
+		},
+		"negative shm":     func(s *Spec) { s.ShmMiB = -1 },
+		"shm above memory": func(s *Spec) { s.ShmMiB = s.MemoryMiB + 1 },
+		"tmp plus shm above memory": func(s *Spec) {
+			s.MemoryMiB, s.TmpMiB, s.ShmMiB = 4096, 3000, 2000
+		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -981,6 +996,63 @@ func TestSameOnEveryEngineArgs(t *testing.T) {
 	}
 	if !slices.ContainsFunc(a, func(x string) bool { return strings.HasPrefix(x, "/tmp:") && strings.Contains(x, ",noexec,") }) {
 		t.Errorf("/tmp is not mounted noexec: %v", a)
+	}
+	if !slices.ContainsFunc(a, func(x string) bool { return x == "/dev/shm:rw,nosuid,nodev,noexec,size=64m" }) {
+		t.Errorf("/dev/shm default mount changed: %v", a)
+	}
+}
+
+func TestEngineArgsExecTmpAndShm(t *testing.T) {
+	s := spec(t, "true")
+	s.TargetDir = ""
+	s.ExecTmp = true
+	s.MemoryMiB = 4096
+	s.TmpMiB = 1024
+	s.ShmMiB = 512
+	s.PidsLimit = 1024
+	a, err := s.EngineArgs("n", 1000, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(a, " ")
+	for _, want := range []string{
+		"--tmpfs /tmp:rw,nosuid,nodev,exec,mode=1777,size=1024m",
+		"--tmpfs /dev/shm:rw,nosuid,nodev,noexec,size=512m",
+		"--pids-limit 1024",
+		"--memory 4096m",
+		"--memory-swap 4096m",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in %s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "/tmp:rw,nosuid,nodev,noexec") {
+		t.Errorf("ExecTmp should not mount /tmp noexec: %s", joined)
+	}
+}
+
+// TestExecTmpOnEveryEngine checks that opt-in ExecTmp allows running binaries
+// from /tmp on both Docker and Podman while keeping /dev/shm noexec (ADR 0106).
+func TestExecTmpOnEveryEngine(t *testing.T) {
+	e := engine(t)
+	script := `
+probe() { if (eval "$2") >/dev/null 2>&1; then echo "$1=yes"; else echo "$1=no"; fi; }
+probe exec-tmp 'cp /bin/busybox /tmp/bb && chmod +x /tmp/bb && /tmp/bb true'
+probe exec-dev-shm 'cp /bin/busybox /dev/shm/bb && chmod +x /dev/shm/bb && /dev/shm/bb true'
+`
+	s := spec(t, "sh", "-c", script)
+	s.TargetDir = ""
+	s.ExecTmp = true
+	s.TmpMiB = 32
+	s.ShmMiB = 32
+	r := run(t, e, s)
+	if r.Status != Completed || r.ExitCode != 0 {
+		t.Fatalf("status %s exit %d: %s", r.Status, r.ExitCode, r.Stderr)
+	}
+	for _, w := range []string{"exec-tmp=yes", "exec-dev-shm=no"} {
+		if !strings.Contains(r.Stderr, w+"\n") {
+			t.Errorf("want %s; container output:\n%s", w, r.Stderr)
+		}
 	}
 }
 

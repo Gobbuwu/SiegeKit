@@ -1,0 +1,18 @@
+{
+  "fixture": "juice-shop v20.4.0 by URL with --zap-browser, no recording (docker.io/bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b)",
+  "measured": "Opt-in --zap-browser measurement on Juice Shop without --har (DoD 1.16, ADR 0106); to be populated with measured duration, memoryPeak, and processPeak across podman/docker x amd64/arm64 on PR #146",
+  "checks": {
+    "zap-active": {
+      "status": "ran",
+      "match": "includes",
+      "why": "With --zap-browser (ADR 0106), zap-active mounts /tmp exec, /dev/shm 512 MiB noexec, 1024 processes, and 4096 MiB memory so headless Firefox runs rule 40026 alongside the shared GET URL list (ADR 0104). /rest/products/search?q= is confirmed for SQL injection (40018); knownanswers.Compare also enforces the 80% memory and process peak bar (ADR 0103).",
+      "findings": [
+        "40018 /rest/products/search"
+      ],
+      "verdicts": {
+        "40018 /rest/products/search": "confirmed"
+      },
+      "minRequests": 10000
+    }
+  }
+}

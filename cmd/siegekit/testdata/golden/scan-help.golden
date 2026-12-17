@@ -130,6 +130,10 @@ Flags:
                     Record every kind of change the app has (create,
                     edit and delete each kind of object, send each form,
                     finish a purchase): what A never did is not tested
+  --zap-browser     allow ZAP's attack scan (zap-active, local targets only)
+                    to start headless Firefox for DOM-based cross-site
+                    scripting (rule 40026); gives zap-active only an
+                    executable /tmp, 1024 processes and 4096 MiB of memory
   --rate-limit-url URL
                     an expensive URL on the target's origin, such as a
                     search, for the rate-limit check (local targets only);

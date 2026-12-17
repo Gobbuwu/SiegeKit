@@ -40,7 +40,10 @@ const (
 // injection (ADR 0091). A rule that decides by time or by a callback is
 // not here: its evidence is not text a second request can show. Nor is
 // persistent cross-site scripting (40014): what an earlier attack stored
-// is shown to the control too, so the control would refute a real one.
+// is shown to the control too, so the control would refute a real one. Nor is
+// DOM-based cross-site scripting (40026, ADR 0106): it executes in ZAP's
+// headless browser DOM rather than appearing in raw HTTP response bytes, so
+// Go's HTTP re-checker leaves it as findings.Tool.
 var evidenceRules = []string{"40018", "40012", "6", "7", "40009", "90019", "90020", "90021", "90023"}
 
 // reConditionPair is the first line of ZAP's boolean SQL injection message

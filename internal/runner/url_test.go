@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/authz"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
@@ -170,15 +171,17 @@ func TestSkipReason(t *testing.T) {
 }
 
 // installed is a files root holding m's pinned files, marked installed.
-func installed(t *testing.T, m *manifest.Manifest) string {
+func installed(t *testing.T, ms ...*manifest.Manifest) string {
 	t.Helper()
 	root := t.TempDir()
-	for _, a := range FilesFor(m) {
-		if err := os.MkdirAll(files.Dir(root, a), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(files.Dir(root, a)+".ok", nil, 0o600); err != nil {
-			t.Fatal(err)
+	for _, m := range ms {
+		for _, a := range FilesFor(m) {
+			if err := os.MkdirAll(files.Dir(root, a), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(files.Dir(root, a)+".ok", nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	return root
@@ -727,4 +730,156 @@ func TestRunURLStopsLaterPluginsWhenEngineHangs(t *testing.T) {
 	if p := r.Plugins[2]; p.Status() != report.Failed || !strings.Contains(p.Reason(), "not started, because an earlier container check timed out waiting for the engine") {
 		t.Errorf("plugin 2 (%s): status=%v reason=%q", p.ID, p.Status(), p.Reason())
 	}
+}
+
+func TestRunURLZAPBrowserSandboxIsolation(t *testing.T) {
+	zapM := builtin(t, "zap")
+	zapActiveM := builtin(t, "zap-active")
+	nucleiM := builtin(t, "nuclei")
+	ffufM := builtin(t, "ffuf")
+
+	runCase := func(t *testing.T, browser bool, zapStats, zapOut string, seedGaps []report.Gap) (*report.Run, map[string]sandbox.Spec, map[string]map[string]any) {
+		t.Helper()
+		specs := map[string]sandbox.Spec{}
+		cfgs := map[string]map[string]any{}
+		ms := []*manifest.Manifest{zapM, zapActiveM, nucleiM, ffufM}
+		idx := 0
+		opt := urlOpts(t)
+		opt.ZAPBrowser = browser
+		opt.SeedGaps = seedGaps
+		opt.FilesRoot = installed(t, nucleiM, ffufM)
+		r, err := RunURL(context.Background(), func(_ context.Context, s sandbox.Spec, _ egress.Config) (*ActiveResult, error) {
+			m := ms[idx]
+			idx++
+			specs[m.ID] = s
+			if s.ConfigFile != "" {
+				b, err := os.ReadFile(s.ConfigFile)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var doc map[string]any
+				if err := json.Unmarshal(b, &doc); err != nil {
+					t.Fatal(err)
+				}
+				cfgs[m.ID] = doc
+			}
+			switch m.Output.Parser {
+			case "sarif-zap":
+				write(t, s.OutDir, m.Output.File, zapReport)
+				st := `{"statistics":{"stats.ascan.started":1,"stats.ascan.40026.started":1},"afPlanErrors":[]}`
+				if m.ID == "zap-active" && zapStats != "" {
+					st = zapStats
+				}
+				write(t, s.OutDir, "zap-stats.json", st)
+				if m.ID == "zap-active" && zapOut != "" {
+					write(t, s.OutDir, m.Output.StdoutFile, zapOut)
+				}
+			case "nuclei-jsonl":
+				write(t, s.OutDir, m.Output.File, "")
+				write(t, s.OutDir, m.Output.StderrFile, `{"requests":10,"total":10}`)
+			case "ffuf-json":
+				write(t, s.OutDir, m.Output.File, `{"results":[]}`)
+			}
+			return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 10000}}, nil
+		}, ms, opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r, specs, cfgs
+	}
+
+	activeJobParams := func(t *testing.T, doc map[string]any) map[string]any {
+		t.Helper()
+		jobs, _ := doc["jobs"].([]any)
+		for _, j := range jobs {
+			jm, _ := j.(map[string]any)
+			if jm["type"] == "activeScan" {
+				p, _ := jm["parameters"].(map[string]any)
+				return p
+			}
+		}
+		t.Fatalf("activeScan job not found in %v", doc)
+		return nil
+	}
+
+	t.Run("default keeps strict sandbox", func(t *testing.T) {
+		r, specs, cfgs := runCase(t, false, "", "", nil)
+		if r.DOMXSSTested {
+			t.Error("run.DOMXSSTested = true without --zap-browser, want false")
+		}
+		sp := specs["zap-active"]
+		if sp.ExecTmp || sp.MemoryMiB != 2048 || sp.TmpMiB != 1024 || sp.ShmMiB != 0 || sp.PidsLimit != 0 || sp.Timeout != 45*time.Minute {
+			t.Errorf("default zap-active spec weakened: %+v", sp)
+		}
+		if slices.Contains(sp.Args, "rules.domxss.browserid=firefox-headless") {
+			t.Errorf("default zap-active args unexpectedly set browserid: %v", sp.Args)
+		}
+		p := activeJobParams(t, cfgs["zap-active"])
+		if p["maxRuleDurationInMins"] != float64(5) || p["maxScanDurationInMins"] != float64(30) {
+			t.Errorf("default activeScan limits = %v", p)
+		}
+	})
+
+	t.Run("opt-in applies only to zap-active", func(t *testing.T) {
+		r, specs, cfgs := runCase(t, true, "", "Job activeScan finished, time taken: 00:35:00\n", nil)
+		if !r.DOMXSSTested {
+			t.Error("run.DOMXSSTested = false when 40026 started, want true")
+		}
+		sp := specs["zap-active"]
+		if !sp.ExecTmp || sp.MemoryMiB != ZAPBrowserMemoryMiB || sp.TmpMiB != ZAPBrowserTmpMiB || sp.ShmMiB != ZAPBrowserShmMiB || sp.PidsLimit != ZAPBrowserPidsLimit || sp.Timeout != ZAPBrowserTimeout {
+			t.Errorf("zap-active browser spec = %+v", sp)
+		}
+		idxCfg := slices.Index(sp.Args, "rules.domxss.browserid=firefox-headless")
+		idxAuto := slices.Index(sp.Args, "-autorun")
+		if idxCfg < 1 || sp.Args[idxCfg-1] != "-config" || idxAuto < 0 || idxCfg >= idxAuto {
+			t.Errorf("expected -config rules.domxss.browserid=firefox-headless before -autorun, got %v", sp.Args)
+		}
+		p := activeJobParams(t, cfgs["zap-active"])
+		if p["maxRuleDurationInMins"] != float64(ZAPBrowserRuleMins) || p["maxScanDurationInMins"] != float64(ZAPBrowserScanMins) {
+			t.Errorf("browser activeScan limits = %v", p)
+		}
+		for _, pr := range r.Plugins {
+			if pr.ID == "zap-active" && pr.Stop() != "" {
+				t.Errorf("35m activeScan should not hit 45m browser cap: stop=%q reason=%q", pr.Stop(), pr.Reason())
+			}
+		}
+		for _, id := range []string{"zap", "nuclei", "ffuf"} {
+			other := specs[id]
+			if other.ExecTmp || other.ShmMiB != 0 || other.PidsLimit != 0 {
+				t.Errorf("%s unexpectedly received looser browser sandbox: %+v", id, other)
+			}
+		}
+	})
+
+	t.Run("browser 45m activeScan cap stops cleanly", func(t *testing.T) {
+		r, _, _ := runCase(t, true, "", "Job activeScan finished, time taken: 00:45:00\n", nil)
+		if r.DOMXSSTested {
+			t.Error("run.DOMXSSTested = true after StopToolLimit, want false")
+		}
+		for _, pr := range r.Plugins {
+			if pr.ID == "zap-active" {
+				if pr.Stop() != report.StopToolLimit || !strings.Contains(pr.Reason(), "45-minute limit") {
+					t.Errorf("45m activeScan stop=%q reason=%q, want tool-limit 45-minute", pr.Stop(), pr.Reason())
+				}
+			}
+		}
+	})
+
+	t.Run("skipped 40026 keeps DOMXSSTested false even when SeedGaps fills MaxGaps", func(t *testing.T) {
+		many := make([]report.Gap, report.MaxGaps+10)
+		for i := range many {
+			many[i] = report.Gap{Cause: report.GapOverLimit, Path: "/r/" + strconv.Itoa(i), Detail: "over limit"}
+		}
+		r, _, _ := runCase(t, true, `{"statistics":{"stats.ascan.started":1,"stats.ascan.40026.skipped":1},"afPlanErrors":[]}`, "", many)
+		if r.DOMXSSTested {
+			t.Error("run.DOMXSSTested = true when 40026 was skipped behind >MaxGaps SeedGaps, want false")
+		}
+	})
+
+	t.Run("ascan not started keeps DOMXSSTested false", func(t *testing.T) {
+		r, _, _ := runCase(t, true, `{"statistics":{},"afPlanErrors":[]}`, "", nil)
+		if r.DOMXSSTested {
+			t.Error("run.DOMXSSTested = true when stats.ascan.started is absent, want false")
+		}
+	})
 }

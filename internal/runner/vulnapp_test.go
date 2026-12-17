@@ -49,6 +49,7 @@ func vulnApp() http.Handler {
 <a href="/search?q=shoes">Search</a>
 <a href="/item?id=1">Item 1</a>
 <a href="/file?name=terms.txt">Terms</a>
+<a href="/dom?note=hello">Notes</a>
 <form action="/search" method="get"><input name="q" value="hat"><input type="submit"></form>
 <script src="/static/app.js"></script><script src="/static/vendor.js"></script>`)
 	})
@@ -99,6 +100,22 @@ func vulnApp() http.Handler {
 	// Reflected cross-site scripting: the query is echoed unescaped.
 	mux.HandleFunc("/search", func(w http.ResponseWriter, r *http.Request) {
 		page(w, "<p>Results for "+r.URL.Query().Get("q")+"</p>")
+	})
+	// Client-side DOM cross-site scripting (DoD 1.16, ADR 0106): constant
+	// static HTML with zero server-side reflection so reflected XSS (40012)
+	// never triggers; only ZAP rule 40026 with --zap-browser finds it.
+	mux.HandleFunc("/dom", func(w http.ResponseWriter, r *http.Request) {
+		page(w, `<h1>Notes</h1><div id="out"></div><script>
+function render() {
+  var v = new URLSearchParams(location.search).get("note") || "";
+  if (location.hash.length > 1) {
+    try { v = decodeURIComponent(location.hash.slice(1)); } catch (e) { v = location.hash.slice(1); }
+  }
+  document.getElementById("out").innerHTML = v;
+}
+window.addEventListener("hashchange", render);
+render();
+</script>`)
 	})
 	// SQL injection: a quote in id produces a database error message, as
 	// a string-built query would. The status stays 200 so the egress

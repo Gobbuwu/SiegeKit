@@ -196,7 +196,7 @@ func TestScan(t *testing.T) {
 	if err := json.Unmarshal(b, &r); err != nil || r.Findings == nil {
 		t.Errorf("findings must be an empty list, got %s", b)
 	}
-	if want := report.NotTested(urlcheck.NotTested()); !slices.Equal(r.NotTested, want) {
+	if want := report.NotTested(urlcheck.NotTested(), false); !slices.Equal(r.NotTested, want) {
 		t.Errorf("report.json notTested = %v, want %v", r.NotTested, want)
 	}
 }

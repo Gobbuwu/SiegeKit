@@ -301,6 +301,32 @@ func TestComparisonRefuted(t *testing.T) {
 	}
 }
 
+// A prior DOM XSS finding (ZAP rule 40026) is not marked fixed when the next
+// run did not test DOM XSS (no --zap-browser or rule 40026 skipped, ADR 0106).
+func TestComparisonDOMXSS(t *testing.T) {
+	dom := f("40026", "zap-active")
+	sqli := f("40018", "zap-active")
+	prev := &report.Run{Findings: []findings.Finding{dom, sqli}}
+	fin := report.NewFinish("zap-active", "dast", "zap", "2.17.0")
+	fin.Ran(0)
+	zapRan := []report.PluginResult{fin.Done()}
+
+	// Without DOMXSSTested, 40026 is NotRechecked (never Fixed) while 40018 is Fixed.
+	c := Comparison("id1", prev, &report.Run{Plugins: zapRan, DOMXSSTested: false})
+	if len(c.Fixed) != 1 || c.Fixed[0].RuleID != "40018" {
+		t.Fatalf("DOMXSSTested=false: Fixed = %+v, want only 40018", c.Fixed)
+	}
+	if len(c.NotRechecked) != 1 || c.NotRechecked[0].RuleID != "40026" {
+		t.Fatalf("DOMXSSTested=false: NotRechecked = %+v, want 40026", c.NotRechecked)
+	}
+
+	// With DOMXSSTested=true, both 40026 and 40018 are Fixed when absent.
+	c = Comparison("id2", prev, &report.Run{Plugins: zapRan, DOMXSSTested: true})
+	if len(c.Fixed) != 2 || len(c.NotRechecked) != 0 {
+		t.Fatalf("DOMXSSTested=true: Fixed=%+v NotRechecked=%+v", c.Fixed, c.NotRechecked)
+	}
+}
+
 // A finding of SiegeKit's own checks that is gone because the check
 // refuted it, could not test it (a gap at its fingerprint) or found it
 // inconclusive is refuted or not checked again, never fixed (ADR 0092).

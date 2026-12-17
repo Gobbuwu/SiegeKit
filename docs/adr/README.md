@@ -106,6 +106,7 @@ Each significant design decision is recorded as a short ADR before code is writt
 | [0103](0103-peak-limits-and-rules-not-run.md) | Measured `80%` peak memory/process gate bar (`knownanswers.Compare`), Nuclei `2256 MiB` (`1.5×` peak), `notTested` in `report.json`, and `GapNotRun` (`not-run`) for ZAP, Schemathesis (`--report-junit-path`), and Nuclei (ADR 0067 Build PRs 3 & 4, amends 0067) | Accepted |
 | [0104](0104-shared-zap-url-list.md) | Shared GET URL list for ZAP plugins extracted once from the start page, linked pages, inline scripts, and JS bundles (`manifest.URLListMount`, `MaxSeedURLs = 200`, action/static filtering, `zap-juice-shop` no-HAR gate; ADR 0067 Build PR 5, amends 0047, 0048, 0053, 0067) | Accepted |
 | [0105](0105-porchlet-checks-and-engine-breaker.md) | Porchlet checks (`--code-page` + `SIEGEKIT_SESSION_CODE` for `#125`, `setup-page` + `--setup-path` for `#132`), dynamic `plugins list`, container-engine hang circuit breaker (`Engine.Hung()`), and ZAP `-autorun` warning exit code `2` (amends 0043, 0055, 0069, 0076, 0104) | Accepted |
+| [0106](0106-zap-browser-dom-xss.md) | Opt-in `--zap-browser` for ZAP DOM XSS rule `40026` (scoped `exec` `/tmp`, `512 MiB` `noexec` `/dev/shm`, `1024` processes, `4096 MiB` memory for `zap-active` only; `DOMXSSTested` / `NotTested`; amends 0006, 0039, 0067, 0091, 0103) | Accepted |
 
 ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 
