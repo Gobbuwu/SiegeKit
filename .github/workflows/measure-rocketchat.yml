@@ -100,10 +100,31 @@ jobs:
           cat /tmp/rc-info.json
           echo
 
-          # Login as admin
-          admin_login=$(curl -fsS -X POST http://127.0.0.1:3100/api/v1/login \
-            -H 'Content-Type: application/json' \
-            -d '{"user":"admin","password":"AdminPass123!"}')
+          # Login as admin (retry briefly while Meteor.startup finishes seeding admin;
+          # fall back to users.register if Rocket.Chat 8.9 requires first-user registration).
+          admin_login=""
+          for i in $(seq 1 20); do
+            resp=$(curl -sS -X POST http://127.0.0.1:3100/api/v1/login \
+              -H 'Content-Type: application/json' \
+              -d '{"user":"admin","password":"AdminPass123!"}' || true)
+            if jq -e '.status == "success" and .data.authToken' <<<"$resp" >/dev/null 2>&1; then
+              admin_login="$resp"
+              break
+            fi
+            if [ "$i" -eq 5 ]; then
+              echo "Admin login attempt $i failed ($resp); registering first user..."
+              curl -sS -X POST http://127.0.0.1:3100/api/v1/users.register \
+                -H 'Content-Type: application/json' \
+                -d '{"username":"admin","email":"admin@local.test","pass":"AdminPass123!","name":"Admin"}' || true
+              echo
+            fi
+            sleep 2
+          done
+          if [ -z "$admin_login" ]; then
+            echo "Failed to log in as admin"
+            "$ENGINE" logs rc-app | tail -n 80 || true
+            exit 1
+          fi
           ADMIN_TOK=$(jq -r '.data.authToken' <<<"$admin_login")
           ADMIN_UID=$(jq -r '.data.userId' <<<"$admin_login")
 
