@@ -816,10 +816,10 @@
         "GHSA-5p4m-2wfm-xmqj react-rust-postgres/frontend/package-lock.json:1",
         "GHSA-5p4m-2wfm-xmqj vuejs/vuejs/yarn.lock:1",
         "GHSA-rgwj-5xj2-c3m3 react-express-mysql/backend/package-lock.json:1",
-        "GO-2026-5775 nginx-golang/backend/go.mod:1",
-        "GO-2026-5777 nginx-golang/backend/go.mod:1"
+        "GHSA-rjr7-jggh-pgcp nginx-golang/backend/go.mod:1",
+        "GO-2026-5775 nginx-golang/backend/go.mod:1"
       ],
-      "why": "Grype downloads its vulnerability database at runtime (siegekit update); exact finding counts grow over time as new CVEs are published. Baseline harvested from 4-leg Real-repo gate run 48699434432."
+      "why": "Grype downloads its vulnerability database at runtime (siegekit update); exact finding counts grow over time as new CVEs are published. Baseline harvested from 4-leg Real-repo gate run 48699434432. GO-2026-5777 re-keyed upstream to GHSA-rjr7-jggh-pgcp without GO alias on 2026-12-18 (gate run 50248977458, all 4 legs), matching trivy."
     },
     "opengrep": {
       "status": "ran",

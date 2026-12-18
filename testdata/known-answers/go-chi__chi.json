@@ -149,12 +149,12 @@
         "CVE-2026-114437 _examples/rest/go.mod:1",
         "CVE-2026-114437 _examples/versions/go.mod:1",
         "GHSA-3fxj-6jh8-hvhx _examples/rest/go.mod:1",
+        "GHSA-rjr7-jggh-pgcp _examples/rest/go.mod:1",
+        "GHSA-rjr7-jggh-pgcp _examples/versions/go.mod:1",
         "GO-2026-5775 _examples/rest/go.mod:1",
-        "GO-2026-5775 _examples/versions/go.mod:1",
-        "GO-2026-5777 _examples/rest/go.mod:1",
-        "GO-2026-5777 _examples/versions/go.mod:1"
+        "GO-2026-5775 _examples/versions/go.mod:1"
       ],
-      "why": "Grype downloads its vulnerability database at runtime (siegekit update); exact finding counts grow over time as new CVEs are published. Baseline harvested from 4-leg Real-repo gate run 48699434432."
+      "why": "Grype downloads its vulnerability database at runtime (siegekit update); exact finding counts grow over time as new CVEs are published. Baseline harvested from 4-leg Real-repo gate run 48699434432. GO-2026-5777 re-keyed upstream to GHSA-rjr7-jggh-pgcp without GO alias on 2026-12-18 (gate run 50248977458, all 4 legs), matching trivy."
     },
     "opengrep": {
       "status": "skipped",
