@@ -1529,4 +1529,15 @@ func TestScanURLWebSocket(t *testing.T) {
 	if !strings.Contains(out.String(), "accounts A (the HAR file's session), B (SIEGEKIT_SESSION_B) and C (SIEGEKIT_SESSION_C)") {
 		t.Errorf("prompt missing A, B, C:\n%s", out.String())
 	}
+
+	// A HAR with only off-origin WebSocket entries and no HTTP requests is still refused.
+	offOriginHAR := filepath.Join(t.TempDir(), "off-ws.har")
+	if err := os.WriteFile(offOriginHAR, []byte(`{"log":{"entries":[{"request":{"method":"GET","url":"ws://evil.example/ws"},"response":{"status":101}}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"scan", "--no-save", "--only", "websocket", "--har", offOriginHAR, "http://localhost:3000/"}, &out, &errb); code != exitInvalid || !strings.Contains(errb.String(), "has no request to http://localhost:3000 other than static files") {
+		t.Errorf("off-origin ws-only HAR: exit %d\n%s%s", code, out.String(), errb.String())
+	}
 }

@@ -362,8 +362,9 @@ func scanURL(raw string, o urlScan, stdout, stderr io.Writer) int {
 		if err != nil {
 			return refuse("--har: %v", err)
 		}
-		if o.harRequests, err = authz.ParseHAR(data, u); err != nil {
-			return refuse("--har: %v", err)
+		harRequests, harErr := authz.ParseHAR(data, u)
+		if harErr != nil && !authz.IsNoTargetRequests(harErr) {
+			return refuse("--har: %v", harErr)
 		}
 		if o.graphQLHAR, err = authz.ParseGraphQLHAR(data, u); err != nil {
 			return refuse("--har: %v", err)
@@ -371,6 +372,13 @@ func scanURL(raw string, o urlScan, stdout, stderr io.Writer) int {
 		if o.wsHAR, err = authz.ParseWebSocketHAR(data, u); err != nil {
 			return refuse("--har: %v", err)
 		}
+		if harErr != nil {
+			if len(o.wsHAR.Endpoints) == 0 {
+				return refuse("--har: %v", harErr)
+			}
+			harRequests = authz.EmptyHAR()
+		}
+		o.harRequests = harRequests
 		// A page given by its flags wins over the recorded one.
 		if o.harPages, err = ratelimit.PagesFromHAR(data, u, filepath.Base(o.har)); err != nil {
 			return refuse("--har: %v", err)
@@ -1139,7 +1147,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	urls.Executor, urls.Env, urls.FilesRoot = ex, env.String(), rootsIn(dir).Files
 	urls.Spec, urls.SpecNote, urls.SpecGaps = spec, specRes.AuthzNote(), specGaps
 	if len(planned) > 0 {
-		urls.WantSeedURLs = o.har == "" && slices.ContainsFunc(selected, func(m *manifest.Manifest) bool {
+		urls.WantSeedURLs = (o.harRequests == nil || len(o.harRequests.Recorded) == 0) && slices.ContainsFunc(selected, func(m *manifest.Manifest) bool {
 			return slices.Contains(planned, m.ID) && runner.UsesSeedURLs(m)
 		})
 	}

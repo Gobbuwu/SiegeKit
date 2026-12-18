@@ -35,6 +35,9 @@ var authzCheck = &Check{
 		case s.HARRequests == nil:
 			return report.Skip(report.CauseNoInput, "no HAR file was given: pass --har (a browser recording made as test account A) and set "+authz.SessionEnv+" and "+authz.SessionEnvC+" to accounts B's and C's session headers to test access between accounts"), true
 		case len(s.HARRequests.Requests) == 0:
+			if len(s.HARRequests.Recorded) == 0 {
+				return report.Skip(report.CauseNoInput, fmt.Sprintf("%s has no HTTP request to replay", filepath.Base(s.HAR))), true
+			}
 			return report.Skip(report.CauseNoInput, fmt.Sprintf("%s has no GET or HEAD request to replay (%d naming an action left out, ADR 0048); its %d request(s) go to zap-active (ADR 0047)", filepath.Base(s.HAR), s.HARRequests.Action, len(s.HARRequests.Recorded))), true
 		}
 		return s.platform()
