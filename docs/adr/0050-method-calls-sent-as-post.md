@@ -3,6 +3,7 @@
 - Status: Accepted (build: owner 2026-11-22, "Merge #59, fix in next PR"; item 4b: owner 2026-11-22 05:01 UTC, "Fresh ID for B", chosen from three measured options)
 - Date: 2026-11-22
 - Amends: [0049](0049-write-replay.md) (items 2, 3b and 4)
+- Amended by: [0109](0109-outsider-post-reads.md) (read-named DDP and JSON-RPC POST method calls are replayed as A, C, B and with no login under `access-control-write`, local targets only)
 
 ## Context
 

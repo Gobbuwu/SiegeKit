@@ -721,7 +721,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	}, urlcheck.Deps{
 		Resolver: resolver, LoginCheck: loginCheck, SprayCheck: sprayCheck, RateLimitCheck: rateLimitCheck, OpenCatcher: openCatcher,
 		Collect: servedCollect, SpecSend: specSend, Send: checkSend, BackendCheck: backendCheck, KeyCheck: keyCheck, StorageWrite: storageWrite,
-		AuthzCheck: authzCheck, WriteCheck: writeCheck, SetupCheck: setupCheck, ConfirmStorage: o.confirmStorage,
+		AuthzCheck: authzCheck, WriteCheck: writeCheck, POSTReadCheck: postReadCheck, SetupCheck: setupCheck, ConfirmStorage: o.confirmStorage,
 	}, ownSelected)
 	if id := urls.QuickSkipped(o.only); id != "" {
 		return fail(fmt.Errorf("--only names %s, which --profile %s does not run", id, o.profile))
@@ -1137,6 +1137,9 @@ var authzCheck = authz.Check
 
 // writeCheck is authz.WriteCheck; tests replace it.
 var writeCheck = authz.WriteCheck
+
+// postReadCheck is authz.CheckPOSTReads; tests replace it.
+var postReadCheck = authz.CheckPOSTReads
 
 // setupCheck is setuppage.Check; tests replace it.
 var setupCheck = setuppage.Check

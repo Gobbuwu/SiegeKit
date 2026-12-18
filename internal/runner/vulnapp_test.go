@@ -426,6 +426,93 @@ render();
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"deleted":[{"id":"m17","at":"2026-11-22T06:00:00Z"}]}`)
 	})
+	// Read-named POST method calls (DoD 1.18, ADR 0109), unlinked from HTML so
+	// crawling plugins do not reach them: JSON-RPC at /api/teams/rpc and DDP at
+	// /api/v1/method.call/{method}. Each has one outsider leak (carol reads
+	// team 3) and one member-only read (bob reads, carol is refused inside 200).
+	mux.HandleFunc("POST /api/teams/rpc", func(w http.ResponseWriter, r *http.Request) {
+		who := vulnAccounts[r.Header.Get("Authorization")]
+		if who == "" {
+			http.Error(w, "log in first", http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+			ID     any            `json:"id"`
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		tid, _ := req.Params["team_id"].(float64)
+		if tid != 3 {
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"error":{"code":-32004,"message":"no such team"}}`, req.ID)
+			return
+		}
+		switch req.Method {
+		case "getTeamAuditNotes":
+			// Planted outsider POST-read leak (CWE-639): checks login and team
+			// existence, forgets team 3 membership check.
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":{"team_id":3,"notes":"rotate launch key at midnight"}}`, req.ID)
+		case "getTeamRoster":
+			if who != "alice@shop.test" && who != "bob@shop.test" {
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"error":{"code":-32003,"message":"not a member"}}`, req.ID)
+				return
+			}
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":{"team_id":3,"members":["alice@shop.test","bob@shop.test"]}}`, req.ID)
+		default:
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"error":{"code":-32601,"message":"method not found"}}`, req.ID)
+		}
+	})
+	mux.HandleFunc("POST /api/v1/method.call/{method}", func(w http.ResponseWriter, r *http.Request) {
+		who := vulnAccounts[r.Header.Get("Authorization")]
+		if who == "" {
+			http.Error(w, "log in first", http.StatusUnauthorized)
+			return
+		}
+		var outer struct{ Message string }
+		if json.NewDecoder(r.Body).Decode(&outer) != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		var in struct {
+			ID     string `json:"id"`
+			Method string `json:"method"`
+			Params []any  `json:"params"`
+		}
+		if json.Unmarshal([]byte(outer.Message), &in) != nil {
+			http.Error(w, "bad ddp", http.StatusBadRequest)
+			return
+		}
+		ddpOut := func(inner string) {
+			w.Header().Set("Content-Type", "application/json")
+			b, _ := json.Marshal(map[string]any{"message": inner, "success": true})
+			_, _ = w.Write(b)
+		}
+		var rid string
+		if len(in.Params) > 0 {
+			rid, _ = in.Params[0].(string)
+		}
+		if rid != "team3room9a" {
+			ddpOut(fmt.Sprintf(`{"msg":"result","id":%q,"error":{"error":"error-invalid-room","reason":"Invalid room"}}`, in.ID))
+			return
+		}
+		switch in.Method {
+		case "loadRoomNotes":
+			// Planted DDP outsider POST-read leak (CWE-639): forgets membership check.
+			ddpOut(fmt.Sprintf(`{"msg":"result","id":%q,"result":{"messages":[{"_id":"m1","rid":"team3room9a","msg":"private launch plan"}]}}`, in.ID))
+		case "loadHistory":
+			if who != "alice@shop.test" && who != "bob@shop.test" {
+				ddpOut(fmt.Sprintf(`{"msg":"result","id":%q,"error":{"error":"error-invalid-room","reason":"Invalid room"}}`, in.ID))
+				return
+			}
+			ddpOut(fmt.Sprintf(`{"msg":"result","id":%q,"result":{"messages":[{"_id":"m2","rid":"team3room9a","msg":"team chat"}]}}`, in.ID))
+		default:
+			ddpOut(fmt.Sprintf(`{"msg":"result","id":%q,"error":{"error":"method-not-found"}}`, in.ID))
+		}
+	})
 	mux.HandleFunc("GET /account/profile", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"email":"alice@shop.test","address":"1 Main St"}`)
@@ -699,4 +786,13 @@ var vulnAppOutsiderIssues = map[string]map[string]string{
 		"cross-account-write /api/carts/1": "account C changes account A's cart at PUT /api/carts/1",
 		"b-only-write /api/teams/3":        "account B, a member, renames the team A shares with it (low: allowed by design)",
 	},
+}
+
+// vulnAppOutsiderPOSTReadIssues are the read-named POST method call findings
+// expected on vulnApp when accounts B and C are both given (DoD 1.18, ADR 0109).
+var vulnAppOutsiderPOSTReadIssues = map[string]string{
+	"cross-account-read /api/teams/rpc":                    "account C reads team 3 audit notes via JSON-RPC getTeamAuditNotes",
+	"b-only-read /api/teams/rpc":                           "account B reads team 3 roster via JSON-RPC getTeamRoster while C is refused inside 200",
+	"cross-account-read /api/v1/method.call/loadRoomNotes": "account C reads team 3 notes via DDP loadRoomNotes",
+	"b-only-read /api/v1/method.call/loadHistory":          "account B reads team 3 history via DDP loadHistory while C is refused inside 200",
 }

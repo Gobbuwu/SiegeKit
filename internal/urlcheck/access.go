@@ -130,7 +130,7 @@ var writeCheck = &Check{
 			return report.Skip(report.CauseProfile, runner.ProfileSkip(true, s.Profile)), true
 		case !s.ReplayWrites:
 			return report.Skip(report.CauseNoInput, "off unless asked for, because it changes data: pass --replay-writes with --har (recorded as test account A) to replay its POST, PUT, PATCH and DELETE requests as account B and with no login"), true
-		case len(s.Writes.Writes) == 0:
+		case len(s.Writes.Writes) == 0 && len(s.Writes.POSTReads) == 0:
 			return report.Skip(report.CauseNoInput, fmt.Sprintf("%s has no POST, PUT, PATCH or DELETE request to replay (%d could log in, log out or lock an account out and are never replayed)", filepath.Base(s.HAR), s.Writes.Lockout)), true
 		}
 		return s.platform()
@@ -141,15 +141,33 @@ var writeCheck = &Check{
 			who += " (" + note + ")"
 		}
 		recorded, tried := s.Writes.Recorded()
+		postReads := len(s.Writes.POSTReads)
+		readWho := "as account A, " + s.otherAccounts() + "with no login"
+		if s.otherAccounts() == "" {
+			readWho = "as account A and with no login"
+		}
+		if note := s.accountsNotTested(); note != "" {
+			readWho += " (" + note + ")"
+		}
+		if len(s.Writes.Writes) == 0 && postReads > 0 {
+			fmt.Fprintf(w, "  %-20s siegekit %s: replay %d read-named method call(s) sent as POST from %s %s; a method named like a read can still change data\n",
+				authz.WriteID, s.Version, postReads, filepath.Base(s.HAR), readWho)
+			return
+		}
 		fmt.Fprintf(w, "  %-20s siegekit %s: replay %d POST, PUT, PATCH and DELETE request(s) from %s, and try %d PUT, PATCH or DELETE request(s) it did not make on account A's objects, %s, each on a copy of account A's object where the recording shows how A made it; this changes data\n",
 			authz.WriteID, s.Version, recorded, filepath.Base(s.HAR), tried, who)
+		if postReads > 0 {
+			fmt.Fprintf(w, "  %-20s and replay %d read-named method call(s) sent as POST from %s %s\n",
+				"", postReads, filepath.Base(s.HAR), readWho)
+		}
 	},
 	// After "test accounts", the person reads the writes and types a second
 	// phrase (ADR 0049 item 3). No flag or environment variable skips it; a
 	// program that drives a pseudo-terminal can type it (ADR 0044).
 	needs: func(s *Scan) []Need {
 		var b strings.Builder
-		fmt.Fprintf(&b, "%s will send these %d request(s) to %s:\n", authz.WriteID, len(s.Writes.Writes), s.Target)
+		total := len(s.Writes.Writes) + len(s.Writes.POSTReads)
+		fmt.Fprintf(&b, "%s will send these %d request(s) to %s:\n", authz.WriteID, total, s.Target)
 		for _, w := range s.Writes.Writes {
 			note := ""
 			if w.Tried {
@@ -160,6 +178,9 @@ var writeCheck = &Check{
 			}
 			fmt.Fprintf(&b, "  %s%s\n", w.Label(), note)
 		}
+		for _, pr := range s.Writes.POSTReads {
+			fmt.Fprintf(&b, "  %s (read-named method call)\n", pr.Label())
+		}
 		fmt.Fprintf(&b, "Each is sent %s; where the recording shows how account A made the object, SiegeKit first makes a copy with A's request. Only what the recording did is tested, plus PUT, PATCH and DELETE on A's objects: record every kind of change the app has (create, edit and delete each kind of object, send each form, finish a purchase). This changes data in the app: use a throwaway database or a snapshot. Type %q to run them: ", s.writeSenders(), ChangeTestData)
 		return []Need{
 			{Kind: TestAccounts, Text: authz.WriteID + " replays writes"},
@@ -169,27 +190,69 @@ var writeCheck = &Check{
 	},
 	run: func(ctx context.Context, s *Scan, f *report.Finish, w io.Writer) (*report.Finish, []findings.Finding, error) {
 		recorded, tried := s.Writes.Recorded()
-		f.SetInput(fmt.Sprintf("%s, %d write(s) recorded as account A, %d tried on A's objects", filepath.Base(s.HAR), recorded, tried) + s.accountsInput())
+		postReads := len(s.Writes.POSTReads)
+		input := fmt.Sprintf("%s, %d write(s) recorded as account A, %d tried on A's objects", filepath.Base(s.HAR), recorded, tried)
+		if postReads > 0 {
+			input += fmt.Sprintf(", %d read-named method call(s) sent as POST", postReads)
+		}
+		f.SetInput(input + s.accountsInput())
 		f.AddGaps(s.Writes.Gaps...)
 		u := s.begin(ctx)
 		if b := u.Block(); b != nil {
 			runner.HostBlocked(f, b, nil)
 			return f, nil, nil
 		}
-		fmt.Fprintf(w, "%s: replaying %d write(s).\n", authz.WriteID, len(s.Writes.Writes))
+		switch {
+		case postReads == 0:
+			fmt.Fprintf(w, "%s: replaying %d write(s).\n", authz.WriteID, len(s.Writes.Writes))
+		case len(s.Writes.Writes) == 0:
+			fmt.Fprintf(w, "%s: replaying %d read-named method call(s).\n", authz.WriteID, postReads)
+		default:
+			fmt.Fprintf(w, "%s: replaying %d write(s) and %d read-named method call(s).\n", authz.WriteID, len(s.Writes.Writes), postReads)
+		}
 		cfg := egress.Config{Target: s.Target, Addrs: s.Addrs, Header: s.Header, Version: s.Version, Watch: u}
-		res, err := s.WriteCheck(ctx, s.newSession(cfg), s.Writes.Writes, authz.Accounts{B: s.SessionB, C: s.SessionC}, s.HARUser, s.Limits.Rate, s.Mode)
-		if ctx.Err() != nil {
-			return nil, nil, ErrInterrupted
+		sess := s.newSession(cfg)
+		acc := authz.Accounts{B: s.SessionB, C: s.SessionC}
+		res := authz.WriteResult{BTested: s.SessionB != nil, CTested: s.SessionC != nil}
+		var err error
+		if len(s.Writes.Writes) > 0 {
+			res, err = s.WriteCheck(ctx, sess, s.Writes.Writes, acc, s.HARUser, s.Limits.Rate, s.Mode)
+			if ctx.Err() != nil {
+				return nil, nil, ErrInterrupted
+			}
+		}
+		postRes := authz.POSTReadResult{BTested: s.SessionB != nil, CTested: s.SessionC != nil}
+		if postReads > 0 && err == nil {
+			fn := s.POSTReadCheck
+			if fn == nil {
+				fn = authz.CheckPOSTReads
+			}
+			postRes, err = fn(ctx, sess, s.Writes.POSTReads, acc, s.Limits.Rate, s.Mode)
+			if ctx.Err() != nil {
+				return nil, nil, ErrInterrupted
+			}
 		}
 		f.AddGaps(res.Gaps(s.Target.Origin())...)
+		f.AddGaps(postRes.Gaps()...)
 		var fs []findings.Finding
 		if err != nil && !egress.IsBlocked(err) {
 			f.Fail("", err.Error())
 		} else {
-			fs = authz.WriteFindings(s.Target.Origin(), res)
-			f.SetResult(res.WriteSummary(s.Writes))
-			authz.RecordWriteCandidates(f, s.Target.Origin(), res)
+			if postRes.CWorks() {
+				res.CWorkedElsewhere = true
+			}
+			cWorks := res.CWorks() || postRes.CWorks()
+			if len(s.Writes.Writes) > 0 || len(res.Replays) > 0 {
+				fs = append(fs, authz.WriteFindings(s.Target.Origin(), res)...)
+				authz.RecordWriteCandidates(f, s.Target.Origin(), res)
+			}
+			if postReads > 0 || len(postRes.Replays) > 0 {
+				fs = append(fs, authz.POSTReadFindings(s.Target.Origin(), postRes, cWorks, s.HARUser)...)
+				authz.RecordPOSTReadCandidates(f, s.Target.Origin(), postRes, s.HARUser)
+				f.SetResult(res.WriteSummaryWithPOSTReads(s.Writes, postRes, s.HARUser))
+			} else {
+				f.SetResult(res.WriteSummary(s.Writes))
+			}
 			f.Ran(len(fs))
 		}
 		return f, s.end(ctx, u, f, fs), nil

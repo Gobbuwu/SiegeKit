@@ -109,6 +109,7 @@ Each significant design decision is recorded as a short ADR before code is writt
 | [0106](0106-zap-browser-dom-xss.md) | Opt-in `--zap-browser` for ZAP DOM XSS rule `40026` (scoped `exec` `/tmp`, `512 MiB` `noexec` `mode=1777` `/dev/shm`, `2048` processes, `6144 MiB` memory, and `MOZ_*` inner-sandbox env for `zap-active` only; `DOMXSSTested` / `NotTested`; amends 0006, 0039, 0067, 0091, 0103) | Accepted |
 | [0107](0107-supply-chain-update-egress-and-signatures.md) | Supply-chain image signature verification (`cosign v3.1.6`) and Linux update container HTTPS `CONNECT` SNI/Host allowlist proxy (`data.allowedHosts`; amends 0008, 0014, 0066) | Accepted |
 | [0108](0108-m2-10-rates-deployed-and-dropped-scanners.md) | M2.10 measured request rates (`LocalLimits`/`DeployedLimits`), permanent local-only destructive rule, opt-in `--deployed` `login-throttle` (HTTPS, `<= 20`, `"lock test account"`) and `GET` `rate-limit` (`<= 20`), and dropping `sqlmap` and `Nikto` (amends 0005, 0010, 0011, 0018, 0023, 0025, 0030, 0036) | Accepted |
+| [0109](0109-outsider-post-reads.md) | Outsider reads sent as POST: read-named DDP and JSON-RPC method calls replayed as A, C, B and no-login in `access-control-write` on local targets with envelope unwrapping and `control.go` `params` ID swap (amends 0035, 0049, 0050, 0051) | Accepted |
 
 ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 

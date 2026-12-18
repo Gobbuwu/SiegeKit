@@ -162,6 +162,18 @@ func (s *Scan) harWriteLedgerEvents() []report.RouteEvent {
 		}
 		events = append(events, ev)
 	}
+	for _, p := range s.Writes.POSTReads {
+		ev := report.RouteEvent{
+			Method: p.Method,
+			Path:   report.URLGapPath(p.Path),
+			Source: report.SourceHAR,
+		}
+		if selected {
+			ev.Check = authz.WriteID
+			ev.Status, ev.Cause = checkDisposition(pr)
+		}
+		events = append(events, ev)
+	}
 	for _, sk := range s.Writes.Skipped {
 		events = append(events, report.RouteEvent{
 			Method: sk.Method,
