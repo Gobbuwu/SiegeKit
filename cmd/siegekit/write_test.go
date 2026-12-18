@@ -342,7 +342,7 @@ func TestScanURLOpenAPISpecWritesAndFlows(t *testing.T) {
 	// Remote --openapi URL returning 500 (specUnknown) when HAR has 0 writes must fail the check
 	// (Cause == "" / status Failed), never SkipNoInput ("no OpenAPI spec writes found").
 	emptyHARBytes, err := json.Marshal(map[string]any{"log": map[string]any{"entries": []any{
-		map[string]any{"request": map[string]any{"method": "GET", "url": "http://localhost:3000/api/items/1", "headers": a}, "response": map[string]any{"status": 200, "content": map[string]any{"text": `{"id":1}`}}},
+		map[string]any{"request": map[string]any{"method": "GET", "url": "http://localhost:3000/api/health", "headers": a}, "response": map[string]any{"status": 200, "content": map[string]any{"text": `{"ok":true}`}}},
 	}}})
 	if err != nil {
 		t.Fatal(err)
