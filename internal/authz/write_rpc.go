@@ -26,6 +26,7 @@ import (
 const (
 	rpcDDP     = "DDP"
 	rpcJSONRPC = "JSON-RPC"
+	rpcGraphQL = "GraphQL"
 )
 
 // readVerbs: a method or last path word that starts with one of these
@@ -273,11 +274,13 @@ func envelopeRefused(body []byte, kind string) bool {
 		if e, has := m["error"]; has && e != nil {
 			return true
 		}
+	case rpcGraphQL:
+		return graphQLRefused(body)
 	}
 	return false
 }
 
-// opLabel is the path a finding names: the path, plus the GraphQL mutation
+// opLabel is the path a finding names: the path, plus the GraphQL operation
 // or the method when the path does not already end with it.
 func opLabel(path, graphQL, method string) string {
 	switch {

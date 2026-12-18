@@ -23,6 +23,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/graphql"
 	"github.com/Gobbuwu/SiegeKit/internal/login"
 	"github.com/Gobbuwu/SiegeKit/internal/mailcatcher"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
@@ -168,6 +169,12 @@ func newScan(t *testing.T, in Inputs, d Deps, ids ...string) *Scan {
 		d.SetupCheck = func(context.Context, *egress.Session, []string, http.Header, float64) (setuppage.Result, error) {
 			unexpected("SetupCheck")
 			return setuppage.Result{}, nil
+		}
+	}
+	if d.GraphQLCheck == nil {
+		d.GraphQLCheck = func(context.Context, *egress.Session, graphql.Options) (graphql.Result, error) {
+			unexpected("GraphQLCheck")
+			return graphql.Result{}, nil
 		}
 	}
 	return New(in, d, func(id string) bool { return slices.Contains(ids, id) })

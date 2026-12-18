@@ -19,6 +19,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/files"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/graphql"
 	"github.com/Gobbuwu/SiegeKit/internal/login"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 	"github.com/Gobbuwu/SiegeKit/internal/openapi"
@@ -503,7 +504,9 @@ func TestScanURLRunsActivePlugins(t *testing.T) {
 		t.Fatal(err)
 	}
 	var r report.Run
-	if err := json.Unmarshal(b, &r); err != nil || r.Target != "http://localhost:3000/app" || len(r.Findings) != 2 || r.Plugins[13].Requests() != 4758 || r.Plugins[11].ID != "access-control" || r.Plugins[11].Status() != report.Skipped ||
+	if err := json.Unmarshal(b, &r); err != nil || r.Target != "http://localhost:3000/app" || len(r.Findings) != 2 || r.Plugins[14].Requests() != 4758 ||
+		r.Plugins[13].ID != "graphql" || r.Plugins[13].Status() != report.Skipped || r.Plugins[13].Cause() != report.CauseNoInput ||
+		r.Plugins[11].ID != "access-control" || r.Plugins[11].Status() != report.Skipped ||
 		r.Plugins[12].ID != "access-control-write" || r.Plugins[12].Status() != report.Skipped || r.Plugins[12].Cause() != report.CauseNoInput || !strings.Contains(r.Plugins[12].Reason(), "--replay-writes") ||
 		r.Plugins[10].ID != "setup-page" || r.Plugins[10].Status() != report.Ran || r.Plugins[10].Requests() != len(setuppage.DefaultPaths)+1 || r.Plugins[10].Findings() != 0 ||
 		r.Plugins[9].ID != "public-maps" || r.Plugins[9].Status() != report.Ran || r.Plugins[9].Requests() != len(publicmaps.Paths()) || r.Plugins[9].Findings() != 1 ||
@@ -589,12 +592,12 @@ func TestScanURLDestructiveNeedsConfirmation(t *testing.T) {
 			if tc.runs == 3 { // the four destructive plugins were skipped
 				b, err := os.ReadFile(filepath.Join("siegekit-report", "report.json"))
 				var r report.Run
-				if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 20 {
+				if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 21 {
 					t.Fatalf("report %+v %v", r.Plugins, err)
 				}
 				for _, p := range r.Plugins {
 					destructive := slices.Contains([]string{"nuclei-default-login", "nuclei-intrusive", "schemathesis", "zap-active"}, p.ID)
-					if destructive && (p.Status() != report.Skipped || p.Reason() == "") || !destructive && !slices.Contains([]string{"login-throttle", "login-spray", "rate-limit", "reset-limit", "signup-limit", "code-limit"}, p.ID) && p.ID != "access-control" && p.ID != "access-control-write" && p.ID != "backend-live" && p.ID != "storage-write" && p.Status() != report.Ran {
+					if destructive && (p.Status() != report.Skipped || p.Reason() == "") || !destructive && !slices.Contains([]string{"login-throttle", "login-spray", "rate-limit", "reset-limit", "signup-limit", "code-limit"}, p.ID) && p.ID != "access-control" && p.ID != "access-control-write" && p.ID != "backend-live" && p.ID != "storage-write" && p.ID != "graphql" && p.Status() != report.Ran {
 						t.Errorf("plugin %+v", p)
 					}
 				}
@@ -795,12 +798,12 @@ func TestScanURLProfile(t *testing.T) {
 	}
 	b, err := os.ReadFile(filepath.Join("siegekit-report", "report.json"))
 	var r report.Run
-	if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 20 {
+	if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 21 {
 		t.Fatalf("report %+v %v", r.Plugins, err)
 	}
 	for _, p := range r.Plugins {
-		if p.ID == "access-control" || p.ID == "backend-live" { // GET and HEAD only, so in the quick profile; skipped here for want of input
-			if p.Status() != report.Skipped || !strings.Contains(p.Reason(), "no HAR file") && !strings.Contains(p.Reason(), "no backend URL") {
+		if p.ID == "access-control" || p.ID == "backend-live" || p.ID == "graphql" { // GET and HEAD only, so in the quick profile; skipped here for want of input
+			if p.Status() != report.Skipped || !strings.Contains(p.Reason(), "no HAR file") && !strings.Contains(p.Reason(), "no backend URL") && !strings.Contains(p.Reason(), "no GraphQL endpoint") {
 				t.Errorf("plugin %+v", p)
 			}
 			continue
@@ -1380,4 +1383,76 @@ func TestScanURLZAPBrowser(t *testing.T) {
 			t.Errorf("report should keep DOM XSS in notTested when zap-active did not run: %v", nt)
 		}
 	})
+}
+
+func TestScanURLGraphQL(t *testing.T) {
+	oldRes := resolver
+	resolver = fakeResolver{"localhost": "127.0.0.1"}
+	t.Cleanup(func() { resolver = oldRes })
+
+	// Refused on directory targets and cross-origin URLs before any lookup.
+	var out, errb bytes.Buffer
+	if code := run([]string{"scan", "--graphql-url", "/graphql", t.TempDir()}, &out, &errb); code != exitUsage || !strings.Contains(errb.String(), "--graphql-url") || !strings.Contains(errb.String(), "only apply to URL targets") {
+		t.Errorf("dir with --graphql-url: exit %d\n%s%s", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"scan", "--graphql-url", "https://evil.example/graphql", "http://localhost:3000/"}, &out, &errb); code != exitInvalid || !strings.Contains(errb.String(), "--graphql-url") {
+		t.Errorf("cross-origin --graphql-url: exit %d\n%s%s", code, out.String(), errb.String())
+	}
+
+	// Local run with --graphql-url only needs no "test accounts" prompt.
+	useActive(t)
+	useData(t)
+	oldGQL := graphqlCheck
+	t.Cleanup(func() { graphqlCheck = oldGQL })
+	called := false
+	graphqlCheck = func(_ context.Context, sess *egress.Session, opts graphql.Options) (graphql.Result, error) {
+		called = true
+		if len(opts.Endpoints) != 1 || opts.Endpoints[0] != "/api/graphql" {
+			t.Errorf("endpoints = %v", opts.Endpoints)
+		}
+		_, _, _ = sess.Send(context.Background(), http.MethodPost, "/api/graphql", nil, nil, 1024)
+		return graphql.Result{Endpoints: opts.Endpoints, IntrospectionTried: 1, BatchingTried: 1}, nil
+	}
+	out.Reset()
+	errb.Reset()
+	stdinIsTerminal = func() bool { return false }
+	t.Cleanup(func() { stdinIsTerminal = func() bool { return false } })
+	if code := run([]string{"scan", "--no-save", "--only", "graphql", "--graphql-url", "http://localhost:3000/api/graphql", "http://localhost:3000/"}, &out, &errb); code != report.ExitClean || !called {
+		t.Fatalf("graphql flag run: exit %d called=%v\n%s%s", code, called, out.String(), errb.String())
+	}
+	if strings.Contains(out.String(), "test accounts") {
+		t.Errorf("unexpected test accounts prompt without HAR queries:\n%s", out.String())
+	}
+
+	// Local run with HAR GraphQL queries asks for "test accounts" naming A, B, and C.
+	harPath := filepath.Join(t.TempDir(), "gql.har")
+	harJSON := `{"log":{"entries":[{"request":{"method":"POST","url":"http://localhost:3000/graphql","headers":[{"name":"Authorization","value":"Bearer token-a"}],"postData":{"mimeType":"application/json","text":"{\"query\":\"query GetInv($id: ID!) { invoice(id: $id) { id } }\",\"variables\":{\"id\":1}}"}}}]}}`
+	if err := os.WriteFile(harPath, []byte(harJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	useActive(t)
+	useData(t)
+	t.Setenv(authz.SessionEnv, "Authorization: Bearer token-b")
+	t.Setenv(authz.SessionEnvC, "Authorization: Bearer token-c")
+	called = false
+	graphqlCheck = func(_ context.Context, sess *egress.Session, opts graphql.Options) (graphql.Result, error) {
+		called = true
+		if opts.HAR == nil || len(opts.HAR.Queries) != 1 || opts.Accounts.B == nil || opts.Accounts.C == nil {
+			t.Errorf("unexpected opts: %+v", opts)
+		}
+		_, _, _ = sess.Send(context.Background(), http.MethodPost, "/graphql", nil, nil, 1024)
+		return graphql.Result{Endpoints: opts.Endpoints, IntrospectionTried: 1, BatchingTried: 1, QueriesRan: true}, nil
+	}
+	out.Reset()
+	errb.Reset()
+	stdinIsTerminal = func() bool { return true }
+	stdin = strings.NewReader("test accounts\n")
+	if code := run([]string{"scan", "--no-save", "--only", "graphql", "--har", harPath, "http://localhost:3000/"}, &out, &errb); code != report.ExitClean || !called {
+		t.Fatalf("graphql HAR run: exit %d called=%v\n%s%s", code, called, out.String(), errb.String())
+	}
+	if !strings.Contains(out.String(), "accounts A (the HAR file's session), B (SIEGEKIT_SESSION_B) and C (SIEGEKIT_SESSION_C)") {
+		t.Errorf("prompt missing A, B, C:\n%s", out.String())
+	}
 }

@@ -59,6 +59,9 @@ func (s *Scan) LedgerEvents() []report.RouteEvent {
 	// 7. User-named --setup-path routes (issue #132, ADR 0105).
 	events = append(events, s.setupLedgerEvents()...)
 
+	// 8. GraphQL endpoints and read queries (DoD 1.13, ADR 0112).
+	events = append(events, s.graphqlLedgerEvents()...)
+
 	return events
 }
 

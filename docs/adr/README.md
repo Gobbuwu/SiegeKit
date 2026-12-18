@@ -112,6 +112,7 @@ Each significant design decision is recorded as a short ADR before code is writt
 | [0109](0109-outsider-post-reads.md) | Outsider reads sent as POST: read-named DDP and JSON-RPC method calls replayed as A, C, B and no-login in `access-control-write` on local targets with envelope unwrapping and `control.go` `params` ID swap (amends 0035, 0049, 0050, 0051) | Accepted |
 | [0110](0110-outsider-id-guessing.md) | Outsider ID guessing: capped neighbor-ID probing (`<= 50` requests) around predictable sequential and prefixed IDs in `access-control` on local targets with `controlGuessSwap` confirmation (amends 0035, 0051, 0052) | Accepted |
 | [0111](0111-unrecorded-spec-writes-and-workflow-flows.md) | Unrecorded spec writes (up to 30 object-scoped operations when `--openapi` is explicitly passed) and multi-step workflow step-skipping checks (up to 10 flows, `CWE-841`) in `access-control-write` on local targets (amends 0049, 0052) | Accepted |
+| [0112](0112-graphql-check.md) | Native Go `graphql` URL check: `--graphql-url` and `--har` GraphQL gating (`CauseNoInput` skip otherwise), `--deployed` `GET`-only `__schema` introspection, local `POST`/`GET` introspection + bounded 20-alias/10-array batching (skipped on `--profile quick`), and read-only HAR GraphQL `query` differential replay reusing `control.go` ID swaps and `rpcGraphQL` unwrapping (amends 0035, 0049, 0050) | Accepted |
 
 ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 

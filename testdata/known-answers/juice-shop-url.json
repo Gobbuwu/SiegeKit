@@ -65,6 +65,11 @@
       ],
       "minRequests": 4282
     },
+    "graphql": {
+      "status": "skipped",
+      "reason": "no GraphQL endpoint was given or found in a.har: pass --graphql-url, or send a GraphQL request while recording",
+      "cause": "no-input"
+    },
     "login-spray": {
       "status": "skipped",
       "reason": "login-throttle saw no limit on one account",

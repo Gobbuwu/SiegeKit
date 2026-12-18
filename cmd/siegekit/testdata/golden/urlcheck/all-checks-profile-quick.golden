@@ -18,6 +18,7 @@ Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
   backend-live         not run - no backend URL was given: pass --backend-url (the Supabase or Firebase Realtime Database URL the app reads from the browser) to test whether its data can be read with the app's public key
   storage-write        not run - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
   access-control-write not run - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  graphql              not run - no GraphQL endpoint was given or found in a.har: pass --graphql-url, or send a GraphQL request while recording
 Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
 
 No checks completed. Nothing was tested.
@@ -32,6 +33,7 @@ Route coverage ledger (ledger.json): 11 route(s) (0 finding, 0 inconclusive, 0 r
   backend-live         skipped    0 finding(s) - no backend URL was given: pass --backend-url (the Supabase or Firebase Realtime Database URL the app reads from the browser) to test whether its data can be read with the app's public key
   storage-write        skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
   access-control-write skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
+  graphql              skipped    0 finding(s) - no GraphQL endpoint was given or found in a.har: pass --graphql-url, or send a GraphQL request while recording
   nuclei-default-login skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
   nuclei-intrusive     skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
   schemathesis         skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
@@ -131,6 +133,16 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "findings": 0,
       "id": "access-control-write",
       "reason": "not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "cause": "no-input",
+      "family": "dast",
+      "findings": 0,
+      "id": "graphql",
+      "reason": "no GraphQL endpoint was given or found in a.har: pass --graphql-url, or send a GraphQL request while recording",
       "status": "skipped",
       "tool": "siegekit",
       "version": "0.0.0-dev"

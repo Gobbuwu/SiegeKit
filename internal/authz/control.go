@@ -307,9 +307,245 @@ func mapRPCParams(params any, f func(noun, v string) (string, bool)) (changed bo
 	return changed
 }
 
-// mapBodyIDs visits object-ID places in a DDP or JSON-RPC POST body's params
-// (never touching envelope call IDs) and returns the re-encoded body when f
-// replaced at least one value.
+// mapGraphQLInlineArgs visits ID-named inline scalar arguments in GraphQL
+// query text (for example `invoice(id: 101)` or `note(noteId: "...")`),
+// skipping comments, string literals, aliases (`a: field`), and variable
+// definitions (`$id: ID!`).
+func mapGraphQLInlineArgs(query string, f func(noun, v string) (string, bool)) (string, bool) {
+	if query == "" {
+		return "", false
+	}
+	isIdentStart := func(b byte) bool {
+		return b == '_' || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+	}
+	isIdentPart := func(b byte) bool {
+		return isIdentStart(b) || (b >= '0' && b <= '9')
+	}
+	isSpace := func(b byte) bool {
+		return b == ' ' || b == '\t' || b == '\r' || b == '\n'
+	}
+	var out strings.Builder
+	changed := false
+	i := 0
+	for i < len(query) {
+		switch {
+		case query[i] == '#':
+			start := i
+			for i < len(query) && query[i] != '\n' {
+				i++
+			}
+			out.WriteString(query[start:i])
+			continue
+		case i+2 < len(query) && query[i] == '"' && query[i+1] == '"' && query[i+2] == '"':
+			start := i
+			i += 3
+			for i+2 < len(query) && !(query[i] == '"' && query[i+1] == '"' && query[i+2] == '"' && query[i-1] != '\\') {
+				i++
+			}
+			if i+2 < len(query) {
+				i += 3
+			} else {
+				i = len(query)
+			}
+			out.WriteString(query[start:i])
+			continue
+		case query[i] == '"':
+			start := i
+			i++
+			for i < len(query) {
+				if query[i] == '\\' && i+1 < len(query) {
+					i += 2
+					continue
+				}
+				if query[i] == '"' {
+					i++
+					break
+				}
+				i++
+			}
+			out.WriteString(query[start:i])
+			continue
+		case isIdentStart(query[i]):
+			prev := byte(0)
+			if i > 0 {
+				prev = query[i-1]
+			}
+			start := i
+			for i < len(query) && isIdentPart(query[i]) {
+				i++
+			}
+			name := query[start:i]
+			if prev == '$' || prev == '.' || !idKey(name) || reTimeKey.MatchString(name) {
+				out.WriteString(name)
+				continue
+			}
+			j := i
+			for j < len(query) && isSpace(query[j]) {
+				j++
+			}
+			if j >= len(query) || query[j] != ':' {
+				out.WriteString(name)
+				continue
+			}
+			j++
+			for j < len(query) && isSpace(query[j]) {
+				j++
+			}
+			if j >= len(query) {
+				out.WriteString(name)
+				continue
+			}
+			switch {
+			case query[j] >= '0' && query[j] <= '9':
+				vs := j
+				for j < len(query) && query[j] >= '0' && query[j] <= '9' {
+					j++
+				}
+				if j < len(query) && (query[j] == '.' || query[j] == 'e' || query[j] == 'E' || isIdentStart(query[j])) {
+					out.WriteString(name)
+					continue
+				}
+				val := query[vs:j]
+				if isID(val) {
+					if repl, ok := f(nounOf(name), val); ok {
+						out.WriteString(query[start:vs])
+						out.WriteString(repl)
+						i = j
+						changed = true
+						continue
+					}
+				}
+			case query[j] == '"':
+				vs := j + 1
+				k := vs
+				plain := true
+				for k < len(query) && query[k] != '"' {
+					if query[k] == '\\' {
+						plain = false
+						break
+					}
+					k++
+				}
+				if plain && k < len(query) {
+					val := query[vs:k]
+					if isID(val) {
+						if repl, ok := f(nounOf(name), val); ok && !strings.ContainsAny(repl, `"\\`) {
+							out.WriteString(query[start:vs])
+							out.WriteString(repl)
+							out.WriteByte('"')
+							i = k + 1
+							changed = true
+							continue
+						}
+					}
+				}
+			}
+			out.WriteString(name)
+			continue
+		default:
+			out.WriteByte(query[i])
+			i++
+		}
+	}
+	if !changed {
+		return "", false
+	}
+	return out.String(), true
+}
+
+func mapGraphQLDocObj(m map[string]any, f func(noun, v string) (string, bool)) bool {
+	q, isQuery := m["query"].(string)
+	if !isQuery || strings.TrimSpace(q) == "" {
+		return false
+	}
+	changed := false
+	switch vs := m["variables"].(type) {
+	case map[string]any:
+		if mapRPCParams(vs, f) {
+			changed = true
+		}
+	case string:
+		if strings.TrimSpace(vs) != "" {
+			var parsed map[string]any
+			if decodeJSONUseNumber([]byte(vs), &parsed) == nil && mapRPCParams(parsed, f) {
+				if enc, err := json.Marshal(parsed); err == nil {
+					m["variables"] = string(enc)
+					changed = true
+				}
+			}
+		}
+	}
+	if nq, ok := mapGraphQLInlineArgs(q, f); ok {
+		m["query"] = nq
+		changed = true
+	}
+	return changed
+}
+
+// mapGraphQLURL visits object IDs inside a GraphQL GET URL's ?query= and
+// ?variables= parameters, leaving path segments and non-GraphQL URLs alone.
+func mapGraphQLURL(path string, f func(noun, v string) (string, bool)) (mappedPath string, isGraphQL bool) {
+	pathPart, rawQ, hasQ := strings.Cut(path, "?")
+	if !hasQ || rawQ == "" {
+		return "", false
+	}
+	qVal := ""
+	hasGraphQLQuery := false
+	vals := strings.Split(rawQ, "&")
+	for _, kv := range vals {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if uk, err := url.QueryUnescape(k); err == nil && uk == "query" {
+			if uv, err := url.QueryUnescape(v); err == nil {
+				qVal = uv
+				if _, _, _, isG := graphQLDoc(map[string]any{"query": qVal}); isG {
+					hasGraphQLQuery = true
+				}
+			}
+		}
+	}
+	if !hasGraphQLQuery {
+		return "", false
+	}
+	changed := false
+	for i, kv := range vals {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		uk, err := url.QueryUnescape(k)
+		if err != nil {
+			continue
+		}
+		switch uk {
+		case "query":
+			if nq, ok := mapGraphQLInlineArgs(qVal, f); ok {
+				vals[i] = k + "=" + url.QueryEscape(nq)
+				changed = true
+			}
+		case "variables":
+			if uv, err := url.QueryUnescape(v); err == nil {
+				var parsed map[string]any
+				if decodeJSONUseNumber([]byte(uv), &parsed) == nil && mapRPCParams(parsed, f) {
+					if enc, err := json.Marshal(parsed); err == nil {
+						vals[i] = k + "=" + url.QueryEscape(string(enc))
+						changed = true
+					}
+				}
+			}
+		}
+	}
+	if !changed {
+		return path, true
+	}
+	return pathPart + "?" + strings.Join(vals, "&"), true
+}
+
+// mapBodyIDs visits object-ID places in a DDP, JSON-RPC, or GraphQL POST
+// body (never touching envelope call IDs) and returns the re-encoded body
+// when f replaced at least one value.
 func mapBodyIDs(body []byte, f func(noun, v string) (string, bool)) ([]byte, bool) {
 	if len(body) == 0 {
 		return nil, false
@@ -342,20 +578,34 @@ func mapBodyIDs(body []byte, f func(noun, v string) (string, bool)) ([]byte, boo
 			out, err := json.Marshal(outer)
 			return out, err == nil
 		}
+		if mapGraphQLDocObj(outer, f) {
+			out, err := json.Marshal(outer)
+			return out, err == nil
+		}
 		return nil, false
 	}
 	var batch []map[string]any
 	if decodeJSONUseNumber(body, &batch) != nil || len(batch) == 0 {
 		return nil, false
 	}
+	allRPC := true
+	allGQL := true
 	for _, b := range batch {
 		if _, ok := jsonRPCMethod(b); !ok {
-			return nil, false
+			allRPC = false
 		}
+		if _, isGQL := b["query"].(string); !isGQL {
+			allGQL = false
+		}
+	}
+	if !allRPC && !allGQL {
+		return nil, false
 	}
 	changed := false
 	for _, b := range batch {
-		if mapRPCParams(b["params"], f) {
+		if allRPC && mapRPCParams(b["params"], f) {
+			changed = true
+		} else if allGQL && mapGraphQLDocObj(b, f) {
 			changed = true
 		}
 	}
@@ -366,13 +616,24 @@ func mapBodyIDs(body []byte, f func(noun, v string) (string, bool)) ([]byte, boo
 	return out, err == nil
 }
 
-// hasRequestID reports whether path or an RPC request body's params holds an
-// object ID (ADR 0109).
+// hasRequestID reports whether path or an RPC/GraphQL request body holds an
+// object ID (ADR 0109, ADR 0112).
 func hasRequestID(path string, body []byte) bool {
-	if hasID(path) {
+	found := false
+	if _, isGQL := mapGraphQLURL(path, func(_, _ string) (string, bool) {
+		found = true
+		return "", false
+	}); isGQL {
+		pathOnly, _, _ := strings.Cut(path, "?")
+		if hasID(pathOnly) {
+			return true
+		}
+		if found {
+			return true
+		}
+	} else if hasID(path) {
 		return true
 	}
-	found := false
 	mapBodyIDs(body, func(_, _ string) (string, bool) {
 		found = true
 		return "", false
@@ -380,17 +641,32 @@ func hasRequestID(path string, body []byte) bool {
 	return found
 }
 
-// controlRequestSwap swaps every object ID in path and in an RPC body's params
-// for a deterministic non-existent value of the same shape, returning the
-// control path, control body, and [swapped, original] pairs (ADR 0109).
+// controlRequestSwap swaps every object ID in path and in an RPC or GraphQL
+// body for a deterministic non-existent value of the same shape, returning
+// the control path, control body, and [swapped, original] pairs (ADR 0109,
+// ADR 0112).
 func controlRequestSwap(path string, body []byte) (cPath string, cBody []byte, swaps [][2]string, ok bool) {
 	ids := map[string]bool{}
-	mapIDs(path, func(_, v string) (string, bool) {
-		if reID.MatchString(v) {
-			ids[strings.ToLower(v)] = true
-		}
+	_, isGQLPath := mapGraphQLURL(path, func(_, v string) (string, bool) {
+		ids[strings.ToLower(v)] = true
 		return "", false
 	})
+	if isGQLPath {
+		pathOnly, _, _ := strings.Cut(path, "?")
+		mapIDs(pathOnly, func(_, v string) (string, bool) {
+			if reID.MatchString(v) {
+				ids[strings.ToLower(v)] = true
+			}
+			return "", false
+		})
+	} else {
+		mapIDs(path, func(_, v string) (string, bool) {
+			if reID.MatchString(v) {
+				ids[strings.ToLower(v)] = true
+			}
+			return "", false
+		})
+	}
 	mapBodyIDs(body, func(_, v string) (string, bool) {
 		ids[strings.ToLower(v)] = true
 		return "", false
@@ -420,12 +696,27 @@ func controlRequestSwap(path string, body []byte) (cPath string, cBody []byte, s
 		swaps = append(swaps, [2]string{t, s})
 		return t
 	}
-	cPath = mapIDs(path, func(_, s string) (string, bool) {
-		if !reID.MatchString(s) {
-			return "", false
-		}
-		return swapVal(s), true
-	})
+	if isGQLPath {
+		pathOnly, _, _ := strings.Cut(path, "?")
+		cPathOnly := mapIDs(pathOnly, func(_, s string) (string, bool) {
+			if !reID.MatchString(s) {
+				return "", false
+			}
+			return swapVal(s), true
+		})
+		swappedURL, _ := mapGraphQLURL(path, func(_, s string) (string, bool) {
+			return swapVal(s), true
+		})
+		_, swappedQ, _ := strings.Cut(swappedURL, "?")
+		cPath = cPathOnly + "?" + swappedQ
+	} else {
+		cPath = mapIDs(path, func(_, s string) (string, bool) {
+			if !reID.MatchString(s) {
+				return "", false
+			}
+			return swapVal(s), true
+		})
+	}
 	if nb, changed := mapBodyIDs(body, func(_, s string) (string, bool) {
 		return swapVal(s), true
 	}); changed {
