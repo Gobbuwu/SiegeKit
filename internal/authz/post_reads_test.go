@@ -422,7 +422,7 @@ func TestCheckPOSTReadsNoLoginAndSecretsAndDeployedGuard(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch in.Method {
 		case "getPublicProfile":
-			fmt.Fprint(w, ddpAnswer(in.ID, `{"username":"alice","apiKey":"sk_live_abc123456789"}`))
+			fmt.Fprint(w, ddpAnswer(in.ID, `{"username":"alice","apiKey":"demo-key-value-123456"}`)) // gitleaks:allow (fake test value)
 		}
 	}))
 	defer srv.Close()
