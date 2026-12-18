@@ -565,14 +565,12 @@ func postReadFindings(origin string, res POSTReadResult, cWorks bool, loginName,
 			noneDesc = fmt.Sprintf("refused inside status %d", r.None.Status)
 		}
 		verdict, blocker, step := r.readVerdict()
-		noLoginStep := "Send this POST method call signed out and check whether it is meant to be public; if not, it needs a login."
-		secretStep := "Send this POST method call signed out and look at the fields this finding names; if they hold real secrets, such as password hashes, tokens or keys, remove them from the answer."
+		callKind := "POST method call"
 		if r.RPCKind == rpcGraphQL {
+			callKind = "GraphQL query"
 			if verdict == findings.CheckByHand {
 				step = "Send this GraphQL query as account A and as another account; check that the other account sees account A's own data, not an answer every account gets, such as default settings."
 			}
-			noLoginStep = "Send this GraphQL query signed out and check whether it is meant to be public; if not, it needs a login."
-			secretStep = "Send this GraphQL query signed out and look at the fields this finding names; if they hold real secrets, such as password hashes, tokens or keys, remove them from the answer."
 		}
 		switch {
 		case r.Outsider():
@@ -646,7 +644,7 @@ func postReadFindings(origin string, res POSTReadResult, cWorks bool, loginName,
 				Variant:  variant,
 				Verdict:  findings.CheckByHand,
 				Blocker:  findings.MaybeByDesign,
-				Step:     noLoginStep,
+				Step:     fmt.Sprintf("Send this %s signed out and check whether it is meant to be public; if not, it needs a login.", callKind),
 				Answers:  answered(r.A, r.None, r.Again),
 			})
 		}
@@ -662,7 +660,7 @@ func postReadFindings(origin string, res POSTReadResult, cWorks bool, loginName,
 				Variant:  variant,
 				Verdict:  findings.CheckByHand,
 				Blocker:  findings.PatternOnly,
-				Step:     secretStep,
+				Step:     fmt.Sprintf("Send this %s signed out and look at the fields this finding names; if they hold real secrets, such as password hashes, tokens or keys, remove them from the answer.", callKind),
 				Answers:  answered(r.None),
 			})
 		}
