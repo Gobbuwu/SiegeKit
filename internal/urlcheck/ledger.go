@@ -133,6 +133,18 @@ func (s *Scan) harReadLedgerEvents() []report.RouteEvent {
 		}
 		events = append(events, ev)
 	}
+	for _, g := range s.idGuesses {
+		ev := report.RouteEvent{
+			Method: g.Method,
+			Path:   report.URLGapPath(g.Path),
+			Source: report.SourceHAR,
+		}
+		if selected {
+			ev.Check = authz.ID
+			ev.Status, ev.Cause = checkDisposition(pr)
+		}
+		events = append(events, ev)
+	}
 	for _, sk := range h.Skipped {
 		events = append(events, report.RouteEvent{
 			Method: sk.Method,

@@ -169,6 +169,55 @@ func TestAuthzOutsiderPOSTReadsFindsPlantedIssues(t *testing.T) {
 	}
 }
 
+// TestAuthzOutsiderIDGuessingFindsPlantedIssues records only GET /api/rooms/room-102
+// (which carol cannot read) and verifies that CheckIDGuesses finds the planted
+// unrecorded neighbor leak at GET /api/rooms/room-101 as High+Confirmed CWE-639
+// within MaxIDGuessRequests, while refusing target.Deployed (DoD 1.19, ADR 0110).
+func TestAuthzOutsiderIDGuessingFindsPlantedIssues(t *testing.T) {
+	srv := httptest.NewServer(vulnApp())
+	defer srv.Close()
+	tu, err := target.Parse(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc := authz.Accounts{B: http.Header{"Authorization": {"Bearer token-b"}}, C: http.Header{"Authorization": {"Bearer token-c"}}}
+	a := []map[string]string{{"name": "Authorization", "value": "Bearer token-a"}, {"name": "Accept", "value": "application/json"}}
+	data, err := json.Marshal(map[string]any{"log": map[string]any{"entries": []any{
+		map[string]any{"request": map[string]any{"method": "GET", "url": srv.URL + "/api/rooms/room-102", "headers": a}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := authz.ParseHAR(data, tu)
+	if err != nil || len(h.Requests) != 1 {
+		t.Fatalf("%+v %v", h, err)
+	}
+	cfg := egress.Config{Local: true, ReadOnly: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	baseRes, err := authz.Check(context.Background(), egress.NewSession(cfg, egress.Hooks{}), h.Requests, acc, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Negative test: deployed mode is refused before any request.
+	if _, err := authz.CheckIDGuesses(context.Background(), egress.NewSession(cfg, egress.Hooks{}), h.Requests, baseRes, acc, "alice@shop.test", 100, target.Deployed); err == nil {
+		t.Fatal("expected deployed mode refusal")
+	}
+	guessSess := egress.NewSession(cfg, egress.Hooks{})
+	gRes, err := authz.CheckIDGuesses(context.Background(), guessSess, h.Requests, baseRes, acc, "alice@shop.test", 100, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gRes.Requests == 0 || gRes.Requests > authz.MaxIDGuessRequests || !gRes.CWorks() {
+		t.Fatalf("unexpected guess result: reqs=%d cworks=%v", gRes.Requests, gRes.CWorks())
+	}
+	fs := authz.IDGuessFindings(srv.URL, gRes, "alice@shop.test")
+	checkPlanted(t, srv.URL, fs, vulnAppOutsiderIDGuessIssues)
+	for _, f := range fs {
+		if f.Severity != findings.High || f.Verdict != findings.Confirmed {
+			t.Errorf("%s %s: sev=%s verdict=%s", f.RuleID, f.Location.URI, f.Severity, f.Verdict)
+		}
+	}
+}
+
 func checkPlanted(t *testing.T, origin string, fs []findings.Finding, want map[string]string) {
 	t.Helper()
 	found := map[string]bool{}

@@ -494,3 +494,142 @@ func (o requestObservation) basis() basis {
 func (o requestObservation) controlUsable() bool {
 	return clearAnswer(o.control) && o.basis().holdsData(o.first)
 }
+
+// rePrefixedID matches a separator-prefixed sequential identifier such as
+// "room-102" or "room_007" (1-9 trailing digits). Requiring '-' or '_' avoids
+// matching version or route names such as "v1", "login2", or "oauth2".
+var rePrefixedID = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9-]{0,23}[-_])(\d{1,9})$`)
+
+// controlGuessSwap is p with every reID and every separator-prefixed
+// sequential ID (rePrefixedID, excluding UUIDs and 16+ hex strings) swapped
+// for a non-existent control value of the same kind, preserving raw matrix
+// parameters verbatim without percent-encoding ';' (ADR 0110).
+func controlGuessSwap(p string) (string, [][2]string) {
+	pathPart, query, hasQ := strings.Cut(p, "?")
+	segs := strings.Split(pathPart, "/")
+
+	ids := map[string]bool{}
+	collect := func(base string) {
+		if reID.MatchString(base) || rePrefixedID.MatchString(base) {
+			ids[strings.ToLower(base)] = true
+		}
+	}
+	for _, seg := range segs {
+		rawBase, _, _ := strings.Cut(seg, ";")
+		base := rawBase
+		if u, err := url.PathUnescape(rawBase); err == nil {
+			base = u
+		}
+		collect(base)
+	}
+	if hasQ {
+		mapIDs("?"+query, func(_, v string) (string, bool) {
+			collect(v)
+			return "", false
+		})
+	}
+	if len(ids) == 0 {
+		return "", nil
+	}
+
+	var swaps [][2]string
+	to := map[string]string{}
+	taken := map[string]bool{}
+	swapVal := func(base string) (string, bool) {
+		isStd := reID.MatchString(base)
+		var pref []string
+		if !isStd {
+			pref = rePrefixedID.FindStringSubmatch(base)
+			if pref == nil {
+				return "", false
+			}
+		}
+		if t, ok := to[base]; ok {
+			return t, true
+		}
+		var t string
+		for k := 0; t == "" || ids[strings.ToLower(t)] || taken[t]; k++ {
+			switch {
+			case !isStd:
+				t = pref[1] + strconv.Itoa(987654321+k)
+			case len(base) == 36 && strings.Count(base, "-") == 4:
+				t = fmt.Sprintf("00000000-0000-4000-8000-%012x", 0xd0e5d+k)
+			case strings.Trim(base, "0123456789") == "":
+				t = strconv.Itoa(987654321 + k)
+			default:
+				t = strings.Repeat("f", len(base)-4) + fmt.Sprintf("%04x", 0xfffe-k)
+			}
+		}
+		to[base], taken[t] = t, true
+		swaps = append(swaps, [2]string{t, base})
+		return t, true
+	}
+
+	for i, seg := range segs {
+		rawBase, rawMat, hasMat := strings.Cut(seg, ";")
+		base := rawBase
+		if u, err := url.PathUnescape(rawBase); err == nil {
+			base = u
+		}
+		if t, ok := swapVal(base); ok {
+			s := url.PathEscape(t)
+			if hasMat {
+				s += ";" + rawMat
+			}
+			segs[i] = s
+		}
+	}
+	out := strings.Join(segs, "/")
+	if !hasQ {
+		return out, swaps
+	}
+	swappedQ := mapIDs("?"+query, func(_, v string) (string, bool) {
+		return swapVal(v)
+	})
+	return out + swappedQ, swaps
+}
+
+// guessObservation holds A's read, the control read, and A's second read for
+// an ID-guessing candidate path (ADR 0110).
+type guessObservation struct {
+	path                   string
+	swaps                  [][2]string
+	first, control, second Answer
+	noise                  noiseSet
+	noiseOK                bool
+}
+
+// observeGuess reads the non-existent control ID and A's second read for a
+// guessed path through send.
+func observeGuess(first Answer, path string, send func(path string) (Answer, error)) (guessObservation, error) {
+	o := guessObservation{path: path, first: first}
+	if !ok2xx(first) {
+		return o, nil
+	}
+	cPath, swaps := controlGuessSwap(path)
+	o.swaps = swaps
+	var err error
+	if cPath != "" {
+		if o.control, err = send(cPath); err != nil {
+			return o, err
+		}
+	}
+	if o.second, err = send(path); err != nil {
+		return o, err
+	}
+	o.noise, o.noiseOK = contentNoise(first, o.second)
+	return o, nil
+}
+
+func (o guessObservation) basis() basis {
+	if len(o.swaps) == 0 {
+		// Never fall back to noID on a guessed ID: without a control swap,
+		// nothing is proven as object-specific data.
+		return basis{noise: o.noise}
+	}
+	return basis{noise: o.noise, control: requestControlValues(o.swaps, o.control)}
+}
+
+func (o guessObservation) controlUsable() bool {
+	return clearAnswer(o.control) && o.basis().holdsData(o.first)
+}

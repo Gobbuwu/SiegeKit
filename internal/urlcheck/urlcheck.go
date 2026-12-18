@@ -242,6 +242,7 @@ type Deps struct {
 	KeyCheck      func(context.Context, *egress.Session, string) error
 	StorageWrite  func(context.Context, *egress.Session, backend.StorageKind, string, []backend.Location, int) (backend.StorageResult, error)
 	AuthzCheck    func(context.Context, *egress.Session, []authz.Request, authz.Accounts, float64) (authz.Result, error)
+	IDGuessCheck  func(context.Context, *egress.Session, []authz.Request, authz.Result, authz.Accounts, string, float64, target.Mode) (authz.IDGuessResult, error)
 	WriteCheck    func(context.Context, *egress.Session, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error)
 	POSTReadCheck func(context.Context, *egress.Session, []authz.POSTRead, authz.Accounts, float64, target.Mode) (authz.POSTReadResult, error)
 	SetupCheck    func(context.Context, *egress.Session, []string, http.Header, float64) (setuppage.Result, error)
@@ -286,6 +287,7 @@ type Scan struct {
 	results     map[string]report.PluginResult
 	catcher     *mailcatcher.Catcher
 	loginRes    login.Result // login-throttle's, for spraying
+	idGuesses   []authz.IDGuessReplay
 	backendPlan *hostPlan
 	storagePlan *hostPlan
 	// The shared inputs, each built once.
