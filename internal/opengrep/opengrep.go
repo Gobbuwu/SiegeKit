@@ -16,6 +16,8 @@ const RulesFile = "siegekit.yaml"
 //go:embed rules.yaml
 var Rules []byte
 
+var chmod = os.Chmod
+
 // WriteInputDir creates a read-only input directory under work holding
 // RulesFile, readable by the container user even under a restrictive umask.
 func WriteInputDir(work string) (string, error) {
@@ -23,14 +25,14 @@ func WriteInputDir(work string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := os.Chmod(dir, 0o755); err != nil { // #nosec G302 -- non-secret rules inside 0700 work dir, readable by container user
+	if err := chmod(dir, 0o755); err != nil { // #nosec G302 -- non-secret rules inside 0700 work dir, readable by container user
 		return "", err
 	}
 	p := filepath.Join(dir, RulesFile)
 	if err := os.WriteFile(p, Rules, 0o644); err != nil { // #nosec G306 -- non-secret rules inside 0700 work dir
 		return "", err
 	}
-	if err := os.Chmod(p, 0o644); err != nil { // #nosec G302 -- readable by container user even under a restrictive host umask
+	if err := chmod(p, 0o644); err != nil { // #nosec G302 -- readable by container user even under a restrictive host umask
 		return "", err
 	}
 	return dir, nil

@@ -3,14 +3,25 @@ package waiter
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
+
+func TestMain(m *testing.M) {
+	if len(os.Args) >= 2 && os.Args[1] == ShimArg {
+		os.Exit(Main(os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
 
 func TestParseStatus(t *testing.T) {
 	good := `{"version":1,"exit":0,"cgroup":"v2","memoryKills":1,"processesRefused":0,"memoryPeak":10,"processesPeak":3,"samples":2,"openDataError":"chmod denied"}`
@@ -277,4 +288,229 @@ func FuzzStatus(f *testing.F) {
 			t.Fatalf("accepted out-of-range status %+v", st)
 		}
 	})
+}
+
+func TestMainExecAndReap(t *testing.T) {
+	prevProcs := runtime.GOMAXPROCS(0)
+	t.Cleanup(func() { runtime.GOMAXPROCS(prevProcs) })
+	tmp := t.TempDir()
+
+	// Usage and O_EXCL status-creation failures return 127.
+	for _, args := range [][]string{
+		nil,
+		{"only-one"},
+		{"", "/bin/sh"},
+		{filepath.Join(tmp, "s"), ""},
+	} {
+		if code := Main(args); code != 127 {
+			t.Errorf("Main(%q) = %d, want 127", args, code)
+		}
+	}
+	existing := filepath.Join(tmp, "existing.json")
+	if err := os.WriteFile(existing, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := Main([]string{existing, "/bin/sh", "-c", "exit 0"}); code != 127 {
+		t.Errorf("Main on existing status = %d, want 127", code)
+	}
+	if code := Main([]string{"--open-data-only=" + tmp, existing}); code != 127 {
+		t.Errorf("Main --open-data-only on existing status = %d, want 127", code)
+	}
+
+	// Clean exit 0 with --relay and --open-data opens permissions and writes status.
+	sockDir, err := os.MkdirTemp("", "sk-main-relay-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "p.sock")
+	dataRoot := filepath.Join(tmp, "data")
+	dataSub := filepath.Join(dataRoot, "sub")
+	if err := os.MkdirAll(dataSub, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	s0 := filepath.Join(tmp, "s0.json")
+	code := Main([]string{"--relay=127.0.0.1:0," + sock, "--open-data=" + dataRoot, s0, "/bin/sh", "-c", "exit 0"})
+	if code != 0 {
+		t.Fatalf("Main exit 0 = %d, want 0", code)
+	}
+	b0, err := os.ReadFile(s0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st0, err := ParseStatus(b0)
+	if err != nil || st0.Exit != 0 || st0.Signal != "" {
+		t.Fatalf("status0 = %+v (%v)", st0, err)
+	}
+	if info, err := os.Stat(dataSub); err != nil || info.Mode().Perm() != 0o777 {
+		t.Errorf("dataSub mode = %v (%v), want 0777", info, err)
+	}
+
+	// Missing open-data dir records OpenDataError without masking tool exit 0.
+	sOpenErr := filepath.Join(tmp, "sopen.json")
+	if code := Main([]string{"--open-data=" + filepath.Join(tmp, "missing"), sOpenErr, "/bin/sh", "-c", "exit 0"}); code != 0 {
+		t.Fatalf("Main missing open-data = %d, want 0", code)
+	}
+	if bOpen, err := os.ReadFile(sOpenErr); err != nil {
+		t.Fatal(err)
+	} else if stOpen, err := ParseStatus(bOpen); err != nil || stOpen.OpenDataError == "" {
+		t.Fatalf("expected OpenDataError, got %+v (%v)", stOpen, err)
+	}
+
+	// Non-zero exit code is propagated.
+	s7 := filepath.Join(tmp, "s7.json")
+	if code := Main([]string{s7, "/bin/sh", "-c", "exit 7"}); code != 7 {
+		t.Fatalf("Main exit 7 = %d, want 7", code)
+	}
+	if b7, err := os.ReadFile(s7); err != nil {
+		t.Fatal(err)
+	} else if st7, err := ParseStatus(b7); err != nil || st7.Exit != 7 {
+		t.Fatalf("status7 = %+v (%v)", st7, err)
+	}
+
+	// Signal termination reports 128+sig and signal name.
+	sSig := filepath.Join(tmp, "ssig.json")
+	if code := Main([]string{sSig, "/bin/sh", "-c", "kill -KILL $$"}); code != 137 {
+		t.Fatalf("Main SIGKILL = %d, want 137", code)
+	}
+	if bSig, err := os.ReadFile(sSig); err != nil {
+		t.Fatal(err)
+	} else if stSig, err := ParseStatus(bSig); err != nil || stSig.Exit != 137 || stSig.Signal != "SIGKILL" {
+		t.Fatalf("statusSig = %+v (%v)", stSig, err)
+	}
+
+	// Missing binary on PATH returns 127 from shim via Main.
+	sMiss := filepath.Join(tmp, "smiss.json")
+	if code := Main([]string{sMiss, "siegekit-missing-command-xyz"}); code != 127 {
+		t.Fatalf("Main missing cmd = %d, want 127", code)
+	}
+
+	// Direct shim edge paths: empty argv (127), missing binary (127), non-executable path (126).
+	if code := shim(nil); code != 127 {
+		t.Errorf("shim(nil) = %d, want 127", code)
+	}
+	if code := shim([]string{"siegekit-missing-command-xyz"}); code != 127 {
+		t.Errorf("shim(missing) = %d, want 127", code)
+	}
+	nonExec := filepath.Join(tmp, "plain.txt")
+	if err := os.WriteFile(nonExec, []byte("not-exec"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := shim([]string{nonExec}); code != 126 {
+		t.Errorf("shim(nonExec) = %d, want 126", code)
+	}
+}
+
+func TestCgroupSampleFinalAndHelpers(t *testing.T) {
+	// Exercise host cgroup lookup safely without asserting container runtime presence.
+	_ = findCgroup()
+	_, _ = selfCgroup()
+
+	// v2 sample + final on synthetic cgroup directory.
+	v2Dir := t.TempDir()
+	for name, body := range map[string]string{
+		"cgroup.procs":  fmt.Sprintf("1\n %d \n", os.Getpid()),
+		"memory.stat":   "anon 8192\nfile 4096\n",
+		"pids.current":  "4\n",
+		"pids.peak":     "7\n",
+		"pids.events":   "max 2\n",
+		"memory.events": "low 0\noom_kill 1\n",
+	} {
+		if err := os.WriteFile(filepath.Join(v2Dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cg2 := checkOwn(cgroup{version: "v2", memory: v2Dir, pids: v2Dir})
+	if cg2.err != nil {
+		t.Fatalf("checkOwn v2: %v", cg2.err)
+	}
+	var st2 Status
+	stop2 := make(chan struct{})
+	close(stop2)
+	cg2.sample(&st2, stop2)
+	cg2.final(&st2)
+	if st2.Samples != 1 || st2.MemoryPeak != 8192 || st2.ProcessesPeak != 7 || st2.ProcessesRefused != 2 || st2.MemoryKills != 1 || len(st2.Errors) != 0 {
+		t.Fatalf("unexpected v2 status: %+v", st2)
+	}
+
+	// checkOwn rejects missing cgroup.procs or one without os.Getpid().
+	if res := checkOwn(cgroup{memory: t.TempDir(), pids: t.TempDir()}); res.err == nil {
+		t.Fatal("checkOwn missing cgroup.procs succeeded, want error")
+	}
+	otherDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(otherDir, "cgroup.procs"), []byte("99999999\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := checkOwn(cgroup{memory: otherDir, pids: otherDir}); res.err == nil {
+		t.Fatal("checkOwn foreign PID succeeded, want error")
+	}
+
+	// v1 sample + final on synthetic cgroup directory.
+	v1Dir := t.TempDir()
+	for name, body := range map[string]string{
+		"memory.stat":        "total_rss 16384\n",
+		"pids.current":       "3\n",
+		"pids.events":        "max 1\n",
+		"memory.oom_control": "oom_kill 5\n",
+	} {
+		if err := os.WriteFile(filepath.Join(v1Dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var st1 Status
+	stop1 := make(chan struct{})
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		close(stop1)
+	}()
+	cg1 := cgroup{version: "v1", memory: v1Dir, pids: v1Dir}
+	cg1.sample(&st1, stop1)
+	cg1.final(&st1)
+	if st1.Samples == 0 || st1.MemoryPeak != 16384 || st1.ProcessesPeak != 3 || st1.ProcessesRefused != 1 || st1.MemoryKills != 5 || len(st1.Errors) != 0 {
+		t.Fatalf("unexpected v1 status: %+v", st1)
+	}
+
+	// Missing counters in v2 and v1 record distinct Errors entries.
+	empty := t.TempDir()
+	var stEmpty2, stEmpty1 Status
+	cgroup{version: "v2", memory: empty, pids: empty}.final(&stEmpty2)
+	if len(stEmpty2.Errors) != 3 {
+		t.Errorf("v2 missing Errors = %v, want 3 entries", stEmpty2.Errors)
+	}
+	cgroup{version: "v1", memory: empty, pids: empty}.final(&stEmpty1)
+	if len(stEmpty1.Errors) != 3 {
+		t.Errorf("v1 missing Errors = %v, want 3 entries", stEmpty1.Errors)
+	}
+
+	// readInt and writeStatus error paths.
+	if _, err := readInt(filepath.Join(empty, "missing")); err == nil {
+		t.Error("readInt missing succeeded, want error")
+	}
+	badInt := filepath.Join(empty, "bad")
+	_ = os.WriteFile(badInt, []byte("notanint"), 0o600)
+	if _, err := readInt(badInt); err == nil {
+		t.Error("readInt non-int succeeded, want error")
+	}
+	f, err := os.CreateTemp(empty, "closed-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if err := writeStatus(f, Status{Version: StatusVersion}); err == nil {
+		t.Error("writeStatus on closed file succeeded, want error")
+	}
+
+	// unix signal helper mapping.
+	for sig, want := range map[syscall.Signal]string{
+		syscall.SIGKILL:    "SIGKILL",
+		syscall.SIGTERM:    "SIGTERM",
+		syscall.SIGSEGV:    "SIGSEGV",
+		syscall.SIGABRT:    "SIGABRT",
+		syscall.SIGINT:     "SIGINT",
+		syscall.Signal(99): "signal 99",
+	} {
+		if got := unix(sig); got != want {
+			t.Errorf("unix(%v) = %q, want %q", sig, got, want)
+		}
+	}
 }
