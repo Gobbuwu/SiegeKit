@@ -237,13 +237,14 @@ type Deps struct {
 	SpecSend egress.Sender
 	// Send is the transport of the checks' own sessions and the start
 	// page's (nil: egress.SendHeader).
-	Send         egress.Sender
-	BackendCheck func(context.Context, *egress.Session, *backend.Backend, backend.Kind, string, []string, int) (backend.Result, error)
-	KeyCheck     func(context.Context, *egress.Session, string) error
-	StorageWrite func(context.Context, *egress.Session, backend.StorageKind, string, []backend.Location, int) (backend.StorageResult, error)
-	AuthzCheck   func(context.Context, *egress.Session, []authz.Request, authz.Accounts, float64) (authz.Result, error)
-	WriteCheck   func(context.Context, *egress.Session, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error)
-	SetupCheck   func(context.Context, *egress.Session, []string, http.Header, float64) (setuppage.Result, error)
+	Send          egress.Sender
+	BackendCheck  func(context.Context, *egress.Session, *backend.Backend, backend.Kind, string, []string, int) (backend.Result, error)
+	KeyCheck      func(context.Context, *egress.Session, string) error
+	StorageWrite  func(context.Context, *egress.Session, backend.StorageKind, string, []backend.Location, int) (backend.StorageResult, error)
+	AuthzCheck    func(context.Context, *egress.Session, []authz.Request, authz.Accounts, float64) (authz.Result, error)
+	WriteCheck    func(context.Context, *egress.Session, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error)
+	POSTReadCheck func(context.Context, *egress.Session, []authz.POSTRead, authz.Accounts, string, float64, target.Mode) (authz.POSTReadResult, error)
+	SetupCheck    func(context.Context, *egress.Session, []string, http.Header, float64) (setuppage.Result, error)
 	// ConfirmStorage asks the person before storage-write's first upload
 	// and returns the audit entry's values, or why it does not run.
 	ConfirmStorage func(StorageAsk, io.Writer) (verification, confirmed, reason string)

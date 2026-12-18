@@ -1,0 +1,311 @@
+name: Measure Rocket.Chat 8.9.1 POST reads (temporary)
+
+on:
+  push:
+    branches:
+      - feat/authz-outsider-post-reads
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: Rocket.Chat 8.9.1 (${{ matrix.os }}, ${{ matrix.engine }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, engine: podman, arch: amd64 }
+          - { os: ubuntu-latest, engine: docker, arch: amd64 }
+          - { os: ubuntu-24.04-arm, engine: podman, arch: arm64 }
+          - { os: ubuntu-24.04-arm, engine: docker, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: Build SiegeKit
+        run: go build -o ./siegekit ./cmd/siegekit
+      - name: Measure Rocket.Chat 8.9.1 private room DDP POST reads
+        env:
+          ENGINE: ${{ matrix.engine }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          MONGO_IMG="docker.io/library/mongo@sha256:9441accde1ef1963cd2c03f8b375d0e68fd0eec1ee087fb5735a4a688023e4f4"
+          RC_IMG="docker.io/rocketchat/rocket.chat@sha256:180984d4a2b0e9348484f662cf9c34f549aacbe744e0ad907ccb871e85475f0d"
+
+          echo "=== Environment ==="
+          "$ENGINE" --version
+          uname -a
+          stat -fc %T /sys/fs/cgroup || true
+
+          cleanup() {
+            "$ENGINE" rm -f rc-app rc-mongo >/dev/null 2>&1 || true
+            "$ENGINE" network rm rcnet >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          cleanup
+
+          "$ENGINE" pull -q "$MONGO_IMG"
+          "$ENGINE" pull -q "$RC_IMG"
+          "$ENGINE" network create rcnet
+
+          "$ENGINE" run -d --name rc-mongo --network rcnet "$MONGO_IMG" mongod --replSet rs0 --bind_ip_all
+          for i in $(seq 1 60); do
+            if "$ENGINE" exec rc-mongo mongosh --quiet --eval 'db.runCommand({ping:1}).ok' 2>/dev/null | grep -q '^1$'; then
+              break
+            fi
+            sleep 1
+          done
+          "$ENGINE" exec rc-mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"rc-mongo:27017"}]})'
+          for i in $(seq 1 60); do
+            if "$ENGINE" exec rc-mongo mongosh --quiet --eval 'db.hello().isWritablePrimary' 2>/dev/null | grep -q '^true$'; then
+              break
+            fi
+            sleep 1
+          done
+
+          "$ENGINE" run -d --name rc-app --network rcnet -p 127.0.0.1:3100:3000 \
+            -e ROOT_URL=http://127.0.0.1:3100 \
+            -e PORT=3000 \
+            -e MONGO_URL="mongodb://rc-mongo:27017/rocketchat?replicaSet=rs0" \
+            -e MONGO_OPLOG_URL="mongodb://rc-mongo:27017/local?replicaSet=rs0" \
+            -e OVERWRITE_SETTING_Show_Setup_Wizard=completed \
+            -e ADMIN_USERNAME=admin \
+            -e ADMIN_PASS='AdminPass123!' \
+            -e ADMIN_EMAIL=admin@local.test \
+            -e DEPLOY_METHOD=docker \
+            "$RC_IMG"
+
+          ready=0
+          for i in $(seq 1 180); do
+            if curl -fsS http://127.0.0.1:3100/api/info >/tmp/rc-info.json 2>/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "Rocket.Chat failed to start"
+            "$ENGINE" logs rc-app | tail -n 100 || true
+            exit 1
+          fi
+          echo "=== /api/info ==="
+          cat /tmp/rc-info.json
+          echo
+
+          # Login as admin
+          admin_login=$(curl -fsS -X POST http://127.0.0.1:3100/api/v1/login \
+            -H 'Content-Type: application/json' \
+            -d '{"user":"admin","password":"AdminPass123!"}')
+          ADMIN_TOK=$(jq -r '.data.authToken' <<<"$admin_login")
+          ADMIN_UID=$(jq -r '.data.userId' <<<"$admin_login")
+
+          for u in alice bob carol; do
+            curl -fsS -X POST http://127.0.0.1:3100/api/v1/users.create \
+              -H 'Content-Type: application/json' \
+              -H "X-Auth-Token: $ADMIN_TOK" \
+              -H "X-User-Id: $ADMIN_UID" \
+              -d "{\"name\":\"$u\",\"email\":\"$u@local.test\",\"password\":\"UserPass123!\",\"username\":\"$u\",\"verified\":true}" >/dev/null
+          done
+
+          login_user() {
+            curl -fsS -X POST http://127.0.0.1:3100/api/v1/login \
+              -H 'Content-Type: application/json' \
+              -d "{\"user\":\"$1\",\"password\":\"UserPass123!\"}"
+          }
+          a_json=$(login_user alice)
+          b_json=$(login_user bob)
+          c_json=$(login_user carol)
+          ALICE_TOK=$(jq -r '.data.authToken' <<<"$a_json")
+          ALICE_UID=$(jq -r '.data.userId' <<<"$a_json")
+          BOB_TOK=$(jq -r '.data.authToken' <<<"$b_json")
+          BOB_UID=$(jq -r '.data.userId' <<<"$b_json")
+          CAROL_TOK=$(jq -r '.data.authToken' <<<"$c_json")
+          CAROL_UID=$(jq -r '.data.userId' <<<"$c_json")
+
+          # Create private group priv-ab (alice + bob; carol is outside).
+          # Ensure random room ID has both letter and digit (isID) for deterministic control swap.
+          ROOM_NAME="priv-ab"
+          ROOM_ID=""
+          for attempt in 1 2 3 4 5; do
+            cand="priv-ab"
+            if [ "$attempt" -gt 1 ]; then cand="priv-ab-${attempt}"; fi
+            grp=$(curl -fsS -X POST http://127.0.0.1:3100/api/v1/groups.create \
+              -H 'Content-Type: application/json' \
+              -H "X-Auth-Token: $ALICE_TOK" \
+              -H "X-User-Id: $ALICE_UID" \
+              -d "{\"name\":\"$cand\",\"members\":[\"bob\"]}")
+            rid=$(jq -r '.group._id' <<<"$grp")
+            if [[ "$rid" =~ [0-9] && "$rid" =~ [A-Za-z] ]]; then
+              ROOM_NAME="$cand"
+              ROOM_ID="$rid"
+              break
+            fi
+          done
+          if [ -z "$ROOM_ID" ]; then
+            echo "Failed to get alphanumeric room ID"
+            exit 1
+          fi
+          echo "Private room: name=$ROOM_NAME id=$ROOM_ID"
+
+          # Post a message into the private group (fall back to Mongo insert if offline 8.9.1 blocks chat.postMessage, per ADR 0052).
+          post_resp=$(curl -sS -X POST http://127.0.0.1:3100/api/v1/chat.postMessage \
+            -H 'Content-Type: application/json' \
+            -H "X-Auth-Token: $ALICE_TOK" \
+            -H "X-User-Id: $ALICE_UID" \
+            -d "{\"roomId\":\"$ROOM_ID\",\"text\":\"private launch plan from alice\"}" || true)
+          if ! jq -e '.success == true' <<<"$post_resp" >/dev/null 2>&1; then
+            echo "chat.postMessage refused (expected offline 8.9.1): $post_resp"
+            "$ENGINE" exec rc-mongo mongosh --quiet rocketchat --eval "
+              db.rocketchat_message.insertOne({
+                _id: 'msgPrivAB00000001',
+                rid: '$ROOM_ID',
+                msg: 'private launch plan from alice',
+                ts: new Date(),
+                u: { _id: '$ALICE_UID', username: 'alice', name: 'alice' },
+                _updatedAt: new Date()
+              });
+              db.rocketchat_room.updateOne({ _id: '$ROOM_ID' }, { \$set: { msgs: 1 } });
+            "
+          fi
+
+          # Record alice's 3 real DDP POST method calls and inspect carol's direct wire responses.
+          export ALICE_TOK ALICE_UID BOB_TOK BOB_UID CAROL_TOK CAROL_UID ROOM_ID ROOM_NAME
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+
+          base = "http://127.0.0.1:3100"
+          rid = os.environ["ROOM_ID"]
+          rname = os.environ["ROOM_NAME"]
+          calls = [
+              ("loadHistory", "3", [rid, None, 50, {"$date": 1893456000000}]),
+              ("getRoomByTypeAndName", "4", ["p", rname]),
+              ("getRoomRoles", "5", [rid]),
+          ]
+
+          def send(method, cid, params, tok, uid):
+              inner = json.dumps({"msg": "method", "id": cid, "method": method, "params": params})
+              body = json.dumps({"message": inner}).encode()
+              headers = {"Content-Type": "application/json"}
+              if tok:
+                  headers["X-Auth-Token"] = tok
+                  headers["X-User-Id"] = uid
+              req = urllib.request.Request(f"{base}/api/v1/method.call/{method}", data=body, headers=headers, method="POST")
+              try:
+                  with urllib.request.urlopen(req) as resp:
+                      return resp.status, body.decode(), resp.read().decode()
+              except urllib.error.HTTPError as e:
+                  return e.code, body.decode(), e.read().decode()
+
+          entries = []
+          for method, cid, params in calls:
+              st_a, req_body, resp_a = send(method, cid, params, os.environ["ALICE_TOK"], os.environ["ALICE_UID"])
+              st_c, _, resp_c = send(method, cid, params, os.environ["CAROL_TOK"], os.environ["CAROL_UID"])
+              st_n, _, resp_n = send(method, cid, params, "", "")
+              print(f"=== {method} ===")
+              print(f"  alice  ({st_a}): {resp_a[:240]}")
+              print(f"  carol  ({st_c}): {resp_c[:240]}")
+              print(f"  nologin({st_n}): {resp_n[:240]}")
+              assert st_a == 200, f"alice failed on {method}: {st_a} {resp_a}"
+              entries.append({
+                  "request": {
+                      "method": "POST",
+                      "url": f"{base}/api/v1/method.call/{method}",
+                      "headers": [
+                          {"name": "Content-Type", "value": "application/json"},
+                          {"name": "X-Auth-Token", "value": os.environ["ALICE_TOK"]},
+                          {"name": "X-User-Id", "value": os.environ["ALICE_UID"]},
+                      ],
+                      "postData": {"mimeType": "application/json", "text": req_body},
+                  },
+                  "response": {
+                      "status": st_a,
+                      "content": {"mimeType": "application/json", "text": resp_a},
+                  },
+              })
+
+          with open("alice.har", "w") as f:
+              json.dump({"log": {"entries": entries}}, f)
+          PY
+
+          run_siegekit_pty() {
+            local outdir="$1"
+            local tok_c="$2"
+            SIEGEKIT_SESSION_B=$(printf 'X-Auth-Token: %s\nX-User-Id: %s\n' "$BOB_TOK" "$BOB_UID") \
+            SIEGEKIT_SESSION_C=$(printf 'X-Auth-Token: %s\nX-User-Id: %s\n' "$tok_c" "$CAROL_UID") \
+            OUTDIR="$outdir" \
+            python3 - <<'PY'
+          import os, pty, select, subprocess, sys, time
+
+          master, slave = pty.openpty()
+          cmd = [
+              "./siegekit", "scan", "--no-save",
+              "--only", "access-control-write",
+              "--replay-writes",
+              "--har", "alice.har",
+              "--har-user", "alice",
+              "--out", os.environ["OUTDIR"],
+              "http://127.0.0.1:3100/",
+          ]
+          p = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, close_fds=True)
+          os.close(slave)
+          buf = ""
+          sent_accounts = False
+          sent_change = False
+          deadline = time.time() + 120
+          while time.time() < deadline:
+              r, _, _ = select.select([master], [], [], 0.2)
+              if r:
+                  try:
+                      chunk = os.read(master, 4096).decode("utf-8", "replace")
+                  except OSError:
+                      break
+                  if not chunk:
+                      break
+                  sys.stdout.write(chunk)
+                  sys.stdout.flush()
+                  buf += chunk
+                  if not sent_accounts and 'Type "test accounts"' in buf:
+                      os.write(master, b"test accounts\n")
+                      sent_accounts = True
+                  if not sent_change and 'Type "change test data"' in buf:
+                      os.write(master, b"change test data\n")
+                      sent_change = True
+              elif p.poll() is not None:
+                  break
+          os.close(master)
+          rc = p.wait(timeout=30)
+          print(f"\n[siegekit exit={rc}]")
+          if rc not in (0, 1):
+              sys.exit(rc)
+          PY
+          }
+
+          echo "=== Run 1: working B (bob) and C (carol) ==="
+          run_siegekit_pty rc-report "$CAROL_TOK"
+          echo "=== rc-report/report.json ==="
+          cat rc-report/report.json
+          echo "=== rc-report/ledger.json ==="
+          cat rc-report/ledger.json
+
+          jq -e '.plugins[] | select(.id == "access-control-write") | .status == "ran"' rc-report/report.json
+          jq -e '[.findings[] | select(.ruleId == "cross-account-read")] | length == 0' rc-report/report.json
+          jq -e '[.findings[] | select(.ruleId == "b-only-read")] | length == 3' rc-report/report.json
+          jq -e '[.findings[] | select(.ruleId == "b-only-read") | (.severity == "low" and .verdict == "check-by-hand" and .blocker == "maybe-by-design")] | all' rc-report/report.json
+
+          echo "=== Run 2: expired C session ==="
+          run_siegekit_pty rc-expired "invalid-expired-token-000"
+          echo "=== rc-expired/report.json ==="
+          cat rc-expired/report.json
+
+          jq -e '.plugins[] | select(.id == "access-control-write") | .status == "ran"' rc-expired/report.json
+          jq -e '[.findings[] | select(.ruleId == "b-only-read")] | length == 0' rc-expired/report.json
+          jq -e '[.findings[] | select(.ruleId == "cross-account-read")] | length == 3' rc-expired/report.json
+          jq -e '.plugins[] | select(.id == "access-control-write") | (.result | contains("may have expired"))' rc-expired/report.json

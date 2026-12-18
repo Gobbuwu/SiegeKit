@@ -1,7 +1,10 @@
 package authz
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -210,5 +213,289 @@ func (o observation) basis() basis {
 // nothing (a cache-buster, or a page that is the same for every ID); one
 // with no clear answer, or none read (a deployed target), says nothing.
 func (o observation) controlUsable() bool {
+	return clearAnswer(o.control) && o.basis().holdsData(o.first)
+}
+
+// decodeJSONUseNumber decodes a single JSON value from b, keeping numbers as
+// json.Number so 64-bit object IDs never lose precision.
+func decodeJSONUseNumber(b []byte, dst any) error {
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	if err := d.Decode(dst); err != nil {
+		return err
+	}
+	var extra any
+	if err := d.Decode(&extra); err != io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+
+// mapRPCParams visits object-ID places in a DDP or JSON-RPC call's params:
+//   - When params is a positional array, params[0] when it is an ID-shaped
+//     scalar (string or integer json.Number matching isID), plus any ID-named
+//     fields (idKey, excluding time fields) in nested objects. Positional
+//     scalars in params[1:] (such as loadHistory's count=50) are never swapped.
+//   - When params is an object, any ID-named fields (idKey, excluding time
+//     fields) whose value is an ID-shaped scalar.
+func mapRPCParams(params any, f func(noun, v string) (string, bool)) (changed bool) {
+	walkScalar := func(noun string, v any) (any, bool) {
+		switch x := v.(type) {
+		case string:
+			if isID(x) {
+				if n, ok := f(noun, x); ok {
+					return n, true
+				}
+			}
+		case json.Number:
+			s := x.String()
+			if isID(s) {
+				if n, ok := f(noun, s); ok {
+					if strings.Trim(n, "0123456789") == "" {
+						return json.Number(n), true
+					}
+					return n, true
+				}
+			}
+		}
+		return v, false
+	}
+	var walkObj func(v any, depth int)
+	walkObj = func(v any, depth int) {
+		if depth > 8 {
+			return
+		}
+		switch x := v.(type) {
+		case map[string]any:
+			for k, e := range x {
+				if idKey(k) && !reTimeKey.MatchString(k) {
+					if nv, ok := walkScalar(nounOf(k), e); ok {
+						x[k] = nv
+						changed = true
+						continue
+					}
+				}
+				walkObj(e, depth+1)
+			}
+		case []any:
+			for _, e := range x {
+				walkObj(e, depth+1)
+			}
+		}
+	}
+	switch ps := params.(type) {
+	case []any:
+		if len(ps) > 0 {
+			if nv, ok := walkScalar("", ps[0]); ok {
+				ps[0] = nv
+				changed = true
+			}
+		}
+		for _, e := range ps {
+			walkObj(e, 1)
+		}
+	case map[string]any:
+		walkObj(ps, 0)
+	}
+	return changed
+}
+
+// mapBodyIDs visits object-ID places in a DDP or JSON-RPC POST body's params
+// (never touching envelope call IDs) and returns the re-encoded body when f
+// replaced at least one value.
+func mapBodyIDs(body []byte, f func(noun, v string) (string, bool)) ([]byte, bool) {
+	if len(body) == 0 {
+		return nil, false
+	}
+	var outer map[string]any
+	if decodeJSONUseNumber(body, &outer) == nil {
+		if s, isStr := outer["message"].(string); isStr {
+			var inner map[string]any
+			if decodeJSONUseNumber([]byte(s), &inner) == nil {
+				if msg, _ := inner["msg"].(string); msg == "method" {
+					if name, _ := inner["method"].(string); name != "" {
+						if !mapRPCParams(inner["params"], f) {
+							return nil, false
+						}
+						b, err := json.Marshal(inner)
+						if err != nil {
+							return nil, false
+						}
+						outer["message"] = string(b)
+						out, err := json.Marshal(outer)
+						return out, err == nil
+					}
+				}
+			}
+		}
+		if _, isJSONRPC := jsonRPCMethod(outer); isJSONRPC {
+			if !mapRPCParams(outer["params"], f) {
+				return nil, false
+			}
+			out, err := json.Marshal(outer)
+			return out, err == nil
+		}
+		return nil, false
+	}
+	var batch []map[string]any
+	if decodeJSONUseNumber(body, &batch) != nil || len(batch) == 0 {
+		return nil, false
+	}
+	for _, b := range batch {
+		if _, ok := jsonRPCMethod(b); !ok {
+			return nil, false
+		}
+	}
+	changed := false
+	for _, b := range batch {
+		if mapRPCParams(b["params"], f) {
+			changed = true
+		}
+	}
+	if !changed {
+		return nil, false
+	}
+	out, err := json.Marshal(batch)
+	return out, err == nil
+}
+
+// hasRequestID reports whether path or an RPC request body's params holds an
+// object ID (ADR 0109).
+func hasRequestID(path string, body []byte) bool {
+	if hasID(path) {
+		return true
+	}
+	found := false
+	mapBodyIDs(body, func(_, _ string) (string, bool) {
+		found = true
+		return "", false
+	})
+	return found
+}
+
+// controlRequestSwap swaps every object ID in path and in an RPC body's params
+// for a deterministic non-existent value of the same shape, returning the
+// control path, control body, and [swapped, original] pairs (ADR 0109).
+func controlRequestSwap(path string, body []byte) (cPath string, cBody []byte, swaps [][2]string, ok bool) {
+	ids := map[string]bool{}
+	mapIDs(path, func(_, v string) (string, bool) {
+		if reID.MatchString(v) {
+			ids[strings.ToLower(v)] = true
+		}
+		return "", false
+	})
+	mapBodyIDs(body, func(_, v string) (string, bool) {
+		ids[strings.ToLower(v)] = true
+		return "", false
+	})
+	if len(ids) == 0 {
+		return "", nil, nil, false
+	}
+	to := map[string]string{}
+	taken := map[string]bool{}
+	swapVal := func(s string) string {
+		if t, has := to[s]; has {
+			return t
+		}
+		var t string
+		for k := 0; t == "" || ids[strings.ToLower(t)] || taken[t]; k++ {
+			switch {
+			case len(s) == 36 && strings.Count(s, "-") == 4:
+				t = fmt.Sprintf("00000000-0000-4000-8000-%012x", 0xd0e5d+k)
+			case strings.Trim(s, "0123456789") == "":
+				t = strconv.Itoa(987654321 + k)
+			default:
+				pad := max(len(s)-4, 4)
+				t = strings.Repeat("f", pad) + fmt.Sprintf("%04x", 0xfffe-k)
+			}
+		}
+		to[s], taken[t] = t, true
+		swaps = append(swaps, [2]string{t, s})
+		return t
+	}
+	cPath = mapIDs(path, func(_, s string) (string, bool) {
+		if !reID.MatchString(s) {
+			return "", false
+		}
+		return swapVal(s), true
+	})
+	if nb, changed := mapBodyIDs(body, func(_, s string) (string, bool) {
+		return swapVal(s), true
+	}); changed {
+		cBody = nb
+	} else {
+		cBody = body
+	}
+	return cPath, cBody, swaps, len(swaps) > 0
+}
+
+// requestControlValues maps control answer values back through swaps, mirroring
+// controlValues for URL + RPC-body observations.
+func requestControlValues(swaps [][2]string, k Answer) map[string]bool {
+	if !clearAnswer(k) {
+		return nil
+	}
+	var pairs []string
+	for _, sw := range swaps {
+		pairs = append(pairs, canonID(sw[0]), canonID(sw[1]))
+	}
+	back := strings.NewReplacer(pairs...)
+	vals := map[string]bool{}
+	for _, vs := range slots(k.Body) {
+		for v := range vs {
+			vals[back.Replace(canonID(v))] = true
+		}
+	}
+	return vals
+}
+
+// requestObservation is A's two reads of an RPC POST request with the control
+// read between them (ADR 0109).
+type requestObservation struct {
+	path                   string
+	body                   []byte
+	swaps                  [][2]string
+	first, control, second Answer
+	noise                  noiseSet
+	noiseOK                bool
+}
+
+// observeRequest reads the control (swapped ID in path or RPC params, when
+// guess is true) and A's second read, learning noise across the control read.
+func observeRequest(first Answer, path string, body []byte, guess bool, send func(path string, body []byte) (Answer, error)) (o requestObservation, err error) {
+	o = requestObservation{path: path, body: body, first: first}
+	if cPath, cBody, swaps, ok := controlRequestSwap(path, body); guess && ok {
+		o.swaps = swaps
+		if o.control, err = send(cPath, cBody); err != nil {
+			return o, err
+		}
+	}
+	if o.second, err = send(path, body); err != nil {
+		return o, err
+	}
+	o.noise, o.noiseOK = contentNoise(first, o.second)
+	return o, nil
+}
+
+// makeRequestObservation builds a requestObservation from recorded answers
+// (for tests, keeping contentNoise and controlRequestSwap inside control.go).
+func makeRequestObservation(path string, body []byte, first, control, second Answer) requestObservation {
+	_, _, swaps, _ := controlRequestSwap(path, body)
+	noise, noiseOK := contentNoise(first, second)
+	return requestObservation{
+		path: path, body: body, swaps: swaps,
+		first: first, control: control, second: second,
+		noise: noise, noiseOK: noiseOK,
+	}
+}
+
+func (o requestObservation) basis() basis {
+	if !hasRequestID(o.path, o.body) {
+		return basis{noise: o.noise, noID: true}
+	}
+	return basis{noise: o.noise, control: requestControlValues(o.swaps, o.control)}
+}
+
+func (o requestObservation) controlUsable() bool {
 	return clearAnswer(o.control) && o.basis().holdsData(o.first)
 }

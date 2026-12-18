@@ -340,3 +340,120 @@ func TestAccessCapsAreGaps(t *testing.T) {
 		t.Errorf("write gaps %+v\n%s", p.Gaps(), o.out)
 	}
 }
+
+type postReadCall struct {
+	cfg       egress.Config
+	reqs      []authz.POSTRead
+	b, c      http.Header
+	loginName string
+	rate      float64
+	mode      target.Mode
+}
+
+func postReadFake(res authz.POSTReadResult, n int, calls *[]postReadCall) func(context.Context, *egress.Session, []authz.POSTRead, authz.Accounts, string, float64, target.Mode) (authz.POSTReadResult, error) {
+	return func(_ context.Context, sess *egress.Session, reqs []authz.POSTRead, acc authz.Accounts, loginName string, rate float64, mode target.Mode) (authz.POSTReadResult, error) {
+		*calls = append(*calls, postReadCall{sess.Config(), reqs, acc.B, acc.C, loginName, rate, mode})
+		sendOn(sess, n)
+		return res, nil
+	}
+}
+
+func postReadsInputs(t *testing.T, withWrite bool) Inputs {
+	t.Helper()
+	a := []map[string]string{{"name": "Authorization", "value": "Bearer A"}, {"name": "Content-Type", "value": "application/json"}}
+	entries := []map[string]any{
+		{"request": map[string]any{"method": "POST", "url": "http://localhost:3000/api/teams/rpc", "headers": a,
+			"postData": map[string]any{"mimeType": "application/json", "text": `{"jsonrpc":"2.0","method":"getTeamAuditNotes","params":{"team_id":3},"id":1}`}},
+			"response": map[string]any{"status": 200, "content": map[string]any{"text": `{"jsonrpc":"2.0","id":1,"result":{"team_id":3}}`}}},
+		{"request": map[string]any{"method": "POST", "url": "http://localhost:3000/api/v1/method.call/loadHistory", "headers": a,
+			"postData": map[string]any{"mimeType": "application/json", "text": `{"message":"{\"msg\":\"method\",\"id\":\"3\",\"method\":\"loadHistory\",\"params\":[\"wKBW2YwrPahpag4zA\",null,50]}"}`}},
+			"response": map[string]any{"status": 200, "content": map[string]any{"text": `{"message":"{\"msg\":\"result\",\"id\":\"3\",\"result\":{\"messages\":[]}}","success":true}`}}},
+	}
+	if withWrite {
+		entries = append(entries, map[string]any{
+			"request": map[string]any{"method": "PUT", "url": "http://localhost:3000/api/teams/3", "headers": a,
+				"postData": map[string]any{"mimeType": "application/json", "text": `{"name":"x"}`}},
+			"response": map[string]any{"status": 200, "content": map[string]any{"text": `{"status":"success"}`}},
+		})
+	}
+	b, err := json.Marshal(map[string]any{"log": map[string]any{"entries": entries}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := harInputs(t, mustURL(t, site), b)
+	if in.Writes, err = authz.ParseWrites(b, in.Target); err != nil {
+		t.Fatal(err)
+	}
+	in.SessionB = session("Bearer B")
+	in.SessionC = session("Bearer C")
+	in.ReplayWrites = true
+	in.HARUser = "alice"
+	return in
+}
+
+func TestWriteReplayPOSTReads(t *testing.T) {
+	// Case 1: HAR with only read-named POST method calls (zero writes).
+	in := postReadsInputs(t, false)
+	if len(in.Writes.Writes) != 0 || len(in.Writes.POSTReads) != 2 {
+		t.Fatalf("unexpected parse: writes=%d postReads=%d", len(in.Writes.Writes), len(in.Writes.POSTReads))
+	}
+	var wcalls []writeCall
+	var pcalls []postReadCall
+	prRes := authz.POSTReadResult{ATried: 2, BTested: true, CTested: true, TooLarge: []string{"/big-rpc"}}
+	s := newScan(t, in, Deps{
+		WriteCheck:    writeFake(authz.WriteResult{}, 0, &wcalls),
+		POSTReadCheck: postReadFake(prRes, 8, &pcalls),
+	}, authz.WriteID)
+	s.Prepare(t.Context(), nil)
+	needs := s.Needs(authz.WriteID)
+	if len(needs) != 2 || needs[0].Kind != TestAccounts || needs[1].Kind != WriteList || needs[1].Phrase != ChangeTestData ||
+		!strings.Contains(needs[1].Text, "POST /api/teams/rpc (method getTeamAuditNotes) (read-named method call)") ||
+		!strings.Contains(needs[1].Text, "POST /api/v1/method.call/loadHistory (read-named method call)") {
+		t.Fatalf("needs: %+v", needs)
+	}
+	o := run(t, s)
+	if len(wcalls) != 0 || len(pcalls) != 1 || len(pcalls[0].reqs) != 2 || pcalls[0].mode != target.Local {
+		t.Fatalf("calls: w=%d p=%+v\n%s", len(wcalls), pcalls, o.out)
+	}
+	p := o.get(t, authz.WriteID)
+	if p.Status() != report.Ran || p.Requests() != 8 || !strings.Contains(p.Input(), "2 read-named method call(s) sent as POST") ||
+		!strings.Contains(p.Result(), "replayed 2 read-named method call(s) sent as POST") || len(p.Gaps()) != 1 {
+		t.Errorf("plugin: %+v", p)
+	}
+	foundLedger := false
+	for _, ev := range s.LedgerEvents() {
+		if ev.Method == http.MethodPost && ev.Path == "/api/v1/method.call/loadHistory" && ev.Check == authz.WriteID && ev.Status == report.RouteTested {
+			foundLedger = true
+		}
+	}
+	if !foundLedger {
+		t.Errorf("missing POSTRead route in LedgerEvents: %+v", s.LedgerEvents())
+	}
+
+	// Refused on deployed targets and --profile quick.
+	dep := postReadsInputs(t, false)
+	dep.Mode = target.Deployed
+	if p := run(t, newScan(t, dep, Deps{POSTReadCheck: postReadFake(prRes, 8, &pcalls)}, authz.WriteID)).get(t, authz.WriteID); p.Cause() != report.CauseTargetMode {
+		t.Errorf("deployed: %+v", p)
+	}
+	q := postReadsInputs(t, false)
+	q.Profile = "quick"
+	if p := run(t, newScan(t, q, Deps{POSTReadCheck: postReadFake(prRes, 8, &pcalls)}, authz.WriteID)).get(t, authz.WriteID); p.Cause() != report.CauseProfile {
+		t.Errorf("quick: %+v", p)
+	}
+
+	// Case 2: HAR with both writes and POST reads shares one session tally.
+	mixed := postReadsInputs(t, true)
+	wcalls, pcalls = nil, nil
+	sMixed := newScan(t, mixed, Deps{
+		WriteCheck:    writeFake(authz.WriteResult{BTested: true, CTested: true}, 5, &wcalls),
+		POSTReadCheck: postReadFake(authz.POSTReadResult{ATried: 2, BTested: true, CTested: true}, 8, &pcalls),
+	}, authz.WriteID)
+	oMixed := run(t, sMixed)
+	if len(wcalls) != 1 || len(pcalls) != 1 {
+		t.Fatalf("mixed calls: w=%d p=%d", len(wcalls), len(pcalls))
+	}
+	if pm := oMixed.get(t, authz.WriteID); pm.Requests() != 13 || !strings.Contains(pm.Result(), "replayed 2 read-named method call(s) sent as POST") {
+		t.Errorf("mixed plugin: %+v", pm)
+	}
+}

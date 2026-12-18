@@ -102,6 +102,73 @@ func TestAuthzWriteOutsiderFindsPlantedIssues(t *testing.T) {
 	}
 }
 
+// TestAuthzOutsiderPOSTReadsFindsPlantedIssues replays alice's recorded DDP and
+// JSON-RPC read-named POST method calls against vulnApp as carol (C), bob (B)
+// and with no login (DoD 1.18, ADR 0109): both planted outsider leaks are
+// reported High+Confirmed, both member-only reads are Low b-only-read, shared
+// JSON-RPC paths stay distinct through Dedupe, and deployed mode is refused.
+func TestAuthzOutsiderPOSTReadsFindsPlantedIssues(t *testing.T) {
+	srv := httptest.NewServer(vulnApp())
+	defer srv.Close()
+	tu, err := target.Parse(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	acc := authz.Accounts{B: http.Header{"Authorization": {"Bearer token-b"}}, C: http.Header{"Authorization": {"Bearer token-c"}}}
+	a := []map[string]string{{"name": "Authorization", "value": "Bearer token-a"}, {"name": "Content-Type", "value": "application/json"}}
+	entry := func(path, body string) map[string]any {
+		return map[string]any{
+			"request": map[string]any{
+				"method":   "POST",
+				"url":      srv.URL + path,
+				"headers":  a,
+				"postData": map[string]any{"mimeType": "application/json", "text": body},
+			},
+			"response": map[string]any{"status": 200, "content": map[string]any{"text": `{}`}},
+		}
+	}
+	ddp := func(id, method, params string) string {
+		b, _ := json.Marshal(map[string]string{"message": `{"msg":"method","id":"` + id + `","method":"` + method + `","params":` + params + `}`})
+		return string(b)
+	}
+	data, err := json.Marshal(map[string]any{"log": map[string]any{"entries": []any{
+		entry("/api/teams/rpc", `{"jsonrpc":"2.0","method":"getTeamAuditNotes","params":{"team_id":3},"id":1}`),
+		entry("/api/teams/rpc", `{"jsonrpc":"2.0","method":"getTeamRoster","params":{"team_id":3},"id":2}`),
+		entry("/api/v1/method.call/loadRoomNotes", ddp("3", "loadRoomNotes", `["team3room9a",null,50]`)),
+		entry("/api/v1/method.call/loadHistory", ddp("4", "loadHistory", `["team3room9a",null,50]`)),
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := authz.ParseWrites(data, tu)
+	if err != nil || len(w.POSTReads) != 4 {
+		t.Fatalf("ParseWrites: %+v %v", w, err)
+	}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	// Negative test: deployed mode is refused before any request.
+	if _, err := authz.CheckPOSTReads(context.Background(), egress.NewSession(cfg, egress.Hooks{}), w.POSTReads, acc, "alice@shop.test", 100, target.Deployed); err == nil {
+		t.Fatal("expected deployed mode refusal")
+	}
+	res, err := authz.CheckPOSTReads(context.Background(), egress.NewSession(cfg, egress.Hooks{}), w.POSTReads, acc, "alice@shop.test", 100, target.Local)
+	if err != nil || !res.CWorks() {
+		t.Fatalf("%+v %v", res, err)
+	}
+	fs := findings.Dedupe(authz.POSTReadFindings(srv.URL, res, res.CWorks(), "alice@shop.test"))
+	checkPlanted(t, srv.URL, fs, vulnAppOutsiderPOSTReadIssues)
+	for _, f := range fs {
+		switch f.RuleID {
+		case "cross-account-read":
+			if f.Severity != findings.High || f.Verdict != findings.Confirmed {
+				t.Errorf("%s %s: sev=%s verdict=%s", f.RuleID, f.Location.URI, f.Severity, f.Verdict)
+			}
+		case "b-only-read":
+			if f.Severity != findings.Low || f.Verdict != findings.CheckByHand || f.Blocker != findings.MaybeByDesign {
+				t.Errorf("%s %s: sev=%s verdict=%s blocker=%s", f.RuleID, f.Location.URI, f.Severity, f.Verdict, f.Blocker)
+			}
+		}
+	}
+}
+
 func checkPlanted(t *testing.T, origin string, fs []findings.Finding, want map[string]string) {
 	t.Helper()
 	found := map[string]bool{}

@@ -52,6 +52,27 @@ const (
 // (ADR 0074 item 7 and card 9).
 const MaxWrites = 50
 
+// MaxPOSTReads is how many read-named method calls sent as POST are replayed
+// under access-control-write (ADR 0109, DoD 1.18).
+const MaxPOSTReads = 50
+
+// POSTRead is a recorded read-named method call sent as POST (DDP or
+// JSON-RPC) replayed as accounts A, C, B and with no login under the write
+// check's confirmation (ADR 0109).
+type POSTRead struct {
+	Method     string // "POST"
+	Path       string
+	Header     http.Header
+	Body       []byte
+	RPCKind    string
+	MethodName string // call.methods[0], or joined for a read-only batch
+}
+
+// Label is how plans, listings and messages name the call.
+func (p POSTRead) Label() string {
+	return p.Method + " " + opLabel(pathOf(p.Path), "", p.MethodName)
+}
+
 // writeMethods are the recorded methods this check replays.
 var writeMethods = map[string]bool{http.MethodPost: true, http.MethodPut: true, http.MethodPatch: true, http.MethodDelete: true}
 
@@ -172,10 +193,16 @@ type Writes struct {
 	// POST: they read, so they are not replayed as writes.
 	GraphQLReads int
 	// RPCReads counts method calls sent as POST whose method name reads
-	// (ADR 0050), and ReadPOSTs POSTs whose path ends in a read verb: they
-	// are not replayed. ReadNames names the first maxReadNames of them.
+	// (ADR 0050), and ReadPOSTs POSTs whose path ends in a read verb:
+	// ReadPOSTs are not replayed, while POSTReads holds the deduplicated
+	// read-named RPC method calls (up to MaxPOSTReads) replayed under
+	// access-control-write (ADR 0109). ReadNames names the first
+	// maxReadNames of them.
 	RPCReads, ReadPOSTs int
 	ReadNames           []string
+	POSTReads           []POSTRead
+	POSTReadsDuplicate  int
+	POSTReadsOverLimit  int
 	// Transport counts SockJS and Socket.IO polling requests: they carry
 	// a socket session's messages, bound to that session's ID in the URL,
 	// so they are not replayed (ADR 0050).
@@ -273,6 +300,7 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 	}
 	w := &Writes{}
 	seen := map[string]bool{}
+	seenPOSTReads := map[string]bool{}
 	var creates []recordedCreate
 	var kept []pending
 	var reads []recordedRead
@@ -387,7 +415,28 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 			all, first := call.reads()
 			if all {
 				w.RPCReads++
+				methodName := strings.Join(call.methods, ", ")
 				w.addReadName(method + " " + opLabel(pathOf(p), "", call.methods[0]))
+				if method == http.MethodPost {
+					prKey := method + " " + p + " " + string(body)
+					switch {
+					case seenPOSTReads[prKey]:
+						w.POSTReadsDuplicate++
+					case len(w.POSTReads) == MaxPOSTReads:
+						w.POSTReadsOverLimit++
+						w.Gaps = append(w.Gaps, report.URLGap(report.GapOverLimit, p, fmt.Sprintf("%s not replayed: over the %d-read-call limit", opLabel(pathOf(p), "", methodName), MaxPOSTReads)))
+					default:
+						seenPOSTReads[prKey] = true
+						w.POSTReads = append(w.POSTReads, POSTRead{
+							Method:     method,
+							Path:       p,
+							Header:     hd.Clone(),
+							Body:       body,
+							RPCKind:    call.kind,
+							MethodName: methodName,
+						})
+					}
+				}
 				continue
 			}
 			wr.RPC, wr.RPCKind = first, call.kind
@@ -947,10 +996,11 @@ type WriteResult struct {
 	CleanedUp int // of those, deleted again by A after the replay
 	// PlainCreates are writes not sent as B: they create an object that
 	// names no ID or login, which B may make as its own.
-	PlainCreates []string
-	BTested      bool
-	CTested      bool
-	StepsSent    int // A's earlier writes sent again before replays
+	PlainCreates     []string
+	BTested          bool
+	CTested          bool
+	CWorkedElsewhere bool // set when C's session was proven working by POST-read replay in the same run (ADR 0109)
+	StepsSent        int  // A's earlier writes sent again before replays
 	// TooLarge holds the path, with no query, of each request an answer
 	// to was over MaxAnswer, so not read (ADR 0087).
 	TooLarge []string
@@ -2009,6 +2059,9 @@ func (r WriteResult) pairs() [][2]Answer {
 func (r WriteResult) CWorks() bool {
 	if !r.CTested {
 		return false
+	}
+	if r.CWorkedElsewhere {
+		return true
 	}
 	for _, p := range r.pairs() {
 		if seenLoggedIn(p[0], p[1]) {

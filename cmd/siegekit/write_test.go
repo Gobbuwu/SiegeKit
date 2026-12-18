@@ -191,3 +191,60 @@ func TestScanURLWriteReplay(t *testing.T) {
 		t.Errorf("quick: exit %d\n%s", code, out)
 	}
 }
+
+func TestScanURLPOSTReadsOnly(t *testing.T) {
+	old := resolver
+	resolver = fakeResolver{"localhost": "127.0.0.1", "shop.example": "93.184.215.14"}
+	t.Cleanup(func() { resolver = old })
+	a := []map[string]string{{"name": "X-Auth-Token", "value": "ta"}, {"name": "Content-Type", "value": "application/json"}}
+	ddp := `{"message":"{\"msg\":\"method\",\"id\":\"3\",\"method\":\"loadHistory\",\"params\":[\"wKBW2YwrPahpag4zA\",null,50]}"}`
+	b, err := json.Marshal(map[string]any{"log": map[string]any{"entries": []map[string]any{
+		{"request": map[string]any{"method": "POST", "url": "http://localhost:3000/api/v1/method.call/loadHistory", "headers": a,
+			"postData": map[string]any{"mimeType": "application/json", "text": ddp}},
+			"response": map[string]any{"status": 200, "content": map[string]any{"text": `{}`}}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	harFile := filepath.Join(t.TempDir(), "rc.har")
+	if err := os.WriteFile(harFile, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(authz.SessionEnv, "X-Auth-Token: tb")
+	t.Setenv(authz.SessionEnvC, "X-Auth-Token: tc")
+
+	var gotReqs []authz.POSTRead
+	var gotB, gotC http.Header
+	oldPOST := postReadCheck
+	postReadCheck = func(_ context.Context, sess *egress.Session, reqs []authz.POSTRead, acc authz.Accounts, _ string, _ float64, _ target.Mode) (authz.POSTReadResult, error) {
+		gotReqs, gotB, gotC = reqs, acc.B, acc.C
+		sendOn(sess, 4)
+		return authz.POSTReadResult{ATried: len(reqs), BTested: acc.B != nil, CTested: acc.C != nil}, nil
+	}
+	t.Cleanup(func() { postReadCheck = oldPOST })
+
+	scanIn := func(tty bool, input string, args ...string) (int, string) {
+		t.Helper()
+		stdinIsTerminal = func() bool { return tty }
+		stdin = strings.NewReader(input)
+		var out, errb bytes.Buffer
+		code := run(append([]string{"scan", "--no-save"}, args...), &out, &errb)
+		return code, out.String() + errb.String()
+	}
+	t.Cleanup(func() { stdinIsTerminal = func() bool { return false } })
+
+	// Refused with --deployed.
+	if code, out := scanIn(true, "", "--replay-writes", "--har", harFile, "--deployed", "https://shop.example/"); code != exitUsage || !strings.Contains(out, "runs only on local targets, not with --deployed") || len(gotReqs) != 0 {
+		t.Errorf("deployed: exit %d\n%s", code, out)
+	}
+
+	// Runs under write check confirmations (test accounts + change test data) and lists (read-named method call).
+	useActive(t)
+	useData(t)
+	code, out := scanIn(true, "yes\ntest accounts\nchange test data\n", "--har", harFile, "--har-user", "alice", "--replay-writes", "--only", "access-control-write,zap", "http://localhost:3000/")
+	if code != report.ExitClean || len(gotReqs) != 1 || gotB.Get("X-Auth-Token") != "tb" || gotC.Get("X-Auth-Token") != "tc" ||
+		!strings.Contains(out, "POST /api/v1/method.call/loadHistory (read-named method call)") ||
+		!strings.Contains(out, `Type "change test data" to run them: `) {
+		t.Fatalf("POST reads only: exit %d reqs=%d\n%s", code, len(gotReqs), out)
+	}
+}
