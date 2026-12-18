@@ -319,16 +319,8 @@ func TestScanURLOpenAPISpecWritesAndFlows(t *testing.T) {
 	// Remote --openapi URL: must ask "change test data" for spec writes after fetching the spec,
 	// and never send them if confirmation is withheld or terminal is absent.
 	gotFlows = nil
-	oldSpecSend := specSend
-	specSend = func(_ context.Context, _ egress.Config, method, p string, _ http.Header, _ []byte, _ int64) (*egress.Answer, error) {
-		if p == "/openapi.json" {
-			return &egress.Answer{Status: 200, Body: []byte(spec)}, nil
-		}
-		return &egress.Answer{Status: 404}, nil
-	}
-	t.Cleanup(func() { specSend = oldSpecSend })
-
-	useActive(t)
+	fa := useActive(t)
+	fa.served["/openapi.json"] = spec
 	useData(t)
 	wcalls = useWriteCheck(t, authz.WriteResult{BTested: true, CTested: true}, 4)
 	stdinIsTerminal = func() bool { return true }
@@ -359,11 +351,13 @@ func TestScanURLOpenAPISpecWritesAndFlows(t *testing.T) {
 	if err := os.WriteFile(emptyHARFile, emptyHARBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	useActive(t)
+	useData(t)
+	oldSpecSend := specSend
 	specSend = func(_ context.Context, _ egress.Config, _, _ string, _ http.Header, _ []byte, _ int64) (*egress.Answer, error) {
 		return &egress.Answer{Status: 500}, nil
 	}
-	useActive(t)
-	useData(t)
+	t.Cleanup(func() { specSend = oldSpecSend })
 	stdinIsTerminal = func() bool { return true }
 	stdin = strings.NewReader("test accounts\n")
 	out.Reset()
