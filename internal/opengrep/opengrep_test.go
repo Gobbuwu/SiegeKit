@@ -2,6 +2,7 @@ package opengrep
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -91,5 +92,31 @@ func TestWriteInputDir(t *testing.T) {
 		if st, err := os.Stat(p); err != nil || st.Mode().Perm() != 0o644 {
 			t.Fatalf("file mode = %v, err = %v", st, err)
 		}
+	}
+}
+
+func TestWriteInputDirErrors(t *testing.T) {
+	if _, err := WriteInputDir(filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Fatal("WriteInputDir on missing parent succeeded, want error")
+	}
+	oldChmod := chmod
+	t.Cleanup(func() { chmod = oldChmod })
+
+	wantErr := errors.New("chmod denied")
+	chmod = func(string, os.FileMode) error { return wantErr }
+	if _, err := WriteInputDir(t.TempDir()); !errors.Is(err, wantErr) {
+		t.Fatalf("first chmod error = %v, want %v", err, wantErr)
+	}
+
+	calls := 0
+	chmod = func(name string, mode os.FileMode) error {
+		calls++
+		if calls == 2 {
+			return wantErr
+		}
+		return oldChmod(name, mode)
+	}
+	if _, err := WriteInputDir(t.TempDir()); !errors.Is(err, wantErr) {
+		t.Fatalf("second chmod error = %v, want %v", err, wantErr)
 	}
 }
