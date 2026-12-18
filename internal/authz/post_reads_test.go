@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -88,7 +89,7 @@ func TestParseWritesPOSTReads(t *testing.T) {
 	if len(capped.POSTReads) != MaxPOSTReads || capped.POSTReadsOverLimit != 3 || len(capped.Gaps) != 3 {
 		t.Fatalf("capped: len=%d over=%d gaps=%+v", len(capped.POSTReads), capped.POSTReadsOverLimit, capped.Gaps)
 	}
-	if capped.Gaps[0].Cause != report.GapOverLimit || !strings.Contains(capped.Gaps[0].Detail, "getItem") {
+	if capped.Gaps[0].Cause != report.GapOverLimit || !strings.HasPrefix(capped.Gaps[0].Detail, "POST ") || !strings.Contains(capped.Gaps[0].Detail, "getItem") {
 		t.Errorf("gap[0] = %+v", capped.Gaps[0])
 	}
 }
@@ -710,7 +711,7 @@ func TestPOSTReadMatrixParamSanitization(t *testing.T) {
 	if len(ws.Gaps) != 1 || strings.Contains(ws.Gaps[0].Detail, "jsessionid") || strings.Contains(ws.Gaps[0].Detail, "s3cr3t") {
 		t.Errorf("Gap.Detail leaked matrix param: %+v", ws.Gaps)
 	}
-	// Candidate.Detail must not contain matrix parameters either.
+	// Candidate.Detail and POSTReadFindings must not contain matrix parameters either.
 	pr := ws.POSTReads[0]
 	jok := Answer{Status: 200, Body: []byte(`{"jsonrpc":"2.0","id":1,"result":{"id":1,"note":"secret"}}`)}
 	r := newPOSTReadReplay(pr, jok, jok, Answer{}, Answer{Status: 401}, Answer{Status: 500}, jok, true, false)
@@ -720,5 +721,40 @@ func TestPOSTReadMatrixParamSanitization(t *testing.T) {
 	inc := f.Done().Inconclusive()
 	if len(inc) != 1 || strings.Contains(inc[0].Detail, "jsessionid") || strings.Contains(inc[0].Detail, "s3cr3t") || strings.Contains(inc[0].Path, "jsessionid") {
 		t.Errorf("Candidate leaked matrix param: %+v", inc)
+	}
+	rFind := newPOSTReadReplay(pr, jok, jok, jok, Answer{Status: 401}, Answer{Status: 404, Body: []byte(`{"error":"none"}`)}, jok, true, true)
+	fs := POSTReadFindings(u, POSTReadResult{Replays: []POSTReadReplay{rFind}}, true, "alice")
+	if len(fs) != 1 {
+		t.Fatalf("expected 1 finding, got %+v", fs)
+	}
+	if strings.Contains(fs[0].Location.URI, "jsessionid") || strings.Contains(fs[0].Location.URI, "s3cr3t") ||
+		strings.Contains(fs[0].Message, "jsessionid") || strings.Contains(fs[0].Message, "s3cr3t") {
+		t.Errorf("POSTReadFindings leaked matrix param: uri=%q msg=%q", fs[0].Location.URI, fs[0].Message)
+	}
+	if got := rpcVariant("/api/v1/method.call/loadHistory;jsessionid=s3cr3t", "loadHistory"); got != "" {
+		t.Errorf("rpcVariant with matrix param = %q, want empty", got)
+	}
+}
+
+func TestCheckPOSTReadsEmptyJSONRPCBatchNoFinding(t *testing.T) {
+	pr := POSTRead{
+		Method:     http.MethodPost,
+		Path:       "/jsonrpc.php",
+		Body:       []byte(`[{"jsonrpc":"2.0","method":"a.list","params":[],"id":1},{"jsonrpc":"2.0","method":"b.isReady","params":[],"id":2}]`),
+		RPCKind:    rpcJSONRPC,
+		MethodName: "a.list, b.isReady",
+	}
+	emptyBatch := Answer{Status: 200, Body: []byte(`[{"jsonrpc":"2.0","id":1,"result":[]},{"jsonrpc":"2.0","id":2,"result":false}]`)}
+	r := newPOSTReadReplay(pr, emptyBatch, emptyBatch, emptyBatch, Answer{Status: 401}, Answer{}, emptyBatch, true, true)
+	if r.holds() {
+		t.Fatalf("empty/false JSON-RPC batch should not hold data: %s", r.uA.Body)
+	}
+	if fs := POSTReadFindings("http://127.0.0.1:3000", POSTReadResult{Replays: []POSTReadReplay{r}}, true, "alice"); len(fs) != 0 {
+		t.Fatalf("expected 0 findings on empty/false JSON-RPC batch, got %+v", fs)
+	}
+	// Non-RPC JSON array without any "result" key must not be overwritten with empty data.
+	nonRPC := Answer{Status: 200, Body: []byte(`[{"name":"alice"}]`)}
+	if u, refused := unwrapRPCAnswer(nonRPC, rpcJSONRPC); refused || !bytes.Equal(u.Body, nonRPC.Body) {
+		t.Errorf("non-RPC array was overwritten: refused=%v body=%s", refused, u.Body)
 	}
 }

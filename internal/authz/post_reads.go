@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -106,17 +107,19 @@ func unwrapRPCAnswer(a Answer, kind string) (unwrapped Answer, envRefused bool) 
 		} else {
 			var batch []map[string]any
 			if decodeJSONUseNumber(a.Body, &batch) == nil && len(batch) > 0 {
-				res := make([]any, 0, len(batch))
-				for _, item := range batch {
+				res := make(map[string]any, len(batch))
+				for i, item := range batch {
 					if e, has := item["error"]; has && e != nil {
 						continue
 					}
 					if r, has := item["result"]; has {
-						res = append(res, r)
+						res[strconv.Itoa(i)] = r
 					}
 				}
-				if b, err := json.Marshal(map[string]any{"data": res}); err == nil {
-					out.Body = b
+				if len(res) > 0 {
+					if b, err := json.Marshal(map[string]any{"data": res}); err == nil {
+						out.Body = b
+					}
 				}
 			}
 		}
@@ -147,7 +150,7 @@ func seenLoggedInRPC(c, none Answer, kind string) bool {
 // rpcVariant tells apart distinct RPC methods posted to the same endpoint URL
 // (such as /jsonrpc.php) in finding and candidate fingerprints.
 func rpcVariant(path, method string) string {
-	if method != "" && !strings.HasSuffix(unescaped(pathOf(path)), "/"+method) {
+	if method != "" && !strings.HasSuffix(unescaped(report.URLGapPath(path)), "/"+method) {
 		return "method " + method
 	}
 	return ""
@@ -398,7 +401,7 @@ func (r POSTReadReplay) NoLoginSecrets() []string {
 	if !ok2xx(r.None) || r.noneRefused {
 		return nil
 	}
-	for _, seg := range strings.Split(strings.ToLower(pathOf(r.Path)), "/") {
+	for _, seg := range strings.Split(strings.ToLower(report.URLGapPath(r.Path)), "/") {
 		if translationDirs[seg] {
 			return nil
 		}
@@ -421,7 +424,7 @@ func (r POSTReadReplay) cwe(noLogin bool) string {
 }
 
 func (r POSTReadReplay) fingerprint(origin string, noLogin bool) string {
-	return findings.FingerprintAt(origin+pathOf(r.Path), r.cwe(noLogin), rpcVariant(r.Path, r.MethodName))
+	return findings.FingerprintAt(origin+report.URLGapPath(r.Path), r.cwe(noLogin), rpcVariant(r.Path, r.MethodName))
 }
 
 func (r POSTReadReplay) likeA(rawY, uY Answer) string {
@@ -532,7 +535,7 @@ func RecordPOSTReadCandidates(f *report.Finish, origin string, res POSTReadResul
 func POSTReadFindings(origin string, res POSTReadResult, cWorks bool, loginName string) []findings.Finding {
 	var out []findings.Finding
 	for _, r := range res.Replays {
-		pathOnly := pathOf(r.Path)
+		pathOnly := report.URLGapPath(r.Path)
 		label := opLabel(pathOnly, "", r.MethodName)
 		loc := findings.Location{URI: origin + pathOnly}
 		variant := rpcVariant(r.Path, r.MethodName)

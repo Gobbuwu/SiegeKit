@@ -424,7 +424,7 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 						w.POSTReadsDuplicate++
 					case len(w.POSTReads) == MaxPOSTReads:
 						w.POSTReadsOverLimit++
-						w.Gaps = append(w.Gaps, report.URLGap(report.GapOverLimit, p, fmt.Sprintf("%s not replayed: over the %d-read-call limit", opLabel(report.URLGapPath(p), "", methodName), MaxPOSTReads)))
+						w.Gaps = append(w.Gaps, report.URLGap(report.GapOverLimit, p, fmt.Sprintf("%s %s not replayed: over the %d-read-call limit", method, opLabel(report.URLGapPath(p), "", methodName), MaxPOSTReads)))
 					default:
 						seenPOSTReads[prKey] = true
 						w.POSTReads = append(w.POSTReads, POSTRead{
