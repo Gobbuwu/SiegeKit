@@ -278,39 +278,6 @@ func CheckPOSTReads(ctx context.Context, sess *egress.Session, reqs []POSTRead, 
 	return res, nil
 }
 
-// newPOSTReadReplay constructs a POSTReadReplay from answers (for tests).
-func newPOSTReadReplay(pr POSTRead, a, b, c, none, ctrl, again Answer, bTested, cTested bool) POSTReadReplay {
-	uA, aRef := unwrapRPCAnswer(a, pr.RPCKind)
-	uB, bRef := unwrapRPCAnswer(b, pr.RPCKind)
-	uC, cRef := unwrapRPCAnswer(c, pr.RPCKind)
-	uNone, nRef := unwrapRPCAnswer(none, pr.RPCKind)
-	uCtrl, _ := unwrapRPCAnswer(ctrl, pr.RPCKind)
-	uAgain, againRef := unwrapRPCAnswer(again, pr.RPCKind)
-	if againRef {
-		uAgain.Err = "rpc envelope refused"
-	}
-	return POSTReadReplay{
-		POSTRead:    pr,
-		A:           a,
-		B:           b,
-		C:           c,
-		None:        none,
-		Control:     ctrl,
-		Again:       again,
-		uA:          uA,
-		uB:          uB,
-		uC:          uC,
-		uNone:       uNone,
-		aRefused:    aRef,
-		bRefused:    bRef,
-		cRefused:    cRef,
-		noneRefused: nRef,
-		obs:         makeRequestObservation(pr.Path, pr.Body, uA, uCtrl, uAgain),
-		BTested:     bTested,
-		CTested:     cTested,
-	}
-}
-
 func (r POSTReadReplay) sameUnwrapped(uY Answer, yRefused bool) bool {
 	return !r.aRefused && !yRefused && same(r.uA, uY)
 }

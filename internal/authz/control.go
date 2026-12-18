@@ -484,18 +484,6 @@ func observeRequest(first Answer, path string, body []byte, guess bool, send fun
 	return o, nil
 }
 
-// makeRequestObservation builds a requestObservation from recorded answers
-// (for tests, keeping contentNoise and controlRequestSwap inside control.go).
-func makeRequestObservation(path string, body []byte, first, control, second Answer) requestObservation {
-	_, _, swaps, _ := controlRequestSwap(path, body)
-	noise, noiseOK := contentNoise(first, second)
-	return requestObservation{
-		path: path, body: body, swaps: swaps,
-		first: first, control: control, second: second,
-		noise: noise, noiseOK: noiseOK,
-	}
-}
-
 func (o requestObservation) basis() basis {
 	if !hasRequestID(o.path, o.body) {
 		return basis{noise: o.noise, noID: true}

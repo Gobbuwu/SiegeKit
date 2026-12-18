@@ -25,6 +25,44 @@ func ddpErrAnswer(id, code, reason string) string {
 	return string(b)
 }
 
+func newPOSTReadReplay(pr POSTRead, a, b, c, none, ctrl, again Answer, bTested, cTested bool) POSTReadReplay {
+	uA, aRef := unwrapRPCAnswer(a, pr.RPCKind)
+	uB, bRef := unwrapRPCAnswer(b, pr.RPCKind)
+	uC, cRef := unwrapRPCAnswer(c, pr.RPCKind)
+	uNone, nRef := unwrapRPCAnswer(none, pr.RPCKind)
+	uCtrl, _ := unwrapRPCAnswer(ctrl, pr.RPCKind)
+	uAgain, againRef := unwrapRPCAnswer(again, pr.RPCKind)
+	if againRef {
+		uAgain.Err = "rpc envelope refused"
+	}
+	obs, _ := observeRequest(uA, pr.Path, pr.Body, true, func(p string, body []byte) (Answer, error) {
+		if p == pr.Path && bytes.Equal(body, pr.Body) {
+			return uAgain, nil
+		}
+		return uCtrl, nil
+	})
+	return POSTReadReplay{
+		POSTRead:    pr,
+		A:           a,
+		B:           b,
+		C:           c,
+		None:        none,
+		Control:     ctrl,
+		Again:       again,
+		uA:          uA,
+		uB:          uB,
+		uC:          uC,
+		uNone:       uNone,
+		aRefused:    aRef,
+		bRefused:    bRef,
+		cRefused:    cRef,
+		noneRefused: nRef,
+		obs:         obs,
+		BTested:     bTested,
+		CTested:     cTested,
+	}
+}
+
 func TestParseWritesPOSTReads(t *testing.T) {
 	u := "http://127.0.0.1:3000"
 	mc := u + "/api/v1/method.call/"
