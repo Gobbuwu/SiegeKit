@@ -197,13 +197,18 @@ func TestCheckPOSTReadsRocketChatPrivateRoom(t *testing.T) {
 		case "loadHistory":
 			rid, _ := in.Params[0].(string)
 			if rid != roomID || !isMember {
-				fmt.Fprint(w, ddpErrAnswer(in.ID, "error-invalid-room", "Invalid room"))
+				// Real Rocket.Chat refusal shape: HTTP 200 with DDP result:false.
+				fmt.Fprint(w, ddpAnswer(in.ID, "false"))
 				return
 			}
 			fmt.Fprint(w, ddpAnswer(in.ID, `{"messages":[{"_id":"m1","rid":"wKBW2YwrPahpag4zA","msg":"secret plan","u":{"username":"alice"}}],"unreadNotLoaded":0}`))
 		case "getRoomByTypeAndName":
 			if !isMember {
-				fmt.Fprint(w, ddpErrAnswer(in.ID, "error-not-allowed", "Not allowed"))
+				// Real Rocket.Chat refusal shape: HTTP 400 with DDP error-no-permission.
+				w.WriteHeader(http.StatusBadRequest)
+				inner := fmt.Sprintf(`{"msg":"result","id":%q,"error":{"isClientSafe":true,"error":"error-no-permission","reason":"No permission"}}`, in.ID)
+				b, _ := json.Marshal(map[string]any{"message": inner, "success": false})
+				_, _ = w.Write(b)
 				return
 			}
 			fmt.Fprint(w, ddpAnswer(in.ID, `{"_id":"wKBW2YwrPahpag4zA","t":"p","name":"priv-ab","u":{"username":"alice"}}`))
@@ -266,6 +271,11 @@ func TestCheckPOSTReadsRocketChatPrivateRoom(t *testing.T) {
 	if len(fs) != 4 {
 		t.Fatalf("got %d findings, want 4: %+v", len(fs), fs)
 	}
+	wantDesc := map[string]string{
+		"loadHistory":          "status 200",
+		"getRoomByTypeAndName": "status 400",
+		"getRoomRoles":         "refused inside status 200",
+	}
 	for _, m := range []string{"loadHistory", "getRoomByTypeAndName", "getRoomRoles"} {
 		f, ok := byURI[srv.URL+"/api/v1/method.call/"+m]
 		if !ok {
@@ -277,8 +287,8 @@ func TestCheckPOSTReadsRocketChatPrivateRoom(t *testing.T) {
 		if len(f.Sources) != 1 || f.Sources[0].Plugin != WriteID {
 			t.Errorf("%s: unexpected sources %+v", m, f.Sources)
 		}
-		if !strings.Contains(f.Message, "refused inside status 200") {
-			t.Errorf("%s: message should mention refusal inside status 200: %s", m, f.Message)
+		if !strings.Contains(f.Message, wantDesc[m]) {
+			t.Errorf("%s: message should contain %q: %s", m, wantDesc[m], f.Message)
 		}
 	}
 	leak, ok := byURI[srv.URL+"/api/v1/method.call/getDeletedRoomMessages"]

@@ -1,4 +1,4 @@
-name: Measure Rocket.Chat 8.9.1 POST reads (temporary)
+name: Measure Rocket.Chat POST reads (temporary)
 
 on:
   push:
@@ -10,15 +10,17 @@ permissions:
 
 jobs:
   measure:
-    name: Rocket.Chat 8.9.1 (${{ matrix.os }}, ${{ matrix.engine }})
+    name: Rocket.Chat ${{ matrix.rc_version }} (${{ matrix.os }}, ${{ matrix.engine }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, engine: podman, arch: amd64 }
-          - { os: ubuntu-latest, engine: docker, arch: amd64 }
-          - { os: ubuntu-24.04-arm, engine: podman, arch: arm64 }
-          - { os: ubuntu-24.04-arm, engine: docker, arch: arm64 }
+          - { os: ubuntu-latest, engine: podman, arch: amd64, rc_version: "6.13.1", rc_img: "docker.io/rocketchat/rocket.chat@sha256:f245efa7c787b686463fdf1d33c71ce61209d538c05b82640d8ccd6e30d1db86", want_bonly: "3" }
+          - { os: ubuntu-latest, engine: docker, arch: amd64, rc_version: "6.13.1", rc_img: "docker.io/rocketchat/rocket.chat@sha256:f245efa7c787b686463fdf1d33c71ce61209d538c05b82640d8ccd6e30d1db86", want_bonly: "3" }
+          - { os: ubuntu-latest, engine: podman, arch: amd64, rc_version: "8.9.1", rc_img: "docker.io/rocketchat/rocket.chat@sha256:180984d4a2b0e9348484f662cf9c34f549aacbe744e0ad907ccb871e85475f0d", want_bonly: "2" }
+          - { os: ubuntu-latest, engine: docker, arch: amd64, rc_version: "8.9.1", rc_img: "docker.io/rocketchat/rocket.chat@sha256:180984d4a2b0e9348484f662cf9c34f549aacbe744e0ad907ccb871e85475f0d", want_bonly: "2" }
+          - { os: ubuntu-24.04-arm, engine: podman, arch: arm64, rc_version: "8.9.1", rc_img: "docker.io/rocketchat/rocket.chat@sha256:180984d4a2b0e9348484f662cf9c34f549aacbe744e0ad907ccb871e85475f0d", want_bonly: "2" }
+          - { os: ubuntu-24.04-arm, engine: docker, arch: arm64, rc_version: "8.9.1", rc_img: "docker.io/rocketchat/rocket.chat@sha256:180984d4a2b0e9348484f662cf9c34f549aacbe744e0ad907ccb871e85475f0d", want_bonly: "2" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -31,16 +33,19 @@ jobs:
           cache: false
       - name: Build SiegeKit
         run: go build -o ./siegekit ./cmd/siegekit
-      - name: Measure Rocket.Chat 8.9.1 private room DDP POST reads
+      - name: Measure Rocket.Chat private room DDP POST reads
         env:
           ENGINE: ${{ matrix.engine }}
           ARCH: ${{ matrix.arch }}
+          RC_VERSION: ${{ matrix.rc_version }}
+          RC_IMG: ${{ matrix.rc_img }}
+          WANT_BONLY: ${{ matrix.want_bonly }}
         run: |
           set -euo pipefail
           MONGO_IMG="docker.io/library/mongo@sha256:9441accde1ef1963cd2c03f8b375d0e68fd0eec1ee087fb5735a4a688023e4f4"
-          RC_IMG="docker.io/rocketchat/rocket.chat@sha256:180984d4a2b0e9348484f662cf9c34f549aacbe744e0ad907ccb871e85475f0d"
 
           echo "=== Environment ==="
+          echo "RC_VERSION=$RC_VERSION ARCH=$ARCH ENGINE=$ENGINE"
           "$ENGINE" --version
           uname -a
           stat -fc %T /sys/fs/cgroup || true
@@ -104,14 +109,12 @@ jobs:
           cat /tmp/rc-info.json
           echo
 
-          # Provision alice, bob, carol, create private group priv-ab (alice + bob; carol outside),
-          # seed a private message, record alice's 3 real DDP POST method calls into alice.har,
-          # and write /tmp/rc-vars.sh with tokens/IDs.
           python3 - <<'PY'
           import hashlib, json, os, re, shlex, subprocess, sys, time, urllib.error, urllib.request
 
           base = "http://127.0.0.1:3100"
           engine = os.environ["ENGINE"]
+          rc_ver = os.environ["RC_VERSION"]
 
           def api(method, path, payload=None, headers=None):
               hdrs = {"Content-Type": "application/json"}
@@ -121,11 +124,9 @@ jobs:
               req = urllib.request.Request(f"{base}{path}", data=data, headers=hdrs, method=method)
               try:
                   with urllib.request.urlopen(req, timeout=30) as resp:
-                      body = resp.read().decode("utf-8", "replace")
-                      return resp.status, body
+                      return resp.status, resp.read().decode("utf-8", "replace")
               except urllib.error.HTTPError as e:
-                  body = e.read().decode("utf-8", "replace")
-                  return e.code, body
+                  return e.code, e.read().decode("utf-8", "replace")
 
           def must_json(step, st, body):
               if st < 200 or st >= 300:
@@ -133,7 +134,6 @@ jobs:
                   sys.exit(1)
               return json.loads(body)
 
-          # 1. Login as admin (or register first user if needed).
           admin_tok = admin_uid = ""
           for i in range(1, 21):
               st, body = api("POST", "/api/v1/login", {"user": "admin", "password": "AdminPass123!"})
@@ -161,21 +161,14 @@ jobs:
               "x-2fa-code": hashlib.sha256(b"AdminPass123!").hexdigest(),
           }
 
-          # 2. Provision alice, bob, carol via users.register (falling back to admin users.create with 2FA header).
           for u in ("alice", "bob", "carol"):
-              st, body = api("POST", "/api/v1/users.register", {
-                  "username": u, "email": f"{u}@local.test", "pass": "UserPass123!", "name": u,
-              })
-              print(f"users.register({u}): HTTP {st} {body[:160]}")
-              if st != 200:
-                  st2, body2 = api("POST", "/api/v1/users.create", {
-                      "name": u, "email": f"{u}@local.test", "password": "UserPass123!",
-                      "username": u, "verified": True, "requirePasswordChange": False, "sendWelcomeEmail": False,
-                  }, headers=admin_hdrs)
-                  print(f"users.create({u}): HTTP {st2} {body2[:200]}")
-                  must_json(f"users.create({u})", st2, body2)
+              st, body = api("POST", "/api/v1/users.create", {
+                  "name": u, "email": f"{u}@local.test", "password": "UserPass123!",
+                  "username": u, "verified": True, "requirePasswordChange": False, "sendWelcomeEmail": False,
+              }, headers=admin_hdrs)
+              print(f"users.create({u}): HTTP {st} {body[:160]}")
+              must_json(f"users.create({u})", st, body)
 
-          # 3. Login alice, bob, carol.
           creds = {}
           for u in ("alice", "bob", "carol"):
               st, body = api("POST", "/api/v1/login", {"user": u, "password": "UserPass123!"})
@@ -184,9 +177,9 @@ jobs:
               print(f"logged in {u}: userId={creds[u][1]}")
 
           alice_hdrs = {"X-Auth-Token": creds["alice"][0], "X-User-Id": creds["alice"][1]}
+          bob_hdrs = {"X-Auth-Token": creds["bob"][0], "X-User-Id": creds["bob"][1]}
           carol_hdrs = {"X-Auth-Token": creds["carol"][0], "X-User-Id": creds["carol"][1]}
 
-          # 4. Create private group priv-ab (alice + bob; carol is outside).
           room_name, room_id = "", ""
           for attempt in range(1, 6):
               cand = "priv-ab" if attempt == 1 else f"priv-ab-{attempt}"
@@ -201,7 +194,6 @@ jobs:
               sys.exit(1)
           print(f"Private room: name={room_name} id={room_id}")
 
-          # 5. Post a message into priv-ab (fall back to Mongo insert if offline 8.9.1 refuses chat.postMessage, per ADR 0052).
           st, body = api("POST", "/api/v1/chat.postMessage", {"roomId": room_id, "text": "private launch plan from alice"}, headers=alice_hdrs)
           ok_post = False
           if st == 200:
@@ -210,7 +202,7 @@ jobs:
               except Exception:
                   ok_post = False
           if not ok_post:
-              print(f"chat.postMessage refused (expected offline 8.9.1): HTTP {st} {body[:200]}")
+              print(f"chat.postMessage refused (HTTP {st}): {body[:200]}")
               js = (
                   f"db.rocketchat_message.insertOne({{"
                   f"_id:'msgPrivAB00000001',rid:{json.dumps(room_id)},msg:'private launch plan from alice',"
@@ -220,7 +212,6 @@ jobs:
               )
               subprocess.run([engine, "exec", "rc-mongo", "mongosh", "--quiet", "rocketchat", "--eval", js], check=True)
 
-          # 6. Record alice's 3 real DDP POST method calls and inspect carol's and no-login wire responses.
           calls = [
               ("loadHistory", "3", [room_id, None, 50, {"$date": 1893456000000}]),
               ("getRoomByTypeAndName", "4", ["p", room_name]),
@@ -232,13 +223,18 @@ jobs:
               req_obj = {"message": inner}
               req_str = json.dumps(req_obj)
               st_a, resp_a = api("POST", f"/api/v1/method.call/{method}", req_obj, headers=alice_hdrs)
+              st_b, resp_b = api("POST", f"/api/v1/method.call/{method}", req_obj, headers=bob_hdrs)
               st_c, resp_c = api("POST", f"/api/v1/method.call/{method}", req_obj, headers=carol_hdrs)
               st_n, resp_n = api("POST", f"/api/v1/method.call/{method}", req_obj, headers=None)
               print(f"=== {method} ===")
               print(f"  alice  ({st_a}): {resp_a[:260]}")
+              print(f"  bob    ({st_b}): {resp_b[:260]}")
               print(f"  carol  ({st_c}): {resp_c[:260]}")
               print(f"  nologin({st_n}): {resp_n[:260]}")
-              must_json(f"alice {method}", st_a, resp_a)
+              if method == "getRoomRoles" and rc_ver == "8.9.1":
+                  assert st_a == 400 and "not found" in resp_a, f"unexpected 8.9.1 getRoomRoles: {st_a} {resp_a}"
+              else:
+                  must_json(f"alice {method}", st_a, resp_a)
               entries.append({
                   "request": {
                       "method": "POST",
@@ -335,7 +331,7 @@ jobs:
 
           jq -e '.plugins[] | select(.id == "access-control-write") | .status == "ran"' rc-report/report.json
           jq -e '[.findings[] | select(.ruleId == "cross-account-read")] | length == 0' rc-report/report.json
-          jq -e '[.findings[] | select(.ruleId == "b-only-read")] | length == 3' rc-report/report.json
+          jq -e --argjson n "$WANT_BONLY" '[.findings[] | select(.ruleId == "b-only-read")] | length == $n' rc-report/report.json
           jq -e '[.findings[] | select(.ruleId == "b-only-read") | (.severity == "low" and .verdict == "check-by-hand" and .blocker == "maybe-by-design")] | all' rc-report/report.json
 
           echo "=== Run 2: expired C session ==="
@@ -345,5 +341,5 @@ jobs:
 
           jq -e '.plugins[] | select(.id == "access-control-write") | .status == "ran"' rc-expired/report.json
           jq -e '[.findings[] | select(.ruleId == "b-only-read")] | length == 0' rc-expired/report.json
-          jq -e '[.findings[] | select(.ruleId == "cross-account-read")] | length == 3' rc-expired/report.json
+          jq -e --argjson n "$WANT_BONLY" '[.findings[] | select(.ruleId == "cross-account-read")] | length == $n' rc-expired/report.json
           jq -e '.plugins[] | select(.id == "access-control-write") | (.result | contains("may have expired"))' rc-expired/report.json
