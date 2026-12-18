@@ -299,6 +299,11 @@ func TestAuthzMultiStepFlowSkipFindsPlantedIssue(t *testing.T) {
 		t.Fatalf("ParseWrites: flows=%+v err=%v", w, err)
 	}
 	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	for _, seedPath := range []string{"/api/checkouts", "/api/strict-checkouts"} {
+		if ans, err := egress.SendHeader(context.Background(), cfg, http.MethodPost, seedPath, http.Header{"Authorization": {"Bearer token-a"}}, []byte(`{}`), 1<<10); err != nil || ans.Status != 201 {
+			t.Fatal(seedPath, ans, err)
+		}
+	}
 	if _, err := authz.CheckFlows(context.Background(), egress.NewSession(cfg, egress.Hooks{}), w.Flows, 100, target.Deployed); err == nil {
 		t.Fatal("expected deployed mode refusal")
 	}

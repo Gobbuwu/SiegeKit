@@ -331,6 +331,7 @@ func TestScanURLOpenAPISpecWritesAndFlows(t *testing.T) {
 	useActive(t)
 	useData(t)
 	wcalls = useWriteCheck(t, authz.WriteResult{BTested: true, CTested: true}, 4)
+	stdinIsTerminal = func() bool { return true }
 	// First "change test data" confirms HAR writes/flows, second "no" declines newly fetched URL spec writes.
 	stdin = strings.NewReader("test accounts\nchange test data\nno\n")
 	out.Reset()
@@ -363,14 +364,16 @@ func TestScanURLOpenAPISpecWritesAndFlows(t *testing.T) {
 	}
 	useActive(t)
 	useData(t)
+	stdinIsTerminal = func() bool { return true }
 	stdin = strings.NewReader("test accounts\n")
 	out.Reset()
 	errb.Reset()
-	code = run([]string{"scan", "--no-save", "--har", emptyHARFile, "--openapi", "http://localhost:3000/openapi.json", "--replay-writes", "--only", "access-control-write", "http://localhost:3000/"}, &out, &errb)
+	repDir := t.TempDir()
+	code = run([]string{"scan", "--no-save", "--report-dir", repDir, "--har", emptyHARFile, "--openapi", "http://localhost:3000/openapi.json", "--replay-writes", "--only", "access-control-write", "http://localhost:3000/"}, &out, &errb)
 	if code != report.ExitIncomplete {
 		t.Fatalf("specUnknown exit %d, want ExitIncomplete\n%s", code, out.String()+errb.String())
 	}
-	rb, err := os.ReadFile(filepath.Join("siegekit-report", "report.json"))
+	rb, err := os.ReadFile(filepath.Join(repDir, "report.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

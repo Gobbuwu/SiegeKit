@@ -541,6 +541,7 @@ func FlowFindings(origin string, res FlowResult) []findings.Finding {
 			Variant:  r.variant(),
 			Answers:  answered(r.Answer, r.Before, r.Again, r.After, r.Settle),
 			Sources:  []findings.Source{{Plugin: WriteID, RuleID: "workflow-step-skipped"}},
+			Verdict:  findings.CheckByHand,
 		}
 		skipDesc := r.Skipped.Method + " " + report.URLGapPath(r.Skipped.Path)
 		if r.judge() == vAccepted && sev == findings.High {
