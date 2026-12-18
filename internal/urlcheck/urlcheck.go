@@ -198,30 +198,31 @@ type Inputs struct {
 	Header   http.Header // SIEGEKIT_EXTRA_HEADERS (ADR 0070)
 	AuditLog string
 
-	Login         *login.Login
-	LoginAttempts int
-	LoginPassword string // SIEGEKIT_LOGIN_PASSWORD (ADR 0062)
-	RateEndpoint  *ratelimit.Endpoint
-	RateRequests  int
-	Pages         map[ratelimit.Page]*ratelimit.Endpoint
-	HARPages      ratelimit.HARPages
-	CodeSession   http.Header // SIEGEKIT_SESSION_CODE (issue #125, ADR 0105)
-	SetupPaths    []string    // --setup-path (issue #132, ADR 0105)
-	CatcherURL    *target.URL
-	Backend       *backend.Backend
-	Storage       *backend.Storage
-	SupabaseKey   string // SIEGEKIT_SUPABASE_KEY (ADR 0061)
-	Source        string // --source
-	Repo          *checks.Source
-	Code          *coderoutes.Result
-	CodeErr       error
-	HAR, HARUser  string // --har and --har-user
-	HARRequests   *authz.HAR
-	SessionB      http.Header
-	SessionC      http.Header
-	ReplayWrites  bool
-	Writes        *authz.Writes
-	Gitleaks      *manifest.Manifest // served-secrets' tool, when selected
+	Login          *login.Login
+	LoginAttempts  int
+	LoginPassword  string // SIEGEKIT_LOGIN_PASSWORD (ADR 0062)
+	RateEndpoint   *ratelimit.Endpoint
+	RateRequests   int
+	Pages          map[ratelimit.Page]*ratelimit.Endpoint
+	HARPages       ratelimit.HARPages
+	CodeSession    http.Header // SIEGEKIT_SESSION_CODE (issue #125, ADR 0105)
+	SetupPaths     []string    // --setup-path (issue #132, ADR 0105)
+	CatcherURL     *target.URL
+	Backend        *backend.Backend
+	Storage        *backend.Storage
+	SupabaseKey    string // SIEGEKIT_SUPABASE_KEY (ADR 0061)
+	Source         string // --source
+	Repo           *checks.Source
+	Code           *coderoutes.Result
+	CodeErr        error
+	HAR, HARUser   string // --har and --har-user
+	HARRequests    *authz.HAR
+	SessionB       http.Header
+	SessionC       http.Header
+	ReplayWrites   bool
+	PendingOpenAPI bool
+	Writes         *authz.Writes
+	Gitleaks       *manifest.Manifest // served-secrets' tool, when selected
 }
 
 // Deps are the functions a scan calls to reach the target and the person;
@@ -245,6 +246,7 @@ type Deps struct {
 	IDGuessCheck  func(context.Context, *egress.Session, []authz.Request, authz.Result, authz.Accounts, string, float64, target.Mode) (authz.IDGuessResult, error)
 	WriteCheck    func(context.Context, *egress.Session, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error)
 	POSTReadCheck func(context.Context, *egress.Session, []authz.POSTRead, authz.Accounts, float64, target.Mode) (authz.POSTReadResult, error)
+	FlowCheck     func(context.Context, *egress.Session, []authz.Flow, float64, target.Mode) (authz.FlowResult, error)
 	SetupCheck    func(context.Context, *egress.Session, []string, http.Header, float64) (setuppage.Result, error)
 	// ConfirmStorage asks the person before storage-write's first upload
 	// and returns the audit entry's values, or why it does not run.
@@ -417,6 +419,21 @@ func (s *Scan) OtherHosts() []OtherHost {
 // Refuse stops the check id: the person did not confirm it.
 func (s *Scan) Refuse(id, reason string) {
 	s.unavailable[id] = report.Skip(report.CauseNotConfirmed, reason)
+}
+
+// SkipNoInput marks the check id skipped for lack of usable inputs resolved after planning.
+func (s *Scan) SkipNoInput(id, reason string) {
+	s.unavailable[id] = report.Skip(report.CauseNoInput, reason)
+}
+
+// FailSpec marks the check id failed (or host-blocked) when a remote --openapi
+// URL failed to yield a usable spec after target authorization.
+func (s *Scan) FailSpec(id, reason string, blocked bool) {
+	if blocked {
+		s.unavailable[id] = report.BlockedBefore(reason)
+		return
+	}
+	s.unavailable[id] = report.Fail("", reason)
 }
 
 // Run runs the selected checks in order and returns their results and

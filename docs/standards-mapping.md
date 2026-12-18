@@ -26,7 +26,7 @@ How SiegeKit's planned checks map to four widely used lists. "Auto" means a plan
 | API3 Broken Object Property Level Authorization | Partial | Differential test compares returned fields; mass-assignment remains manual |
 | API4 Unrestricted Resource Consumption | Partial | `rate-limit`: capped burst to one URL the user names, local targets (GET or POST, up to 50) and `--deployed` targets (GET only, up to 20; ADR 0011, 0036, 0108); no load testing by design |
 | API5 Broken Function Level Authorization | Partial | `access-control` with two accounts of different roles (ADR 0035; GET and HEAD only; writes with `access-control-write` on local targets, ADR 0049) |
-| API6 Unrestricted Access to Sensitive Business Workflows | Manual | Business logic |
+| API6 Unrestricted Access to Sensitive Business Workflows | Partial | `access-control-write`: tests up to 10 recorded multi-step workflows on local targets with intermediate gate steps omitted (`workflow-step-skipped`, `CWE-841`, [ADR 0111](adr/0111-unrecorded-spec-writes-and-workflow-flows.md)); price tampering and unlinked flows stay manual |
 | API7 Server Side Request Forgery | Auto | Opengrep; ZAP, Nuclei |
 | API8 Security Misconfiguration | Auto | As A02 |
 | API9 Improper Inventory Management | Partial | ffuf and Nuclei find undocumented and old endpoints; compared with the OpenAPI spec |
@@ -39,7 +39,7 @@ How SiegeKit's planned checks map to four widely used lists. "Auto" means a plan
 | 79 XSS, 89 SQL injection, 78/77 command injection, 94 code injection, 22 path traversal, 918 SSRF, 502 deserialization, 20 input validation | Auto | SAST (Opengrep, Bandit, gosec) and DAST (ZAP, Nuclei) |
 | 352 CSRF | Auto | ZAP |
 | 434 Unrestricted file upload | Partial | Opengrep rules; ZAP upload checks where forms are found |
-| 862, 863, 284, 639 authorization; 306 missing authentication | Partial | Authorization differential test and unauthenticated route check (ADR 0011); `backend-live` for Supabase tables and Realtime Database paths (ADR 0037); `storage-write` for storage buckets anyone can upload to (ADR 0058) |
+| 862, 863, 284, 639, 841 authorization; 306 missing authentication | Partial | Authorization differential test, unauthenticated route check, and multi-step workflow step-skip check (ADR 0011, ADR 0111); `backend-live` for Supabase tables and Realtime Database paths (ADR 0037); `storage-write` for storage buckets anyone can upload to (ADR 0058) |
 | 200 Sensitive information exposure | Auto | Secrets scanning in code and git history (M1) and served content (M2); container images not scheduled; ZAP |
 | 770 No resource limits | Partial | `rate-limit` (`rate-not-limited`, ADR 0011, 0036) |
 | 799 Improper control of interaction frequency | Partial | `reset-limit` (`reset-not-limited`), `signup-limit` (`signup-not-limited`), local targets (ADR 0055) |

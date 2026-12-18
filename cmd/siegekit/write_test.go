@@ -248,3 +248,131 @@ func TestScanURLPOSTReadsOnly(t *testing.T) {
 		t.Fatalf("POST reads only: exit %d reqs=%d\n%s", code, len(gotReqs), out)
 	}
 }
+
+func TestScanURLOpenAPISpecWritesAndFlows(t *testing.T) {
+	old := resolver
+	resolver = fakeResolver{"localhost": "127.0.0.1", "shop.example": "93.184.215.14"}
+	t.Cleanup(func() { resolver = old })
+
+	a := []map[string]string{{"name": "Authorization", "value": "Bearer A"}, {"name": "Content-Type", "value": "application/json"}}
+	entry := func(method, p string, status int, ans string) map[string]any {
+		return map[string]any{
+			"request":  map[string]any{"method": method, "url": "http://localhost:3000" + p, "headers": a, "postData": map[string]any{"mimeType": "application/json", "text": `{}`}},
+			"response": map[string]any{"status": status, "content": map[string]any{"text": ans}},
+		}
+	}
+	harBytes, _ := json.Marshal(map[string]any{"log": map[string]any{"entries": []any{
+		entry("POST", "/api/invoices", 201, `{"id":"1"}`),
+		entry("GET", "/api/invoices/1", 200, `{"id":"1","status":"open"}`),
+		entry("POST", "/api/checkouts", 201, `{"id":"2"}`),
+		entry("GET", "/api/checkouts/2", 200, `{"id":"2","status":"pending"}`),
+		entry("POST", "/api/checkouts/2/pay", 200, `{"ok":true}`),
+		entry("POST", "/api/checkouts/2/complete", 200, `{"status":"completed"}`),
+	}}})
+	harFile := filepath.Join(t.TempDir(), "flows.har")
+	if err := os.WriteFile(harFile, harBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := `{"openapi":"3.0.3","paths":{"/api/invoices/{id}/void":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"post":{"responses":{"200":{"description":"void"}}}}}}`
+	specFile := filepath.Join(t.TempDir(), "openapi.json")
+	if err := os.WriteFile(specFile, []byte(spec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(authz.SessionEnv, "Authorization: Bearer B")
+	t.Setenv(authz.SessionEnvC, "Authorization: Bearer C")
+
+	var gotFlows []authz.Flow
+	oldFlow := flowCheck
+	flowCheck = func(_ context.Context, sess *egress.Session, fs []authz.Flow, _ float64, _ target.Mode) (authz.FlowResult, error) {
+		gotFlows = fs
+		sendOn(sess, 5)
+		return authz.FlowResult{Tested: len(fs)}, nil
+	}
+	t.Cleanup(func() { flowCheck = oldFlow })
+
+	useActive(t)
+	useData(t)
+	wcalls := useWriteCheck(t, authz.WriteResult{BTested: true, CTested: true}, 4)
+	stdinIsTerminal = func() bool { return true }
+	t.Cleanup(func() { stdinIsTerminal = func() bool { return false } })
+	stdin = strings.NewReader("test accounts\nchange test data\n")
+	var out, errb bytes.Buffer
+	code := run([]string{"scan", "--no-save", "--har", harFile, "--openapi", specFile, "--replay-writes", "--only", "access-control-write", "http://localhost:3000/"}, &out, &errb)
+	combined := out.String() + errb.String()
+	if code != report.ExitClean || len(*wcalls) != 1 || len(gotFlows) != 1 {
+		t.Fatalf("file openapi: code=%d wcalls=%d flows=%d\n%s", code, len(*wcalls), len(gotFlows), combined)
+	}
+	hasSpecWrite := false
+	for _, w := range (*wcalls)[0].ws {
+		if w.FromSpec && w.Path == "/api/invoices/1/void" {
+			hasSpecWrite = true
+		}
+	}
+	if !hasSpecWrite {
+		t.Errorf("expected spec write in WriteCheck call: %+v", (*wcalls)[0].ws)
+	}
+	if !strings.Contains(combined, "POST /api/invoices/1/void (from the OpenAPI spec)") || !strings.Contains(combined, "(workflow step-skip check as account A)") {
+		t.Errorf("missing spec write or flow check in confirmation listing:\n%s", combined)
+	}
+
+	// Remote --openapi URL: must ask "change test data" for spec writes after fetching the spec,
+	// and never send them if confirmation is withheld or terminal is absent.
+	gotFlows = nil
+	fa := useActive(t)
+	fa.served["/openapi.json"] = spec
+	useData(t)
+	wcalls = useWriteCheck(t, authz.WriteResult{BTested: true, CTested: true}, 4)
+	stdinIsTerminal = func() bool { return true }
+	// First "change test data" confirms HAR writes/flows, second "no" declines newly fetched URL spec writes.
+	stdin = strings.NewReader("test accounts\nchange test data\nno\n")
+	out.Reset()
+	errb.Reset()
+	code = run([]string{"scan", "--no-save", "--har", harFile, "--openapi", "http://localhost:3000/openapi.json", "--replay-writes", "--only", "access-control-write", "http://localhost:3000/"}, &out, &errb)
+	combined = out.String() + errb.String()
+	if code != report.ExitClean || len(*wcalls) != 1 || !strings.Contains(combined, "POST /api/invoices/1/void (from the OpenAPI spec)") {
+		t.Fatalf("url openapi decline: code=%d wcalls=%d\n%s", code, len(*wcalls), combined)
+	}
+	for _, w := range (*wcalls)[0].ws {
+		if w.FromSpec {
+			t.Errorf("declined URL spec write was still sent to WriteCheck: %+v", w)
+		}
+	}
+
+	// Remote --openapi URL returning 500 (specUnknown) when HAR has 0 writes must fail the check
+	// (Cause == "" / status Failed), never SkipNoInput ("no OpenAPI spec writes found").
+	emptyHARBytes, err := json.Marshal(map[string]any{"log": map[string]any{"entries": []any{
+		map[string]any{"request": map[string]any{"method": "GET", "url": "http://localhost:3000/api/health", "headers": a}, "response": map[string]any{"status": 200, "content": map[string]any{"text": `{"ok":true}`}}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyHARFile := filepath.Join(t.TempDir(), "reads-only.har")
+	if err := os.WriteFile(emptyHARFile, emptyHARBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	useActive(t)
+	useData(t)
+	oldSpecSend := specSend
+	specSend = func(_ context.Context, _ egress.Config, _, _ string, _ http.Header, _ []byte, _ int64) (*egress.Answer, error) {
+		return &egress.Answer{Status: 500}, nil
+	}
+	t.Cleanup(func() { specSend = oldSpecSend })
+	stdinIsTerminal = func() bool { return true }
+	stdin = strings.NewReader("test accounts\n")
+	out.Reset()
+	errb.Reset()
+	repDir := t.TempDir()
+	code = run([]string{"scan", "--no-save", "--report-dir", repDir, "--har", emptyHARFile, "--openapi", "http://localhost:3000/openapi.json", "--replay-writes", "--only", "access-control-write", "http://localhost:3000/"}, &out, &errb)
+	if code != report.ExitIncomplete {
+		t.Fatalf("specUnknown exit %d, want ExitIncomplete\n%s", code, out.String()+errb.String())
+	}
+	rb, err := os.ReadFile(filepath.Join(repDir, "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rr report.Run
+	if json.Unmarshal(rb, &rr) != nil || len(rr.Plugins) != 1 || rr.Plugins[0].Status() != report.Failed || !strings.Contains(rr.Plugins[0].Reason(), "answered 500") {
+		t.Fatalf("expected Failed plugin on specUnknown 500, got %+v", rr.Plugins)
+	}
+}

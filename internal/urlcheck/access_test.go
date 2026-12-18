@@ -551,3 +551,82 @@ func TestAccessControlIDGuessingLocalOnlyAndLedger(t *testing.T) {
 		t.Errorf("deployed mode summary mentioned ID guessing: %q", pDep.Result())
 	}
 }
+
+func TestWriteReplaySpecWritesAndFlows(t *testing.T) {
+	a := []map[string]string{{"name": "Authorization", "value": "Bearer A"}, {"name": "Content-Type", "value": "application/json"}}
+	entry := func(method, p string, status int, ans string) map[string]any {
+		return map[string]any{
+			"request":  map[string]any{"method": method, "url": "http://localhost:3000" + p, "headers": a, "postData": map[string]any{"mimeType": "application/json", "text": `{}`}},
+			"response": map[string]any{"status": status, "content": map[string]any{"text": ans}},
+		}
+	}
+	b, _ := json.Marshal(map[string]any{"log": map[string]any{"entries": []any{
+		entry("POST", "/api/checkouts", 201, `{"id":"1"}`),
+		entry("GET", "/api/checkouts/1", 200, `{"id":"1","status":"pending"}`),
+		entry("POST", "/api/checkouts/1/pay", 200, `{"ok":true}`),
+		entry("POST", "/api/checkouts/1/complete", 200, `{"status":"completed"}`),
+	}}})
+	in := harInputs(t, mustURL(t, site), b)
+	var err error
+	if in.Writes, err = authz.ParseWrites(b, in.Target); err != nil {
+		t.Fatal(err)
+	}
+	spec := `{"openapi":"3.0.3","paths":{"/api/checkouts/{id}/cancel":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"post":{"responses":{"200":{"description":"ok"}}}}}}`
+	in.Writes.AddSpecWrites([]byte(spec), "json", "")
+	in.SessionB = session("Bearer B")
+	in.SessionC = session("Bearer C")
+	in.ReplayWrites = true
+
+	var wcalls []writeCall
+	var fcalls int
+	flowRes := authz.FlowResult{
+		Tested:    1,
+		Recreated: 1,
+		Replays: []authz.FlowReplay{{
+			Flow:      in.Writes.Flows[0],
+			Before:    authz.Answer{Status: 200, Body: []byte(`{"id":"2","status":"pending"}`)},
+			Again:     authz.Answer{Status: 200, Body: []byte(`{"id":"2","status":"pending"}`)},
+			Answer:    authz.Answer{Status: 200, Body: []byte(`{"status":"completed"}`)},
+			After:     authz.Answer{Status: 200, Body: []byte(`{"id":"2","status":"completed"}`)},
+			Settle:    authz.Answer{Status: 200, Body: []byte(`{"id":"2","status":"completed"}`)},
+			Recreated: true,
+		}},
+	}
+	s := newScan(t, in, Deps{
+		WriteCheck: writeFake(authz.WriteResult{BTested: true, CTested: true}, 5, &wcalls),
+		FlowCheck: func(_ context.Context, sess *egress.Session, fs []authz.Flow, _ float64, mode target.Mode) (authz.FlowResult, error) {
+			fcalls++
+			if len(fs) != 1 || mode != target.Local {
+				t.Errorf("FlowCheck args: flows=%d mode=%v", len(fs), mode)
+			}
+			sendOn(sess, 6)
+			return flowRes, nil
+		},
+	}, authz.WriteID)
+	s.Prepare(t.Context(), nil)
+	needs := s.Needs(authz.WriteID)
+	if len(needs) != 2 || !strings.Contains(needs[1].Text, "(from the OpenAPI spec)") || !strings.Contains(needs[1].Text, "(workflow step-skip check as account A)") {
+		t.Fatalf("unexpected needs: %+v", needs)
+	}
+	o := run(t, s)
+	if fcalls != 1 || len(wcalls) != 1 || len(o.fs) != 1 || o.fs[0].RuleID != "workflow-step-skipped" {
+		t.Fatalf("run: fcalls=%d wcalls=%d fs=%+v", fcalls, len(wcalls), o.fs)
+	}
+	p := o.get(t, authz.WriteID)
+	if !strings.Contains(p.Input(), "from the OpenAPI spec") || !strings.Contains(p.Input(), "workflow step-skip check(s)") ||
+		!strings.Contains(p.Result(), "workflow step-skipping") {
+		t.Errorf("plugin summary: %+v", p)
+	}
+	var hasOpenAPI, hasFlow bool
+	for _, ev := range s.LedgerEvents() {
+		if ev.Source == report.SourceOpenAPI && ev.Path == "/api/checkouts/{id}/cancel" && ev.MatchPath == "/api/checkouts/1/cancel" && ev.Check == authz.WriteID {
+			hasOpenAPI = true
+		}
+		if ev.Source == report.SourceHAR && ev.Path == "/api/checkouts/1/complete" && ev.Check == authz.WriteID {
+			hasFlow = true
+		}
+	}
+	if !hasOpenAPI || !hasFlow {
+		t.Errorf("missing ledger events: openAPI=%v flow=%v events=%+v", hasOpenAPI, hasFlow, s.LedgerEvents())
+	}
+}

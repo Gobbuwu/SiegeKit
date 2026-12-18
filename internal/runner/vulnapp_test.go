@@ -537,6 +537,167 @@ render();
 			http.NotFound(w, r)
 		}
 	})
+	// Invoices + unlinked OpenAPI spec (DoD 1.11, ADR 0111): GET /api/invoices/{id}
+	// is owner-only; /void is an unrecorded spec write missing its owner check
+	// (CWE-639), while /star returns 200 ok without mutating state (RefutedByRead).
+	var invMu sync.Mutex
+	type vulnInvoice struct {
+		owner   string
+		status  string
+		starred bool
+	}
+	vulnInvoices, nextInv := map[string]*vulnInvoice{}, 1
+	mux.HandleFunc("GET /api/invoices/openapi.json", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"openapi":"3.0.3","paths":{"/api/invoices/{id}/void":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"post":{"responses":{"200":{"description":"void"}}}},"/api/invoices/{id}/star":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"post":{"responses":{"200":{"description":"star"}}}}}}`)
+	})
+	mux.HandleFunc("POST /api/invoices", func(w http.ResponseWriter, r *http.Request) {
+		who := vulnAccounts[r.Header.Get("Authorization")]
+		if who == "" {
+			http.Error(w, "log in first", http.StatusUnauthorized)
+			return
+		}
+		invMu.Lock()
+		defer invMu.Unlock()
+		id := strconv.Itoa(nextInv)
+		nextInv++
+		vulnInvoices[id] = &vulnInvoice{owner: who, status: "open"}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"id":%q,"status":"open"}`, id)
+	})
+	mux.HandleFunc("GET /api/invoices/{id}", func(w http.ResponseWriter, r *http.Request) {
+		who := vulnAccounts[r.Header.Get("Authorization")]
+		if who == "" {
+			http.Error(w, "log in first", http.StatusUnauthorized)
+			return
+		}
+		invMu.Lock()
+		defer invMu.Unlock()
+		inv := vulnInvoices[r.PathValue("id")]
+		if inv == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if inv.owner != who {
+			http.Error(w, "not your invoice", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"id":%q,"status":%q,"starred":%t}`, r.PathValue("id"), inv.status, inv.starred)
+	})
+	mux.HandleFunc("POST /api/invoices/{id}/void", func(w http.ResponseWriter, r *http.Request) {
+		if vulnAccounts[r.Header.Get("Authorization")] == "" {
+			http.Error(w, "log in first", http.StatusUnauthorized)
+			return
+		}
+		invMu.Lock()
+		defer invMu.Unlock()
+		inv := vulnInvoices[r.PathValue("id")]
+		if inv == nil {
+			http.NotFound(w, r)
+			return
+		}
+		inv.status = "void"
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ok":true}`)
+	})
+	mux.HandleFunc("POST /api/invoices/{id}/star", func(w http.ResponseWriter, r *http.Request) {
+		who := vulnAccounts[r.Header.Get("Authorization")]
+		if who == "" {
+			http.Error(w, "log in first", http.StatusUnauthorized)
+			return
+		}
+		invMu.Lock()
+		defer invMu.Unlock()
+		inv := vulnInvoices[r.PathValue("id")]
+		if inv == nil {
+			http.NotFound(w, r)
+			return
+		}
+		if inv.owner == who {
+			inv.starred = true
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ok":true}`)
+	})
+	// Multi-step checkout workflows (DoD 1.12, ADR 0111), unlinked from HTML:
+	// /api/checkouts lets /complete succeed without /pay (CWE-841);
+	// /api/strict-checkouts refuses /complete with 409 unless /pay ran first.
+	var chkMu sync.Mutex
+	type vulnCheckout struct {
+		strict bool
+		owner  string
+		paid   bool
+		status string
+	}
+	vulnCheckouts, nextChk := map[string]*vulnCheckout{}, 1
+	registerCheckout := func(prefix string, strict bool) {
+		mux.HandleFunc("POST "+prefix, func(w http.ResponseWriter, r *http.Request) {
+			who := vulnAccounts[r.Header.Get("Authorization")]
+			if who == "" {
+				http.Error(w, "log in first", http.StatusUnauthorized)
+				return
+			}
+			chkMu.Lock()
+			defer chkMu.Unlock()
+			id := strconv.Itoa(nextChk)
+			nextChk++
+			vulnCheckouts[id] = &vulnCheckout{strict: strict, owner: who, status: "pending"}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"id":%q,"paid":false,"status":"pending"}`, id)
+		})
+		chkOf := func(w http.ResponseWriter, r *http.Request) *vulnCheckout {
+			who := vulnAccounts[r.Header.Get("Authorization")]
+			if who == "" {
+				http.Error(w, "log in first", http.StatusUnauthorized)
+				return nil
+			}
+			c := vulnCheckouts[r.PathValue("id")]
+			if c == nil || c.strict != strict {
+				http.NotFound(w, r)
+				return nil
+			}
+			if c.owner != who {
+				http.Error(w, "not your checkout", http.StatusForbidden)
+				return nil
+			}
+			return c
+		}
+		mux.HandleFunc("GET "+prefix+"/{id}", func(w http.ResponseWriter, r *http.Request) {
+			chkMu.Lock()
+			defer chkMu.Unlock()
+			if c := chkOf(w, r); c != nil {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"id":%q,"paid":%t,"status":%q}`, r.PathValue("id"), c.paid, c.status)
+			}
+		})
+		mux.HandleFunc("POST "+prefix+"/{id}/pay", func(w http.ResponseWriter, r *http.Request) {
+			chkMu.Lock()
+			defer chkMu.Unlock()
+			if c := chkOf(w, r); c != nil {
+				c.paid, c.status = true, "paid"
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"ok":true}`)
+			}
+		})
+		mux.HandleFunc("POST "+prefix+"/{id}/complete", func(w http.ResponseWriter, r *http.Request) {
+			chkMu.Lock()
+			defer chkMu.Unlock()
+			if c := chkOf(w, r); c != nil {
+				if strict && !c.paid {
+					http.Error(w, `{"error":"payment required"}`, http.StatusConflict)
+					return
+				}
+				c.status = "completed"
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, `{"status":"completed"}`)
+			}
+		})
+	}
+	registerCheckout("/api/checkouts", false)
+	registerCheckout("/api/strict-checkouts", true)
 	mux.HandleFunc("GET /account/profile", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"email":"alice@shop.test","address":"1 Main St"}`)
@@ -825,4 +986,16 @@ var vulnAppOutsiderPOSTReadIssues = map[string]string{
 // on vulnApp when only room-102 is recorded (DoD 1.19, ADR 0110).
 var vulnAppOutsiderIDGuessIssues = map[string]string{
 	"cross-account-read /api/rooms/room-101": "account C enumerates unrecorded predictable neighbor room-101 from recorded room-102",
+}
+
+// vulnAppUnrecordedSpecWriteIssues are the unrecorded OpenAPI write findings
+// expected on vulnApp when only /api/invoices/openapi.json is given (DoD 1.11, ADR 0111).
+var vulnAppUnrecordedSpecWriteIssues = map[string]string{
+	"cross-account-write /api/invoices/1/void": "outsider C voids alice's copied invoice via unrecorded OpenAPI route",
+}
+
+// vulnAppFlowSkipIssues are the workflow step-skipping findings expected on
+// vulnApp (DoD 1.12, ADR 0111).
+var vulnAppFlowSkipIssues = map[string]string{
+	"workflow-step-skipped /api/checkouts/1/complete": "account A completes checkout skipping required payment step",
 }

@@ -123,10 +123,15 @@ type Write struct {
 	// (its recorded answer gave it back): each replay sends a fresh one
 	// there, since the app ignores a second object with that ID (ADR 0050).
 	ClientID string
-	// Tried: not in the recording. SiegeKit tries this method on an object
+	//Tried: not in the recording. SiegeKit tries this method on an object
 	// account A read or made, because the recording did not use it there
 	// (ADR 0049 item 2c).
 	Tried bool
+	// FromSpec: unrecorded write derived from an explicit --openapi spec with
+	// a matching recorded read-back of account A's object (ADR 0111, DoD 1.11).
+	FromSpec bool
+	// SpecRoute is the OpenAPI path template (with server basePath) for FromSpec writes.
+	SpecRoute string
 	// Steps are A's earlier recorded writes that named this write's object
 	// in their body, such as the basket items before a checkout; A sends
 	// them again before each replay (ADR 0049 item 2d).
@@ -210,8 +215,18 @@ type Writes struct {
 	Transport int
 	// TriesOverLimit counts tries left out past MaxTries.
 	TriesOverLimit int
+	// SpecOverLimit counts OpenAPI writes left out past MaxSpecWrites (ADR 0111).
+	SpecOverLimit int
+	// Flows holds multi-step workflows extracted for step-skipping replay (ADR 0111).
+	Flows []Flow
+	// FlowsOverLimit counts workflows left out past MaxFlows.
+	FlowsOverLimit int
 	// Skipped records writes left out (such as lockout words) for ledger.json.
-	Skipped []SkippedRoute
+	Skipped  []SkippedRoute
+	reads    []recordedRead
+	creates  []recordedCreate
+	ids      *idSet
+	specSnap *specRollback
 }
 
 func (w *Writes) addSkipped(method, p string, cause report.UntestedCause, detail string) {
@@ -224,17 +239,20 @@ func (w *Writes) addSkipped(method, p string, cause report.UntestedCause, detail
 	}
 }
 
-// Recorded and Tried count the writes from the recording and those
-// SiegeKit adds on A's objects.
-func (w *Writes) Recorded() (recorded, tried int) {
+// Counts returns the recorded HAR writes, unrecorded tries on A's objects, and
+// OpenAPI-derived writes on A's objects.
+func (w *Writes) Counts() (recorded, tried, fromSpec int) {
 	for _, x := range w.Writes {
-		if x.Tried {
+		switch {
+		case x.FromSpec:
+			fromSpec++
+		case x.Tried:
 			tried++
-		} else {
+		default:
 			recorded++
 		}
 	}
-	return recorded, tried
+	return recorded, tried, fromSpec
 }
 
 type harWriteFile struct {
@@ -299,7 +317,7 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 	if err := json.Unmarshal(data, &f); err != nil {
 		return nil, fmt.Errorf("not a HAR file: %v", err)
 	}
-	w := &Writes{}
+	w := &Writes{ids: newIDSet()}
 	seen := map[string]bool{}
 	seenPOSTReads := map[string]bool{}
 	var creates []recordedCreate
@@ -308,6 +326,15 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 	for i, e := range f.Log.Entries {
 		r := e.Request
 		method := strings.ToUpper(r.Method)
+		if u, err := url.Parse(r.URL); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.User == nil {
+			if o, err := target.Parse(u.Scheme + "://" + u.Host + "/"); err == nil && o.Origin() == t.Origin() {
+				var bodyPD *harPostData
+				if r.PostData != nil && r.PostData.Text != nil {
+					bodyPD = &harPostData{Text: *r.PostData.Text}
+				}
+				w.ids.harvest(u.RawQuery, bodyPD, string(recordedAnswer(e)))
+			}
+		}
 		if method == http.MethodGet {
 			if rd, ok := objectRead(i, r.URL, r.Headers, e.Response.Status, e.Response.Content.Text, e.Response.Content.Encoding, t); ok {
 				reads = append(reads, rd)
@@ -512,6 +539,14 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 	w.TriesOverLimit = len(left)
 	for _, l := range left {
 		w.Gaps = append(w.Gaps, report.URLGap(report.GapOverLimit, l.Path, fmt.Sprintf("%s on account A's object, not tried: over the %d-try limit", l.Method, MaxTries)))
+	}
+	w.reads = reads
+	w.creates = creates
+	flows, flowLeft := flowsFor(kept, reads, creates)
+	w.Flows = flows
+	w.FlowsOverLimit = len(flowLeft)
+	for _, fl := range flowLeft {
+		w.Gaps = append(w.Gaps, report.URLGap(report.GapOverLimit, fl.Final.Path, fmt.Sprintf("%s workflow step-skip check (skipping %s %s), not run: over the %d-flow limit", fl.Final.Method, fl.Skipped.Method, report.URLGapPath(fl.Skipped.Path), MaxFlows)))
 	}
 	return w, nil
 }
@@ -1173,7 +1208,7 @@ func WriteCheck(ctx context.Context, sess *egress.Session, ws []Write, acc Accou
 				res.StepsSent++
 			}
 			rp.Read, rp.ReadPath = w.Method != http.MethodPost, sw.Path
-			if w.Method == http.MethodPost && w.Parent != "" {
+			if (w.Method == http.MethodPost || w.FromSpec) && w.Parent != "" {
 				rp.Read, rp.ReadPath = true, w.Parent
 				readHeader = w.ParentHeader.Clone()
 				readHeader.Del("Content-Type")
@@ -1221,34 +1256,12 @@ func WriteCheck(ctx context.Context, sess *egress.Session, ws []Write, acc Accou
 			}
 			body := sw.Body
 			if w.CSRF {
-				if old := csrfValue(sw); old != "" {
-					page := "/"
-					// The form's page, unless its URL names an action (ADR
-					// 0048): then the start page, which carries the token on
-					// apps that keep it in a meta tag or cookie.
-					if ref, err := url.Parse(sw.Header.Get("Referer")); err == nil && ref.Path != "" && target.SendablePath(ref.EscapedPath()) && ActionReason(ref.EscapedPath()) == "" {
-						page = ref.EscapedPath()
-					}
-					ph := h.Clone()
-					ph.Del("Content-Type")
-					pa, err := do(http.MethodGet, page, ph, nil)
-					if err != nil {
-						return res, err
-					}
-					tok, cookies := pageCSRF(pa, lastHeader)
-					if tok != "" {
-						body = bytes.ReplaceAll(body, []byte(old), []byte(tok))
-						for k, vs := range h {
-							for i, v := range vs {
-								h[k][i] = strings.ReplaceAll(v, old, tok)
-							}
-						}
-						rp.CSRFSwapped = true
-					}
-					if len(cookies) > 0 {
-						h.Set("Cookie", mergeCookies(h.Get("Cookie"), cookies))
-					}
+				var swapped bool
+				body, swapped, err = swapCSRF(sw, h, body, do, func() http.Header { return lastHeader })
+				if err != nil {
+					return res, err
 				}
+				rp.CSRFSwapped = swapped
 			}
 			if rp.Answer, err = do(sw.Method, sw.Path, h, body); err != nil {
 				if egress.IsBlocked(err) { // the write was sent: keep it, undetermined
@@ -1409,6 +1422,17 @@ func (r WriteReplay) judge() verdict {
 	}
 	if !r.took() {
 		return vRefused
+	}
+	if r.FromSpec {
+		switch r.read() {
+		case readChanged:
+			return vAccepted
+		case readUnchanged:
+			return vRefused
+		case readInconclusive:
+			return vUndetermined
+		}
+		panic("authz: unknown read result")
 	}
 	if r.Action == "" {
 		return vAccepted
@@ -1900,6 +1924,8 @@ func (r WriteReplay) refutedBy() report.RefuteCause {
 		return report.RefutedMethodIgnored
 	case r.keptByRead():
 		return report.RefutedByRead
+	case r.FromSpec && r.took():
+		return report.RefutedByRead
 	case r.Action != "" && r.took() && r.outcomeMatch() != mOther:
 		return report.RefutedByRead
 	}
@@ -1961,6 +1987,13 @@ func (r WriteReplay) undeterminedProof() string {
 			why = "nothing proved either way: " + r.pageBasis.noDataText()
 		}
 		return fmt.Sprintf("The %s got an HTML page, as a GET of its URL does, and %s, so the app may have ignored the method and refused nothing, or taken the write: check it by hand.", r.Method, why)
+	}
+	if r.FromSpec {
+		note := r.readNote()
+		if r.read() == readUnchanged {
+			note = "did not change,"
+		}
+		return fmt.Sprintf("This unrecorded OpenAPI request answered with status %d, and account A's read-back %s so SiegeKit could not verify whether it changed data. Check it by hand.", r.Answer.Status, note)
 	}
 	var what string
 	switch r.outcomeMatch() {
@@ -2142,7 +2175,7 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 			Answers: answered(r.Answer, r.Before, r.Again, r.After, r.Settle)}
 		readOf := "the same URL"
 		switch {
-		case r.Parent != "" && r.ReadPath == r.Parent:
+		case r.Parent != "" && r.ReadPath == r.Parent && !r.FromSpec:
 			readOf = pathOf(r.ReadPath) + ", which A's earlier recorded writes prepared"
 		case pathOf(r.ReadPath) != pathOf(r.Sent):
 			readOf = pathOf(r.ReadPath)
@@ -2156,7 +2189,9 @@ func WriteFindings(origin string, res WriteResult) []findings.Finding {
 			proof = "SiegeKit could not see account A's data change (only a write whose URL or object A can read is checked, and a value that differs between A's two reads before shows nothing), and some apps allow this by design, such as a comment on a public item: check it by hand."
 		}
 		how := "recorded as account A and sent"
-		if r.Tried {
+		if r.FromSpec {
+			how = "from the OpenAPI spec (not in the recording) and sent"
+		} else if r.Tried {
 			how = "not in the recording but tried by SiegeKit on an object account A read or made, sent"
 		}
 		obj := "account A's recorded object"
@@ -2305,10 +2340,13 @@ func (r WriteResult) WriteSummary(w *Writes) string {
 	default:
 		who = "with no login (" + SessionEnv + " and " + SessionEnvC + " not set: accounts B and C are not tested)"
 	}
-	recorded, tried := uniqueWrites(r.Replays)
+	recorded, tried, fromSpec := uniqueWrites(r.Replays)
 	more := ""
 	if tried > 0 {
 		more = fmt.Sprintf(" and %d not in it (PUT, PATCH or DELETE on objects account A read or made)", tried)
+	}
+	if fromSpec > 0 {
+		more += fmt.Sprintf(" and %d from the OpenAPI spec", fromSpec)
 	}
 	s := fmt.Sprintf("replayed %d write(s) from the HAR file%s %s (%d replay(s)): %d high, %d medium", recorded, more, who, sent, high, medium)
 	if r.CTested {
@@ -2375,7 +2413,7 @@ func (r WriteResult) WriteSummary(w *Writes) string {
 		for _, x := range []struct {
 			n    int
 			what string
-		}{{w.NoBody, "with form fields but no body text in the HAR file"}, {w.GraphQLReads, "GraphQL queries or subscriptions (reads)"}, {w.RPCReads, "method calls sent as POST whose method name reads"}, {w.ReadPOSTs, "POSTs whose path ends in a read word"}, {w.Transport, "SockJS or Socket.IO polling requests (a socket session's messages)"}, {w.Duplicate, "duplicates"}, {w.OverLimit, fmt.Sprintf("over the %d-write limit", MaxWrites)}, {w.TriesOverLimit, fmt.Sprintf("tries on A's objects over the %d-try limit", MaxTries)}} {
+		}{{w.NoBody, "with form fields but no body text in the HAR file"}, {w.GraphQLReads, "GraphQL queries or subscriptions (reads)"}, {w.RPCReads, "method calls sent as POST whose method name reads"}, {w.ReadPOSTs, "POSTs whose path ends in a read word"}, {w.Transport, "SockJS or Socket.IO polling requests (a socket session's messages)"}, {w.Duplicate, "duplicates"}, {w.OverLimit, fmt.Sprintf("over the %d-write limit", MaxWrites)}, {w.TriesOverLimit, fmt.Sprintf("tries on A's objects over the %d-try limit", MaxTries)}, {w.SpecOverLimit, fmt.Sprintf("writes from the OpenAPI spec over the %d-spec-write limit", MaxSpecWrites)}, {w.FlowsOverLimit, fmt.Sprintf("multi-step workflow checks over the %d-flow limit", MaxFlows)}} {
 			if x.n > 0 {
 				notes = append(notes, fmt.Sprintf("%d %s not replayed", x.n, x.what))
 			}
@@ -2448,7 +2486,7 @@ func appendOnce(list []string, s string) []string {
 	return append(list, s)
 }
 
-func uniqueWrites(rs []WriteReplay) (recorded, tried int) {
+func uniqueWrites(rs []WriteReplay) (recorded, tried, fromSpec int) {
 	m := map[string]bool{}
 	for _, r := range rs {
 		k := r.Method + " " + r.Path + " " + string(r.Body)
@@ -2456,13 +2494,16 @@ func uniqueWrites(rs []WriteReplay) (recorded, tried int) {
 			continue
 		}
 		m[k] = true
-		if r.Tried {
+		switch {
+		case r.FromSpec:
+			fromSpec++
+		case r.Tried:
 			tried++
-		} else {
+		default:
 			recorded++
 		}
 	}
-	return recorded, tried
+	return recorded, tried, fromSpec
 }
 
 // csrfValue returns A's recorded CSRF token: a CSRF-named header's value,
