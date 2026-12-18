@@ -111,6 +111,7 @@ Each significant design decision is recorded as a short ADR before code is writt
 | [0108](0108-m2-10-rates-deployed-and-dropped-scanners.md) | M2.10 measured request rates (`LocalLimits`/`DeployedLimits`), permanent local-only destructive rule, opt-in `--deployed` `login-throttle` (HTTPS, `<= 20`, `"lock test account"`) and `GET` `rate-limit` (`<= 20`), and dropping `sqlmap` and `Nikto` (amends 0005, 0010, 0011, 0018, 0023, 0025, 0030, 0036) | Accepted |
 | [0109](0109-outsider-post-reads.md) | Outsider reads sent as POST: read-named DDP and JSON-RPC method calls replayed as A, C, B and no-login in `access-control-write` on local targets with envelope unwrapping and `control.go` `params` ID swap (amends 0035, 0049, 0050, 0051) | Accepted |
 | [0110](0110-outsider-id-guessing.md) | Outsider ID guessing: capped neighbor-ID probing (`<= 50` requests) around predictable sequential and prefixed IDs in `access-control` on local targets with `controlGuessSwap` confirmation (amends 0035, 0051, 0052) | Accepted |
+| [0111](0111-unrecorded-spec-writes-and-workflow-flows.md) | Unrecorded spec writes (up to 30 object-scoped operations when `--openapi` is explicitly passed) and multi-step workflow step-skipping checks (up to 10 flows, `CWE-841`) in `access-control-write` on local targets (amends 0049, 0052) | Accepted |
 
 ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 

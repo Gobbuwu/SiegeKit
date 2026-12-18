@@ -163,9 +163,30 @@ func (s *Scan) harWriteLedgerEvents() []report.RouteEvent {
 	var events []report.RouteEvent
 	pr, selected := s.results[authz.WriteID]
 	for _, w := range s.Writes.Writes {
+		src := report.SourceHAR
+		canonical := report.URLGapPath(w.Path)
+		matchPath := ""
+		if w.FromSpec && w.SpecRoute != "" {
+			src = report.SourceOpenAPI
+			canonical = w.SpecRoute
+			matchPath = report.URLGapPath(w.Path)
+		}
 		ev := report.RouteEvent{
-			Method: w.Method,
-			Path:   report.URLGapPath(w.Path),
+			Method:    w.Method,
+			Path:      canonical,
+			MatchPath: matchPath,
+			Source:    src,
+		}
+		if selected {
+			ev.Check = authz.WriteID
+			ev.Status, ev.Cause = checkDisposition(pr)
+		}
+		events = append(events, ev)
+	}
+	for _, fl := range s.Writes.Flows {
+		ev := report.RouteEvent{
+			Method: fl.Final.Method,
+			Path:   report.URLGapPath(fl.Final.Path),
 			Source: report.SourceHAR,
 		}
 		if selected {

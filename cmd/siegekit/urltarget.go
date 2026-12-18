@@ -358,6 +358,10 @@ func scanURL(raw string, o urlScan, stdout, stderr io.Writer) int {
 			if o.writes, err = authz.ParseWrites(data, u); err != nil {
 				return refuse("--har: %v", err)
 			}
+			if !deployed && spec.spec != nil {
+				base, _ := openapi.BasePath(spec.spec.Data, spec.spec.Format)
+				o.writes.AddSpecWrites(spec.spec.Data, spec.spec.Format, base)
+			}
 		}
 		if s, ok := os.LookupEnv(authz.SessionEnv); ok {
 			if o.sessionB, err = authz.ParseSession(s); err != nil {
@@ -711,17 +715,18 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	if o.deployed {
 		limits = runner.DeployedLimits
 	}
+	pendingOpenAPI := !o.deployed && o.replayWrites && o.writes != nil && src.path != ""
 	urls := urlcheck.New(urlcheck.Inputs{
 		Target: u, Addrs: addrs, Mode: mode, Profile: o.profile, HostOS: hostOS, Version: version, Limits: limits, Header: o.extraHeaders,
 		Login: lg, LoginAttempts: o.login.attempts, LoginPassword: o.loginPassword,
 		RateEndpoint: o.rateEndpoint, RateRequests: o.rateLimit.requests, Pages: o.pageEndpoints, HARPages: o.harPages, CodeSession: o.codeSession, SetupPaths: o.setupPaths, CatcherURL: o.catcherURL,
 		Backend: o.backend, Storage: o.storage, SupabaseKey: o.supabaseKey, Source: o.source, Repo: o.repo, Code: o.code, CodeErr: o.codeErr,
-		HAR: o.har, HARUser: o.harUser, HARRequests: o.harRequests, SessionB: o.sessionB, SessionC: o.sessionC, ReplayWrites: o.replayWrites, Writes: o.writes,
+		HAR: o.har, HARUser: o.harUser, HARRequests: o.harRequests, SessionB: o.sessionB, SessionC: o.sessionC, ReplayWrites: o.replayWrites, PendingOpenAPI: pendingOpenAPI, Writes: o.writes,
 		Gitleaks: gitleaks,
 	}, urlcheck.Deps{
 		Resolver: resolver, LoginCheck: loginCheck, SprayCheck: sprayCheck, RateLimitCheck: rateLimitCheck, OpenCatcher: openCatcher,
 		Collect: servedCollect, SpecSend: specSend, Send: checkSend, BackendCheck: backendCheck, KeyCheck: keyCheck, StorageWrite: storageWrite,
-		AuthzCheck: authzCheck, IDGuessCheck: idGuessCheck, WriteCheck: writeCheck, POSTReadCheck: postReadCheck, SetupCheck: setupCheck, ConfirmStorage: o.confirmStorage,
+		AuthzCheck: authzCheck, IDGuessCheck: idGuessCheck, WriteCheck: writeCheck, POSTReadCheck: postReadCheck, FlowCheck: flowCheck, SetupCheck: setupCheck, ConfirmStorage: o.confirmStorage,
 	}, ownSelected)
 	if id := urls.QuickSkipped(o.only); id != "" {
 		return fail(fmt.Errorf("--only names %s, which --profile %s does not run", id, o.profile))
@@ -1036,9 +1041,10 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		needSpec := slices.ContainsFunc(selected, func(m *manifest.Manifest) bool {
 			return slices.Contains(planned, m.ID) && runner.UsesOpenAPI(m)
 		})
+		needSpecWrites := pendingOpenAPI && slices.Contains(planned, authz.WriteID)
 		// The access-control check adds the spec's routes when there is
 		// one (ADR 0035), but runs without.
-		if needSpec || slices.Contains(planned, authz.ID) {
+		if needSpec || slices.Contains(planned, authz.ID) || needSpecWrites {
 			specRes = findSpec(ctx, cfg, src, o.deployed, urls.ProbeSpecs(ctx))
 			fmt.Fprintln(stdout, specRes.Line(needSpec))
 			spec, noSpec = specRes.Spec(), specRes.Missing(needSpec)
@@ -1058,6 +1064,44 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 						}
 					}
 				}
+			}
+		}
+		if needSpecWrites {
+			if reason := specRes.Failed(); reason != "" {
+				if len(o.writes.Writes) == 0 && len(o.writes.POSTReads) == 0 && len(o.writes.Flows) == 0 {
+					urls.FailSpec(authz.WriteID, reason, urls.ProbeBlock() != nil)
+					planned = slices.DeleteFunc(planned, func(p string) bool { return p == authz.WriteID })
+				}
+			} else if spec != nil {
+				confirmedSpecWrites := false
+				base, _ := openapi.BasePath(spec.Data, spec.Format)
+				if added := o.writes.AddSpecWrites(spec.Data, spec.Format, base); len(added) > 0 {
+					var reason string
+					switch {
+					case stdinIsTerminal():
+						fmt.Fprint(stdout, urls.SpecWritePrompt(added))
+						line, _ := o.in.ReadString('\n')
+						if strings.TrimSpace(line) == urlcheck.ChangeTestData {
+							confirmedSpecWrites = true
+						} else {
+							reason = fmt.Sprintf("not confirmed: %q was not typed", urlcheck.ChangeTestData)
+						}
+					default:
+						reason = fmt.Sprintf("it changes data in the app, so a person must type %q in a terminal; run this command yourself (an AI assistant should ask you to). No flag skips this", urlcheck.ChangeTestData)
+					}
+					if !confirmedSpecWrites {
+						o.writes.RemoveSpecWrites()
+						if len(o.writes.Writes) == 0 && len(o.writes.POSTReads) == 0 && len(o.writes.Flows) == 0 {
+							refuse(authz.WriteID, reason)
+						} else {
+							fmt.Fprintf(stdout, "  %-20s runs without OpenAPI spec writes - %s\n", authz.WriteID, reason)
+						}
+					}
+				}
+			}
+			if specRes.Failed() == "" && len(o.writes.Writes) == 0 && len(o.writes.POSTReads) == 0 && len(o.writes.Flows) == 0 && slices.Contains(planned, authz.WriteID) {
+				urls.SkipNoInput(authz.WriteID, "no OpenAPI spec writes found to replay")
+				planned = slices.DeleteFunc(planned, func(p string) bool { return p == authz.WriteID })
 			}
 		}
 	}
@@ -1143,6 +1187,9 @@ var writeCheck = authz.WriteCheck
 
 // postReadCheck is authz.CheckPOSTReads; tests replace it.
 var postReadCheck = authz.CheckPOSTReads
+
+// flowCheck is authz.CheckFlows; tests replace it.
+var flowCheck = authz.CheckFlows
 
 // setupCheck is setuppage.Check; tests replace it.
 var setupCheck = setuppage.Check

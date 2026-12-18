@@ -150,7 +150,7 @@ var writeCheck = &Check{
 			return report.Skip(report.CauseProfile, runner.ProfileSkip(true, s.Profile)), true
 		case !s.ReplayWrites:
 			return report.Skip(report.CauseNoInput, "off unless asked for, because it changes data: pass --replay-writes with --har (recorded as test account A) to replay its POST, PUT, PATCH and DELETE requests as account B and with no login"), true
-		case len(s.Writes.Writes) == 0 && len(s.Writes.POSTReads) == 0:
+		case len(s.Writes.Writes) == 0 && len(s.Writes.POSTReads) == 0 && len(s.Writes.Flows) == 0 && !s.PendingOpenAPI:
 			return report.Skip(report.CauseNoInput, fmt.Sprintf("%s has no POST, PUT, PATCH or DELETE request to replay (%d could log in, log out or lock an account out and are never replayed)", filepath.Base(s.HAR), s.Writes.Lockout)), true
 		}
 		return s.platform()
@@ -160,8 +160,9 @@ var writeCheck = &Check{
 		if note := s.accountsNotTested(); note != "" {
 			who += " (" + note + ")"
 		}
-		recorded, tried := s.Writes.Recorded()
+		recorded, tried, fromSpec := s.Writes.Counts()
 		postReads := len(s.Writes.POSTReads)
+		flows := len(s.Writes.Flows)
 		readWho := "as account A, " + s.otherAccounts() + "with no login"
 		if s.otherAccounts() == "" {
 			readWho = "as account A and with no login"
@@ -169,28 +170,41 @@ var writeCheck = &Check{
 		if note := s.accountsNotTested(); note != "" {
 			readWho += " (" + note + ")"
 		}
-		if len(s.Writes.Writes) == 0 && postReads > 0 {
+		if len(s.Writes.Writes) == 0 && postReads > 0 && flows == 0 {
 			fmt.Fprintf(w, "  %-20s siegekit %s: replay %d read-named method call(s) sent as POST from %s %s; a method named like a read can still change data\n",
 				authz.WriteID, s.Version, postReads, filepath.Base(s.HAR), readWho)
 			return
 		}
 		fmt.Fprintf(w, "  %-20s siegekit %s: replay %d POST, PUT, PATCH and DELETE request(s) from %s, and try %d PUT, PATCH or DELETE request(s) it did not make on account A's objects, %s, each on a copy of account A's object where the recording shows how A made it; this changes data\n",
 			authz.WriteID, s.Version, recorded, filepath.Base(s.HAR), tried, who)
+		if fromSpec > 0 {
+			fmt.Fprintf(w, "  %-20s and try %d unrecorded write request(s) from the OpenAPI spec with account A's read-back %s\n",
+				"", fromSpec, who)
+		}
 		if postReads > 0 {
 			fmt.Fprintf(w, "  %-20s and replay %d read-named method call(s) sent as POST from %s %s\n",
 				"", postReads, filepath.Base(s.HAR), readWho)
+		}
+		if flows > 0 {
+			fmt.Fprintf(w, "  %-20s and test %d multi-step workflow(s) as account A with prerequisite steps skipped (CWE-841)\n",
+				"", flows)
 		}
 	},
 	// After "test accounts", the person reads the writes and types a second
 	// phrase (ADR 0049 item 3). No flag or environment variable skips it; a
 	// program that drives a pseudo-terminal can type it (ADR 0044).
 	needs: func(s *Scan) []Need {
+		total := len(s.Writes.Writes) + len(s.Writes.POSTReads) + len(s.Writes.Flows)
+		if total == 0 && s.PendingOpenAPI {
+			return []Need{{Kind: TestAccounts, Text: authz.WriteID + " replays writes"}}
+		}
 		var b strings.Builder
-		total := len(s.Writes.Writes) + len(s.Writes.POSTReads)
 		fmt.Fprintf(&b, "%s will send these %d request(s) to %s:\n", authz.WriteID, total, s.Target)
 		for _, w := range s.Writes.Writes {
 			note := ""
-			if w.Tried {
+			if w.FromSpec {
+				note = " (from the OpenAPI spec)"
+			} else if w.Tried {
 				note = " (not in the recording)"
 			}
 			if len(w.Steps) > 0 {
@@ -201,6 +215,9 @@ var writeCheck = &Check{
 		for _, pr := range s.Writes.POSTReads {
 			fmt.Fprintf(&b, "  %s (read-named method call)\n", pr.Label())
 		}
+		for _, fl := range s.Writes.Flows {
+			fmt.Fprintf(&b, "  %s (workflow step-skip check as account A)\n", fl.Label())
+		}
 		fmt.Fprintf(&b, "Each is sent %s; where the recording shows how account A made the object, SiegeKit first makes a copy with A's request. Only what the recording did is tested, plus PUT, PATCH and DELETE on A's objects: record every kind of change the app has (create, edit and delete each kind of object, send each form, finish a purchase). This changes data in the app: use a throwaway database or a snapshot. Type %q to run them: ", s.writeSenders(), ChangeTestData)
 		return []Need{
 			{Kind: TestAccounts, Text: authz.WriteID + " replays writes"},
@@ -209,11 +226,21 @@ var writeCheck = &Check{
 		}
 	},
 	run: func(ctx context.Context, s *Scan, f *report.Finish, w io.Writer) (*report.Finish, []findings.Finding, error) {
-		recorded, tried := s.Writes.Recorded()
+		recorded, tried, fromSpec := s.Writes.Counts()
 		postReads := len(s.Writes.POSTReads)
+		flows := len(s.Writes.Flows)
 		input := fmt.Sprintf("%s, %d write(s) recorded as account A, %d tried on A's objects", filepath.Base(s.HAR), recorded, tried)
+		if fromSpec > 0 {
+			input += fmt.Sprintf(", %d from the OpenAPI spec", fromSpec)
+		}
 		if postReads > 0 {
 			input += fmt.Sprintf(", %d read-named method call(s) sent as POST", postReads)
+		}
+		if flows > 0 {
+			input += fmt.Sprintf(", %d workflow step-skip check(s)", flows)
+		}
+		if s.PendingOpenAPI {
+			input += s.SpecNote
 		}
 		f.SetInput(input + s.accountsInput())
 		f.AddGaps(s.Writes.Gaps...)
@@ -223,6 +250,8 @@ var writeCheck = &Check{
 			return f, nil, nil
 		}
 		switch {
+		case len(s.Writes.Writes) == 0 && postReads == 0 && flows > 0:
+			fmt.Fprintf(w, "%s: testing %d multi-step workflow(s).\n", authz.WriteID, flows)
 		case postReads == 0:
 			fmt.Fprintf(w, "%s: replaying %d write(s).\n", authz.WriteID, len(s.Writes.Writes))
 		case len(s.Writes.Writes) == 0:
@@ -252,8 +281,20 @@ var writeCheck = &Check{
 				return nil, nil, ErrInterrupted
 			}
 		}
+		var flowRes authz.FlowResult
+		if flows > 0 && err == nil {
+			fn := s.FlowCheck
+			if fn == nil {
+				fn = authz.CheckFlows
+			}
+			flowRes, err = fn(ctx, sess, s.Writes.Flows, s.Limits.Rate, s.Mode)
+			if ctx.Err() != nil {
+				return nil, nil, ErrInterrupted
+			}
+		}
 		f.AddGaps(res.Gaps(s.Target.Origin())...)
 		f.AddGaps(postRes.Gaps()...)
+		f.AddGaps(flowRes.Gaps()...)
 		var fs []findings.Finding
 		if err != nil && !egress.IsBlocked(err) {
 			f.Fail("", err.Error())
@@ -269,14 +310,28 @@ var writeCheck = &Check{
 			if postReads > 0 || len(postRes.Replays) > 0 {
 				fs = append(fs, authz.POSTReadFindings(s.Target.Origin(), postRes, cWorks, s.HARUser)...)
 				authz.RecordPOSTReadCandidates(f, s.Target.Origin(), postRes, s.HARUser)
-				f.SetResult(res.WriteSummaryWithPOSTReads(s.Writes, postRes, s.HARUser))
-			} else {
-				f.SetResult(res.WriteSummary(s.Writes))
 			}
+			if flows > 0 || len(flowRes.Replays) > 0 {
+				fs = append(fs, authz.FlowFindings(s.Target.Origin(), flowRes)...)
+				authz.RecordFlowCandidates(f, s.Target.Origin(), flowRes)
+			}
+			f.SetResult(res.WriteSummaryWithExtras(s.Writes, postRes, flowRes, s.HARUser))
 			f.Ran(len(fs))
 		}
 		return f, s.end(ctx, u, f, fs), nil
 	},
+}
+
+// SpecWritePrompt formats the confirmation prompt for OpenAPI-derived writes
+// fetched from a remote --openapi URL after scanning starts (ADR 0111).
+func (s *Scan) SpecWritePrompt(added []authz.Write) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s will send these %d OpenAPI write request(s) to %s:\n", authz.WriteID, len(added), s.Target)
+	for _, wr := range added {
+		fmt.Fprintf(&b, "  %s (from the OpenAPI spec)\n", wr.Label())
+	}
+	fmt.Fprintf(&b, "Each is sent %s; where the recording shows how account A made the object, SiegeKit first makes a copy with A's request. This changes data in the app: use a throwaway database or a snapshot. Type %q to run them: ", s.writeSenders(), ChangeTestData)
+	return b.String()
 }
 
 // otherAccounts names the accounts besides A that the replays use, as

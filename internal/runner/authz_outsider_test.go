@@ -218,6 +218,101 @@ func TestAuthzOutsiderIDGuessingFindsPlantedIssues(t *testing.T) {
 	}
 }
 
+// TestAuthzUnrecordedSpecWritesFindsPlantedIssue records only alice creating and
+// reading invoice 1, adds unrecorded writes from /api/invoices/openapi.json,
+// and verifies WriteCheck finds /void as High+Confirmed CWE-639 while refuting
+// the 200 no-op /star endpoint via A's read-back (DoD 1.11, ADR 0111).
+func TestAuthzUnrecordedSpecWritesFindsPlantedIssue(t *testing.T) {
+	srv := httptest.NewServer(vulnApp())
+	defer srv.Close()
+	tu, err := target.Parse(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	if ans, err := egress.SendHeader(context.Background(), cfg, http.MethodPost, "/api/invoices", http.Header{"Authorization": {"Bearer token-a"}}, []byte(`{}`), 1<<10); err != nil || ans.Status != 201 {
+		t.Fatal(ans, err)
+	}
+	specAns, err := egress.SendHeader(context.Background(), cfg, http.MethodGet, "/api/invoices/openapi.json", nil, nil, 1<<16)
+	if err != nil || specAns.Status != 200 {
+		t.Fatal(specAns, err)
+	}
+	a := []map[string]string{{"name": "Authorization", "value": "Bearer token-a"}, {"name": "Content-Type", "value": "application/json"}}
+	data, _ := json.Marshal(map[string]any{"log": map[string]any{"entries": []any{
+		map[string]any{"request": map[string]any{"method": "POST", "url": srv.URL + "/api/invoices", "headers": a, "postData": map[string]any{"mimeType": "application/json", "text": `{}`}}, "response": map[string]any{"status": 201, "content": map[string]any{"text": `{"id":"1","status":"open"}`}}},
+		map[string]any{"request": map[string]any{"method": "GET", "url": srv.URL + "/api/invoices/1", "headers": a}, "response": map[string]any{"status": 200, "content": map[string]any{"text": `{"id":"1","status":"open","starred":false}`}}},
+	}}})
+	w, err := authz.ParseWrites(data, tu)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Writes = nil
+	added := w.AddSpecWrites(specAns.Body, "json", "")
+	if len(added) != 2 {
+		t.Fatalf("added %d spec writes, want 2: %+v", len(added), added)
+	}
+	acc := authz.Accounts{B: http.Header{"Authorization": {"Bearer token-b"}}, C: http.Header{"Authorization": {"Bearer token-c"}}}
+	// Negative test: WriteCheck refuses deployed mode.
+	if _, err := authz.WriteCheck(context.Background(), egress.NewSession(cfg, egress.Hooks{}), w.Writes, acc, "alice@shop.test", 100, target.Deployed); err == nil {
+		t.Fatal("expected deployed mode refusal")
+	}
+	res, err := authz.WriteCheck(context.Background(), egress.NewSession(cfg, egress.Hooks{}), w.Writes, acc, "alice@shop.test", 100, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := authz.WriteFindings(srv.URL, res)
+	checkPlanted(t, srv.URL, fs, vulnAppUnrecordedSpecWriteIssues)
+	if len(fs) == 1 && (fs[0].Severity != findings.High || fs[0].Verdict != findings.Confirmed) {
+		t.Errorf("unexpected spec-write finding: %+v", fs[0])
+	}
+}
+
+// TestAuthzMultiStepFlowSkipFindsPlantedIssue records checkout and strict-checkout
+// flows and verifies CheckFlows reports only the flawed CWE-841 checkout as
+// High+Confirmed while refusing deployed mode (DoD 1.12, ADR 0111).
+func TestAuthzMultiStepFlowSkipFindsPlantedIssue(t *testing.T) {
+	srv := httptest.NewServer(vulnApp())
+	defer srv.Close()
+	tu, err := target.Parse(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := []map[string]string{{"name": "Authorization", "value": "Bearer token-a"}, {"name": "Content-Type", "value": "application/json"}}
+	entry := func(method, p string, status int, ans string) map[string]any {
+		return map[string]any{
+			"request":  map[string]any{"method": method, "url": srv.URL + p, "headers": a, "postData": map[string]any{"mimeType": "application/json", "text": `{}`}},
+			"response": map[string]any{"status": status, "content": map[string]any{"text": ans}},
+		}
+	}
+	data, _ := json.Marshal(map[string]any{"log": map[string]any{"entries": []any{
+		entry("POST", "/api/checkouts", 201, `{"id":"1"}`),
+		entry("GET", "/api/checkouts/1", 200, `{"id":"1","paid":false,"status":"pending"}`),
+		entry("POST", "/api/checkouts/1/pay", 200, `{"ok":true}`),
+		entry("POST", "/api/checkouts/1/complete", 200, `{"status":"completed"}`),
+		entry("POST", "/api/strict-checkouts", 201, `{"id":"2"}`),
+		entry("GET", "/api/strict-checkouts/2", 200, `{"id":"2","paid":false,"status":"pending"}`),
+		entry("POST", "/api/strict-checkouts/2/pay", 200, `{"ok":true}`),
+		entry("POST", "/api/strict-checkouts/2/complete", 200, `{"status":"completed"}`),
+	}}})
+	w, err := authz.ParseWrites(data, tu)
+	if err != nil || len(w.Flows) != 2 {
+		t.Fatalf("ParseWrites: flows=%+v err=%v", w, err)
+	}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	if _, err := authz.CheckFlows(context.Background(), egress.NewSession(cfg, egress.Hooks{}), w.Flows, 100, target.Deployed); err == nil {
+		t.Fatal("expected deployed mode refusal")
+	}
+	fRes, err := authz.CheckFlows(context.Background(), egress.NewSession(cfg, egress.Hooks{}), w.Flows, 100, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := authz.FlowFindings(srv.URL, fRes)
+	checkPlanted(t, srv.URL, fs, vulnAppFlowSkipIssues)
+	if len(fs) == 1 && (fs[0].Severity != findings.High || fs[0].Verdict != findings.Confirmed) {
+		t.Errorf("unexpected flow finding: %+v", fs[0])
+	}
+}
+
 func checkPlanted(t *testing.T, origin string, fs []findings.Finding, want map[string]string) {
 	t.Helper()
 	found := map[string]bool{}
