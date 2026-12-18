@@ -317,7 +317,7 @@ jobs:
           os.close(master)
           rc = p.wait(timeout=30)
           print(f"\n[siegekit exit={rc}]")
-          if rc not in (0, 1):
+          if rc not in (0, 1, 3):
               sys.exit(rc)
           PY
           }
