@@ -768,9 +768,7 @@ func (r WriteResult) WriteSummaryWithPOSTReads(w *Writes, post POSTReadResult, l
 	if w != nil {
 		cp := *w
 		cp.RPCReads = 0
-		if cp.ReadPOSTs == 0 {
-			cp.ReadNames = nil
-		}
+		cp.ReadNames = cp.readPOSTNames
 		wCopy = &cp
 	}
 	return r.WriteSummary(wCopy) + "; " + postSum

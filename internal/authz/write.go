@@ -200,6 +200,7 @@ type Writes struct {
 	// maxReadNames of them.
 	RPCReads, ReadPOSTs int
 	ReadNames           []string
+	readPOSTNames       []string
 	POSTReads           []POSTRead
 	POSTReadsDuplicate  int
 	POSTReadsOverLimit  int
@@ -416,25 +417,26 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 			if all {
 				w.RPCReads++
 				methodName := strings.Join(call.methods, ", ")
-				w.addReadName(method + " " + opLabel(pathOf(p), "", call.methods[0]))
+				w.addReadName(method + " " + opLabel(report.URLGapPath(p), "", call.methods[0]))
 				if method == http.MethodPost {
 					prKey := method + " " + p + " " + string(body)
-					switch {
-					case seenPOSTReads[prKey]:
+					if seenPOSTReads[prKey] {
 						w.POSTReadsDuplicate++
-					case len(w.POSTReads) == MaxPOSTReads:
-						w.POSTReadsOverLimit++
-						w.Gaps = append(w.Gaps, report.URLGap(report.GapOverLimit, p, fmt.Sprintf("%s %s not replayed: over the %d-read-call limit", method, opLabel(report.URLGapPath(p), "", methodName), MaxPOSTReads)))
-					default:
+					} else {
 						seenPOSTReads[prKey] = true
-						w.POSTReads = append(w.POSTReads, POSTRead{
-							Method:     method,
-							Path:       p,
-							Header:     hd.Clone(),
-							Body:       body,
-							RPCKind:    call.kind,
-							MethodName: methodName,
-						})
+						if len(w.POSTReads) == MaxPOSTReads {
+							w.POSTReadsOverLimit++
+							w.Gaps = append(w.Gaps, report.URLGap(report.GapOverLimit, p, fmt.Sprintf("%s %s not replayed: over the %d-read-call limit", method, opLabel(report.URLGapPath(p), "", methodName), MaxPOSTReads)))
+						} else {
+							w.POSTReads = append(w.POSTReads, POSTRead{
+								Method:     method,
+								Path:       p,
+								Header:     hd.Clone(),
+								Body:       body,
+								RPCKind:    call.kind,
+								MethodName: methodName,
+							})
+						}
 					}
 				}
 				continue
@@ -442,7 +444,11 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 			wr.RPC, wr.RPCKind = first, call.kind
 		} else if method == http.MethodPost && readPath(p) {
 			w.ReadPOSTs++
-			w.addReadName(method + " " + pathOf(p))
+			name := method + " " + report.URLGapPath(p)
+			w.addReadName(name)
+			if len(w.readPOSTNames) < maxReadNames && !containsString(w.readPOSTNames, name) {
+				w.readPOSTNames = append(w.readPOSTNames, name)
+			}
 			continue
 		}
 		if method == http.MethodPost {

@@ -73,7 +73,8 @@ func TestParseWritesPOSTReads(t *testing.T) {
 		t.Errorf("labels = %v, want %v", gotLabels, wantLabels)
 	}
 
-	// Cap at MaxPOSTReads with GapOverLimit.
+	// Cap at MaxPOSTReads with GapOverLimit; duplicates past the cap count as
+	// duplicates, not extra over-limit gaps.
 	var many []writeEntry
 	for i := range MaxPOSTReads + 3 {
 		many = append(many, writeEntry{
@@ -82,12 +83,13 @@ func TestParseWritesPOSTReads(t *testing.T) {
 			status: 200, answer: `{"jsonrpc":"2.0","id":1,"result":{"id":1}}`,
 		})
 	}
+	many = append(many, many[MaxPOSTReads])
 	capped, err := ParseWrites(writeHAR(t, many), mustTarget(t, u+"/"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(capped.POSTReads) != MaxPOSTReads || capped.POSTReadsOverLimit != 3 || len(capped.Gaps) != 3 {
-		t.Fatalf("capped: len=%d over=%d gaps=%+v", len(capped.POSTReads), capped.POSTReadsOverLimit, capped.Gaps)
+	if len(capped.POSTReads) != MaxPOSTReads || capped.POSTReadsOverLimit != 3 || capped.POSTReadsDuplicate != 1 || len(capped.Gaps) != 3 {
+		t.Fatalf("capped: len=%d over=%d dup=%d gaps=%+v", len(capped.POSTReads), capped.POSTReadsOverLimit, capped.POSTReadsDuplicate, capped.Gaps)
 	}
 	if capped.Gaps[0].Cause != report.GapOverLimit || !strings.HasPrefix(capped.Gaps[0].Detail, "POST ") || !strings.Contains(capped.Gaps[0].Detail, "getItem") {
 		t.Errorf("gap[0] = %+v", capped.Gaps[0])
@@ -733,6 +735,31 @@ func TestPOSTReadMatrixParamSanitization(t *testing.T) {
 	}
 	if got := rpcVariant("/api/v1/method.call/loadHistory;jsessionid=s3cr3t", "loadHistory"); got != "" {
 		t.Errorf("rpcVariant with matrix param = %q, want empty", got)
+	}
+
+	// Mixed HAR (write + POSTRead + ReadPOST) summary must list only the
+	// un-replayed ReadPOST and sanitize matrix parameters from ReadNames.
+	mixedEntries := []writeEntry{
+		{method: "POST", url: u + "/api/items", mime: "application/json", body: `{"name":"x"}`, status: 200, answer: `{"id":1}`},
+		{method: "POST", url: u + "/api/rpc;jsessionid=s3cr3t", mime: "application/json", body: `{"jsonrpc":"2.0","method":"getItem","params":{"id":1},"id":1}`, status: 200, answer: `{"jsonrpc":"2.0","id":1,"result":{"id":1}}`},
+		{method: "POST", url: u + "/__meteor__/dynamic-import/fetch;jsessionid=s3cr3t", mime: "application/json", body: `{"/x":1}`, status: 200, answer: `{}`},
+	}
+	mixedWS, err := ParseWrites(writeHAR(t, mixedEntries), mustTarget(t, u+"/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := WriteResult{BTested: true, Replays: []WriteReplay{{Write: mixedWS.Writes[0]}}}.WriteSummaryWithPOSTReads(mixedWS, POSTReadResult{
+		BTested: true,
+		Replays: []POSTReadReplay{rFind},
+	}, "alice")
+	if strings.Contains(sum, "jsessionid") || strings.Contains(sum, "s3cr3t") {
+		t.Errorf("WriteSummaryWithPOSTReads leaked matrix param: %q", sum)
+	}
+	if strings.Contains(sum, "getItem") {
+		t.Errorf("WriteSummaryWithPOSTReads listed replayed POSTRead under un-replayed ReadPOSTs: %q", sum)
+	}
+	if !strings.Contains(sum, "POST /__meteor__/dynamic-import/fetch") {
+		t.Errorf("WriteSummaryWithPOSTReads missing un-replayed ReadPOST name: %q", sum)
 	}
 }
 
