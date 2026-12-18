@@ -28,7 +28,7 @@ const MaxIDGuessRequests = 50
 type IDGuessReplay struct {
 	Request
 	GuessedFrom string // sanitized source path from the recording
-	Template    string
+	template    string
 	Prober      string // "C", "B", or "" (no login)
 	A, B, C     Answer
 	None        Answer
@@ -46,9 +46,9 @@ type IDGuessResult struct {
 	Tried     int
 	Requests  int
 	OverLimit int
+	Rate429   int
 	Gaps      []report.Gap
 	TooLarge  []string
-	BTested   bool
 	CTested   bool
 }
 
@@ -79,7 +79,7 @@ func (r IDGuessResult) CWorks() bool {
 type idGuessCandidate struct {
 	Request
 	GuessedFrom string
-	Template    string
+	template    string
 }
 
 var (
@@ -134,7 +134,7 @@ func neighborIDs(prefix, digits string, n int) []string {
 	var out []string
 	seen := map[int]bool{n: true}
 	for _, v := range []int{n - 1, n + 1, n - 2, n + 2, 1} {
-		if v < 1 || seen[v] {
+		if v < 1 || v > 999999999 || seen[v] {
 			continue
 		}
 		seen[v] = true
@@ -170,11 +170,11 @@ func extractGuessSlots(method, p string) []guessSlot {
 		if seg == "" {
 			continue
 		}
-		dec := seg
-		if u, err := url.PathUnescape(seg); err == nil {
-			dec = u
+		rawBase, rawMat, hasMat := strings.Cut(seg, ";")
+		base := rawBase
+		if u, err := url.PathUnescape(rawBase); err == nil {
+			base = u
 		}
-		base, mat, hasMat := strings.Cut(dec, ";")
 		pref, digs, n, ok := parseSequentialID(base)
 		if !ok {
 			continue
@@ -190,7 +190,7 @@ func extractGuessSlots(method, p string) []guessSlot {
 			prefix:    pref,
 			digits:    digs,
 			n:         n,
-			matrix:    mat,
+			matrix:    rawMat,
 			hasMatrix: hasMat,
 			template:  tmpl,
 		})
@@ -323,7 +323,7 @@ func idGuessCandidates(reqs []Request, baseReplays []Replay, acc *Accounts, logi
 	var out []idGuessCandidate
 	seen := map[string]bool{}
 	for _, r := range reqs {
-		if (r.Method != http.MethodGet && r.Method != http.MethodHead) ||
+		if r.Route != "" || (r.Method != http.MethodGet && r.Method != http.MethodHead) ||
 			ActionReason(r.Path) != "" || IsStaticPath(r.Path) || isPrefetch(r.Header) {
 			continue
 		}
@@ -348,7 +348,7 @@ func idGuessCandidates(reqs []Request, baseReplays []Replay, acc *Accounts, logi
 						Header: r.Header.Clone(),
 					},
 					GuessedFrom: report.URLGapPath(r.Path),
-					Template:    sl.template,
+					template:    sl.template,
 				})
 			}
 		}
@@ -383,7 +383,7 @@ func CheckIDGuesses(ctx context.Context, sess *egress.Session, reqs []Request, b
 	if rate > 0 {
 		interval = time.Duration(float64(time.Second) / rate)
 	}
-	res := IDGuessResult{BTested: len(acc.B) > 0, CTested: len(acc.C) > 0}
+	res := IDGuessResult{CTested: len(acc.C) > 0}
 	sessHdrs := sessionNames(acc.B, acc.C)
 	confirmedTemplate := map[string]bool{}
 
@@ -402,6 +402,9 @@ func CheckIDGuesses(ctx context.Context, sess *egress.Session, reqs []Request, b
 		if o == errkind.TooLarge {
 			res.TooLarge = appendOnce(res.TooLarge, report.URLGapPath(p))
 		}
+		if o == errkind.TryAgain {
+			res.Rate429++
+		}
 		if egress.IsBlocked(err) {
 			return Answer{}, true, err
 		}
@@ -418,9 +421,12 @@ func CheckIDGuesses(ctx context.Context, sess *egress.Session, reqs []Request, b
 		res.OverLimit++
 		res.Gaps = append(res.Gaps, report.URLGap(report.GapOverLimit, c.Path, fmt.Sprintf("%s %s not tried: over the %d-request ID-guessing limit", c.Method, report.URLGapPath(c.Path), MaxIDGuessRequests)))
 	}
+	addUnconfirmedCap := func(c idGuessCandidate) {
+		res.Gaps = append(res.Gaps, report.URLGap(report.GapOverLimit, c.Path, fmt.Sprintf("%s %s not confirmed: over the %d-request ID-guessing limit", c.Method, report.URLGapPath(c.Path), MaxIDGuessRequests)))
+	}
 
 	for _, c := range cands {
-		if confirmedTemplate[c.Template] {
+		if confirmedTemplate[c.template] {
 			continue
 		}
 		if res.Requests >= MaxIDGuessRequests {
@@ -431,13 +437,13 @@ func CheckIDGuesses(ctx context.Context, sess *egress.Session, reqs []Request, b
 		switch {
 		case len(acc.C) > 0:
 			prober = "C"
-		case len(acc.B) > 0 && bRefusedTemplate[c.Template]:
+		case len(acc.B) > 0 && bRefusedTemplate[c.template]:
 			prober = "B"
 		}
 		rp := IDGuessReplay{
 			Request:     c.Request,
 			GuessedFrom: c.GuessedFrom,
-			Template:    c.Template,
+			template:    c.template,
 			Prober:      prober,
 		}
 		baseHdr := without(c.Header, sessHdrs)
@@ -457,7 +463,6 @@ func CheckIDGuesses(ctx context.Context, sess *egress.Session, reqs []Request, b
 
 		ans, sent, err := sendOne(c.Method, c.Path, probeHdr)
 		if err != nil {
-			res.Replays = append(res.Replays, rp)
 			return res, err
 		}
 		if !sent {
@@ -482,24 +487,26 @@ func CheckIDGuesses(ctx context.Context, sess *egress.Session, reqs []Request, b
 		if prober == "" {
 			// Unauthenticated probe got 2xx with data.
 			if len(rp.noLoginSecrets()) > 0 {
-				confirmedTemplate[c.Template] = true
+				confirmedTemplate[c.template] = true
 			}
 			if !namesA(ans.Body, loginName) {
 				res.Replays = append(res.Replays, rp)
 				continue
 			}
 			// Confirm no-login-read with A + control + again.
-			if !confirmGuessWithA(&rp, c, sendOne, &res, &err) {
+			if !confirmGuessWithA(&rp, c, sendOne, &err) {
+				rp.stopped = true
 				if err != nil {
 					res.Replays = append(res.Replays, rp)
 					return res, err
 				}
-				rp.stopped = true
-				addOverLimit(c)
+				if !ok2xx(rp.A) {
+					addUnconfirmedCap(c)
+				}
 			}
 			res.Replays = append(res.Replays, rp)
 			if rp.NoLogin(loginName) {
-				confirmedTemplate[c.Template] = true
+				confirmedTemplate[c.template] = true
 			}
 			continue
 		}
@@ -507,18 +514,19 @@ func CheckIDGuesses(ctx context.Context, sess *egress.Session, reqs []Request, b
 		// Prober was C or B and received 2xx with data: check no-login first.
 		ansNone, sent, err := sendOne(c.Method, c.Path, baseHdr)
 		if err != nil {
+			rp.stopped = true
 			res.Replays = append(res.Replays, rp)
 			return res, err
 		}
 		if !sent {
 			rp.stopped = true
-			addOverLimit(c)
+			addUnconfirmedCap(c)
 			res.Replays = append(res.Replays, rp)
 			continue
 		}
 		rp.None = ansNone
 		if len(rp.noLoginSecrets()) > 0 {
-			confirmedTemplate[c.Template] = true
+			confirmedTemplate[c.template] = true
 		}
 		// If no-login was NOT refused and doesn't name A, this neighbor is public.
 		if !refused(ansNone) && !namesA(ansNone.Body, loginName) {
@@ -527,17 +535,19 @@ func CheckIDGuesses(ctx context.Context, sess *egress.Session, reqs []Request, b
 		}
 
 		// Confirm with A + control + again.
-		if !confirmGuessWithA(&rp, c, sendOne, &res, &err) {
+		if !confirmGuessWithA(&rp, c, sendOne, &err) {
+			rp.stopped = true
 			if err != nil {
 				res.Replays = append(res.Replays, rp)
 				return res, err
 			}
-			rp.stopped = true
-			addOverLimit(c)
+			if !ok2xx(rp.A) {
+				addUnconfirmedCap(c)
+			}
 		}
 		res.Replays = append(res.Replays, rp)
 		if rp.Outsider() || rp.CrossAccount() || rp.NoLogin(loginName) {
-			confirmedTemplate[c.Template] = true
+			confirmedTemplate[c.template] = true
 		}
 	}
 	return res, nil
@@ -547,7 +557,6 @@ func confirmGuessWithA(
 	rp *IDGuessReplay,
 	c idGuessCandidate,
 	sendOne func(method, p string, h http.Header) (Answer, bool, error),
-	res *IDGuessResult,
 	outErr *error,
 ) bool {
 	ansA, sent, err := sendOne(c.Method, c.Path, c.Header)
@@ -818,7 +827,7 @@ func RecordIDGuessCandidates(f *report.Finish, origin string, res IDGuessResult,
 // were probed or dropped, and appends ID-guessing counts otherwise.
 func SummaryWithIDGuesses(base Result, h *HAR, loginName string, c Counts, g IDGuessResult) string {
 	s := base.Summary(h, loginName, c)
-	if g.Tried == 0 && g.OverLimit == 0 {
+	if g.Tried == 0 && g.OverLimit == 0 && g.Rate429 == 0 {
 		return s
 	}
 	var extra []string
@@ -827,6 +836,9 @@ func SummaryWithIDGuesses(base Result, h *HAR, loginName string, c Counts, g IDG
 	}
 	if g.OverLimit > 0 {
 		extra = append(extra, fmt.Sprintf("%d neighbor ID(s) over the %d-request limit not tried", g.OverLimit, MaxIDGuessRequests))
+	}
+	if g.Rate429 > 0 {
+		extra = append(extra, fmt.Sprintf("%d answer(s) were 429/408 (rate limited or request timeout); ID-guessing coverage may be incomplete", g.Rate429))
 	}
 	return s + "; " + strings.Join(extra, "; ")
 }

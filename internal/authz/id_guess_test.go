@@ -350,3 +350,199 @@ func TestCheckIDGuessesNoLoginSecretAndZeroGuessesSummaryParity(t *testing.T) {
 		t.Errorf("non-zero guess summary missing note: %q", got)
 	}
 }
+
+func TestCheckIDGuessesBoundaryMatrixAndSweptExclusion(t *testing.T) {
+	// 1. 9-digit boundary must never overflow into 10-digit IDs.
+	cands := idGuessCandidates([]Request{
+		{Method: http.MethodGet, Path: "/api/rooms/room-999999999"},
+		// 2. Swept route (Route != "") must be skipped to prevent token leakage and cap starvation.
+		{Method: http.MethodGet, Path: "/api/harvestedTok123/items/42", Route: "/api/{token}/items/{id}"},
+		// 3. Encoded matrix parameters must remain raw/escaped (no raw '/' or spaces).
+		{Method: http.MethodGet, Path: "/api/rooms/room-102;x=%2F..%2Fadmin;a=b%20c"},
+	}, nil, nil, "")
+	for _, c := range cands {
+		if strings.Contains(c.Path, "1000000000") || strings.Contains(c.Path, "1000000001") {
+			t.Errorf("9-digit boundary overflowed into 10-digit guess: %q", c.Path)
+		}
+		if strings.Contains(c.Path, "harvestedTok123") {
+			t.Errorf("swept route was guessed: %q", c.Path)
+		}
+		if strings.Contains(c.Path, "room-101") && c.Path != "/api/rooms/room-101;x=%2F..%2Fadmin;a=b%20c" {
+			t.Errorf("encoded matrix params were corrupted: %q", c.Path)
+		}
+	}
+
+	// 4. controlGuessSwap must preserve matrix parameters so a SPA requiring ;view=app
+	// returns the same SPA shell on control (NoControl, 0 findings).
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		who := map[string]string{"Bearer a": "alice", "Bearer c": "carol"}[r.Header.Get("Authorization")]
+		if who == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `{"error":"login"}`)
+			return
+		}
+		// Require ;view=app matrix param; without it return 404 (so dropping it would false-positive!).
+		if !strings.Contains(r.URL.Path, ";view=app") {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":"missing view"}`)
+			return
+		}
+		if r.URL.Path == "/spa/room-12;view=app" && who == "carol" {
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, `{"error":"forbidden"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, `<html><body><div id="app">Static Shell</div></body></html>`)
+	}))
+	defer srv.Close()
+
+	tu := mustTarget(t, srv.URL+"/")
+	reqs := []Request{{Method: http.MethodGet, Path: "/spa/room-12;view=app", Header: http.Header{"Authorization": {"Bearer a"}}}}
+	acc := Accounts{C: http.Header{"Authorization": {"Bearer c"}}}
+	cfg := egress.Config{Local: true, ReadOnly: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	baseRes, err := Check(context.Background(), egress.NewSession(cfg, egress.Hooks{}), reqs, acc, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gRes, err := CheckIDGuesses(context.Background(), egress.NewSession(cfg, egress.Hooks{}), reqs, baseRes, acc, "alice", 100, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fs := IDGuessFindings(srv.URL, gRes, "alice"); len(fs) != 0 {
+		t.Fatalf("SPA with matrix param false-positived (controlGuessSwap dropped ;view=app): %+v", fs)
+	}
+}
+
+func TestCheckIDGuessesRate429MidConfirmCapAndBAndNoLogin(t *testing.T) {
+	// 1. HTTP 429 accounting + summary note.
+	srv429 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		fmt.Fprint(w, `{"error":"slow down"}`)
+	}))
+	defer srv429.Close()
+	tu429 := mustTarget(t, srv429.URL+"/")
+	reqs429 := []Request{{Method: http.MethodGet, Path: "/api/rooms/room-10", Header: http.Header{"Authorization": {"Bearer a"}}}}
+	accC := Accounts{C: http.Header{"Authorization": {"Bearer c"}}}
+	cfg429 := egress.Config{Local: true, ReadOnly: true, Target: tu429, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	g429, err := CheckIDGuesses(context.Background(), egress.NewSession(cfg429, egress.Hooks{}), reqs429, Result{}, accC, "alice", 1000, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g429.Rate429 != 5 {
+		t.Fatalf("Rate429 = %d, want 5", g429.Rate429)
+	}
+	if s := SummaryWithIDGuesses(Result{}, &HAR{}, "alice", Counts{}, g429); !strings.Contains(s, "429") {
+		t.Errorf("summary missing 429 note: %q", s)
+	}
+
+	// 2. Mid-confirmation cap exhaustion: 49 404s, 50th request returns 200 -> cannot send None;
+	// must emit "not confirmed" gap without double-counting OverLimit ("not tried").
+	var n50 atomic.Int32
+	srvCap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n50.Add(1) == MaxIDGuessRequests {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"id":"hit","secret":"val"}`)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"error":"none"}`)
+	}))
+	defer srvCap.Close()
+	tuCap := mustTarget(t, srvCap.URL+"/")
+	var reqsCap []Request
+	for i := 1; i <= 10; i++ {
+		reqsCap = append(reqsCap, Request{Method: http.MethodGet, Path: fmt.Sprintf("/api/c%d/room-10", i), Header: http.Header{"Authorization": {"Bearer a"}}})
+	}
+	cfgCap := egress.Config{Local: true, ReadOnly: true, Target: tuCap, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	gCap, err := CheckIDGuesses(context.Background(), egress.NewSession(cfgCap, egress.Hooks{}), reqsCap, Result{}, accC, "alice", 1000, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gCap.Requests != MaxIDGuessRequests || gCap.Tried != MaxIDGuessRequests || gCap.OverLimit != 0 {
+		t.Fatalf("mid-confirm cap: reqs=%d tried=%d over=%d gaps=%+v", gCap.Requests, gCap.Tried, gCap.OverLimit, gCap.Gaps)
+	}
+	if len(gCap.Gaps) != 1 || !strings.Contains(gCap.Gaps[0].Detail, "not confirmed") {
+		t.Fatalf("expected 1 'not confirmed' gap, got %+v", gCap.Gaps)
+	}
+
+	// 3. B-only probing (when C unset and B refused on recorded ID) + B's own record refusal + no-login-read.
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		who := map[string]string{"Bearer a": "alice", "Bearer b": "bob"}[r.Header.Get("Authorization")]
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/b-rooms/room-102":
+			if who != "alice" {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"error":"forbidden"}`)
+				return
+			}
+			fmt.Fprint(w, `{"id":"room-102","owner":"alice"}`)
+		case "/api/b-rooms/room-101":
+			if who == "" {
+				w.WriteHeader(http.StatusUnauthorized)
+				fmt.Fprint(w, `{"error":"login"}`)
+				return
+			}
+			fmt.Fprint(w, `{"id":"room-101","note":"leaked to B"}`)
+		case "/api/b-own/10":
+			if who != "alice" {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"error":"forbidden"}`)
+				return
+			}
+			fmt.Fprint(w, `{"id":10,"owner":"alice"}`)
+		case "/api/b-own/9":
+			if who != "bob" {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"error":"forbidden"}`)
+				return
+			}
+			fmt.Fprint(w, `{"id":9,"owner":"bob"}`)
+		case "/api/notes/2":
+			fmt.Fprint(w, `{"id":2,"text":"public"}`)
+		case "/api/notes/1":
+			fmt.Fprint(w, `{"id":1,"author":"alice","text":"private draft"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":"not found"}`)
+		}
+	}))
+	defer srvB.Close()
+	tuB := mustTarget(t, srvB.URL+"/")
+	hdrA := http.Header{"Authorization": {"Bearer a"}}
+	cfgB := egress.Config{Local: true, ReadOnly: true, Target: tuB, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+
+	reqsB := []Request{
+		{Method: http.MethodGet, Path: "/api/b-rooms/room-102", Header: hdrA},
+		{Method: http.MethodGet, Path: "/api/b-own/10", Header: hdrA},
+	}
+	accB := Accounts{B: http.Header{"Authorization": {"Bearer b"}}}
+	baseB, err := Check(context.Background(), egress.NewSession(cfgB, egress.Hooks{}), reqsB, accB, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gB, err := CheckIDGuesses(context.Background(), egress.NewSession(cfgB, egress.Hooks{}), reqsB, baseB, accB, "alice", 100, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsB := IDGuessFindings(srvB.URL, gB, "alice")
+	if len(fsB) != 1 || fsB[0].RuleID != "cross-account-read" || fsB[0].Location.URI != srvB.URL+"/api/b-rooms/room-101" {
+		t.Fatalf("B-only probing: want 1 cross-account-read on /api/b-rooms/room-101, got %+v", fsB)
+	}
+
+	// No-login-read confirmation when neither B nor C is set.
+	reqsNone := []Request{{Method: http.MethodGet, Path: "/api/notes/2", Header: hdrA}}
+	baseNone, err := Check(context.Background(), egress.NewSession(cfgB, egress.Hooks{}), reqsNone, Accounts{}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gNone, err := CheckIDGuesses(context.Background(), egress.NewSession(cfgB, egress.Hooks{}), reqsNone, baseNone, Accounts{}, "alice", 100, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsNone := IDGuessFindings(srvB.URL, gNone, "alice")
+	if len(fsNone) != 1 || fsNone[0].RuleID != "no-login-read" || fsNone[0].Location.URI != srvB.URL+"/api/notes/1" || !slices.Contains(fsNone[0].CWEs, "CWE-306") {
+		t.Fatalf("no-login-read probing: want 1 no-login-read on /api/notes/1, got %+v", fsNone)
+	}
+}

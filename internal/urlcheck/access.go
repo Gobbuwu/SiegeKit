@@ -108,7 +108,8 @@ var authzCheck = &Check{
 		var idRes authz.IDGuessResult
 		var idErr error
 		if err == nil && !s.deployed() && s.IDGuessCheck != nil {
-			idRes, idErr = s.IDGuessCheck(ctx, sess, h.Requests, res, acc, s.HARUser, s.Limits.Rate, s.Mode)
+			recEnd := max(0, len(h.Requests)-h.FromSpec-h.FromSweep)
+			idRes, idErr = s.IDGuessCheck(ctx, sess, h.Requests[:recEnd], res, acc, s.HARUser, s.Limits.Rate, s.Mode)
 			if ctx.Err() != nil {
 				return nil, nil, ErrInterrupted
 			}
