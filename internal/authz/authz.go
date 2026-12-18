@@ -298,10 +298,27 @@ func ParseHAR(data []byte, t *target.URL) (*HAR, error) {
 		h.Requests = append(h.Requests, Request{Method: method, Path: p, Header: replayHeaders(r.Headers)})
 	}
 	if len(h.Requests) == 0 && len(h.Recorded) == 0 {
-		return nil, fmt.Errorf("the HAR file has no request to %s other than static files", t.Origin())
+		return nil, noTargetRequestsError{origin: t.Origin()}
 	}
 	return h, nil
 }
+
+type noTargetRequestsError struct{ origin string }
+
+func (e noTargetRequestsError) Error() string {
+	return fmt.Sprintf("the HAR file has no request to %s other than static files", e.origin)
+}
+
+// IsNoTargetRequests reports whether err means a valid HAR file held no HTTP
+// or HTTPS requests to the target's origin other than static files.
+func IsNoTargetRequests(err error) bool {
+	var e noTargetRequestsError
+	return errors.As(err, &e)
+}
+
+// EmptyHAR returns an initialized HAR with zero HTTP requests, used when a
+// HAR recording holds only WebSocket entries on the target's origin.
+func EmptyHAR() *HAR { return &HAR{ids: newIDSet()} }
 
 // maxActionPaths is how many skipped action paths the report names.
 const maxActionPaths = 5

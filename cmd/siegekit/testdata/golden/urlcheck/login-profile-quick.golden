@@ -16,6 +16,7 @@ Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
   access-control       not run - no HAR file was given: pass --har (a browser recording made as test account A) and set SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C to accounts B's and C's session headers to test access between accounts
   access-control-write not run - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
   graphql              not run - no GraphQL endpoint was given: pass --graphql-url, or --har with a recording that uses GraphQL
+  websocket            not run - no WebSocket endpoint was given: pass --ws-url, or --har with a recording that uses WebSockets
 Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
 
 No checks completed. Nothing was tested.
@@ -32,6 +33,7 @@ Route coverage ledger (ledger.json): 1 route(s) (0 finding, 0 inconclusive, 0 re
   access-control       skipped    0 finding(s) - no HAR file was given: pass --har (a browser recording made as test account A) and set SIEGEKIT_SESSION_B and SIEGEKIT_SESSION_C to accounts B's and C's session headers to test access between accounts
   access-control-write skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
   graphql              skipped    0 finding(s) - no GraphQL endpoint was given: pass --graphql-url, or --har with a recording that uses GraphQL
+  websocket            skipped    0 finding(s) - no WebSocket endpoint was given: pass --ws-url, or --har with a recording that uses WebSockets
 
 Reports: siegekit-report/report.html, siegekit-report/report.json, siegekit-report/report.sarif, siegekit-report/ledger.json
 Automated checks do not cover everything; see "Not tested by SiegeKit" in the HTML report.
@@ -147,6 +149,16 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "findings": 0,
       "id": "graphql",
       "reason": "no GraphQL endpoint was given: pass --graphql-url, or --har with a recording that uses GraphQL",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "cause": "no-input",
+      "family": "dast",
+      "findings": 0,
+      "id": "websocket",
+      "reason": "no WebSocket endpoint was given: pass --ws-url, or --har with a recording that uses WebSockets",
       "status": "skipped",
       "tool": "siegekit",
       "version": "0.0.0-dev"

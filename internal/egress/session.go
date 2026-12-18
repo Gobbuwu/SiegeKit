@@ -15,9 +15,10 @@ import (
 // pass their own transport; the session still decides each request's
 // outcome itself.
 type Hooks struct {
-	Now   func() time.Time
-	Sleep func(ctx context.Context, d time.Duration) error
-	Send  Sender
+	Now     func() time.Time
+	Sleep   func(ctx context.Context, d time.Duration) error
+	Send    Sender
+	Upgrade Upgrader
 }
 
 // Sender sends one request as SendHeader does.
@@ -65,6 +66,9 @@ func NewSession(cfg Config, hooks Hooks) *Session {
 	}
 	if hooks.Send == nil {
 		hooks.Send = SendHeader
+	}
+	if hooks.Upgrade == nil {
+		hooks.Upgrade = Upgrade
 	}
 	return &Session{cfg: cfg, hooks: hooks, state: &state{}}
 }
@@ -141,3 +145,19 @@ func (s *Session) SendAgent(ctx context.Context, agent, method, path string, hea
 
 // Tally is what the session's requests came to, by outcome.
 func (s *Session) Tally() errkind.Tally { return s.tally }
+
+// Upgrade opens a WebSocket connection on path as Upgrade does and records its
+// handshake outcome into the session's tally.
+func (s *Session) Upgrade(ctx context.Context, path string, header http.Header, maxBody int64) (*Upgraded, errkind.Outcome, error) {
+	u, err := s.hooks.Upgrade(ctx, s.cfg, path, header, maxBody)
+	facts := errkind.Request{Err: err, ToolClosed: ctx.Err() != nil}
+	if u != nil {
+		facts.Status = u.Status
+		if IsBlocked(err) {
+			facts.Err = nil
+		}
+	}
+	o := errkind.OutcomeOf(facts)
+	s.tally[o]++
+	return u, o, err
+}

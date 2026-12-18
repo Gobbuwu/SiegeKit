@@ -41,6 +41,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/served"
 	"github.com/Gobbuwu/SiegeKit/internal/setuppage"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
+	"github.com/Gobbuwu/SiegeKit/internal/websocket"
 )
 
 // ErrInterrupted ends a scan that the person interrupted: no report is
@@ -137,7 +138,7 @@ type Check struct {
 var checkList = []*Check{
 	loginCheck, sprayCheck, rateCheck, pageChecks[0], pageChecks[1], pageChecks[2],
 	servedCheck, backendCheck, storageCheck, mapsCheck, setupCheck, authzCheck, writeCheck,
-	graphqlCheck,
+	graphqlCheck, websocketCheck,
 }
 
 // planOrder is the order of the plan's lines and of the warnings before
@@ -145,7 +146,7 @@ var checkList = []*Check{
 var planOrder = []string{
 	login.ID, ratelimit.ID, login.SprayID, ratelimit.ResetID, ratelimit.SignUpID, ratelimit.CodeID,
 	served.ID, publicmaps.ID, setuppage.ID, backend.ID, backend.StorageID, authz.ID, authz.WriteID,
-	graphql.ID,
+	graphql.ID, websocket.ID,
 }
 
 // Checks returns the URL checks in run order.
@@ -225,8 +226,10 @@ type Inputs struct {
 	ReplayWrites   bool
 	PendingOpenAPI bool
 	Writes         *authz.Writes
-	GraphQLURL     string             // --graphql-url (DoD 1.13, ADR 0112)
-	GraphQLHAR     *authz.GraphQLHAR  // GraphQL endpoints and read queries from --har
+	GraphQLURL     string            // --graphql-url (DoD 1.13, ADR 0112)
+	GraphQLHAR     *authz.GraphQLHAR // GraphQL endpoints and read queries from --har
+	WebSocketURL   string            // --ws-url (DoD 1.14, ADR 0113)
+	WebSocketHAR   *authz.WebSocketHAR
 	Gitleaks       *manifest.Manifest // served-secrets' tool, when selected
 }
 
@@ -243,17 +246,18 @@ type Deps struct {
 	SpecSend egress.Sender
 	// Send is the transport of the checks' own sessions and the start
 	// page's (nil: egress.SendHeader).
-	Send          egress.Sender
-	BackendCheck  func(context.Context, *egress.Session, *backend.Backend, backend.Kind, string, []string, int) (backend.Result, error)
-	KeyCheck      func(context.Context, *egress.Session, string) error
-	StorageWrite  func(context.Context, *egress.Session, backend.StorageKind, string, []backend.Location, int) (backend.StorageResult, error)
-	AuthzCheck    func(context.Context, *egress.Session, []authz.Request, authz.Accounts, float64) (authz.Result, error)
-	IDGuessCheck  func(context.Context, *egress.Session, []authz.Request, authz.Result, authz.Accounts, string, float64, target.Mode) (authz.IDGuessResult, error)
-	WriteCheck    func(context.Context, *egress.Session, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error)
-	POSTReadCheck func(context.Context, *egress.Session, []authz.POSTRead, authz.Accounts, float64, target.Mode) (authz.POSTReadResult, error)
-	FlowCheck     func(context.Context, *egress.Session, []authz.Flow, float64, target.Mode) (authz.FlowResult, error)
-	SetupCheck    func(context.Context, *egress.Session, []string, http.Header, float64) (setuppage.Result, error)
-	GraphQLCheck  func(context.Context, *egress.Session, graphql.Options) (graphql.Result, error)
+	Send           egress.Sender
+	BackendCheck   func(context.Context, *egress.Session, *backend.Backend, backend.Kind, string, []string, int) (backend.Result, error)
+	KeyCheck       func(context.Context, *egress.Session, string) error
+	StorageWrite   func(context.Context, *egress.Session, backend.StorageKind, string, []backend.Location, int) (backend.StorageResult, error)
+	AuthzCheck     func(context.Context, *egress.Session, []authz.Request, authz.Accounts, float64) (authz.Result, error)
+	IDGuessCheck   func(context.Context, *egress.Session, []authz.Request, authz.Result, authz.Accounts, string, float64, target.Mode) (authz.IDGuessResult, error)
+	WriteCheck     func(context.Context, *egress.Session, []authz.Write, authz.Accounts, string, float64, target.Mode) (authz.WriteResult, error)
+	POSTReadCheck  func(context.Context, *egress.Session, []authz.POSTRead, authz.Accounts, float64, target.Mode) (authz.POSTReadResult, error)
+	FlowCheck      func(context.Context, *egress.Session, []authz.Flow, float64, target.Mode) (authz.FlowResult, error)
+	SetupCheck     func(context.Context, *egress.Session, []string, http.Header, float64) (setuppage.Result, error)
+	GraphQLCheck   func(context.Context, *egress.Session, graphql.Options) (graphql.Result, error)
+	WebSocketCheck func(context.Context, *egress.Session, websocket.Options) (websocket.Result, error)
 	// ConfirmStorage asks the person before storage-write's first upload
 	// and returns the audit entry's values, or why it does not run.
 	ConfirmStorage func(StorageAsk, io.Writer) (verification, confirmed, reason string)

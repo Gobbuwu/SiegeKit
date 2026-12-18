@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -115,6 +116,26 @@ func TestParseHAR(t *testing.T) {
 		if strings.ContainsAny(g.Path, "?#") || strings.Contains(g.Path, "secret") {
 			t.Errorf("gap path %q", g.Path)
 		}
+	}
+}
+
+func TestIsNoTargetRequestsAndEmptyHAR(t *testing.T) {
+	tu := mustTarget(t, "http://localhost:3000/")
+	wsOnly := []byte(`{"log":{"entries":[{"request":{"method":"GET","url":"ws://localhost:3000/ws"},"response":{"status":101}}]}}`)
+	_, err := ParseHAR(wsOnly, tu)
+	want := "the HAR file has no request to http://localhost:3000 other than static files"
+	if err == nil || err.Error() != want {
+		t.Fatalf("ParseHAR ws-only = %v, want %q", err, want)
+	}
+	if !IsNoTargetRequests(err) {
+		t.Fatalf("IsNoTargetRequests(%v) = false, want true", err)
+	}
+	if IsNoTargetRequests(nil) || IsNoTargetRequests(errors.New("other")) {
+		t.Fatal("IsNoTargetRequests returned true for non-matching errors")
+	}
+	empty := EmptyHAR()
+	if empty == nil || len(empty.Requests) != 0 || len(empty.Recorded) != 0 || empty.ids == nil {
+		t.Fatalf("unexpected EmptyHAR: %+v", empty)
 	}
 }
 

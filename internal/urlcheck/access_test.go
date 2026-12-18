@@ -179,6 +179,13 @@ func TestAccessControl(t *testing.T) {
 		!strings.Contains(p.Reason(), "x.har has no GET or HEAD request to replay (0 naming an action left out, ADR 0048); its 1 request(s) go to zap-active") {
 		t.Errorf("no GET: %+v", p)
 	}
+
+	// A WebSocket-only HAR supplies an EmptyHAR (0 HTTP requests and 0 Recorded).
+	in.HARRequests = authz.EmptyHAR()
+	if p := scan(in, authz.Result{}, 0, nil, false).get(t, authz.ID); len(calls) != 0 || p.Status() != report.Skipped || p.Cause() != report.CauseNoInput ||
+		!strings.Contains(p.Reason(), "x.har has no HTTP request to replay") || strings.Contains(p.Reason(), "0 request(s) go to zap-active") {
+		t.Errorf("empty HAR: %+v", p)
+	}
 }
 
 type writeCall struct {

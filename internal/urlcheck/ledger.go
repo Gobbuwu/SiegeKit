@@ -62,6 +62,9 @@ func (s *Scan) LedgerEvents() []report.RouteEvent {
 	// 8. GraphQL endpoints and read queries (DoD 1.13, ADR 0112).
 	events = append(events, s.graphqlLedgerEvents()...)
 
+	// 9. WebSocket endpoints and read messages (DoD 1.14, ADR 0113).
+	events = append(events, s.websocketLedgerEvents()...)
+
 	return events
 }
 

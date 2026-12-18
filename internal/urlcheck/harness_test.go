@@ -34,6 +34,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/served"
 	"github.com/Gobbuwu/SiegeKit/internal/setuppage"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
+	"github.com/Gobbuwu/SiegeKit/internal/websocket"
 	"github.com/Gobbuwu/SiegeKit/plugins"
 )
 
@@ -175,6 +176,12 @@ func newScan(t *testing.T, in Inputs, d Deps, ids ...string) *Scan {
 		d.GraphQLCheck = func(context.Context, *egress.Session, graphql.Options) (graphql.Result, error) {
 			unexpected("GraphQLCheck")
 			return graphql.Result{}, nil
+		}
+	}
+	if d.WebSocketCheck == nil {
+		d.WebSocketCheck = func(context.Context, *egress.Session, websocket.Options) (websocket.Result, error) {
+			unexpected("WebSocketCheck")
+			return websocket.Result{}, nil
 		}
 	}
 	return New(in, d, func(id string) bool { return slices.Contains(ids, id) })

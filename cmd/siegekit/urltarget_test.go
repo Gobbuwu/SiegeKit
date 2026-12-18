@@ -32,6 +32,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/setuppage"
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 	"github.com/Gobbuwu/SiegeKit/internal/verify"
+	"github.com/Gobbuwu/SiegeKit/internal/websocket"
 	"github.com/Gobbuwu/SiegeKit/plugins"
 )
 
@@ -504,8 +505,9 @@ func TestScanURLRunsActivePlugins(t *testing.T) {
 		t.Fatal(err)
 	}
 	var r report.Run
-	if err := json.Unmarshal(b, &r); err != nil || r.Target != "http://localhost:3000/app" || len(r.Findings) != 2 || r.Plugins[14].Requests() != 4758 ||
+	if err := json.Unmarshal(b, &r); err != nil || r.Target != "http://localhost:3000/app" || len(r.Findings) != 2 || r.Plugins[15].Requests() != 4758 ||
 		r.Plugins[13].ID != "graphql" || r.Plugins[13].Status() != report.Skipped || r.Plugins[13].Cause() != report.CauseNoInput ||
+		r.Plugins[14].ID != "websocket" || r.Plugins[14].Status() != report.Skipped || r.Plugins[14].Cause() != report.CauseNoInput ||
 		r.Plugins[11].ID != "access-control" || r.Plugins[11].Status() != report.Skipped ||
 		r.Plugins[12].ID != "access-control-write" || r.Plugins[12].Status() != report.Skipped || r.Plugins[12].Cause() != report.CauseNoInput || !strings.Contains(r.Plugins[12].Reason(), "--replay-writes") ||
 		r.Plugins[10].ID != "setup-page" || r.Plugins[10].Status() != report.Ran || r.Plugins[10].Requests() != len(setuppage.DefaultPaths)+1 || r.Plugins[10].Findings() != 0 ||
@@ -592,12 +594,12 @@ func TestScanURLDestructiveNeedsConfirmation(t *testing.T) {
 			if tc.runs == 3 { // the four destructive plugins were skipped
 				b, err := os.ReadFile(filepath.Join("siegekit-report", "report.json"))
 				var r report.Run
-				if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 21 {
+				if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 22 {
 					t.Fatalf("report %+v %v", r.Plugins, err)
 				}
 				for _, p := range r.Plugins {
 					destructive := slices.Contains([]string{"nuclei-default-login", "nuclei-intrusive", "schemathesis", "zap-active"}, p.ID)
-					if destructive && (p.Status() != report.Skipped || p.Reason() == "") || !destructive && !slices.Contains([]string{"login-throttle", "login-spray", "rate-limit", "reset-limit", "signup-limit", "code-limit"}, p.ID) && p.ID != "access-control" && p.ID != "access-control-write" && p.ID != "backend-live" && p.ID != "storage-write" && p.ID != "graphql" && p.Status() != report.Ran {
+					if destructive && (p.Status() != report.Skipped || p.Reason() == "") || !destructive && !slices.Contains([]string{"login-throttle", "login-spray", "rate-limit", "reset-limit", "signup-limit", "code-limit"}, p.ID) && p.ID != "access-control" && p.ID != "access-control-write" && p.ID != "backend-live" && p.ID != "storage-write" && p.ID != "graphql" && p.ID != "websocket" && p.Status() != report.Ran {
 						t.Errorf("plugin %+v", p)
 					}
 				}
@@ -798,12 +800,12 @@ func TestScanURLProfile(t *testing.T) {
 	}
 	b, err := os.ReadFile(filepath.Join("siegekit-report", "report.json"))
 	var r report.Run
-	if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 21 {
+	if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 22 {
 		t.Fatalf("report %+v %v", r.Plugins, err)
 	}
 	for _, p := range r.Plugins {
-		if p.ID == "access-control" || p.ID == "backend-live" || p.ID == "graphql" { // GET and HEAD only, so in the quick profile; skipped here for want of input
-			if p.Status() != report.Skipped || !strings.Contains(p.Reason(), "no HAR file") && !strings.Contains(p.Reason(), "no backend URL") && !strings.Contains(p.Reason(), "no GraphQL endpoint") {
+		if p.ID == "access-control" || p.ID == "backend-live" || p.ID == "graphql" || p.ID == "websocket" { // GET and HEAD only, so in the quick profile; skipped here for want of input
+			if p.Status() != report.Skipped || !strings.Contains(p.Reason(), "no HAR file") && !strings.Contains(p.Reason(), "no backend URL") && !strings.Contains(p.Reason(), "no GraphQL endpoint") && !strings.Contains(p.Reason(), "no WebSocket endpoint") {
 				t.Errorf("plugin %+v", p)
 			}
 			continue
@@ -1454,5 +1456,88 @@ func TestScanURLGraphQL(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "accounts A (the HAR file's session), B (SIEGEKIT_SESSION_B) and C (SIEGEKIT_SESSION_C)") {
 		t.Errorf("prompt missing A, B, C:\n%s", out.String())
+	}
+}
+
+func TestScanURLWebSocket(t *testing.T) {
+	oldRes := resolver
+	resolver = fakeResolver{"localhost": "127.0.0.1"}
+	t.Cleanup(func() { resolver = oldRes })
+
+	// Refused on directory targets, mismatched schemes, and cross-origin URLs before any lookup.
+	var out, errb bytes.Buffer
+	if code := run([]string{"scan", "--ws-url", "/ws", t.TempDir()}, &out, &errb); code != exitUsage || !strings.Contains(errb.String(), "--ws-url") || !strings.Contains(errb.String(), "only apply to URL targets") {
+		t.Errorf("dir with --ws-url: exit %d\n%s%s", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"scan", "--ws-url", "wss://evil.example/ws", "http://localhost:3000/"}, &out, &errb); code != exitInvalid || !strings.Contains(errb.String(), "--ws-url") {
+		t.Errorf("cross-origin --ws-url: exit %d\n%s%s", code, out.String(), errb.String())
+	}
+
+	// Local run with --ws-url only needs no "test accounts" prompt.
+	useActive(t)
+	useData(t)
+	oldWS := websocketCheck
+	t.Cleanup(func() { websocketCheck = oldWS })
+	called := false
+	websocketCheck = func(_ context.Context, sess *egress.Session, opts websocket.Options) (websocket.Result, error) {
+		called = true
+		if len(opts.Endpoints) != 1 || opts.Endpoints[0] != "/realtime/ws" {
+			t.Errorf("endpoints = %v", opts.Endpoints)
+		}
+		_, _, _ = sess.Send(context.Background(), http.MethodGet, "/realtime/ws", nil, nil, 1024)
+		return websocket.Result{Endpoints: opts.Endpoints}, nil
+	}
+	out.Reset()
+	errb.Reset()
+	stdinIsTerminal = func() bool { return false }
+	t.Cleanup(func() { stdinIsTerminal = func() bool { return false } })
+	if code := run([]string{"scan", "--no-save", "--only", "websocket", "--ws-url", "ws://localhost:3000/realtime/ws", "http://localhost:3000/"}, &out, &errb); code != report.ExitClean || !called {
+		t.Fatalf("websocket flag run: exit %d called=%v\n%s%s", code, called, out.String(), errb.String())
+	}
+	if strings.Contains(out.String(), "test accounts") {
+		t.Errorf("unexpected test accounts prompt without HAR reads:\n%s", out.String())
+	}
+
+	// Local run with HAR WebSocket reads asks for "test accounts" naming A, B, and C.
+	harPath := filepath.Join(t.TempDir(), "ws.har")
+	harJSON := `{"log":{"entries":[{"request":{"method":"GET","url":"ws://localhost:3000/ws","headers":[{"name":"Authorization","value":"Bearer token-a"}]},"response":{"status":101},"_webSocketMessages":[{"type":"send","opcode":1,"data":"{\"msg\":\"method\",\"id\":\"1\",\"method\":\"loadNotes\",\"params\":[1]}"}]}]}}`
+	if err := os.WriteFile(harPath, []byte(harJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	useActive(t)
+	useData(t)
+	t.Setenv(authz.SessionEnv, "Authorization: Bearer token-b")
+	t.Setenv(authz.SessionEnvC, "Authorization: Bearer token-c")
+	called = false
+	websocketCheck = func(_ context.Context, sess *egress.Session, opts websocket.Options) (websocket.Result, error) {
+		called = true
+		if opts.HAR == nil || len(opts.HAR.Reads) != 1 || opts.Accounts.B == nil || opts.Accounts.C == nil {
+			t.Errorf("unexpected opts: %+v", opts)
+		}
+		_, _, _ = sess.Send(context.Background(), http.MethodGet, "/ws", nil, nil, 1024)
+		return websocket.Result{Endpoints: opts.Endpoints, ReadsRan: true}, nil
+	}
+	out.Reset()
+	errb.Reset()
+	stdinIsTerminal = func() bool { return true }
+	stdin = strings.NewReader("test accounts\n")
+	if code := run([]string{"scan", "--no-save", "--only", "websocket", "--har", harPath, "http://localhost:3000/"}, &out, &errb); code != report.ExitClean || !called {
+		t.Fatalf("websocket HAR run: exit %d called=%v\n%s%s", code, called, out.String(), errb.String())
+	}
+	if !strings.Contains(out.String(), "accounts A (the HAR file's session), B (SIEGEKIT_SESSION_B) and C (SIEGEKIT_SESSION_C)") {
+		t.Errorf("prompt missing A, B, C:\n%s", out.String())
+	}
+
+	// A HAR with only off-origin WebSocket entries and no HTTP requests is still refused.
+	offOriginHAR := filepath.Join(t.TempDir(), "off-ws.har")
+	if err := os.WriteFile(offOriginHAR, []byte(`{"log":{"entries":[{"request":{"method":"GET","url":"ws://evil.example/ws"},"response":{"status":101}}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"scan", "--no-save", "--only", "websocket", "--har", offOriginHAR, "http://localhost:3000/"}, &out, &errb); code != exitInvalid || !strings.Contains(errb.String(), "has no request to http://localhost:3000 other than static files") {
+		t.Errorf("off-origin ws-only HAR: exit %d\n%s%s", code, out.String(), errb.String())
 	}
 }

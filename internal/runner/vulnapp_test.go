@@ -1,6 +1,9 @@
 package runner
 
 import (
+	"crypto/sha1" // #nosec G505 -- RFC 6455 test WebSocket server handshake
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -777,6 +780,140 @@ render();
 			io.WriteString(w, `{"data":{"__typename":"Query"}}`)
 		}
 	})
+	// WebSocket endpoints (DoD 1.14, ADR 0113): only accept HTTP Upgrade: websocket
+	// so crawlers see 404 unless explicitly targeted.
+	registerWS := func(path string, strictOrigin bool) {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+				http.NotFound(w, r)
+				return
+			}
+			who := vulnAccounts[r.Header.Get("Authorization")]
+			if who == "" && strings.Contains(r.Header.Get("Cookie"), "session=4f2a9c1e7b") {
+				who = "alice@shop.test"
+			}
+			if who == "" {
+				http.Error(w, "login required", http.StatusUnauthorized)
+				return
+			}
+			if strictOrigin && r.Header.Get("Origin") != "http://"+r.Host {
+				http.Error(w, "origin not allowed", http.StatusForbidden)
+				return
+			}
+			nonce := r.Header.Get("Sec-WebSocket-Key")
+			conn, br, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			// #nosec G401 -- RFC 6455 handshake test server
+			sum := sha1.Sum([]byte(nonce + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+			accept := base64.StdEncoding.EncodeToString(sum[:])
+			_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+accept+"\r\n\r\n")
+			writeFrame := func(op byte, payload []byte) error {
+				hdr := []byte{0x80 | op}
+				n := len(payload)
+				switch {
+				case n < 126:
+					hdr = append(hdr, byte(n))
+				case n <= 0xffff:
+					hdr = append(hdr, 126, byte(n>>8), byte(n))
+				default:
+					var ext [8]byte
+					binary.BigEndian.PutUint64(ext[:], uint64(n))
+					hdr = append(hdr, 127)
+					hdr = append(hdr, ext[:]...)
+				}
+				if _, err := conn.Write(hdr); err != nil {
+					return err
+				}
+				_, err := conn.Write(payload)
+				return err
+			}
+			for {
+				var hdr [2]byte
+				if _, err := io.ReadFull(br.Reader, hdr[:]); err != nil {
+					return
+				}
+				op := hdr[0] & 0x0f
+				masked := hdr[1]&0x80 != 0
+				n := uint64(hdr[1] & 0x7f)
+				switch n {
+				case 126:
+					var ext [2]byte
+					if _, err := io.ReadFull(br.Reader, ext[:]); err != nil {
+						return
+					}
+					n = uint64(binary.BigEndian.Uint16(ext[:]))
+				case 127:
+					var ext [8]byte
+					if _, err := io.ReadFull(br.Reader, ext[:]); err != nil {
+						return
+					}
+					n = binary.BigEndian.Uint64(ext[:])
+				}
+				var mask [4]byte
+				if masked {
+					if _, err := io.ReadFull(br.Reader, mask[:]); err != nil {
+						return
+					}
+				}
+				msg := make([]byte, n)
+				if _, err := io.ReadFull(br.Reader, msg); err != nil {
+					return
+				}
+				if masked {
+					for i := range msg {
+						msg[i] ^= mask[i%4]
+					}
+				}
+				if op == 0x8 {
+					_ = writeFrame(0x8, nil)
+					return
+				}
+				if op == 0x9 {
+					_ = writeFrame(0xA, msg)
+					continue
+				}
+				if op != 0x1 {
+					continue
+				}
+				s := string(msg)
+				switch {
+				case strings.Contains(s, `"msg":"connect"`):
+					_ = writeFrame(0x1, []byte(`{"msg":"connected","session":"ws1"}`))
+				case strings.HasPrefix(s, "40/chat,"):
+					_ = writeFrame(0x1, []byte(`40/chat,{"sid":"ws1"}`))
+				case strings.Contains(s, `"method":"loadRoomNotes"`):
+					if !strings.Contains(s, "[901]") {
+						_ = writeFrame(0x1, []byte(`{"msg":"result","id":"1","error":{"error":"not-found"}}`))
+					} else {
+						_ = writeFrame(0x1, []byte(`{"msg":"result","id":"1","result":[{"id":"note-1","owner":"alice@shop.test","text":"board secret"}]}`))
+					}
+				case strings.Contains(s, `"method":"getStrictVault"`):
+					if who != "alice@shop.test" {
+						_ = writeFrame(0x1, []byte(`{"msg":"result","id":"2","error":{"error":"forbidden"}}`))
+					} else {
+						_ = writeFrame(0x1, []byte(`{"msg":"result","id":"2","result":{"vault":"alice-only"}}`))
+					}
+				case strings.HasPrefix(s, `42/chat,3["getInvoice"`):
+					if !strings.Contains(s, `"id":101`) {
+						_ = writeFrame(0x1, []byte(`43/chat,3[{"error":"not found"}]`))
+					} else {
+						_ = writeFrame(0x1, []byte(`43/chat,3[null,{"id":101,"owner":"alice@shop.test","amount":420}]`))
+					}
+				case strings.HasPrefix(s, `42/chat,4["getStrictNote"`):
+					if who != "alice@shop.test" {
+						_ = writeFrame(0x1, []byte(`43/chat,4[{"error":"forbidden"}]`))
+					} else {
+						_ = writeFrame(0x1, []byte(`43/chat,4[null,{"id":55,"owner":"alice@shop.test","text":"private note"}]`))
+					}
+				}
+			}
+		})
+	}
+	registerWS("/realtime/ws", false)
+	registerWS("/realtime/ws-strict", true)
 	mux.HandleFunc("GET /account/profile", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"email":"alice@shop.test","address":"1 Main St"}`)
@@ -1085,4 +1222,12 @@ var vulnAppGraphQLIssues = map[string]string{
 	"graphql-introspection /graphql":     "GraphQL endpoint exposes __schema introspection",
 	"graphql-batch-not-limited /graphql": "GraphQL endpoint accepts 20-alias and 10-element array batches",
 	"cross-account-read /graphql":        "outsider Carol reads Alice's GraphQL invoice(id: 101) while strictNote refuses inside 200",
+}
+
+// vulnAppWebSocketIssues are the WebSocket findings expected on vulnApp (DoD
+// 1.14, ADR 0113).
+var vulnAppWebSocketIssues = map[string]string{
+	"websocket-cross-origin /realtime/ws":                  "cookie-authenticated WebSocket lacks Origin check while /realtime/ws-strict rejects foreign Origin",
+	"cross-account-read /realtime/ws method loadRoomNotes": "outsider Carol reads Alice's DDP loadRoomNotes(901) while getStrictVault refuses inside 200",
+	"cross-account-read /realtime/ws method getInvoice":    "outsider Carol reads Alice's Socket.IO getInvoice(101) while getStrictNote refuses inside 200",
 }

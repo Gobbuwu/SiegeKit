@@ -70,6 +70,11 @@
       "reason": "no GraphQL endpoint was given or found in a.har: pass --graphql-url, or send a GraphQL request while recording",
       "cause": "no-input"
     },
+    "websocket": {
+      "status": "skipped",
+      "reason": "no WebSocket endpoint was given or found in a.har: pass --ws-url, or open a WebSocket while recording",
+      "cause": "no-input"
+    },
     "login-spray": {
       "status": "skipped",
       "reason": "login-throttle saw no limit on one account",

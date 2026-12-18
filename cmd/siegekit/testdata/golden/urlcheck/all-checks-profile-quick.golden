@@ -19,6 +19,7 @@ Plan: http://localhost:3000/, local mode, addresses 127.0.0.1.
   storage-write        not run - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
   access-control-write not run - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
   graphql              not run - no GraphQL endpoint was given or found in a.har: pass --graphql-url, or send a GraphQL request while recording
+  websocket            not run - no WebSocket endpoint was given or found in a.har: pass --ws-url, or open a WebSocket while recording
 Limits: at most 100 requests per second, stop after 100 failed requests in a row; only http://localhost:3000 is reachable, and every request is labeled "SiegeKit/0.0.0-dev".
 
 No checks completed. Nothing was tested.
@@ -34,6 +35,7 @@ Route coverage ledger (ledger.json): 11 route(s) (0 finding, 0 inconclusive, 0 r
   storage-write        skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
   access-control-write skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
   graphql              skipped    0 finding(s) - no GraphQL endpoint was given or found in a.har: pass --graphql-url, or send a GraphQL request while recording
+  websocket            skipped    0 finding(s) - no WebSocket endpoint was given or found in a.har: pass --ws-url, or open a WebSocket while recording
   nuclei-default-login skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
   nuclei-intrusive     skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
   schemathesis         skipped    0 finding(s) - not run with --profile quick, which leaves out attack tests; use --profile full (the default) to run it
@@ -143,6 +145,16 @@ Automated checks do not cover everything; see "Not tested by SiegeKit" in the HT
       "findings": 0,
       "id": "graphql",
       "reason": "no GraphQL endpoint was given or found in a.har: pass --graphql-url, or send a GraphQL request while recording",
+      "status": "skipped",
+      "tool": "siegekit",
+      "version": "0.0.0-dev"
+    },
+    {
+      "cause": "no-input",
+      "family": "dast",
+      "findings": 0,
+      "id": "websocket",
+      "reason": "no WebSocket endpoint was given or found in a.har: pass --ws-url, or open a WebSocket while recording",
       "status": "skipped",
       "tool": "siegekit",
       "version": "0.0.0-dev"
