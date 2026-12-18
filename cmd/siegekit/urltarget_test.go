@@ -378,7 +378,7 @@ func TestScanURLDeployed(t *testing.T) {
 	depLoginArgs := []string{"--only", "login-throttle,login-spray", "--login-url", "https://shop.example/rest/user/login", "--login-user", "tester", "--login-body", `{"email":"{user}","password":"{password}"}`}
 	lcalls := useLogin(t, login.Result{Attempts: 4, Limited: true, Signal: "answered 429", Baseline: 401, Right: "answered 200"}, 5, nil)
 	code, out = scan(true, "shop.example\nno\n", append(slices.Clone(depLoginArgs), "--yes", "--report-dir", t.TempDir(), "https://shop.example/")...)
-	if code != exitOK || len(*lcalls) != 0 ||
+	if code != report.ExitIncomplete || len(*lcalls) != 0 ||
 		!strings.Contains(out, "Only GET and HEAD requests are allowed, except login-throttle's POST logins to https://shop.example/rest/user/login (after confirmation below).") ||
 		!strings.Contains(out, `not confirmed: "lock test account" was not typed`) ||
 		!strings.Contains(out, "login-spray          skipped") {
@@ -394,7 +394,7 @@ func TestScanURLDeployed(t *testing.T) {
 	depLoginPageArgs := []string{"--only", "login-throttle", "--login-page", "https://shop.example/login", "--login-user", "tester", "--login-body", "email={user}&password={password}"}
 	*lcalls = nil
 	code, out = scan(true, "shop.example\nno\n", append(slices.Clone(depLoginPageArgs), "--report-dir", t.TempDir(), "https://shop.example/")...)
-	if code != exitOK || len(*lcalls) != 0 ||
+	if code != report.ExitIncomplete || len(*lcalls) != 0 ||
 		!strings.Contains(out, "Only GET and HEAD requests are allowed, except login-throttle's POST logins to the form on https://shop.example/login (after confirmation below).") ||
 		!strings.Contains(out, "(the form on https://shop.example/login)") {
 		t.Errorf("deployed login-page plan/prompt: exit %d, calls %+v\n%s", code, *lcalls, out)
