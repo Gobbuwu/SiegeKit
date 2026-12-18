@@ -29,6 +29,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/graphql"
 	"github.com/Gobbuwu/SiegeKit/internal/login"
 	"github.com/Gobbuwu/SiegeKit/internal/mailcatcher"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
@@ -136,6 +137,7 @@ type Check struct {
 var checkList = []*Check{
 	loginCheck, sprayCheck, rateCheck, pageChecks[0], pageChecks[1], pageChecks[2],
 	servedCheck, backendCheck, storageCheck, mapsCheck, setupCheck, authzCheck, writeCheck,
+	graphqlCheck,
 }
 
 // planOrder is the order of the plan's lines and of the warnings before
@@ -143,6 +145,7 @@ var checkList = []*Check{
 var planOrder = []string{
 	login.ID, ratelimit.ID, login.SprayID, ratelimit.ResetID, ratelimit.SignUpID, ratelimit.CodeID,
 	served.ID, publicmaps.ID, setuppage.ID, backend.ID, backend.StorageID, authz.ID, authz.WriteID,
+	graphql.ID,
 }
 
 // Checks returns the URL checks in run order.
@@ -222,6 +225,8 @@ type Inputs struct {
 	ReplayWrites   bool
 	PendingOpenAPI bool
 	Writes         *authz.Writes
+	GraphQLURL     string             // --graphql-url (DoD 1.13, ADR 0112)
+	GraphQLHAR     *authz.GraphQLHAR  // GraphQL endpoints and read queries from --har
 	Gitleaks       *manifest.Manifest // served-secrets' tool, when selected
 }
 
@@ -248,6 +253,7 @@ type Deps struct {
 	POSTReadCheck func(context.Context, *egress.Session, []authz.POSTRead, authz.Accounts, float64, target.Mode) (authz.POSTReadResult, error)
 	FlowCheck     func(context.Context, *egress.Session, []authz.Flow, float64, target.Mode) (authz.FlowResult, error)
 	SetupCheck    func(context.Context, *egress.Session, []string, http.Header, float64) (setuppage.Result, error)
+	GraphQLCheck  func(context.Context, *egress.Session, graphql.Options) (graphql.Result, error)
 	// ConfirmStorage asks the person before storage-write's first upload
 	// and returns the audit entry's values, or why it does not run.
 	ConfirmStorage func(StorageAsk, io.Writer) (verification, confirmed, reason string)

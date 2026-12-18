@@ -172,6 +172,10 @@ Flags:
                     extra first-run setup or install paths on the target's
                     origin for the setup-page check (at most 20, GET only),
                     in addition to the 10 common paths it always checks
+  --graphql-url URL the GraphQL endpoint URL or path on the target's origin for
+                    the graphql check (GET __schema introspection with --deployed;
+                    POST/GET introspection, bounded batching and HAR query replay
+                    on local targets)
   --mail-catcher URL
                     a local Mailpit (its web address, such as
                     http://127.0.0.1:8025/) that the app sends its mail

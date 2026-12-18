@@ -70,6 +70,9 @@ type POSTRead struct {
 
 // Label is how plans, listings and messages name the call.
 func (p POSTRead) Label() string {
+	if p.RPCKind == rpcGraphQL {
+		return p.Method + " " + opLabel(report.URLGapPath(p.Path), p.MethodName, "")
+	}
 	return p.Method + " " + opLabel(report.URLGapPath(p.Path), "", p.MethodName)
 }
 
@@ -2627,7 +2630,7 @@ var (
 	reGraphQLName    = regexp.MustCompile(`^\s*([_A-Za-z][_0-9A-Za-z]*)(?:\s*:\s*([_A-Za-z][_0-9A-Za-z]*))?`)
 )
 
-func graphQLDoc(m map[string]any) (kind, name string, fields []string, ok bool) {
+func graphQLNamedDoc(m map[string]any) (kind, opName string, fields []string, ok bool) {
 	q, isString := m["query"].(string)
 	if !isString || strings.TrimSpace(q) == "" {
 		return "", "", nil, false
@@ -2636,9 +2639,10 @@ func graphQLDoc(m map[string]any) (kind, name string, fields []string, ok bool) 
 	want, _ := m["operationName"].(string)
 	ops := reGraphQLOp.FindAllStringSubmatchIndex(q, -1)
 	if len(ops) == 0 {
-		// The shorthand "{ field }" is a query.
 		if strings.HasPrefix(strings.TrimSpace(q), "{") {
-			return "query", "", firstFields(q), true
+			fields = firstFields(q)
+			opName = strings.Join(fields, ".")
+			return "query", opName, fields, true
 		}
 		return "", "", nil, false
 	}
@@ -2651,18 +2655,25 @@ func graphQLDoc(m map[string]any) (kind, name string, fields []string, ok bool) 
 	}
 	kind = q[op[2]:op[3]]
 	fields = firstFields(q[op[1]:])
-	if kind != "mutation" {
-		return kind, "", fields, true
-	}
 	switch {
 	case op[4] >= 0:
-		name = q[op[4]:op[5]]
+		opName = q[op[4]:op[5]]
+	case want != "":
+		opName = want
 	case len(fields) > 0:
-		name = strings.Join(fields, ".")
+		opName = strings.Join(fields, ".")
 	default:
-		name = "mutation"
+		opName = kind
 	}
-	return kind, name, fields, true
+	return kind, opName, fields, true
+}
+
+func graphQLDoc(m map[string]any) (kind, name string, fields []string, ok bool) {
+	kind, opName, fields, ok := graphQLNamedDoc(m)
+	if !ok || kind != "mutation" {
+		return kind, "", fields, ok
+	}
+	return kind, opName, fields, true
 }
 
 // firstFields reads an operation's selection set from its start (after

@@ -27,6 +27,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/graphql"
 	"github.com/Gobbuwu/SiegeKit/internal/login"
 	"github.com/Gobbuwu/SiegeKit/internal/mailcatcher"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
@@ -116,6 +117,7 @@ type urlScan struct {
 	pageFlags       map[ratelimit.Page]*pageFlag // --reset-url and the like (ADR 0055)
 	mailCatcher     string                       // --mail-catcher (ADR 0056)
 	setupPath       string                       // --setup-path (issue #132, ADR 0105)
+	graphQLURL      string                       // --graphql-url (DoD 1.13, ADR 0112)
 	backendURL      string                       // --backend-url (ADR 0037)
 	storageURL      string                       // --storage-url (ADR 0058)
 	source          string                       // --source: the app's repository (ADR 0037)
@@ -123,6 +125,8 @@ type urlScan struct {
 	// Read from --har, SIEGEKIT_SESSION_B, SIEGEKIT_SESSION_C and
 	// SIEGEKIT_SESSION_CODE before any request.
 	harRequests *authz.HAR
+	graphQLHAR  *authz.GraphQLHAR
+	graphQLPath string
 	sessionB    http.Header
 	sessionC    http.Header   // an account outside A's shared spaces (ADR 0051)
 	codeSession http.Header   // signed-in session for code-limit (issue #125, ADR 0105)
@@ -305,6 +309,12 @@ func scanURL(raw string, o urlScan, stdout, stderr io.Writer) int {
 			return refuse("%v", err)
 		}
 	}
+	// So is the GraphQL endpoint URL (DoD 1.13, ADR 0112).
+	if o.graphQLURL != "" {
+		if o.graphQLPath, err = graphql.ParseURL(o.graphQLURL, u); err != nil {
+			return refuse("%v", err)
+		}
+	}
 	// So are the backend URL and the repository (ADR 0037).
 	if o.backendURL != "" {
 		if o.backend, err = backend.Parse(o.backendURL); err != nil {
@@ -343,6 +353,9 @@ func scanURL(raw string, o urlScan, stdout, stderr io.Writer) int {
 			return refuse("--har: %v", err)
 		}
 		if o.harRequests, err = authz.ParseHAR(data, u); err != nil {
+			return refuse("--har: %v", err)
+		}
+		if o.graphQLHAR, err = authz.ParseGraphQLHAR(data, u); err != nil {
 			return refuse("--har: %v", err)
 		}
 		// A page given by its flags wins over the recorded one.
@@ -722,11 +735,12 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		RateEndpoint: o.rateEndpoint, RateRequests: o.rateLimit.requests, Pages: o.pageEndpoints, HARPages: o.harPages, CodeSession: o.codeSession, SetupPaths: o.setupPaths, CatcherURL: o.catcherURL,
 		Backend: o.backend, Storage: o.storage, SupabaseKey: o.supabaseKey, Source: o.source, Repo: o.repo, Code: o.code, CodeErr: o.codeErr,
 		HAR: o.har, HARUser: o.harUser, HARRequests: o.harRequests, SessionB: o.sessionB, SessionC: o.sessionC, ReplayWrites: o.replayWrites, PendingOpenAPI: pendingOpenAPI, Writes: o.writes,
+		GraphQLURL: o.graphQLPath, GraphQLHAR: o.graphQLHAR,
 		Gitleaks: gitleaks,
 	}, urlcheck.Deps{
 		Resolver: resolver, LoginCheck: loginCheck, SprayCheck: sprayCheck, RateLimitCheck: rateLimitCheck, OpenCatcher: openCatcher,
 		Collect: servedCollect, SpecSend: specSend, Send: checkSend, BackendCheck: backendCheck, KeyCheck: keyCheck, StorageWrite: storageWrite,
-		AuthzCheck: authzCheck, IDGuessCheck: idGuessCheck, WriteCheck: writeCheck, POSTReadCheck: postReadCheck, FlowCheck: flowCheck, SetupCheck: setupCheck, ConfirmStorage: o.confirmStorage,
+		AuthzCheck: authzCheck, IDGuessCheck: idGuessCheck, WriteCheck: writeCheck, POSTReadCheck: postReadCheck, FlowCheck: flowCheck, SetupCheck: setupCheck, GraphQLCheck: graphqlCheck, ConfirmStorage: o.confirmStorage,
 	}, ownSelected)
 	if id := urls.QuickSkipped(o.only); id != "" {
 		return fail(fmt.Errorf("--only names %s, which --profile %s does not run", id, o.profile))
@@ -941,7 +955,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	var recordedRequests []authz.RecordedRequest
 	var recordedGaps []report.Gap
 	if len(ids) > 0 || recordedPlanned {
-		usesAuthz := slices.Contains(ids, authz.ID) || slices.Contains(ids, authz.WriteID)
+		usesAuthz := slices.Contains(ids, authz.ID) || slices.Contains(ids, authz.WriteID) || slices.Contains(ids, graphql.ID)
 		usesHAR := recordedPlanned || usesAuthz
 		accounts := "account A (the HAR file's session)"
 		if len(ids) > 0 {
@@ -1193,6 +1207,9 @@ var flowCheck = authz.CheckFlows
 
 // setupCheck is setuppage.Check; tests replace it.
 var setupCheck = setuppage.Check
+
+// graphqlCheck is graphql.Check; tests replace it.
+var graphqlCheck = graphql.Check
 
 // readHAR reads the HAR file, refusing anything but a regular file of at
 // most authz.MaxHARSize bytes.

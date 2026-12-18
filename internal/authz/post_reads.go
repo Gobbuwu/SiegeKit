@@ -123,6 +123,34 @@ func unwrapRPCAnswer(a Answer, kind string) (unwrapped Answer, envRefused bool) 
 				}
 			}
 		}
+	case rpcGraphQL:
+		var one map[string]any
+		if decodeJSONUseNumber(a.Body, &one) == nil {
+			if d, has := one["data"]; has {
+				if b, err := json.Marshal(map[string]any{"data": d}); err == nil {
+					out.Body = b
+				}
+			}
+		} else {
+			var batch []map[string]any
+			if decodeJSONUseNumber(a.Body, &batch) == nil && len(batch) > 0 {
+				res := make(map[string]any, len(batch))
+				for i, item := range batch {
+					ib, err := json.Marshal(item)
+					if err != nil || graphQLRefused(ib) {
+						continue
+					}
+					if d, has := item["data"]; has {
+						res[strconv.Itoa(i)] = d
+					}
+				}
+				if len(res) > 0 {
+					if b, err := json.Marshal(map[string]any{"data": res}); err == nil {
+						out.Body = b
+					}
+				}
+			}
+		}
 	}
 	return out, false
 }
@@ -156,6 +184,20 @@ func rpcVariant(path, method string) string {
 	return ""
 }
 
+func postReadVariant(p POSTRead) string {
+	if p.RPCKind == rpcGraphQL && p.MethodName != "" {
+		return "operation " + p.MethodName
+	}
+	return rpcVariant(p.Path, p.MethodName)
+}
+
+func postReadOpLabel(p POSTRead, pathOnly string) string {
+	if p.RPCKind == rpcGraphQL {
+		return opLabel(pathOnly, p.MethodName, "")
+	}
+	return opLabel(pathOnly, "", p.MethodName)
+}
+
 // CheckPOSTReads replays read-named POST method calls as A, C, B and with no
 // login on local targets only (ADR 0109, DoD 1.18).
 func CheckPOSTReads(ctx context.Context, sess *egress.Session, reqs []POSTRead, acc Accounts, rate float64, mode target.Mode) (POSTReadResult, error) {
@@ -170,11 +212,14 @@ func CheckPOSTReads(ctx context.Context, sess *egress.Session, reqs []POSTRead, 
 		interval = time.Duration(float64(time.Second) / rate)
 	}
 	res := POSTReadResult{BTested: acc.B != nil, CTested: acc.C != nil}
-	do := func(p string, h http.Header, body []byte) (Answer, error) {
+	do := func(method, p string, h http.Header, body []byte) (Answer, error) {
+		if method == "" {
+			method = http.MethodPost
+		}
 		if err := sess.Pace(ctx, interval); err != nil {
 			return Answer{}, err
 		}
-		a, o, err := sess.Send(ctx, http.MethodPost, p, h, body, MaxAnswer)
+		a, o, err := sess.Send(ctx, method, p, h, body, MaxAnswer)
 		if ctx.Err() != nil {
 			return Answer{}, ctx.Err()
 		}
@@ -208,7 +253,7 @@ func CheckPOSTReads(ctx context.Context, sess *egress.Session, reqs []POSTRead, 
 		rp.obs = requestObservation{path: r.Path, body: r.Body}
 		var err error
 		res.ATried++
-		if rp.A, err = do(r.Path, r.Header, r.Body); err != nil {
+		if rp.A, err = do(r.Method, r.Path, r.Header, r.Body); err != nil {
 			return res, err
 		}
 		rp.uA, rp.aRefused = unwrapRPCAnswer(rp.A, r.RPCKind)
@@ -220,14 +265,14 @@ func CheckPOSTReads(ctx context.Context, sess *egress.Session, reqs []POSTRead, 
 		}
 		none := without(r.Header, session)
 		if acc.C != nil {
-			if rp.C, err = do(r.Path, as(none, acc.C), r.Body); err != nil {
+			if rp.C, err = do(r.Method, r.Path, as(none, acc.C), r.Body); err != nil {
 				return res, err
 			}
 			rp.uC, rp.cRefused = unwrapRPCAnswer(rp.C, r.RPCKind)
 			rp.CTested = true
 		}
 		if acc.B != nil {
-			if rp.B, err = do(r.Path, as(none, acc.B), r.Body); err != nil {
+			if rp.B, err = do(r.Method, r.Path, as(none, acc.B), r.Body); err != nil {
 				return res, err
 			}
 			rp.uB, rp.bRefused = unwrapRPCAnswer(rp.B, r.RPCKind)
@@ -236,7 +281,7 @@ func CheckPOSTReads(ctx context.Context, sess *egress.Session, reqs []POSTRead, 
 				res.BRefused++
 			}
 		}
-		if rp.None, err = do(r.Path, none, r.Body); err != nil {
+		if rp.None, err = do(r.Method, r.Path, none, r.Body); err != nil {
 			return res, err
 		}
 		rp.uNone, rp.noneRefused = unwrapRPCAnswer(rp.None, r.RPCKind)
@@ -247,7 +292,7 @@ func CheckPOSTReads(ctx context.Context, sess *egress.Session, reqs []POSTRead, 
 			firstCall := true
 			hasCtrl := compared && hasRequestID(r.Path, r.Body)
 			o, err := observeRequest(rp.uA, r.Path, r.Body, compared, func(p string, body []byte) (Answer, error) {
-				raw, sendErr := do(p, r.Header, body)
+				raw, sendErr := do(r.Method, p, r.Header, body)
 				if sendErr != nil {
 					return Answer{}, sendErr
 				}
@@ -391,7 +436,7 @@ func (r POSTReadReplay) cwe(noLogin bool) string {
 }
 
 func (r POSTReadReplay) fingerprint(origin string, noLogin bool) string {
-	return findings.FingerprintAt(origin+report.URLGapPath(r.Path), r.cwe(noLogin), rpcVariant(r.Path, r.MethodName))
+	return findings.FingerprintAt(origin+report.URLGapPath(r.Path), r.cwe(noLogin), postReadVariant(r.POSTRead))
 }
 
 func (r POSTReadReplay) likeA(rawY, uY Answer) string {
@@ -457,7 +502,7 @@ func (r POSTReadReplay) candidate(loginName string) (end, bool) {
 		if !s.first || !r.aLike(s.uY, s.refused) {
 			continue
 		}
-		e := end{detail: r.Method + opLabel("", "", r.MethodName) + " as " + s.who, noLogin: s.who == whoName(AsNoLogin)}
+		e := end{detail: r.Method + " " + postReadOpLabel(r.POSTRead, report.URLGapPath(r.Path)) + " as " + s.who, noLogin: s.who == whoName(AsNoLogin)}
 		switch r.vs(s.uY, s.refused) {
 		case eSame:
 			e.kind = endReported
@@ -500,12 +545,16 @@ func RecordPOSTReadCandidates(f *report.Finish, origin string, res POSTReadResul
 // POSTReadFindings converts POST-read replays into findings under
 // access-control-write (ADR 0109).
 func POSTReadFindings(origin string, res POSTReadResult, cWorks bool, loginName string) []findings.Finding {
+	return postReadFindings(origin, res, cWorks, loginName, WriteID)
+}
+
+func postReadFindings(origin string, res POSTReadResult, cWorks bool, loginName, pluginID string) []findings.Finding {
 	var out []findings.Finding
 	for _, r := range res.Replays {
 		pathOnly := report.URLGapPath(r.Path)
-		label := opLabel(pathOnly, "", r.MethodName)
+		label := postReadOpLabel(r.POSTRead, pathOnly)
 		loc := findings.Location{URI: origin + pathOnly}
-		variant := rpcVariant(r.Path, r.MethodName)
+		variant := postReadVariant(r.POSTRead)
 		cwe := r.cwe(false)
 		sev, note := findings.Medium, " The request holds no object ID and the answer does not name account A, so this may be an answer every account gets, such as default settings: check it by hand."
 		if hasRequestID(r.Path, r.Body) || namesA(r.uA.Body, loginName) {
@@ -516,6 +565,15 @@ func POSTReadFindings(origin string, res POSTReadResult, cWorks bool, loginName 
 			noneDesc = fmt.Sprintf("refused inside status %d", r.None.Status)
 		}
 		verdict, blocker, step := r.readVerdict()
+		noLoginStep := "Send this POST method call signed out and check whether it is meant to be public; if not, it needs a login."
+		secretStep := "Send this POST method call signed out and look at the fields this finding names; if they hold real secrets, such as password hashes, tokens or keys, remove them from the answer."
+		if r.RPCKind == rpcGraphQL {
+			if verdict == findings.CheckByHand {
+				step = "Send this GraphQL query as account A and as another account; check that the other account sees account A's own data, not an answer every account gets, such as default settings."
+			}
+			noLoginStep = "Send this GraphQL query signed out and check whether it is meant to be public; if not, it needs a login."
+			secretStep = "Send this GraphQL query signed out and look at the fields this finding names; if they hold real secrets, such as password hashes, tokens or keys, remove them from the answer."
+		}
 		switch {
 		case r.Outsider():
 			also := ""
@@ -588,7 +646,7 @@ func POSTReadFindings(origin string, res POSTReadResult, cWorks bool, loginName 
 				Variant:  variant,
 				Verdict:  findings.CheckByHand,
 				Blocker:  findings.MaybeByDesign,
-				Step:     "Send this POST method call signed out and check whether it is meant to be public; if not, it needs a login.",
+				Step:     noLoginStep,
 				Answers:  answered(r.A, r.None, r.Again),
 			})
 		}
@@ -604,13 +662,13 @@ func POSTReadFindings(origin string, res POSTReadResult, cWorks bool, loginName 
 				Variant:  variant,
 				Verdict:  findings.CheckByHand,
 				Blocker:  findings.PatternOnly,
-				Step:     "Send this POST method call signed out and look at the fields this finding names; if they hold real secrets, such as password hashes, tokens or keys, remove them from the answer.",
+				Step:     secretStep,
 				Answers:  answered(r.None),
 			})
 		}
 	}
 	for i := range out {
-		out[i].Sources = []findings.Source{{Plugin: WriteID, RuleID: out[i].RuleID}}
+		out[i].Sources = []findings.Source{{Plugin: pluginID, RuleID: out[i].RuleID}}
 		out[i].ComputeFingerprint()
 	}
 	return out

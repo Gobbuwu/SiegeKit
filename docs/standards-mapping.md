@@ -21,10 +21,10 @@ How SiegeKit's planned checks map to four widely used lists. "Auto" means a plan
 
 | Item | Coverage | How |
 | --- | --- | --- |
-| API1 Broken Object Level Authorization | Partial | `access-control`, recorded requests replayed as a second account (ADR 0035); `access-control-write`, recorded writes, local targets (ADR 0049) |
+| API1 Broken Object Level Authorization | Partial | `access-control`, recorded requests replayed as a second account (ADR 0035); `access-control-write`, recorded writes, local targets (ADR 0049); `graphql`, recorded HAR GraphQL `query` operations replayed as C/B/no-login on local targets (ADR 0112) |
 | API2 Broken Authentication | Partial | `access-control` and `access-control-write` with no login (ADR 0035, 0049), login throttling (ADR 0030), spraying and code limits (ADR 0055) |
 | API3 Broken Object Property Level Authorization | Partial | Differential test compares returned fields; mass-assignment remains manual |
-| API4 Unrestricted Resource Consumption | Partial | `rate-limit`: capped burst to one URL the user names, local targets (GET or POST, up to 50) and `--deployed` targets (GET only, up to 20; ADR 0011, 0036, 0108); no load testing by design |
+| API4 Unrestricted Resource Consumption | Partial | `rate-limit`: capped burst to one URL the user names, local targets (GET or POST, up to 50) and `--deployed` targets (GET only, up to 20; ADR 0011, 0036, 0108); `graphql`: bounded 20-alias and 10-array batching checks on local targets (ADR 0112); no load testing by design |
 | API5 Broken Function Level Authorization | Partial | `access-control` with two accounts of different roles (ADR 0035; GET and HEAD only; writes with `access-control-write` on local targets, ADR 0049) |
 | API6 Unrestricted Access to Sensitive Business Workflows | Partial | `access-control-write`: tests up to 10 recorded multi-step workflows on local targets with intermediate gate steps omitted (`workflow-step-skipped`, `CWE-841`, [ADR 0111](adr/0111-unrecorded-spec-writes-and-workflow-flows.md)); price tampering and unlinked flows stay manual |
 | API7 Server Side Request Forgery | Auto | Opengrep; ZAP, Nuclei |
@@ -40,8 +40,8 @@ How SiegeKit's planned checks map to four widely used lists. "Auto" means a plan
 | 352 CSRF | Auto | ZAP |
 | 434 Unrestricted file upload | Partial | Opengrep rules; ZAP upload checks where forms are found |
 | 862, 863, 284, 639, 841 authorization; 306 missing authentication | Partial | Authorization differential test, unauthenticated route check, and multi-step workflow step-skip check (ADR 0011, ADR 0111); `backend-live` for Supabase tables and Realtime Database paths (ADR 0037); `storage-write` for storage buckets anyone can upload to (ADR 0058) |
-| 200 Sensitive information exposure | Auto | Secrets scanning in code and git history (M1) and served content (M2); container images not scheduled; ZAP |
-| 770 No resource limits | Partial | `rate-limit` (`rate-not-limited`, ADR 0011, 0036) |
+| 200 Sensitive information exposure | Auto | Secrets scanning in code and git history (M1) and served content (M2); `graphql` open `__schema` introspection (M2, ADR 0112); container images not scheduled; ZAP |
+| 770 No resource limits | Partial | `rate-limit` (`rate-not-limited`, ADR 0011, 0036); `graphql` (`graphql-batch-not-limited`, ADR 0112) |
 | 799 Improper control of interaction frequency | Partial | `reset-limit` (`reset-not-limited`), `signup-limit` (`signup-not-limited`), local targets (ADR 0055) |
 | 787, 416, 125, 120, 476, 121, 122 memory-safety bugs | Auto (fuzzing) | AFL++, libFuzzer-based fuzzers, Go fuzzing (M3); only for code with a harness |
 

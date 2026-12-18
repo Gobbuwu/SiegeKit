@@ -698,6 +698,85 @@ render();
 	}
 	registerCheckout("/api/checkouts", false)
 	registerCheckout("/api/strict-checkouts", true)
+	// GraphQL endpoint (DoD 1.13, ADR 0112), unlinked from HTML so crawlers
+	// do not touch it unless explicitly targeted: exposes __schema on GET/POST,
+	// accepts unbounded alias and JSON array batches, leaks invoice(id: ...)
+	// to outsider Carol while turning away no-login in HTTP 200 GraphQL errors,
+	// and enforces ownership on strictNote(id: ...) via HTTP 200 GraphQL errors.
+	mux.HandleFunc("/graphql", func(w http.ResponseWriter, r *http.Request) {
+		who := vulnAccounts[r.Header.Get("Authorization")]
+		var q string
+		var vars map[string]any
+		switch r.Method {
+		case http.MethodGet:
+			q = r.URL.Query().Get("query")
+			if v := r.URL.Query().Get("variables"); v != "" {
+				_ = json.Unmarshal([]byte(v), &vars)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(q, "__schema") {
+				io.WriteString(w, `{"data":{"__schema":{"queryType":{"name":"Query"},"types":[{"name":"Query"},{"name":"Invoice"},{"name":"Note"}]}}}`)
+				return
+			}
+		case http.MethodPost:
+			b, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+			w.Header().Set("Content-Type", "application/json")
+			if strings.HasPrefix(strings.TrimSpace(string(b)), "[") {
+				var arr []map[string]any
+				if json.Unmarshal(b, &arr) == nil {
+					out := make([]map[string]any, len(arr))
+					for i := range arr {
+						out[i] = map[string]any{"data": map[string]any{"__typename": "Query"}}
+					}
+					_ = json.NewEncoder(w).Encode(out)
+					return
+				}
+			}
+			var req map[string]any
+			_ = json.Unmarshal(b, &req)
+			q, _ = req["query"].(string)
+			vars, _ = req["variables"].(map[string]any)
+			if strings.Contains(q, "__schema") {
+				io.WriteString(w, `{"data":{"__schema":{"queryType":{"name":"Query"},"types":[{"name":"Query"},{"name":"Invoice"},{"name":"Note"}]}}}`)
+				return
+			}
+			if strings.Contains(q, "a19:") {
+				m := map[string]any{}
+				for i := range 20 {
+					m[fmt.Sprintf("a%d", i)] = "Query"
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": m})
+				return
+			}
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		id := ""
+		if vars != nil && vars["id"] != nil {
+			id = fmt.Sprint(vars["id"])
+		}
+		switch {
+		case strings.Contains(q, "strictNote"):
+			if who != "alice@shop.test" {
+				io.WriteString(w, `{"data":{"strictNote":null},"errors":[{"message":"forbidden"}]}`)
+				return
+			}
+			io.WriteString(w, `{"data":{"strictNote":{"id":"55","owner":"alice@shop.test","text":"private note"}}}`)
+		case strings.Contains(q, "invoice"):
+			if who == "" {
+				io.WriteString(w, `{"data":{"invoice":null},"errors":[{"message":"authentication required"}]}`)
+				return
+			}
+			if id != "" && id != "101" {
+				io.WriteString(w, `{"data":{"invoice":null},"errors":[{"message":"not found"}]}`)
+				return
+			}
+			io.WriteString(w, `{"data":{"invoice":{"id":"101","owner":"alice@shop.test","amount":4200}}}`)
+		default:
+			io.WriteString(w, `{"data":{"__typename":"Query"}}`)
+		}
+	})
 	mux.HandleFunc("GET /account/profile", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"email":"alice@shop.test","address":"1 Main St"}`)
@@ -998,4 +1077,12 @@ var vulnAppUnrecordedSpecWriteIssues = map[string]string{
 // vulnApp (DoD 1.12, ADR 0111).
 var vulnAppFlowSkipIssues = map[string]string{
 	"workflow-step-skipped /api/checkouts/1/complete": "account A completes checkout skipping required payment step",
+}
+
+// vulnAppGraphQLIssues are the GraphQL findings expected on vulnApp (DoD 1.13,
+// ADR 0112).
+var vulnAppGraphQLIssues = map[string]string{
+	"graphql-introspection /graphql":     "GraphQL endpoint exposes __schema introspection",
+	"graphql-batch-not-limited /graphql": "GraphQL endpoint accepts 20-alias and 10-element array batches",
+	"cross-account-read /graphql":        "outsider Carol reads Alice's GraphQL invoice(id: 101) while strictNote refuses inside 200",
 }
