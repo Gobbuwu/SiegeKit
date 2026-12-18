@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-18
-- Amended by: [0017](0017-target-rule-details.md) (more internal ranges, IPv6 forms, ambiguous IP spellings, --authorized-host), [0042](0042-one-origin-check.md) (one check for every URL flag)
+- Amended by: [0017](0017-target-rule-details.md) (more internal ranges, IPv6 forms, ambiguous IP spellings, --authorized-host), [0042](0042-one-origin-check.md) (one check for every URL flag), [0108](0108-m2-10-rates-deployed-and-dropped-scanners.md) (permanent local-only destructive rule, finalized deployed rate limits)
 
 ## Context
 

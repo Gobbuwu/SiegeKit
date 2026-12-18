@@ -30,11 +30,13 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/webform"
 )
 
-// ID, Name and Family describe the check in plans and reports.
+// ID, Name, Family and DeployedPhrase describe the check in plans, prompts
+// and reports.
 const (
-	ID     = "login-throttle"
-	Name   = "Login throttling check"
-	Family = "dast"
+	ID             = "login-throttle"
+	Name           = "Login throttling check"
+	Family         = "dast"
+	DeployedPhrase = "lock test account"
 )
 
 // Limits of ADR 0010: 20 attempts by default, never more than 50, at most
@@ -400,9 +402,18 @@ func probeSharedLimit(ctx context.Context, sess *egress.Session, l *Login, passw
 // answer at least 3 times slower than the baseline and at least 1 second
 // long count as a limit (owner decision 2026-11-20, ADR 0030, ADR 0062).
 // When the right password is answered like a wrong one, the check fails:
-// its logins may never reach the login code (ADR 0062). sess must not be
-// for a deployed target.
+// its logins may never reach the login code (ADR 0062). On deployed targets
+// (VerifyTLS), only https targets are allowed and attempts is capped at
+// DefaultAttempts (20, ADR 0108).
 func Check(ctx context.Context, sess *egress.Session, l *Login, attempts int, right string) (Result, error) {
+	if cfg := sess.Config(); cfg.VerifyTLS {
+		if cfg.Target == nil || cfg.Target.Scheme != "https" {
+			return Result{}, fmt.Errorf("deployed targets allow login throttling only over https so %s is not sent unencrypted", PasswordEnv)
+		}
+		if attempts > DefaultAttempts {
+			return Result{}, fmt.Errorf("deployed targets allow at most %d wrong-password login attempts", DefaultAttempts)
+		}
+	}
 	if err := CheckPassword(right); err != nil {
 		return Result{}, err
 	}

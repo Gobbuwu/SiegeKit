@@ -419,4 +419,12 @@ func TestNotTestedDOMXSS(t *testing.T) {
 	if len(tested) != len(notRun)-1 || tested[0] != notRun[0] || tested[1] != "extra url item" {
 		t.Fatalf("unexpected NotTested(..., true) order: %v", tested)
 	}
+	for _, stale := range []string{"M2.10", "until request limits are measured", "sqlmap", "Nikto"} {
+		if strings.Contains(notRun[0], stale) {
+			t.Errorf("notTested[0] still contains stale text %q: %q", stale, notRun[0])
+		}
+	}
+	if !strings.Contains(notRun[0], "except login-throttle's capped POST logins when explicitly configured and confirmed") {
+		t.Errorf("notTested[0] missing finalized deployed login-throttle note: %q", notRun[0])
+	}
 }

@@ -288,6 +288,9 @@ func Check(ctx context.Context, sess *egress.Session, e *Endpoint, n int) (Resul
 	if n < MinRequests || n > MaxRequests {
 		return Result{}, fmt.Errorf("requests must be from %d to %d", MinRequests, MaxRequests)
 	}
+	if cfg := sess.Config(); cfg.VerifyTLS && n > DefaultRequests {
+		return Result{}, fmt.Errorf("deployed targets allow at most %d rate-limit requests", DefaultRequests)
+	}
 	if sess.Config().ReadOnly && e.Method != http.MethodGet {
 		return Result{}, errors.New("the rate-limit check would send POST requests, which this target does not allow")
 	}

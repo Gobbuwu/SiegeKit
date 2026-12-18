@@ -262,6 +262,9 @@ func scanURL(raw string, o urlScan, stdout, stderr io.Writer) int {
 	// So is the test account's password (ADR 0062). It is kept in memory
 	// only, and never written to the plan, the report or the audit log.
 	if lg != nil {
+		if deployed && u.Scheme != "https" {
+			return refuse("%s runs on a deployed target only over https; %s would send %s unencrypted", login.ID, u.Origin(), login.PasswordEnv)
+		}
 		if p, ok := os.LookupEnv(login.PasswordEnv); ok {
 			if err := login.CheckPassword(p); err != nil {
 				return refuse("%v", err)
@@ -807,7 +810,15 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	fmt.Fprintf(stdout, "Limits: at most %.0f requests per second, stop after %d failed requests in a row; only %s is reachable, and every request is labeled \"SiegeKit/%s\".\n",
 		limits.Rate, limits.MaxServerErrors, reach, version)
 	if mode == "deployed" {
-		fmt.Fprintln(stdout, "Only GET and HEAD requests are allowed. Some apps change data on a GET, so prefer a staging copy (ADR 0048).")
+		if slices.Contains(planned, login.ID) && lg != nil {
+			dest := lg.URL
+			if lg.Page {
+				dest = "the form on " + lg.URL
+			}
+			fmt.Fprintf(stdout, "Only GET and HEAD requests are allowed, except %s's POST logins to %s (after confirmation below). Some apps change data on a GET, so prefer a staging copy (ADR 0048, ADR 0108).\n", login.ID, dest)
+		} else {
+			fmt.Fprintln(stdout, "Only GET and HEAD requests are allowed. Some apps change data on a GET, so prefer a staging copy (ADR 0048).")
+		}
 	}
 	// refuse stops a planned plugin or URL check the person did not
 	// confirm.

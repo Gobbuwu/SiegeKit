@@ -97,8 +97,8 @@ Trivy's, OSV-Scanner's, and Grype's vulnerability databases are not pinned: `sie
 | [Nuclei](https://github.com/projectdiscovery/nuclei) and [templates](https://github.com/projectdiscovery/nuclei-templates) | DAST, known CVEs | 3.11.1, templates 10.5.2 | MIT | Pinned (M2.5b) |
 | [ffuf](https://github.com/ffuf/ffuf) | Content discovery | 2.3.0 | MIT | Pinned (M2.5c) |
 | [Schemathesis](https://github.com/schemathesis/schemathesis) | API fuzzing | 4.33.4 | MIT | Pinned (M2.5d) |
-| [sqlmap](https://github.com/sqlmapproject/sqlmap) | SQL injection | 1.10.11 | GPL-2.0 | Optional (M2) |
-| [Nikto](https://github.com/sullo/nikto) | Web server checks | not checked | GPL-3.0 (code); database under separate terms | Optional (M2) |
+| [sqlmap](https://github.com/sqlmapproject/sqlmap) | SQL injection | 1.10.12 | GPL-2.0-or-later with custom copyright-holder preamble asserting that any non-GPL program that executes sqlmap and parses its results is a GPL derived work (`LICENSE` lines 17–40) | Excluded (M2.10, ADR 0108) |
+| [Nikto](https://github.com/sullo/nikto) | Web server checks | 2.6.1 | GPL-3.0 (code); `db_tests` database is non-GPL and "may not be used with any software product without written permission from Chris Sullo" | Excluded (M2.10, ADR 0108) |
 | [Atheris](https://github.com/google/atheris) | Python fuzzing | 3.1.0 | Apache-2.0 | Planned (M3) |
 | [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) | Rust fuzzing | 0.13.2 | not checked | Planned (M3) |
 | [AFL++](https://github.com/AFLplusplus/AFLplusplus) | Native fuzzing | not checked | AGPL-3.0-or-later (afl-fuzz) | Optional (M3) |

@@ -360,6 +360,42 @@ func TestCheckLimits(t *testing.T) {
 		t.Errorf("%d logins sent", len(f.bodies))
 	}
 	cfg.ReadOnly = false
+	cfg.VerifyTLS = true
+	if _, err := Check(context.Background(), sess(t, cfg), l, DefaultAttempts, right); err == nil || !strings.Contains(err.Error(), "only over https") {
+		t.Errorf("deployed plain http: %v", err)
+	}
+	if len(f.bodies) != 0 {
+		t.Errorf("%d logins sent on deployed plain http", len(f.bodies))
+	}
+	nilTargetCfg := cfg
+	nilTargetCfg.Target = nil
+	if _, err := Check(context.Background(), egress.NewSession(nilTargetCfg, egress.Hooks{Sleep: sleep, Now: now, Send: send}), l, DefaultAttempts, right); err == nil || !strings.Contains(err.Error(), "only over https") {
+		t.Errorf("deployed nil target: %v", err)
+	}
+	if len(f.bodies) != 0 {
+		t.Errorf("%d logins sent on deployed nil target", len(f.bodies))
+	}
+	httpsTarget := mustTarget(t, "https://shop.example/")
+	httpsLogin, err := Parse("https://shop.example/login", "jim@juice-sh.op", `{"email":"{user}","password":"{password}"}`, httpsTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpsCfg := cfg
+	httpsCfg.Target = httpsTarget
+	httpsSess := func() *egress.Session {
+		return egress.NewSession(httpsCfg, egress.Hooks{Sleep: sleep, Now: now, Send: send})
+	}
+	if _, err := Check(context.Background(), httpsSess(), httpsLogin, DefaultAttempts+1, right); err == nil || !strings.Contains(err.Error(), "deployed targets allow at most 20") {
+		t.Errorf("deployed >20 attempts: %v", err)
+	}
+	if len(f.bodies) != 0 {
+		t.Errorf("%d logins sent on deployed >20", len(f.bodies))
+	}
+	if r, err := Check(context.Background(), httpsSess(), httpsLogin, DefaultAttempts, right); err != nil || r.Attempts != DefaultAttempts || len(f.bodies) != DefaultAttempts {
+		t.Errorf("deployed 20 attempts: %+v %v, %d sent", r, err, len(f.bodies))
+	}
+	f.bodies = nil
+	cfg.VerifyTLS = false
 	if r, err := Check(context.Background(), sess(t, cfg), l, MaxAttempts, right); err != nil || r.Attempts != MaxAttempts || len(f.bodies) != MaxAttempts {
 		t.Errorf("%+v %v, %d sent", r, err, len(f.bodies))
 	}

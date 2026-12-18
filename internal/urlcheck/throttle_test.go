@@ -72,8 +72,23 @@ func TestRateLimit(t *testing.T) {
 		t.Errorf("failed check: %+v", p)
 	}
 
+	// Deployed target: GET up to 20 requests runs read-only with VerifyTLS (ADR 0108).
+	calls = nil
+	depURL := mustURL(t, "https://shop.example/")
+	depGET, err := ratelimit.Parse("https://shop.example/search?q=a", "", depURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o = run(t, newScan(t, Inputs{Target: depURL, Mode: target.Deployed, RateEndpoint: depGET, RateRequests: 20}, Deps{RateLimitCheck: rateLimit(ratelimit.Result{Requests: 20, Baseline: 200}, nil, &calls)}, ratelimit.ID))
+	if o.err != nil || len(calls) != 1 || !calls[0].cfg.ReadOnly || !calls[0].cfg.VerifyTLS || calls[0].n != 20 {
+		t.Errorf("deployed GET rate-limit: err=%v calls=%+v\n%s", o.err, calls, o.out)
+	}
+	if p := o.get(t, ratelimit.ID); p.Status() != report.Ran || p.Requests() != 20 {
+		t.Errorf("deployed GET plugin %+v", p)
+	}
+
 	// Nothing is sent: --profile quick leaves it out, macOS fails it, and a
-	// deployed target skips it until M2.10 (answer 7a), even a GET.
+	// deployed target skips POST or >20 requests (ADR 0108).
 	for _, c := range []struct {
 		name   string
 		in     func(*Inputs)
@@ -82,10 +97,15 @@ func TestRateLimit(t *testing.T) {
 	}{
 		{"quick", func(in *Inputs) { in.Profile = "quick" }, report.Skipped, "rate-limit           not run - not run with --profile quick"},
 		{"darwin", func(in *Inputs) { in.HostOS = "darwin" }, report.Failed, "rate-limit           not run - "},
-		{"deployed", func(in *Inputs) {
-			in.Mode, in.Target = target.Deployed, mustURL(t, "https://shop.example/")
-			in.RateEndpoint, _ = ratelimit.Parse("https://shop.example/search?q=a", "", in.Target)
-		}, report.Skipped, "rate-limit           not run - runs only on local targets"},
+		{"deployed POST", func(in *Inputs) {
+			in.Mode, in.Target = target.Deployed, depURL
+			in.RateEndpoint, _ = ratelimit.Parse("https://shop.example/search", `{"q":"a"}`, depURL)
+		}, report.Skipped, "rate-limit           not run - POST rate-limit requests can change data"},
+		{"deployed >20", func(in *Inputs) {
+			in.Mode, in.Target = target.Deployed, depURL
+			in.RateEndpoint = depGET
+			in.RateRequests = 25
+		}, report.Skipped, "rate-limit           not run - deployed targets allow at most 20"},
 	} {
 		calls = nil
 		in := rateInputs(t)
@@ -344,12 +364,28 @@ func TestLogin(t *testing.T) {
 		t.Errorf("failed check: %+v", p)
 	}
 
-	// Nothing is sent: --profile quick, a deployed target (ADR 0025) and no
-	// password (ADR 0062).
-	deployed := func(in *Inputs) {
-		in.Mode, in.Target = target.Deployed, mustURL(t, "https://shop.example/")
-		in.Login, _ = login.Parse("https://shop.example/rest/user/login", "tester", "u={user}&p={password}", in.Target)
+	// Deployed HTTPS with <=20 attempts runs login-throttle (ReadOnly=false, VerifyTLS=true)
+	// while login-spray stays local-only (ADR 0108).
+	cfgs = nil
+	depURL := mustURL(t, "https://shop.example/")
+	depLogin, err := login.Parse("https://shop.example/rest/user/login", "tester", "u={user}&p={password}", depURL)
+	if err != nil {
+		t.Fatal(err)
 	}
+	depIn := Inputs{Target: depURL, Mode: target.Deployed, Login: depLogin, LoginAttempts: 20, LoginPassword: "right-password"}
+	o = run(t, newScan(t, depIn, Deps{LoginCheck: check(login.Result{Attempts: 4, Limited: true, Signal: "answered 429", Baseline: 401}, 5, nil)}, login.ID, login.SprayID))
+	if o.err != nil || len(cfgs) != 1 || cfgs[0].ReadOnly || !cfgs[0].VerifyTLS {
+		t.Errorf("deployed login-throttle: err=%v cfgs=%+v\n%s", o.err, cfgs, o.out)
+	}
+	if p := o.get(t, login.ID); p.Status() != report.Ran || p.Requests() != 5 {
+		t.Errorf("deployed login-throttle plugin: %+v", p)
+	}
+	if p := o.get(t, login.SprayID); p.Status() != report.Skipped || p.Cause() != report.CauseTargetMode || !strings.Contains(p.Reason(), "ADR 0108") {
+		t.Errorf("deployed login-spray plugin: %+v", p)
+	}
+
+	// Nothing is sent: --profile quick, deployed over plain http, deployed >20
+	// attempts, and no password (ADR 0062, ADR 0108).
 	for _, c := range []struct {
 		name  string
 		in    func(*Inputs)
@@ -357,7 +393,15 @@ func TestLogin(t *testing.T) {
 		want  string
 	}{
 		{"quick", func(in *Inputs) { in.Profile = "quick" }, report.CauseProfile, "not run with --profile quick"},
-		{"deployed", deployed, report.CauseTargetMode, "runs only on local targets"},
+		{"deployed http", func(in *Inputs) {
+			in.Mode, in.Target = target.Deployed, mustURL(t, "http://shop.example/")
+			in.Login, _ = login.Parse("http://shop.example/rest/user/login", "tester", "u={user}&p={password}", in.Target)
+		}, report.CauseTargetMode, "only over https"},
+		{"deployed >20", func(in *Inputs) {
+			in.Mode, in.Target = target.Deployed, depURL
+			in.Login = depLogin
+			in.LoginAttempts = 21
+		}, report.CauseTargetMode, "at most 20"},
 		{"no password", func(in *Inputs) { in.LoginPassword = "" }, report.CauseNoInput, "set SIEGEKIT_LOGIN_PASSWORD"},
 	} {
 		cfgs = nil

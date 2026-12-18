@@ -318,6 +318,17 @@ func TestCheckLimits(t *testing.T) {
 	if r, err := Check(context.Background(), sess(t, cfg), g, 2); err != nil || r.Requests != 2 {
 		t.Errorf("read-only GET: %+v %v", r, err)
 	}
+	f.sent = 0
+	cfg.VerifyTLS = true
+	if _, err := Check(context.Background(), sess(t, cfg), g, DefaultRequests+1); err == nil || !strings.Contains(err.Error(), "deployed targets allow at most 20") {
+		t.Errorf("deployed >20 requests: %v", err)
+	}
+	if f.sent != 0 {
+		t.Errorf("%d requests sent on deployed >20", f.sent)
+	}
+	if r, err := Check(context.Background(), sess(t, cfg), g, DefaultRequests); err != nil || r.Requests != DefaultRequests || f.sent != DefaultRequests {
+		t.Errorf("deployed 20 requests: %+v %v, %d sent", r, err, f.sent)
+	}
 }
 
 // A real server and the real clock: requests arrive at least a second

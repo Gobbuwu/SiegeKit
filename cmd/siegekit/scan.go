@@ -149,7 +149,8 @@ Flags:
                     the target's origin. Without it, SiegeKit looks at
                     common spec paths on local targets (one GET each)
   --login-url URL   the app's login endpoint, on the target's origin, for
-                    the login throttling check (local targets only)
+                    the login throttling check (local targets, or deployed
+                    https targets after typing "lock test account")
   --login-page URL  instead of --login-url: the page with the login form
                     (a Next.js Server Action, or a form with a CSRF token).
                     Before each login SiegeKit reads the page and sends its
@@ -165,7 +166,7 @@ Flags:
                     'email={user}&password={password}'
   --login-attempts N
                     logins to send with a random wrong password, one per
-                    second (default 20, at most 50)
+                    second (default 20, at most 50 locally or 20 with --deployed)
   --har FILE        a browser recording (HAR file) made while using the app
                     as test account A, for the access-control check: its
                     GET and HEAD requests are replayed as A, as account C
@@ -190,14 +191,15 @@ Flags:
                     executable /tmp, 2048 processes and 6144 MiB of memory
   --rate-limit-url URL
                     an expensive URL on the target's origin, such as a
-                    search, for the rate-limit check (local targets only);
-                    it may have a query
+                    search, for the rate-limit check (GET or POST locally;
+                    GET only with --deployed); it may have a query
   --rate-limit-body BODY
-                    send a POST with this body instead of a GET: JSON if it
-                    starts with { or [, otherwise a form
+                    send a POST with this body instead of a GET (local targets
+                    only): JSON if it starts with { or [, otherwise a form
   --rate-limit-requests N
                     requests to send, one per second, stopping at the first
-                    sign of a limit (default 20, at most 50)
+                    sign of a limit (default 20, at most 50 locally or 20
+                    with --deployed)
   --reset-url URL, --reset-body BODY
   --signup-url URL, --signup-body BODY
   --code-url URL, --code-body BODY
@@ -405,6 +407,19 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	// ZAP's attack scan (zap-active) is local-only (ADR 0106).
 	if *zapBrowser && *deployed {
 		fmt.Fprint(stderr, "siegekit scan: --zap-browser enables ZAP's attack-scan browser (zap-active), which runs only on local targets, not with --deployed\n")
+		return exitUsage
+	}
+	// Deployed opt-in login-throttle and GET rate-limit are capped at 20 (ADR 0108).
+	if *deployed && lf.attempts > login.DefaultAttempts {
+		fmt.Fprintf(stderr, "siegekit scan: --login-attempts over %d is not allowed with --deployed (at most %d wrong-password attempts on deployed targets)\n", login.DefaultAttempts, login.DefaultAttempts)
+		return exitUsage
+	}
+	if *deployed && rl.body != "" {
+		fmt.Fprint(stderr, "siegekit scan: --rate-limit-body sends POST requests, which can change data, so it runs only on local targets, not with --deployed\n")
+		return exitUsage
+	}
+	if *deployed && rl.requests > ratelimit.DefaultRequests {
+		fmt.Fprintf(stderr, "siegekit scan: --rate-limit-requests over %d is not allowed with --deployed (at most %d GET requests on deployed targets)\n", ratelimit.DefaultRequests, ratelimit.DefaultRequests)
 		return exitUsage
 	}
 	if sc := otherScheme(pos[0]); sc != "" {
