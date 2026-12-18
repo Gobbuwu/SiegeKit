@@ -151,6 +151,15 @@ func TestControlRequestSwapRPC(t *testing.T) {
 		t.Errorf("JSON-RPC params = %#v", pm)
 	}
 
+	// 4b. Multi-ID object params must swap deterministically in sorted key order across repeated runs.
+	twoIDs := []byte(`{"jsonrpc":"2.0","method":"getTeamNote","params":{"team_id":3,"note_id":7},"id":1}`)
+	for range 25 {
+		_, cb, sw, ok := controlRequestSwap("/jsonrpc.php", twoIDs)
+		if !ok || len(sw) != 2 || sw[0] != [2]string{"987654321", "7"} || sw[1] != [2]string{"987654322", "3"} {
+			t.Fatalf("non-deterministic two-ID swap: ok=%v sw=%v body=%s", ok, sw, cb)
+		}
+	}
+
 	// 5. JSON-RPC batch swaps repeated 42 to the same value across elements, keeps envelope ids.
 	batch := []byte(`[{"jsonrpc":"2.0","method":"getTask","params":[42],"id":1},{"jsonrpc":"2.0","method":"listTasks","params":{"project_id":42},"id":2}]`)
 	_, cBody, swaps, ok = controlRequestSwap("/jsonrpc.php", batch)
@@ -251,7 +260,7 @@ func TestCheckPOSTReadsRocketChatPrivateRoom(t *testing.T) {
 		B: http.Header{"X-Auth-Token": {"tb"}, "X-User-Id": {"bob1"}},
 		C: http.Header{"X-Auth-Token": {"tc"}, "X-User-Id": {"carol1"}},
 	}
-	res, err := CheckPOSTReads(context.Background(), sess(cfg), ws.POSTReads, acc, "alice", 100, target.Local)
+	res, err := CheckPOSTReads(context.Background(), sess(cfg), ws.POSTReads, acc, 100, target.Local)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +362,7 @@ func TestCheckPOSTReadsJSONRPCVariantsAndExpiredC(t *testing.T) {
 	res, err := CheckPOSTReads(context.Background(), sess(cfg), ws.POSTReads, Accounts{
 		B: http.Header{"Authorization": {"Bearer b"}},
 		C: http.Header{"Authorization": {"Bearer c"}},
-	}, "alice", 100, target.Local)
+	}, 100, target.Local)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +384,7 @@ func TestCheckPOSTReadsJSONRPCVariantsAndExpiredC(t *testing.T) {
 	resExp, err := CheckPOSTReads(context.Background(), sess(cfg), ws.POSTReads, Accounts{
 		B: http.Header{"Authorization": {"Bearer b"}},
 		C: http.Header{"Authorization": {"Bearer expired-c"}},
-	}, "alice", 100, target.Local)
+	}, 100, target.Local)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,7 +443,7 @@ func TestCheckPOSTReadsNoLoginAndSecretsAndDeployedGuard(t *testing.T) {
 		{"verifyTLS", egress.Config{Local: true, VerifyTLS: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}, target.Local},
 		{"readOnly", egress.Config{Local: true, ReadOnly: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}, target.Local},
 	} {
-		if _, err := CheckPOSTReads(context.Background(), sess(tc.cfg), reqs, Accounts{}, "alice", 100, tc.mode); err == nil {
+		if _, err := CheckPOSTReads(context.Background(), sess(tc.cfg), reqs, Accounts{}, 100, tc.mode); err == nil {
 			t.Errorf("%s: expected refusal error", tc.name)
 		}
 	}
@@ -444,7 +453,7 @@ func TestCheckPOSTReadsNoLoginAndSecretsAndDeployedGuard(t *testing.T) {
 
 	// Local mode detects both no-login-read (Medium, CWE-306) and no-login-secret (High, CWE-200) inside DDP envelope.
 	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
-	res, err := CheckPOSTReads(context.Background(), sess(cfg), reqs, Accounts{}, "alice", 100, target.Local)
+	res, err := CheckPOSTReads(context.Background(), sess(cfg), reqs, Accounts{}, 100, target.Local)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -587,5 +596,129 @@ func TestWriteSummaryWithPOSTReads(t *testing.T) {
 	}
 	if strings.Contains(sumOnly, "replayed 0 write(s)") {
 		t.Errorf("should not say replayed 0 write(s): %s", sumOnly)
+	}
+
+	// Mixed writes + POST reads where C only proved working in POST reads:
+	// WriteSummaryWithPOSTReads must stay self-consistent without pre-setting CWorkedElsewhere.
+	wMix := &Writes{
+		Writes:    []Write{{Method: "PUT", Path: "/api/items/1"}},
+		POSTReads: wOnly.POSTReads[:1],
+	}
+	wRes := WriteResult{
+		BTested: true, CTested: true,
+		Replays: []WriteReplay{{
+			Write: Write{Method: "PUT", Path: "/api/items/1"}, Index: 0, Who: AsC,
+			Answer: Answer{Status: 403},
+		}},
+	}
+	pRes := POSTReadResult{
+		ATried: 1, BTested: true, CTested: true,
+		Replays: []POSTReadReplay{{
+			POSTRead: wOnly.POSTReads[0], CTested: true,
+			C:    Answer{Status: 200, Body: []byte(ddpAnswer("3", "false"))},
+			None: Answer{Status: 401, Body: []byte(`{"error":"login"}`)},
+		}},
+	}
+	sumMix := wRes.WriteSummaryWithPOSTReads(wMix, pRes, "alice")
+	if strings.Contains(sumMix, "may have expired") || strings.Contains(sumMix, "account C was not compared") {
+		t.Errorf("WriteSummaryWithPOSTReads contradicted working C from POST reads: %s", sumMix)
+	}
+}
+
+func TestCheckPOSTReadsAgainEnvelopeRefused(t *testing.T) {
+	var aCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		who := map[string]string{"Bearer a": "alice", "Bearer b": "bob"}[r.Header.Get("Authorization")]
+		var req struct {
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+			ID     any            `json:"id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		if who == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			fmt.Fprint(w, `{"error":"login"}`)
+			return
+		}
+		tid, _ := req.Params["team_id"].(float64)
+		if tid != 3 {
+			// Control read: 200 JSON-RPC error.
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"error":{"code":-32004,"message":"no such team"}}`, req.ID)
+			return
+		}
+		if who == "alice" {
+			aCalls++
+			if aCalls == 1 {
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":{"team_id":3,"notes":"secret"}}`, req.ID)
+				return
+			}
+			// Second read of A (Again) fails inside HTTP 200 JSON-RPC error!
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"error":{"code":-32000,"message":"temporary error"}}`, req.ID)
+			return
+		}
+		// B gets A's exact data on team 3.
+		fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%v,"result":{"team_id":3,"notes":"secret"}}`, req.ID)
+	}))
+	defer srv.Close()
+
+	tu := mustTarget(t, srv.URL+"/")
+	reqs := []POSTRead{{
+		Method:     http.MethodPost,
+		Path:       "/jsonrpc.php",
+		Header:     http.Header{"Authorization": {"Bearer a"}, "Content-Type": {"application/json"}},
+		Body:       []byte(`{"jsonrpc":"2.0","method":"getTeamNotes","params":{"team_id":3},"id":1}`),
+		RPCKind:    rpcJSONRPC,
+		MethodName: "getTeamNotes",
+	}}
+	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	res, err := CheckPOSTReads(context.Background(), sess(cfg), reqs, Accounts{B: http.Header{"Authorization": {"Bearer b"}}}, 100, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fs := POSTReadFindings(srv.URL, res, false, "alice"); len(fs) != 0 {
+		t.Fatalf("expected 0 findings when Again got 200 RPC error, got %+v", fs)
+	}
+	f := report.NewFinish(WriteID, Family, "siegekit", "test")
+	RecordPOSTReadCandidates(f, srv.URL, res, "alice")
+	f.Ran(0)
+	inc := f.Done().Inconclusive()
+	if len(inc) != 1 || inc[0].Cause != string(findings.OutcomeUnseen) || !strings.Contains(inc[0].Detail, "no second read of A's") {
+		t.Fatalf("Again 200 RPC error should record OutcomeUnseen / no second read of A's, got %+v", inc)
+	}
+}
+
+func TestPOSTReadMatrixParamSanitization(t *testing.T) {
+	u := "http://127.0.0.1:3000"
+	var entries []writeEntry
+	for i := range MaxPOSTReads + 1 {
+		entries = append(entries, writeEntry{
+			method: "POST",
+			url:    fmt.Sprintf("%s/api/rpc;jsessionid=s3cr3t?tok=9&i=%d", u, i),
+			mime:   "application/json",
+			body:   fmt.Sprintf(`{"jsonrpc":"2.0","method":"getItem","params":{"id":%d},"id":%d}`, i+1, i+1),
+			status: 200, answer: `{"jsonrpc":"2.0","id":1,"result":{"id":1}}`,
+		})
+	}
+	ws, err := ParseWrites(writeHAR(t, entries), mustTarget(t, u+"/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ws.POSTReads[0].Label(), "jsessionid") || strings.Contains(ws.POSTReads[0].Label(), "s3cr3t") {
+		t.Errorf("POSTRead.Label leaked matrix param: %q", ws.POSTReads[0].Label())
+	}
+	if len(ws.Gaps) != 1 || strings.Contains(ws.Gaps[0].Detail, "jsessionid") || strings.Contains(ws.Gaps[0].Detail, "s3cr3t") {
+		t.Errorf("Gap.Detail leaked matrix param: %+v", ws.Gaps)
+	}
+	// Candidate.Detail must not contain matrix parameters either.
+	pr := ws.POSTReads[0]
+	jok := Answer{Status: 200, Body: []byte(`{"jsonrpc":"2.0","id":1,"result":{"id":1,"note":"secret"}}`)}
+	r := newPOSTReadReplay(pr, jok, jok, Answer{}, Answer{Status: 401}, Answer{Status: 500}, jok, true, false)
+	f := report.NewFinish(WriteID, Family, "siegekit", "test")
+	RecordPOSTReadCandidates(f, u, POSTReadResult{Replays: []POSTReadReplay{r}}, "alice")
+	f.Ran(0)
+	inc := f.Done().Inconclusive()
+	if len(inc) != 1 || strings.Contains(inc[0].Detail, "jsessionid") || strings.Contains(inc[0].Detail, "s3cr3t") || strings.Contains(inc[0].Path, "jsessionid") {
+		t.Errorf("Candidate leaked matrix param: %+v", inc)
 	}
 }

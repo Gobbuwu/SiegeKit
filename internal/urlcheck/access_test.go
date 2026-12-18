@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -342,17 +343,16 @@ func TestAccessCapsAreGaps(t *testing.T) {
 }
 
 type postReadCall struct {
-	cfg       egress.Config
-	reqs      []authz.POSTRead
-	b, c      http.Header
-	loginName string
-	rate      float64
-	mode      target.Mode
+	cfg  egress.Config
+	reqs []authz.POSTRead
+	b, c http.Header
+	rate float64
+	mode target.Mode
 }
 
-func postReadFake(res authz.POSTReadResult, n int, calls *[]postReadCall) func(context.Context, *egress.Session, []authz.POSTRead, authz.Accounts, string, float64, target.Mode) (authz.POSTReadResult, error) {
-	return func(_ context.Context, sess *egress.Session, reqs []authz.POSTRead, acc authz.Accounts, loginName string, rate float64, mode target.Mode) (authz.POSTReadResult, error) {
-		*calls = append(*calls, postReadCall{sess.Config(), reqs, acc.B, acc.C, loginName, rate, mode})
+func postReadFake(res authz.POSTReadResult, n int, calls *[]postReadCall) func(context.Context, *egress.Session, []authz.POSTRead, authz.Accounts, float64, target.Mode) (authz.POSTReadResult, error) {
+	return func(_ context.Context, sess *egress.Session, reqs []authz.POSTRead, acc authz.Accounts, rate float64, mode target.Mode) (authz.POSTReadResult, error) {
+		*calls = append(*calls, postReadCall{sess.Config(), reqs, acc.B, acc.C, rate, mode})
 		sendOn(sess, n)
 		return res, nil
 	}
@@ -455,5 +455,35 @@ func TestWriteReplayPOSTReads(t *testing.T) {
 	}
 	if pm := oMixed.get(t, authz.WriteID); pm.Requests() != 13 || !strings.Contains(pm.Result(), "replayed 2 read-named method call(s) sent as POST") {
 		t.Errorf("mixed plugin: %+v", pm)
+	}
+
+	// Case 3: Host block during WriteCheck on a mixed HAR must not falsely claim
+	// SIEGEKIT_SESSION_B / SIEGEKIT_SESSION_C are not set in the POST-read summary.
+	blocked := postReadsInputs(t, true)
+	pcalls = nil
+	var h *hostPage
+	sBlocked := newScan(t, blocked, Deps{
+		WriteCheck: func(ctx context.Context, sess *egress.Session, _ []authz.Write, _ authz.Accounts, _ string, _ float64, _ target.Mode) (authz.WriteResult, error) {
+			h.blocked.Store(true)
+			c := sess.Config()
+			c.Target, c.Addrs = h.url, []netip.Addr{netip.MustParseAddr("127.0.0.1")}
+			for range egress.StreakAnswers {
+				if _, err := egress.SendHeader(ctx, c, http.MethodGet, "/api/teams/3", nil, nil, 1<<20); egress.IsBlocked(err) {
+					sendOn(sess, egress.StreakAnswers)
+					return authz.WriteResult{BTested: true, CTested: true}, err
+				}
+			}
+			t.Error("the watch did not stop the write replay")
+			return authz.WriteResult{BTested: true, CTested: true}, nil
+		},
+		POSTReadCheck: postReadFake(authz.POSTReadResult{}, 0, &pcalls),
+	}, authz.WriteID)
+	h = watchHost(t, sBlocked)
+	oBlocked := run(t, sBlocked)
+	if len(pcalls) != 0 {
+		t.Fatalf("POSTReadCheck should not run after host block: %d", len(pcalls))
+	}
+	if pb := oBlocked.get(t, authz.WriteID); strings.Contains(pb.Result(), "not set") {
+		t.Errorf("host-blocked mixed run falsely claimed session env vars not set: %q", pb.Result())
 	}
 }

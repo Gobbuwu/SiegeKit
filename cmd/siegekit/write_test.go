@@ -216,7 +216,7 @@ func TestScanURLPOSTReadsOnly(t *testing.T) {
 	var gotReqs []authz.POSTRead
 	var gotB, gotC http.Header
 	oldPOST := postReadCheck
-	postReadCheck = func(_ context.Context, sess *egress.Session, reqs []authz.POSTRead, acc authz.Accounts, _ string, _ float64, _ target.Mode) (authz.POSTReadResult, error) {
+	postReadCheck = func(_ context.Context, sess *egress.Session, reqs []authz.POSTRead, acc authz.Accounts, _ float64, _ target.Mode) (authz.POSTReadResult, error) {
 		gotReqs, gotB, gotC = reqs, acc.B, acc.C
 		sendOn(sess, 4)
 		return authz.POSTReadResult{ATried: len(reqs), BTested: acc.B != nil, CTested: acc.C != nil}, nil

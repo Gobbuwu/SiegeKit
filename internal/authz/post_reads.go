@@ -155,7 +155,7 @@ func rpcVariant(path, method string) string {
 
 // CheckPOSTReads replays read-named POST method calls as A, C, B and with no
 // login on local targets only (ADR 0109, DoD 1.18).
-func CheckPOSTReads(ctx context.Context, sess *egress.Session, reqs []POSTRead, acc Accounts, loginName string, rate float64, mode target.Mode) (POSTReadResult, error) {
+func CheckPOSTReads(ctx context.Context, sess *egress.Session, reqs []POSTRead, acc Accounts, rate float64, mode target.Mode) (POSTReadResult, error) {
 	if mode != target.Local || sess.Config().VerifyTLS {
 		return POSTReadResult{}, errors.New("POST read replay runs only on local targets (ADR 0109)")
 	}
@@ -248,13 +248,17 @@ func CheckPOSTReads(ctx context.Context, sess *egress.Session, reqs []POSTRead, 
 				if sendErr != nil {
 					return Answer{}, sendErr
 				}
-				if hasCtrl && firstCall {
+				isCtrl := hasCtrl && firstCall
+				if isCtrl {
 					rawCtrl = raw
 					firstCall = false
 				} else {
 					rawAgain = raw
 				}
-				u, _ := unwrapRPCAnswer(raw, r.RPCKind)
+				u, envRef := unwrapRPCAnswer(raw, r.RPCKind)
+				if !isCtrl && envRef {
+					u.Err = "rpc envelope refused"
+				}
 				return u, nil
 			})
 			rp.Control, rp.Again, rp.obs = rawCtrl, rawAgain, o
@@ -278,7 +282,10 @@ func newPOSTReadReplay(pr POSTRead, a, b, c, none, ctrl, again Answer, bTested, 
 	uC, cRef := unwrapRPCAnswer(c, pr.RPCKind)
 	uNone, nRef := unwrapRPCAnswer(none, pr.RPCKind)
 	uCtrl, _ := unwrapRPCAnswer(ctrl, pr.RPCKind)
-	uAgain, _ := unwrapRPCAnswer(again, pr.RPCKind)
+	uAgain, againRef := unwrapRPCAnswer(again, pr.RPCKind)
+	if againRef {
+		uAgain.Err = "rpc envelope refused"
+	}
 	return POSTReadReplay{
 		POSTRead:    pr,
 		A:           a,
@@ -480,7 +487,7 @@ func (r POSTReadReplay) candidate(loginName string) (end, bool) {
 		if !s.first || !r.aLike(s.uY, s.refused) {
 			continue
 		}
-		e := end{detail: r.Label() + " as " + s.who, noLogin: s.who == whoName(AsNoLogin)}
+		e := end{detail: r.Method + opLabel("", "", r.MethodName) + " as " + s.who, noLogin: s.who == whoName(AsNoLogin)}
 		switch r.vs(s.uY, s.refused) {
 		case eSame:
 			e.kind = endReported
@@ -511,9 +518,9 @@ func RecordPOSTReadCandidates(f *report.Finish, origin string, res POSTReadResul
 		switch e.kind {
 		case endReported:
 		case endInconclusive:
-			f.Inconclusive(findings.Blocker(e.cause), pathOf(r.Path), e.detail, r.fingerprint(origin, e.noLogin))
+			f.Inconclusive(findings.Blocker(e.cause), report.URLGapPath(r.Path), e.detail, r.fingerprint(origin, e.noLogin))
 		case endRefuted:
-			f.Refute(report.RefuteCause(e.cause), pathOf(r.Path), e.detail, r.fingerprint(origin, e.noLogin))
+			f.Refute(report.RefuteCause(e.cause), report.URLGapPath(r.Path), e.detail, r.fingerprint(origin, e.noLogin))
 		default:
 			panic("authz: unknown POST-read candidate end")
 		}
@@ -722,6 +729,9 @@ func (r WriteResult) WriteSummaryWithPOSTReads(w *Writes, post POSTReadResult, l
 	hasPOST := len(post.Replays) > 0 || (w != nil && len(w.POSTReads) > 0)
 	if !hasPOST {
 		return r.WriteSummary(w)
+	}
+	if post.CWorks() {
+		r.CWorkedElsewhere = true
 	}
 	cWorks := r.CWorks() || post.CWorks()
 	postSum := post.summary(w, cWorks, loginName)

@@ -384,7 +384,7 @@ func TestCompareOnly(t *testing.T) {
 // review round 2 of PR #105, class X).
 func TestControlOnly(t *testing.T) {
 	callsOnlyIn(t, map[string]bool{"content.go": true, "control.go": true},
-		map[string]bool{"controlSwap": true, "controlPath": true, "controlValues": true, "contentNoise": true, "basisFor": true}, nil,
+		map[string]bool{"controlSwap": true, "controlPath": true, "controlValues": true, "controlRequestSwap": true, "requestControlValues": true, "contentNoise": true, "basisFor": true}, nil,
 		"go through observe and mapIDs (control.go)")
 }
 

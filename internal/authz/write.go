@@ -70,7 +70,7 @@ type POSTRead struct {
 
 // Label is how plans, listings and messages name the call.
 func (p POSTRead) Label() string {
-	return p.Method + " " + opLabel(pathOf(p.Path), "", p.MethodName)
+	return p.Method + " " + opLabel(report.URLGapPath(p.Path), "", p.MethodName)
 }
 
 // writeMethods are the recorded methods this check replays.
@@ -424,7 +424,7 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 						w.POSTReadsDuplicate++
 					case len(w.POSTReads) == MaxPOSTReads:
 						w.POSTReadsOverLimit++
-						w.Gaps = append(w.Gaps, report.URLGap(report.GapOverLimit, p, fmt.Sprintf("%s not replayed: over the %d-read-call limit", opLabel(pathOf(p), "", methodName), MaxPOSTReads)))
+						w.Gaps = append(w.Gaps, report.URLGap(report.GapOverLimit, p, fmt.Sprintf("%s not replayed: over the %d-read-call limit", opLabel(report.URLGapPath(p), "", methodName), MaxPOSTReads)))
 					default:
 						seenPOSTReads[prKey] = true
 						w.POSTReads = append(w.POSTReads, POSTRead{

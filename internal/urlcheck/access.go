@@ -221,13 +221,13 @@ var writeCheck = &Check{
 				return nil, nil, ErrInterrupted
 			}
 		}
-		var postRes authz.POSTReadResult
+		postRes := authz.POSTReadResult{BTested: s.SessionB != nil, CTested: s.SessionC != nil}
 		if postReads > 0 && err == nil {
 			fn := s.POSTReadCheck
 			if fn == nil {
 				fn = authz.CheckPOSTReads
 			}
-			postRes, err = fn(ctx, sess, s.Writes.POSTReads, acc, s.HARUser, s.Limits.Rate, s.Mode)
+			postRes, err = fn(ctx, sess, s.Writes.POSTReads, acc, s.Limits.Rate, s.Mode)
 			if ctx.Err() != nil {
 				return nil, nil, ErrInterrupted
 			}

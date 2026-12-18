@@ -146,10 +146,10 @@ func TestAuthzOutsiderPOSTReadsFindsPlantedIssues(t *testing.T) {
 	}
 	cfg := egress.Config{Local: true, Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
 	// Negative test: deployed mode is refused before any request.
-	if _, err := authz.CheckPOSTReads(context.Background(), egress.NewSession(cfg, egress.Hooks{}), w.POSTReads, acc, "alice@shop.test", 100, target.Deployed); err == nil {
+	if _, err := authz.CheckPOSTReads(context.Background(), egress.NewSession(cfg, egress.Hooks{}), w.POSTReads, acc, 100, target.Deployed); err == nil {
 		t.Fatal("expected deployed mode refusal")
 	}
-	res, err := authz.CheckPOSTReads(context.Background(), egress.NewSession(cfg, egress.Hooks{}), w.POSTReads, acc, "alice@shop.test", 100, target.Local)
+	res, err := authz.CheckPOSTReads(context.Background(), egress.NewSession(cfg, egress.Hooks{}), w.POSTReads, acc, 100, target.Local)
 	if err != nil || !res.CWorks() {
 		t.Fatalf("%+v %v", res, err)
 	}

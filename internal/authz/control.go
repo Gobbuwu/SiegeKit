@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -267,7 +268,13 @@ func mapRPCParams(params any, f func(noun, v string) (string, bool)) (changed bo
 		}
 		switch x := v.(type) {
 		case map[string]any:
-			for k, e := range x {
+			keys := make([]string, 0, len(x))
+			for k := range x {
+				keys = append(keys, k)
+			}
+			slices.Sort(keys)
+			for _, k := range keys {
+				e := x[k]
 				if idKey(k) && !reTimeKey.MatchString(k) {
 					if nv, ok := walkScalar(nounOf(k), e); ok {
 						x[k] = nv
