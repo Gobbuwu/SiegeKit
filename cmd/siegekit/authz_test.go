@@ -18,6 +18,8 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/runner"
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
+	"github.com/Gobbuwu/SiegeKit/internal/target"
+	"github.com/Gobbuwu/SiegeKit/internal/verify"
 )
 
 type authzCall struct {
@@ -33,13 +35,20 @@ func useAuthz(t *testing.T, res authz.Result, n int, err error) *[]authzCall {
 	t.Helper()
 	var calls []authzCall
 	old := authzCheck
+	oldGuess := idGuessCheck
 	authzCheck = func(_ context.Context, sess *egress.Session, reqs []authz.Request, acc authz.Accounts, rate float64) (authz.Result, error) {
 		cfg := sess.Config()
 		calls = append(calls, authzCall{cfg, reqs, acc.B, acc.C, rate})
 		sendOn(sess, n)
 		return res, err
 	}
-	t.Cleanup(func() { authzCheck = old })
+	idGuessCheck = func(context.Context, *egress.Session, []authz.Request, authz.Result, authz.Accounts, string, float64, target.Mode) (authz.IDGuessResult, error) {
+		return authz.IDGuessResult{}, nil
+	}
+	t.Cleanup(func() {
+		authzCheck = old
+		idGuessCheck = oldGuess
+	})
 	return &calls
 }
 
@@ -294,5 +303,55 @@ func TestScanURLRecordedRequests(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestScanURLIDGuessingLocalOnly(t *testing.T) {
+	oldRes := resolver
+	resolver = fakeResolver{"localhost": "127.0.0.1", "shop.example": "93.184.215.14"}
+	t.Cleanup(func() { resolver = oldRes })
+	useActive(t)
+	data := useData(t)
+	tok, err := verify.Token(filepath.Join(data, "siegekit", "verify"), "shop.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	useProver(t, &fakeProver{published: map[string]string{"shop.example": verify.Value(tok)}})
+	t.Cleanup(func() { stdinIsTerminal = func() bool { return false } })
+
+	// Local run invokes idGuessCheck.
+	harLocal := writeHAR(t, "http://localhost:3000/api/rooms/room-102")
+	useAuthz(t, authz.Result{ATried: 1, BTested: true, CTested: true}, 4, nil)
+	var guessCalls int
+	oldGuess := idGuessCheck
+	idGuessCheck = func(_ context.Context, sess *egress.Session, _ []authz.Request, _ authz.Result, _ authz.Accounts, _ string, _ float64, mode target.Mode) (authz.IDGuessResult, error) {
+		guessCalls++
+		if mode != target.Local {
+			t.Errorf("expected local mode, got %v", mode)
+		}
+		sendOn(sess, 1)
+		return authz.IDGuessResult{Tried: 1, Requests: 1}, nil
+	}
+	t.Cleanup(func() { idGuessCheck = oldGuess })
+
+	t.Setenv(authz.SessionEnv, "Authorization: Bearer B")
+	t.Setenv(authz.SessionEnvC, "Authorization: Bearer C")
+	stdinIsTerminal = func() bool { return true }
+	stdin = strings.NewReader("test accounts\n")
+	var out, errb bytes.Buffer
+	code := run([]string{"scan", "--no-save", "--report-dir", t.TempDir(), "--har", harLocal, "--only", "access-control", "http://localhost:3000/"}, &out, &errb)
+	if code != report.ExitClean || guessCalls != 1 {
+		t.Fatalf("local run: code=%d guessCalls=%d\n%s%s", code, guessCalls, out.String(), errb.String())
+	}
+
+	// Deployed run must NOT invoke idGuessCheck.
+	harDep := writeHAR(t, "https://shop.example/api/rooms/room-102")
+	guessCalls = 0
+	stdin = strings.NewReader("shop.example\ntest accounts\n")
+	out.Reset()
+	errb.Reset()
+	code = run([]string{"scan", "--no-save", "--report-dir", t.TempDir(), "--deployed", "--har", harDep, "--only", "access-control", "https://shop.example/"}, &out, &errb)
+	if code != report.ExitClean || guessCalls != 0 {
+		t.Fatalf("deployed run: code=%d guessCalls=%d\n%s%s", code, guessCalls, out.String(), errb.String())
 	}
 }

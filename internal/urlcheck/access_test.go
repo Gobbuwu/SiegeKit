@@ -487,3 +487,67 @@ func TestWriteReplayPOSTReads(t *testing.T) {
 		t.Errorf("host-blocked mixed run falsely claimed session env vars not set: %q", pb.Result())
 	}
 }
+
+func TestAccessControlIDGuessingLocalOnlyAndLedger(t *testing.T) {
+	in := basketInputs(t)
+	var authzCalls []authzCall
+	var guessCalls int
+	gRes := authz.IDGuessResult{
+		Replays: []authz.IDGuessReplay{{
+			Request:     authz.Request{Method: http.MethodGet, Path: "/api/rooms/room-101"},
+			GuessedFrom: "/api/rooms/room-102",
+			CTested:     true,
+		}},
+		Tried:     1,
+		Requests:  1,
+		OverLimit: 1,
+		Gaps:      []report.Gap{report.URLGap(report.GapOverLimit, "/api/rooms/room-100", "GET /api/rooms/room-100 not tried: over the 50-request ID-guessing limit")},
+		CTested:   true,
+	}
+	guessFake := func(_ context.Context, sess *egress.Session, _ []authz.Request, _ authz.Result, _ authz.Accounts, _ string, _ float64, mode target.Mode) (authz.IDGuessResult, error) {
+		guessCalls++
+		if mode != target.Local {
+			t.Errorf("IDGuessCheck called in non-local mode %v", mode)
+		}
+		sendOn(sess, 1)
+		return gRes, nil
+	}
+
+	s := newScan(t, in, Deps{
+		AuthzCheck:   authzFake(authz.Result{ATried: 1, BTested: true, CTested: true}, 4, nil, &authzCalls),
+		IDGuessCheck: guessFake,
+	}, authz.ID)
+	o := run(t, s)
+	if guessCalls != 1 {
+		t.Fatalf("local mode: expected 1 IDGuessCheck call, got %d", guessCalls)
+	}
+	p := o.get(t, authz.ID)
+	if p.Requests() != 5 || !strings.Contains(p.Result(), "tried 1 guessed neighbor ID(s)") || len(p.Gaps()) != 1 {
+		t.Errorf("local plugin result: %+v", p)
+	}
+	foundLedger := false
+	for _, ev := range s.LedgerEvents() {
+		if ev.Method == http.MethodGet && ev.Path == "/api/rooms/room-101" && ev.Check == authz.ID && ev.Status == report.RouteTested {
+			foundLedger = true
+		}
+	}
+	if !foundLedger {
+		t.Errorf("missing guessed route in LedgerEvents: %+v", s.LedgerEvents())
+	}
+
+	// Deployed mode must NOT invoke IDGuessCheck.
+	dep := basketInputs(t)
+	dep.Mode = target.Deployed
+	guessCalls = 0
+	sDep := newScan(t, dep, Deps{
+		AuthzCheck:   authzFake(authz.Result{ATried: 1, BTested: true, CTested: true}, 4, nil, &authzCalls),
+		IDGuessCheck: guessFake,
+	}, authz.ID)
+	oDep := run(t, sDep)
+	if guessCalls != 0 {
+		t.Fatalf("deployed mode called IDGuessCheck %d times", guessCalls)
+	}
+	if pDep := oDep.get(t, authz.ID); strings.Contains(pDep.Result(), "guessed neighbor") {
+		t.Errorf("deployed mode summary mentioned ID guessing: %q", pDep.Result())
+	}
+}

@@ -29,7 +29,7 @@ const ChangeTestData = "change test data"
 
 var authzCheck = &Check{
 	ID: authz.ID, Name: authz.Name, Family: authz.Family, Watch: WholeRun,
-	NotTested: "Access control: whether every request checks that this user may access this record. The access-control check (URL scans with --har) replays only the GET and HEAD requests of a browser recording made as one test account, plus OpenAPI routes without path parameters, as a second account and with no login; it reports an answer only when the second account gets exactly the first account's answer while a request with no login is refused, or when a request with no login gets the first account's answer with its login name in it, or a JSON answer with a field named like a password, hash, secret, key or token that holds a value. It does not test pages the recording did not reach, other IDs than the recorded ones, changes (POST, PUT, PATCH, DELETE), answers that differ on every request, secrets given only to logged-in accounts, or data readable with no login that neither names the first account nor has a field named like a secret. Without --har, access control is not tested.",
+	NotTested: "Access control: whether every request checks that this user may access this record. The access-control check (URL scans with --har) replays only the GET and HEAD requests of a browser recording made as one test account, plus OpenAPI routes without path parameters, as a second account and with no login; it reports an answer only when the second account gets exactly the first account's answer while a request with no login is refused, or when a request with no login gets the first account's answer with its login name in it, or a JSON answer with a field named like a password, hash, secret, key or token that holds a value. It does not test pages the recording did not reach, other IDs beyond the capped neighbor-ID guesses tried on local targets, changes (POST, PUT, PATCH, DELETE), answers that differ on every request, secrets given only to logged-in accounts, or data readable with no login that neither names the first account nor has a field named like a secret. Without --har, access control is not tested.",
 	unavailable: func(_ context.Context, s *Scan) (report.Unavailable, bool) {
 		switch {
 		case s.HARRequests == nil:
@@ -98,20 +98,39 @@ var authzCheck = &Check{
 		fmt.Fprintf(w, "%s: replaying %d request(s).\n", authz.ID, len(h.Requests))
 		cfg := s.config()
 		cfg.Local, cfg.ReadOnly, cfg.Watch = !s.deployed(), true, u
-		res, err := s.AuthzCheck(ctx, s.newSession(cfg), h.Requests, authz.Accounts{B: s.SessionB, C: s.SessionC}, s.Limits.Rate)
+		sess := s.newSession(cfg)
+		acc := authz.Accounts{B: s.SessionB, C: s.SessionC}
+		res, err := s.AuthzCheck(ctx, sess, h.Requests, acc, s.Limits.Rate)
 		if ctx.Err() != nil {
 			return nil, nil, ErrInterrupted
 		}
 		f.AddGaps(res.Gaps()...)
+		var idRes authz.IDGuessResult
+		var idErr error
+		if err == nil && !s.deployed() && s.IDGuessCheck != nil {
+			idRes, idErr = s.IDGuessCheck(ctx, sess, h.Requests, res, acc, s.HARUser, s.Limits.Rate, s.Mode)
+			if ctx.Err() != nil {
+				return nil, nil, ErrInterrupted
+			}
+			f.AddGaps(idRes.AllGaps()...)
+			s.idGuesses = idRes.Replays
+			if idRes.CWorks() {
+				res.CWorkedElsewhere = true
+			}
+		}
 		var fs []findings.Finding
 		// A block ends the replay early; end reports it and drops what was
 		// read from the block page (ADR 0071).
 		if err != nil && !egress.IsBlocked(err) {
 			f.Fail("", err.Error())
+		} else if idErr != nil && !egress.IsBlocked(idErr) {
+			f.Fail("", idErr.Error())
 		} else {
 			fs = authz.Findings(s.Target.Origin(), res, s.HARUser)
-			f.SetResult(res.Summary(h, s.HARUser, authz.Count(res, s.HARUser)))
+			fs = append(fs, authz.IDGuessFindings(s.Target.Origin(), idRes, s.HARUser)...)
+			f.SetResult(authz.SummaryWithIDGuesses(res, h, s.HARUser, authz.Count(res, s.HARUser), idRes))
 			authz.RecordCandidates(f, s.Target.Origin(), res, s.HARUser)
+			authz.RecordIDGuessCandidates(f, s.Target.Origin(), idRes, s.HARUser)
 			f.Ran(len(fs))
 		}
 		return f, s.end(ctx, u, f, fs), nil

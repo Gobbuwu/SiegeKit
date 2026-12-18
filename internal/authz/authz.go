@@ -504,9 +504,10 @@ type Result struct {
 	// Rate429 counts answers with status 429 (rate limited): they say
 	// nothing about access, so a route answered 429 for C or B is not
 	// compared, and the summary says coverage may be incomplete (ADR 0052).
-	Rate429 int
-	BTested bool
-	CTested bool
+	Rate429          int
+	BTested          bool
+	CTested          bool
+	CWorkedElsewhere bool
 	// TooLarge holds the path, with no query, of each request an answer
 	// to was over MaxAnswer, so not read or compared (ADR 0087).
 	TooLarge []string
@@ -840,6 +841,9 @@ func (r Replay) BOnly(cWorks bool) bool {
 func (r Result) CWorks() bool {
 	if !r.CTested {
 		return false
+	}
+	if r.CWorkedElsewhere {
+		return true
 	}
 	for _, rp := range r.Replays {
 		if rp.CTested && seenLoggedIn(rp.C, rp.None) {

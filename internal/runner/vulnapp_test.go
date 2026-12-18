@@ -513,6 +513,30 @@ render();
 			ddpOut(fmt.Sprintf(`{"msg":"result","id":%q,"error":{"error":"method-not-found"}}`, in.ID))
 		}
 	})
+	// Predictable-ID rooms (DoD 1.19, ADR 0110), unlinked from HTML so crawlers
+	// do not reach them: room-102 is a private room shared by alice and bob
+	// (carol gets 403), while neighbor room-101 requires a login but omits its
+	// membership check so outsider carol reads it by guessing room-101.
+	mux.HandleFunc("GET /api/rooms/{id}", func(w http.ResponseWriter, r *http.Request) {
+		who := vulnAccounts[r.Header.Get("Authorization")]
+		if who == "" {
+			http.Error(w, "log in first", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.PathValue("id") {
+		case "room-102":
+			if who != "alice@shop.test" && who != "bob@shop.test" {
+				http.Error(w, "not a member", http.StatusForbidden)
+				return
+			}
+			fmt.Fprint(w, `{"id":"room-102","name":"team-ab","messages":["daily standup"]}`)
+		case "room-101":
+			fmt.Fprint(w, `{"id":"room-101","name":"ops-private","messages":["rotate launch key"]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
 	mux.HandleFunc("GET /account/profile", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"email":"alice@shop.test","address":"1 Main St"}`)
@@ -795,4 +819,10 @@ var vulnAppOutsiderPOSTReadIssues = map[string]string{
 	"b-only-read /api/teams/rpc":                           "account B reads team 3 roster via JSON-RPC getTeamRoster while C is refused inside 200",
 	"cross-account-read /api/v1/method.call/loadRoomNotes": "account C reads team 3 notes via DDP loadRoomNotes",
 	"b-only-read /api/v1/method.call/loadHistory":          "account B reads team 3 history via DDP loadHistory while C is refused inside 200",
+}
+
+// vulnAppOutsiderIDGuessIssues are the neighbor-ID guessing findings expected
+// on vulnApp when only room-102 is recorded (DoD 1.19, ADR 0110).
+var vulnAppOutsiderIDGuessIssues = map[string]string{
+	"cross-account-read /api/rooms/room-101": "account C enumerates unrecorded predictable neighbor room-101 from recorded room-102",
 }

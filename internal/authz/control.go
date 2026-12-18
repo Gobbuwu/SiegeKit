@@ -494,3 +494,103 @@ func (o requestObservation) basis() basis {
 func (o requestObservation) controlUsable() bool {
 	return clearAnswer(o.control) && o.basis().holdsData(o.first)
 }
+
+// rePrefixedID matches a separator-prefixed sequential identifier such as
+// "room-102" or "room_007" (1-9 trailing digits). Requiring '-' or '_' avoids
+// matching version or route names such as "v1", "login2", or "oauth2".
+var rePrefixedID = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9-]{0,23}[-_])(\d{1,9})$`)
+
+// controlGuessSwap is p with every reID and every separator-prefixed
+// sequential ID (rePrefixedID, excluding UUIDs and 16+ hex strings) swapped
+// for a non-existent control value of the same kind, preserving matrix
+// parameters (ADR 0110).
+func controlGuessSwap(p string) (string, [][2]string) {
+	ids := map[string]bool{}
+	mapIDs(p, func(_, v string) (string, bool) {
+		base, _, _ := strings.Cut(v, ";")
+		if reID.MatchString(base) || rePrefixedID.MatchString(base) {
+			ids[strings.ToLower(base)] = true
+		}
+		return "", false
+	})
+	if len(ids) == 0 {
+		return "", nil
+	}
+	var swaps [][2]string
+	to := map[string]string{}
+	taken := map[string]bool{}
+	cp := mapIDs(p, func(_, s string) (string, bool) {
+		base, _, _ := strings.Cut(s, ";")
+		isStd := reID.MatchString(base)
+		var pref []string
+		if !isStd {
+			pref = rePrefixedID.FindStringSubmatch(base)
+			if pref == nil {
+				return "", false
+			}
+		}
+		if t, ok := to[base]; ok {
+			return t, true
+		}
+		var t string
+		for k := 0; t == "" || ids[strings.ToLower(t)] || taken[t]; k++ {
+			switch {
+			case !isStd:
+				t = pref[1] + strconv.Itoa(987654321+k)
+			case len(base) == 36 && strings.Count(base, "-") == 4:
+				t = fmt.Sprintf("00000000-0000-4000-8000-%012x", 0xd0e5d+k)
+			case strings.Trim(base, "0123456789") == "":
+				t = strconv.Itoa(987654321 + k)
+			default:
+				t = strings.Repeat("f", len(base)-4) + fmt.Sprintf("%04x", 0xfffe-k)
+			}
+		}
+		to[base], taken[t] = t, true
+		swaps = append(swaps, [2]string{t, base})
+		return t, true
+	})
+	return cp, swaps
+}
+
+// guessObservation holds A's read, the control read, and A's second read for
+// an ID-guessing candidate path (ADR 0110).
+type guessObservation struct {
+	path                   string
+	swaps                  [][2]string
+	first, control, second Answer
+	noise                  noiseSet
+	noiseOK                bool
+}
+
+// observeGuess reads the non-existent control ID and A's second read for a
+// guessed path through send.
+func observeGuess(first Answer, path string, send func(path string) (Answer, error)) (guessObservation, error) {
+	o := guessObservation{path: path, first: first}
+	if !ok2xx(first) {
+		return o, nil
+	}
+	cPath, swaps := controlGuessSwap(path)
+	o.swaps = swaps
+	var err error
+	if cPath != "" {
+		if o.control, err = send(cPath); err != nil {
+			return o, err
+		}
+	}
+	if o.second, err = send(path); err != nil {
+		return o, err
+	}
+	o.noise, o.noiseOK = contentNoise(first, o.second)
+	return o, nil
+}
+
+func (o guessObservation) basis() basis {
+	if len(o.swaps) == 0 {
+		return basis{noise: o.noise, noID: true}
+	}
+	return basis{noise: o.noise, control: requestControlValues(o.swaps, o.control)}
+}
+
+func (o guessObservation) controlUsable() bool {
+	return clearAnswer(o.control) && o.basis().holdsData(o.first)
+}
