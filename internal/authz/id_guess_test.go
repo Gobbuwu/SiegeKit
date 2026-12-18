@@ -359,7 +359,15 @@ func TestCheckIDGuessesBoundaryMatrixAndSweptExclusion(t *testing.T) {
 		{Method: http.MethodGet, Path: "/api/harvestedTok123/items/42", Route: "/api/{token}/items/{id}"},
 		// 3. Encoded matrix parameters must remain raw/escaped (no raw '/' or spaces).
 		{Method: http.MethodGet, Path: "/api/rooms/room-102;x=%2F..%2Fadmin;a=b%20c"},
-	}, nil, nil, "")
+		// 4. Already-swept neighbor present in baseReplays must not be re-guessed.
+		{Method: http.MethodGet, Path: "/api/swept/room-102"},
+	}, []Replay{{
+		Request: Request{Method: http.MethodGet, Path: "/api/swept/room-101", Route: "/api/swept/{id}"},
+		A:       Answer{Status: 200, Body: []byte(`{"id":"room-101"}`)},
+		C:       Answer{Status: 403},
+		None:    Answer{Status: 401},
+		CTested: true,
+	}}, nil, "")
 	for _, c := range cands {
 		if strings.Contains(c.Path, "1000000000") || strings.Contains(c.Path, "1000000001") {
 			t.Errorf("9-digit boundary overflowed into 10-digit guess: %q", c.Path)
@@ -367,7 +375,10 @@ func TestCheckIDGuessesBoundaryMatrixAndSweptExclusion(t *testing.T) {
 		if strings.Contains(c.Path, "harvestedTok123") {
 			t.Errorf("swept route was guessed: %q", c.Path)
 		}
-		if strings.Contains(c.Path, "room-101") && c.Path != "/api/rooms/room-101;x=%2F..%2Fadmin;a=b%20c" {
+		if c.Path == "/api/swept/room-101" {
+			t.Errorf("already-tested swept URL in baseReplays was re-guessed: %q", c.Path)
+		}
+		if strings.Contains(c.Path, "room-101") && !strings.HasPrefix(c.Path, "/api/swept/") && c.Path != "/api/rooms/room-101;x=%2F..%2Fadmin;a=b%20c" {
 			t.Errorf("encoded matrix params were corrupted: %q", c.Path)
 		}
 	}

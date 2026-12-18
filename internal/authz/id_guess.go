@@ -304,9 +304,12 @@ func replaceGuessSlot(p string, sl guessSlot, newVal string) string {
 // idGuessCandidates builds deduplicated neighbor-ID guesses from recorded
 // GET/HEAD requests, skipping routes whose templates already leaked in base.
 func idGuessCandidates(reqs []Request, baseReplays []Replay, acc *Accounts, loginName string) []idGuessCandidate {
-	recorded := make(map[string]bool, len(reqs))
+	recorded := make(map[string]bool, len(reqs)+len(baseReplays))
 	for _, r := range reqs {
 		recorded[r.Method+" "+r.Path] = true
+	}
+	for _, rp := range baseReplays {
+		recorded[rp.Method+" "+rp.Path] = true
 	}
 	hasC := acc != nil && len(acc.C) > 0
 
