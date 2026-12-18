@@ -285,7 +285,7 @@ jobs:
               "--replay-writes",
               "--har", "alice.har",
               "--har-user", "alice",
-              "--out", os.environ["OUTDIR"],
+              "--report-dir", os.environ["OUTDIR"],
               "http://127.0.0.1:3100/",
           ]
           p = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, close_fds=True)
