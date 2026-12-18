@@ -77,6 +77,10 @@ jobs:
             -e MONGO_URL="mongodb://rc-mongo:27017/rocketchat?replicaSet=rs0" \
             -e MONGO_OPLOG_URL="mongodb://rc-mongo:27017/local?replicaSet=rs0" \
             -e OVERWRITE_SETTING_Show_Setup_Wizard=completed \
+            -e OVERWRITE_SETTING_Accounts_TwoFactorAuthentication_Enabled=false \
+            -e OVERWRITE_SETTING_Accounts_TwoFactorAuthentication_By_Email_Enabled=false \
+            -e OVERWRITE_SETTING_Accounts_TwoFactorAuthentication_Enforce_Password_Fallback=false \
+            -e OVERWRITE_SETTING_Accounts_RegistrationForm=Public \
             -e ADMIN_USERNAME=admin \
             -e ADMIN_PASS='AdminPass123!' \
             -e ADMIN_EMAIL=admin@local.test \
@@ -100,151 +104,151 @@ jobs:
           cat /tmp/rc-info.json
           echo
 
-          # Login as admin (retry briefly while Meteor.startup finishes seeding admin;
-          # fall back to users.register if Rocket.Chat 8.9 requires first-user registration).
-          admin_login=""
-          for i in $(seq 1 20); do
-            resp=$(curl -sS -X POST http://127.0.0.1:3100/api/v1/login \
-              -H 'Content-Type: application/json' \
-              -d '{"user":"admin","password":"AdminPass123!"}' || true)
-            if jq -e '.status == "success" and .data.authToken' <<<"$resp" >/dev/null 2>&1; then
-              admin_login="$resp"
-              break
-            fi
-            if [ "$i" -eq 5 ]; then
-              echo "Admin login attempt $i failed ($resp); registering first user..."
-              curl -sS -X POST http://127.0.0.1:3100/api/v1/users.register \
-                -H 'Content-Type: application/json' \
-                -d '{"username":"admin","email":"admin@local.test","pass":"AdminPass123!","name":"Admin"}' || true
-              echo
-            fi
-            sleep 2
-          done
-          if [ -z "$admin_login" ]; then
-            echo "Failed to log in as admin"
-            "$ENGINE" logs rc-app | tail -n 80 || true
-            exit 1
-          fi
-          ADMIN_TOK=$(jq -r '.data.authToken' <<<"$admin_login")
-          ADMIN_UID=$(jq -r '.data.userId' <<<"$admin_login")
-
-          for u in alice bob carol; do
-            curl -fsS -X POST http://127.0.0.1:3100/api/v1/users.create \
-              -H 'Content-Type: application/json' \
-              -H "X-Auth-Token: $ADMIN_TOK" \
-              -H "X-User-Id: $ADMIN_UID" \
-              -d "{\"name\":\"$u\",\"email\":\"$u@local.test\",\"password\":\"UserPass123!\",\"username\":\"$u\",\"verified\":true}" >/dev/null
-          done
-
-          login_user() {
-            curl -fsS -X POST http://127.0.0.1:3100/api/v1/login \
-              -H 'Content-Type: application/json' \
-              -d "{\"user\":\"$1\",\"password\":\"UserPass123!\"}"
-          }
-          a_json=$(login_user alice)
-          b_json=$(login_user bob)
-          c_json=$(login_user carol)
-          ALICE_TOK=$(jq -r '.data.authToken' <<<"$a_json")
-          ALICE_UID=$(jq -r '.data.userId' <<<"$a_json")
-          BOB_TOK=$(jq -r '.data.authToken' <<<"$b_json")
-          BOB_UID=$(jq -r '.data.userId' <<<"$b_json")
-          CAROL_TOK=$(jq -r '.data.authToken' <<<"$c_json")
-          CAROL_UID=$(jq -r '.data.userId' <<<"$c_json")
-
-          # Create private group priv-ab (alice + bob; carol is outside).
-          # Ensure random room ID has both letter and digit (isID) for deterministic control swap.
-          ROOM_NAME="priv-ab"
-          ROOM_ID=""
-          for attempt in 1 2 3 4 5; do
-            cand="priv-ab"
-            if [ "$attempt" -gt 1 ]; then cand="priv-ab-${attempt}"; fi
-            grp=$(curl -fsS -X POST http://127.0.0.1:3100/api/v1/groups.create \
-              -H 'Content-Type: application/json' \
-              -H "X-Auth-Token: $ALICE_TOK" \
-              -H "X-User-Id: $ALICE_UID" \
-              -d "{\"name\":\"$cand\",\"members\":[\"bob\"]}")
-            rid=$(jq -r '.group._id' <<<"$grp")
-            if [[ "$rid" =~ [0-9] && "$rid" =~ [A-Za-z] ]]; then
-              ROOM_NAME="$cand"
-              ROOM_ID="$rid"
-              break
-            fi
-          done
-          if [ -z "$ROOM_ID" ]; then
-            echo "Failed to get alphanumeric room ID"
-            exit 1
-          fi
-          echo "Private room: name=$ROOM_NAME id=$ROOM_ID"
-
-          # Post a message into the private group (fall back to Mongo insert if offline 8.9.1 blocks chat.postMessage, per ADR 0052).
-          post_resp=$(curl -sS -X POST http://127.0.0.1:3100/api/v1/chat.postMessage \
-            -H 'Content-Type: application/json' \
-            -H "X-Auth-Token: $ALICE_TOK" \
-            -H "X-User-Id: $ALICE_UID" \
-            -d "{\"roomId\":\"$ROOM_ID\",\"text\":\"private launch plan from alice\"}" || true)
-          if ! jq -e '.success == true' <<<"$post_resp" >/dev/null 2>&1; then
-            echo "chat.postMessage refused (expected offline 8.9.1): $post_resp"
-            "$ENGINE" exec rc-mongo mongosh --quiet rocketchat --eval "
-              db.rocketchat_message.insertOne({
-                _id: 'msgPrivAB00000001',
-                rid: '$ROOM_ID',
-                msg: 'private launch plan from alice',
-                ts: new Date(),
-                u: { _id: '$ALICE_UID', username: 'alice', name: 'alice' },
-                _updatedAt: new Date()
-              });
-              db.rocketchat_room.updateOne({ _id: '$ROOM_ID' }, { \$set: { msgs: 1 } });
-            "
-          fi
-
-          # Record alice's 3 real DDP POST method calls and inspect carol's direct wire responses.
-          export ALICE_TOK ALICE_UID BOB_TOK BOB_UID CAROL_TOK CAROL_UID ROOM_ID ROOM_NAME
+          # Provision alice, bob, carol, create private group priv-ab (alice + bob; carol outside),
+          # seed a private message, record alice's 3 real DDP POST method calls into alice.har,
+          # and write /tmp/rc-vars.sh with tokens/IDs.
           python3 - <<'PY'
-          import json, os, urllib.request, urllib.error
+          import hashlib, json, os, re, shlex, subprocess, sys, time, urllib.error, urllib.request
 
           base = "http://127.0.0.1:3100"
-          rid = os.environ["ROOM_ID"]
-          rname = os.environ["ROOM_NAME"]
-          calls = [
-              ("loadHistory", "3", [rid, None, 50, {"$date": 1893456000000}]),
-              ("getRoomByTypeAndName", "4", ["p", rname]),
-              ("getRoomRoles", "5", [rid]),
-          ]
+          engine = os.environ["ENGINE"]
 
-          def send(method, cid, params, tok, uid):
-              inner = json.dumps({"msg": "method", "id": cid, "method": method, "params": params})
-              body = json.dumps({"message": inner}).encode()
-              headers = {"Content-Type": "application/json"}
-              if tok:
-                  headers["X-Auth-Token"] = tok
-                  headers["X-User-Id"] = uid
-              req = urllib.request.Request(f"{base}/api/v1/method.call/{method}", data=body, headers=headers, method="POST")
+          def api(method, path, payload=None, headers=None):
+              hdrs = {"Content-Type": "application/json"}
+              if headers:
+                  hdrs.update(headers)
+              data = json.dumps(payload).encode() if payload is not None else None
+              req = urllib.request.Request(f"{base}{path}", data=data, headers=hdrs, method=method)
               try:
-                  with urllib.request.urlopen(req) as resp:
-                      return resp.status, body.decode(), resp.read().decode()
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      body = resp.read().decode("utf-8", "replace")
+                      return resp.status, body
               except urllib.error.HTTPError as e:
-                  return e.code, body.decode(), e.read().decode()
+                  body = e.read().decode("utf-8", "replace")
+                  return e.code, body
 
+          def must_json(step, st, body):
+              if st < 200 or st >= 300:
+                  print(f"ERROR {step}: HTTP {st}: {body}", file=sys.stderr)
+                  sys.exit(1)
+              return json.loads(body)
+
+          # 1. Login as admin (or register first user if needed).
+          admin_tok = admin_uid = ""
+          for i in range(1, 21):
+              st, body = api("POST", "/api/v1/login", {"user": "admin", "password": "AdminPass123!"})
+              if st == 200:
+                  d = json.loads(body)
+                  if d.get("status") == "success" and d.get("data", {}).get("authToken"):
+                      admin_tok = d["data"]["authToken"]
+                      admin_uid = d["data"]["userId"]
+                      print(f"admin logged in on attempt {i}")
+                      break
+              if i == 5:
+                  st_r, body_r = api("POST", "/api/v1/users.register", {
+                      "username": "admin", "email": "admin@local.test", "pass": "AdminPass123!", "name": "Admin",
+                  })
+                  print(f"admin users.register fallback: HTTP {st_r} {body_r[:200]}")
+              time.sleep(2)
+          if not admin_tok:
+              print("ERROR: failed to log in as admin", file=sys.stderr)
+              sys.exit(1)
+
+          admin_hdrs = {
+              "X-Auth-Token": admin_tok,
+              "X-User-Id": admin_uid,
+              "x-2fa-method": "password",
+              "x-2fa-code": hashlib.sha256(b"AdminPass123!").hexdigest(),
+          }
+
+          # 2. Provision alice, bob, carol via users.register (falling back to admin users.create with 2FA header).
+          for u in ("alice", "bob", "carol"):
+              st, body = api("POST", "/api/v1/users.register", {
+                  "username": u, "email": f"{u}@local.test", "pass": "UserPass123!", "name": u,
+              })
+              print(f"users.register({u}): HTTP {st} {body[:160]}")
+              if st != 200:
+                  st2, body2 = api("POST", "/api/v1/users.create", {
+                      "name": u, "email": f"{u}@local.test", "password": "UserPass123!",
+                      "username": u, "verified": True, "requirePasswordChange": False, "sendWelcomeEmail": False,
+                  }, headers=admin_hdrs)
+                  print(f"users.create({u}): HTTP {st2} {body2[:200]}")
+                  must_json(f"users.create({u})", st2, body2)
+
+          # 3. Login alice, bob, carol.
+          creds = {}
+          for u in ("alice", "bob", "carol"):
+              st, body = api("POST", "/api/v1/login", {"user": u, "password": "UserPass123!"})
+              d = must_json(f"login({u})", st, body)
+              creds[u] = (d["data"]["authToken"], d["data"]["userId"])
+              print(f"logged in {u}: userId={creds[u][1]}")
+
+          alice_hdrs = {"X-Auth-Token": creds["alice"][0], "X-User-Id": creds["alice"][1]}
+          carol_hdrs = {"X-Auth-Token": creds["carol"][0], "X-User-Id": creds["carol"][1]}
+
+          # 4. Create private group priv-ab (alice + bob; carol is outside).
+          room_name, room_id = "", ""
+          for attempt in range(1, 6):
+              cand = "priv-ab" if attempt == 1 else f"priv-ab-{attempt}"
+              st, body = api("POST", "/api/v1/groups.create", {"name": cand, "members": ["bob"]}, headers=alice_hdrs)
+              d = must_json(f"groups.create({cand})", st, body)
+              rid = d["group"]["_id"]
+              if re.search(r"[0-9]", rid) and re.search(r"[A-Za-z]", rid):
+                  room_name, room_id = cand, rid
+                  break
+          if not room_id:
+              print("ERROR: failed to obtain alphanumeric room ID", file=sys.stderr)
+              sys.exit(1)
+          print(f"Private room: name={room_name} id={room_id}")
+
+          # 5. Post a message into priv-ab (fall back to Mongo insert if offline 8.9.1 refuses chat.postMessage, per ADR 0052).
+          st, body = api("POST", "/api/v1/chat.postMessage", {"roomId": room_id, "text": "private launch plan from alice"}, headers=alice_hdrs)
+          ok_post = False
+          if st == 200:
+              try:
+                  ok_post = json.loads(body).get("success") is True
+              except Exception:
+                  ok_post = False
+          if not ok_post:
+              print(f"chat.postMessage refused (expected offline 8.9.1): HTTP {st} {body[:200]}")
+              js = (
+                  f"db.rocketchat_message.insertOne({{"
+                  f"_id:'msgPrivAB00000001',rid:{json.dumps(room_id)},msg:'private launch plan from alice',"
+                  f"ts:new Date(),u:{{_id:{json.dumps(creds['alice'][1])},username:'alice',name:'alice'}},"
+                  f"_updatedAt:new Date()}});"
+                  f"db.rocketchat_room.updateOne({{_id:{json.dumps(room_id)}}},{{$set:{{msgs:1}}}});"
+              )
+              subprocess.run([engine, "exec", "rc-mongo", "mongosh", "--quiet", "rocketchat", "--eval", js], check=True)
+
+          # 6. Record alice's 3 real DDP POST method calls and inspect carol's and no-login wire responses.
+          calls = [
+              ("loadHistory", "3", [room_id, None, 50, {"$date": 1893456000000}]),
+              ("getRoomByTypeAndName", "4", ["p", room_name]),
+              ("getRoomRoles", "5", [room_id]),
+          ]
           entries = []
           for method, cid, params in calls:
-              st_a, req_body, resp_a = send(method, cid, params, os.environ["ALICE_TOK"], os.environ["ALICE_UID"])
-              st_c, _, resp_c = send(method, cid, params, os.environ["CAROL_TOK"], os.environ["CAROL_UID"])
-              st_n, _, resp_n = send(method, cid, params, "", "")
+              inner = json.dumps({"msg": "method", "id": cid, "method": method, "params": params})
+              req_obj = {"message": inner}
+              req_str = json.dumps(req_obj)
+              st_a, resp_a = api("POST", f"/api/v1/method.call/{method}", req_obj, headers=alice_hdrs)
+              st_c, resp_c = api("POST", f"/api/v1/method.call/{method}", req_obj, headers=carol_hdrs)
+              st_n, resp_n = api("POST", f"/api/v1/method.call/{method}", req_obj, headers=None)
               print(f"=== {method} ===")
-              print(f"  alice  ({st_a}): {resp_a[:240]}")
-              print(f"  carol  ({st_c}): {resp_c[:240]}")
-              print(f"  nologin({st_n}): {resp_n[:240]}")
-              assert st_a == 200, f"alice failed on {method}: {st_a} {resp_a}"
+              print(f"  alice  ({st_a}): {resp_a[:260]}")
+              print(f"  carol  ({st_c}): {resp_c[:260]}")
+              print(f"  nologin({st_n}): {resp_n[:260]}")
+              must_json(f"alice {method}", st_a, resp_a)
               entries.append({
                   "request": {
                       "method": "POST",
                       "url": f"{base}/api/v1/method.call/{method}",
                       "headers": [
                           {"name": "Content-Type", "value": "application/json"},
-                          {"name": "X-Auth-Token", "value": os.environ["ALICE_TOK"]},
-                          {"name": "X-User-Id", "value": os.environ["ALICE_UID"]},
+                          {"name": "X-Auth-Token", "value": creds["alice"][0]},
+                          {"name": "X-User-Id", "value": creds["alice"][1]},
                       ],
-                      "postData": {"mimeType": "application/json", "text": req_body},
+                      "postData": {"mimeType": "application/json", "text": req_str},
                   },
                   "response": {
                       "status": st_a,
@@ -254,7 +258,20 @@ jobs:
 
           with open("alice.har", "w") as f:
               json.dump({"log": {"entries": entries}}, f)
+
+          with open("/tmp/rc-vars.sh", "w") as f:
+              for k, v in [
+                  ("BOB_TOK", creds["bob"][0]),
+                  ("BOB_UID", creds["bob"][1]),
+                  ("CAROL_TOK", creds["carol"][0]),
+                  ("CAROL_UID", creds["carol"][1]),
+                  ("ROOM_ID", room_id),
+                  ("ROOM_NAME", room_name),
+              ]:
+                  f.write(f"export {k}={shlex.quote(v)}\n")
           PY
+
+          source /tmp/rc-vars.sh
 
           run_siegekit_pty() {
             local outdir="$1"
