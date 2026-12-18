@@ -543,11 +543,26 @@ func mapGraphQLURL(path string, f func(noun, v string) (string, bool)) (mappedPa
 	return pathPart + "?" + strings.Join(vals, "&"), true
 }
 
-// mapBodyIDs visits object-ID places in a DDP, JSON-RPC, or GraphQL POST
-// body (never touching envelope call IDs) and returns the re-encoded body
-// when f replaced at least one value.
+// mapBodyIDs visits object-ID places in a DDP, SockJS DDP, Socket.IO,
+// JSON-RPC, WS action JSON, or GraphQL payload (never touching envelope call
+// IDs) and returns the re-encoded payload when f replaced at least one value.
 func mapBodyIDs(body []byte, f func(noun, v string) (string, bool)) ([]byte, bool) {
 	if len(body) == 0 {
+		return nil, false
+	}
+	if pktType, prefix, _, payload, ok := parseSocketIOPacket(body); ok && pktType == '2' && len(payload) > 1 {
+		args := payload[1:]
+		if !mapRPCParams(args, f) {
+			return nil, false
+		}
+		return encodeSocketIOPacket(prefix, payload)
+	}
+	if inner, sockJS, ok := wsDDPInner(body); ok {
+		if msg, _ := inner["msg"].(string); msg == "method" {
+			if name, _ := inner["method"].(string); name != "" && mapRPCParams(inner["params"], f) {
+				return encodeWSDDP(inner, sockJS)
+			}
+		}
 		return nil, false
 	}
 	var outer map[string]any
@@ -574,6 +589,24 @@ func mapBodyIDs(body []byte, f func(noun, v string) (string, bool)) ([]byte, boo
 		if _, isJSONRPC := jsonRPCMethod(outer); isJSONRPC {
 			if !mapRPCParams(outer["params"], f) {
 				return nil, false
+			}
+			out, err := json.Marshal(outer)
+			return out, err == nil
+		}
+		if _, isAction := actionJSONMethod(outer); isAction {
+			sub := map[string]any{}
+			for k, v := range outer {
+				switch strings.ToLower(k) {
+				case "id", "reqid", "requestid", "correlationid", "action", "type", "event", "op", "command", "method", "jsonrpc", "msg":
+					continue
+				}
+				sub[k] = v
+			}
+			if !mapRPCParams(sub, f) {
+				return nil, false
+			}
+			for k, v := range sub {
+				outer[k] = v
 			}
 			out, err := json.Marshal(outer)
 			return out, err == nil
@@ -616,8 +649,17 @@ func mapBodyIDs(body []byte, f func(noun, v string) (string, bool)) ([]byte, boo
 	return out, err == nil
 }
 
+func isSocketIOQuery(p string) bool {
+	_, rawQ, hasQ := strings.Cut(p, "?")
+	if !hasQ || rawQ == "" {
+		return false
+	}
+	q, err := url.ParseQuery(rawQ)
+	return err == nil && q.Get("EIO") != "" && q.Get("transport") != ""
+}
+
 // hasRequestID reports whether path or an RPC/GraphQL request body holds an
-// object ID (ADR 0109, ADR 0112).
+// object ID (ADR 0109, ADR 0112, ADR 0113).
 func hasRequestID(path string, body []byte) bool {
 	found := false
 	if _, isGQL := mapGraphQLURL(path, func(_, _ string) (string, bool) {
@@ -629,6 +671,11 @@ func hasRequestID(path string, body []byte) bool {
 			return true
 		}
 		if found {
+			return true
+		}
+	} else if isSocketIOQuery(path) {
+		pathOnly, _, _ := strings.Cut(path, "?")
+		if hasID(pathOnly) {
 			return true
 		}
 	} else if hasID(path) {
@@ -644,14 +691,15 @@ func hasRequestID(path string, body []byte) bool {
 // controlRequestSwap swaps every object ID in path and in an RPC or GraphQL
 // body for a deterministic non-existent value of the same shape, returning
 // the control path, control body, and [swapped, original] pairs (ADR 0109,
-// ADR 0112).
+// ADR 0112, ADR 0113).
 func controlRequestSwap(path string, body []byte) (cPath string, cBody []byte, swaps [][2]string, ok bool) {
 	ids := map[string]bool{}
 	_, isGQLPath := mapGraphQLURL(path, func(_, v string) (string, bool) {
 		ids[strings.ToLower(v)] = true
 		return "", false
 	})
-	if isGQLPath {
+	isSIOPath := !isGQLPath && isSocketIOQuery(path)
+	if isGQLPath || isSIOPath {
 		pathOnly, _, _ := strings.Cut(path, "?")
 		mapIDs(pathOnly, func(_, v string) (string, bool) {
 			if reID.MatchString(v) {
@@ -696,7 +744,8 @@ func controlRequestSwap(path string, body []byte) (cPath string, cBody []byte, s
 		swaps = append(swaps, [2]string{t, s})
 		return t
 	}
-	if isGQLPath {
+	switch {
+	case isGQLPath:
 		pathOnly, _, _ := strings.Cut(path, "?")
 		cPathOnly := mapIDs(pathOnly, func(_, s string) (string, bool) {
 			if !reID.MatchString(s) {
@@ -709,7 +758,16 @@ func controlRequestSwap(path string, body []byte) (cPath string, cBody []byte, s
 		})
 		_, swappedQ, _ := strings.Cut(swappedURL, "?")
 		cPath = cPathOnly + "?" + swappedQ
-	} else {
+	case isSIOPath:
+		pathOnly, rawQ, _ := strings.Cut(path, "?")
+		cPathOnly := mapIDs(pathOnly, func(_, s string) (string, bool) {
+			if !reID.MatchString(s) {
+				return "", false
+			}
+			return swapVal(s), true
+		})
+		cPath = cPathOnly + "?" + rawQ
+	default:
 		cPath = mapIDs(path, func(_, s string) (string, bool) {
 			if !reID.MatchString(s) {
 				return "", false

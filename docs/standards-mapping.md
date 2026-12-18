@@ -21,7 +21,7 @@ How SiegeKit's planned checks map to four widely used lists. "Auto" means a plan
 
 | Item | Coverage | How |
 | --- | --- | --- |
-| API1 Broken Object Level Authorization | Partial | `access-control`, recorded requests replayed as a second account (ADR 0035); `access-control-write`, recorded writes, local targets (ADR 0049); `graphql`, recorded HAR GraphQL `query` operations replayed as C/B/no-login on local targets (ADR 0112) |
+| API1 Broken Object Level Authorization | Partial | `access-control`, recorded requests replayed as a second account (ADR 0035); `access-control-write`, recorded writes, local targets (ADR 0049); `graphql`, recorded HAR GraphQL `query` operations replayed as C/B/no-login on local targets (ADR 0112); `websocket`, recorded HAR `_webSocketMessages` read calls (DDP, Socket.IO, JSON-RPC) replayed on local targets (ADR 0113) |
 | API2 Broken Authentication | Partial | `access-control` and `access-control-write` with no login (ADR 0035, 0049), login throttling (ADR 0030), spraying and code limits (ADR 0055) |
 | API3 Broken Object Property Level Authorization | Partial | Differential test compares returned fields; mass-assignment remains manual |
 | API4 Unrestricted Resource Consumption | Partial | `rate-limit`: capped burst to one URL the user names, local targets (GET or POST, up to 50) and `--deployed` targets (GET only, up to 20; ADR 0011, 0036, 0108); `graphql`: bounded 20-alias and 10-array batching checks on local targets (ADR 0112); no load testing by design |
@@ -37,7 +37,7 @@ How SiegeKit's planned checks map to four widely used lists. "Auto" means a plan
 | CWEs | Coverage | How |
 | --- | --- | --- |
 | 79 XSS, 89 SQL injection, 78/77 command injection, 94 code injection, 22 path traversal, 918 SSRF, 502 deserialization, 20 input validation | Auto | SAST (Opengrep, Bandit, gosec) and DAST (ZAP, Nuclei) |
-| 352 CSRF | Auto | ZAP |
+| 352 CSRF | Auto | ZAP; `websocket` (`websocket-cross-origin`, `CWE-1385` Cross-Site WebSocket Hijacking on `Origin` validation, ADR 0113) |
 | 434 Unrestricted file upload | Partial | Opengrep rules; ZAP upload checks where forms are found |
 | 862, 863, 284, 639, 841 authorization; 306 missing authentication | Partial | Authorization differential test, unauthenticated route check, and multi-step workflow step-skip check (ADR 0011, ADR 0111); `backend-live` for Supabase tables and Realtime Database paths (ADR 0037); `storage-write` for storage buckets anyone can upload to (ADR 0058) |
 | 200 Sensitive information exposure | Auto | Secrets scanning in code and git history (M1) and served content (M2); `graphql` open `__schema` introspection (M2, ADR 0112); container images not scheduled; ZAP |

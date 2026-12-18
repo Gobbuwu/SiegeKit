@@ -42,6 +42,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/target"
 	"github.com/Gobbuwu/SiegeKit/internal/urlcheck"
 	"github.com/Gobbuwu/SiegeKit/internal/verify"
+	"github.com/Gobbuwu/SiegeKit/internal/websocket"
 	"github.com/Gobbuwu/SiegeKit/plugins"
 )
 
@@ -118,6 +119,7 @@ type urlScan struct {
 	mailCatcher     string                       // --mail-catcher (ADR 0056)
 	setupPath       string                       // --setup-path (issue #132, ADR 0105)
 	graphQLURL      string                       // --graphql-url (DoD 1.13, ADR 0112)
+	wsURL           string                       // --ws-url (DoD 1.14, ADR 0113)
 	backendURL      string                       // --backend-url (ADR 0037)
 	storageURL      string                       // --storage-url (ADR 0058)
 	source          string                       // --source: the app's repository (ADR 0037)
@@ -127,6 +129,8 @@ type urlScan struct {
 	harRequests *authz.HAR
 	graphQLHAR  *authz.GraphQLHAR
 	graphQLPath string
+	wsHAR       *authz.WebSocketHAR
+	wsPath      string
 	sessionB    http.Header
 	sessionC    http.Header   // an account outside A's shared spaces (ADR 0051)
 	codeSession http.Header   // signed-in session for code-limit (issue #125, ADR 0105)
@@ -315,6 +319,12 @@ func scanURL(raw string, o urlScan, stdout, stderr io.Writer) int {
 			return refuse("%v", err)
 		}
 	}
+	// So is the WebSocket endpoint URL (DoD 1.14, ADR 0113).
+	if o.wsURL != "" {
+		if o.wsPath, err = websocket.ParseURL(o.wsURL, u); err != nil {
+			return refuse("%v", err)
+		}
+	}
 	// So are the backend URL and the repository (ADR 0037).
 	if o.backendURL != "" {
 		if o.backend, err = backend.Parse(o.backendURL); err != nil {
@@ -356,6 +366,9 @@ func scanURL(raw string, o urlScan, stdout, stderr io.Writer) int {
 			return refuse("--har: %v", err)
 		}
 		if o.graphQLHAR, err = authz.ParseGraphQLHAR(data, u); err != nil {
+			return refuse("--har: %v", err)
+		}
+		if o.wsHAR, err = authz.ParseWebSocketHAR(data, u); err != nil {
 			return refuse("--har: %v", err)
 		}
 		// A page given by its flags wins over the recorded one.
@@ -736,11 +749,12 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		Backend: o.backend, Storage: o.storage, SupabaseKey: o.supabaseKey, Source: o.source, Repo: o.repo, Code: o.code, CodeErr: o.codeErr,
 		HAR: o.har, HARUser: o.harUser, HARRequests: o.harRequests, SessionB: o.sessionB, SessionC: o.sessionC, ReplayWrites: o.replayWrites, PendingOpenAPI: pendingOpenAPI, Writes: o.writes,
 		GraphQLURL: o.graphQLPath, GraphQLHAR: o.graphQLHAR,
+		WebSocketURL: o.wsPath, WebSocketHAR: o.wsHAR,
 		Gitleaks: gitleaks,
 	}, urlcheck.Deps{
 		Resolver: resolver, LoginCheck: loginCheck, SprayCheck: sprayCheck, RateLimitCheck: rateLimitCheck, OpenCatcher: openCatcher,
 		Collect: servedCollect, SpecSend: specSend, Send: checkSend, BackendCheck: backendCheck, KeyCheck: keyCheck, StorageWrite: storageWrite,
-		AuthzCheck: authzCheck, IDGuessCheck: idGuessCheck, WriteCheck: writeCheck, POSTReadCheck: postReadCheck, FlowCheck: flowCheck, SetupCheck: setupCheck, GraphQLCheck: graphqlCheck, ConfirmStorage: o.confirmStorage,
+		AuthzCheck: authzCheck, IDGuessCheck: idGuessCheck, WriteCheck: writeCheck, POSTReadCheck: postReadCheck, FlowCheck: flowCheck, SetupCheck: setupCheck, GraphQLCheck: graphqlCheck, WebSocketCheck: websocketCheck, ConfirmStorage: o.confirmStorage,
 	}, ownSelected)
 	if id := urls.QuickSkipped(o.only); id != "" {
 		return fail(fmt.Errorf("--only names %s, which --profile %s does not run", id, o.profile))
@@ -955,7 +969,7 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	var recordedRequests []authz.RecordedRequest
 	var recordedGaps []report.Gap
 	if len(ids) > 0 || recordedPlanned {
-		usesAuthz := slices.Contains(ids, authz.ID) || slices.Contains(ids, authz.WriteID) || slices.Contains(ids, graphql.ID)
+		usesAuthz := slices.Contains(ids, authz.ID) || slices.Contains(ids, authz.WriteID) || slices.Contains(ids, graphql.ID) || slices.Contains(ids, websocket.ID)
 		usesHAR := recordedPlanned || usesAuthz
 		accounts := "account A (the HAR file's session)"
 		if len(ids) > 0 {
@@ -1210,6 +1224,9 @@ var setupCheck = setuppage.Check
 
 // graphqlCheck is graphql.Check; tests replace it.
 var graphqlCheck = graphql.Check
+
+// websocketCheck is websocket.Check; tests replace it.
+var websocketCheck = websocket.Check
 
 // readHAR reads the HAR file, refusing anything but a regular file of at
 // most authz.MaxHARSize bytes.

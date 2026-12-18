@@ -230,6 +230,9 @@ Flags:
                     the graphql check (GET __schema introspection with --deployed;
                     POST/GET introspection, bounded batching and HAR query replay
                     on local targets)
+  --ws-url URL      the WebSocket endpoint URL or path on the target's origin for
+                    the websocket check (GET upgrade CSWSH check with --deployed
+                    or locally; plus HAR _webSocketMessages replay on local targets)
   --mail-catcher URL
                     a local Mailpit (its web address, such as
                     http://127.0.0.1:8025/) that the app sends its mail
@@ -318,6 +321,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	mailCatcher := fl.String("mail-catcher", "", "")
 	setupPath := fl.String("setup-path", "", "")
 	graphQLURL := fl.String("graphql-url", "", "")
+	wsURL := fl.String("ws-url", "", "")
 	har := fl.String("har", "", "")
 	harUser := fl.String("har-user", "", "")
 	replayWrites := fl.Bool("replay-writes", false, "")
@@ -452,7 +456,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 			reportDir: *reportDir, noSave: *noSave, consent: consent{yes: *yes, none: *noInstall},
 			requireAll: *requireAll, requireComplete: *requireComplete, openAPI: *openAPI, profile: *profile, login: lf,
 			har: *har, harUser: *harUser, replayWrites: *replayWrites, zapBrowser: *zapBrowser, rateLimit: rl, pageFlags: pages,
-			mailCatcher: *mailCatcher, setupPath: *setupPath, graphQLURL: *graphQLURL, backendURL: *backendURL, storageURL: *storageURL, source: *source,
+			mailCatcher: *mailCatcher, setupPath: *setupPath, graphQLURL: *graphQLURL, wsURL: *wsURL, backendURL: *backendURL, storageURL: *storageURL, source: *source,
 		}, stdout, stderr)
 	}
 	egress, err := egressFrom(*caFile, *proxy)
@@ -460,8 +464,8 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "siegekit scan: %v\n", err)
 		return exitUsage
 	}
-	if *deployed || *authorizedHost != "" || *openAPI != "" || lf.url != "" || lf.page != "" || attemptsSet || *har != "" || *replayWrites || *zapBrowser || rl.url != "" || anyPage || *mailCatcher != "" || *setupPath != "" || *graphQLURL != "" || *backendURL != "" || *storageURL != "" || *source != "" {
-		fmt.Fprint(stderr, "siegekit scan: --deployed, --authorized-host, --openapi, --har, --replay-writes, --zap-browser, --graphql-url, --backend-url, --storage-url, --source, --setup-path, --mail-catcher, the --login flags, the --rate-limit flags and the --reset, --signup and --code flags only apply to URL targets\n")
+	if *deployed || *authorizedHost != "" || *openAPI != "" || lf.url != "" || lf.page != "" || attemptsSet || *har != "" || *replayWrites || *zapBrowser || rl.url != "" || anyPage || *mailCatcher != "" || *setupPath != "" || *graphQLURL != "" || *wsURL != "" || *backendURL != "" || *storageURL != "" || *source != "" {
+		fmt.Fprint(stderr, "siegekit scan: --deployed, --authorized-host, --openapi, --har, --replay-writes, --zap-browser, --graphql-url, --ws-url, --backend-url, --storage-url, --source, --setup-path, --mail-catcher, the --login flags, the --rate-limit flags and the --reset, --signup and --code flags only apply to URL targets\n")
 		return exitUsage
 	}
 	target, err := resolveDir(pos[0])

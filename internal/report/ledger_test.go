@@ -494,3 +494,63 @@ func TestFinishUnprovenAndMapGaps(t *testing.T) {
 		t.Fatalf("all dropped: comp=%q count=%d gaps=%+v", pd.Completeness(), pd.GapCount(), pd.Gaps())
 	}
 }
+
+func TestBuildLedgerWebSocketRoutes(t *testing.T) {
+	fin := NewFinish("websocket", "dast", "siegekit", "0.0.0-dev")
+	fin.Ran(2)
+	fin.Inconclusive(findings.NoControl, "/ws", "WS /ws (method loadNote) as account C: no control read", "fp-ws-inc")
+	fin.Refute(RefutedOtherData, "/ws", "WS /ws (method strictNote) as account C", "fp-ws-ref")
+	pr := fin.Done()
+
+	run := &Run{
+		Target:  "http://localhost:3000/",
+		Plugins: []PluginResult{pr},
+		Findings: []findings.Finding{
+			{
+				RuleID:   "websocket-cross-origin",
+				Severity: findings.High,
+				Verdict:  findings.Confirmed,
+				Location: findings.Location{URI: "http://localhost:3000/ws"},
+				Sources:  []findings.Source{{Plugin: "websocket", RuleID: "websocket-cross-origin"}},
+			},
+			{
+				RuleID:   "cross-account-read",
+				Severity: findings.High,
+				Verdict:  findings.Confirmed,
+				Location: findings.Location{URI: "http://localhost:3000/ws"},
+				Variant:  "method loadRoomNotes",
+				Sources:  []findings.Source{{Plugin: "websocket", RuleID: "cross-account-read"}},
+			},
+		},
+	}
+	events := []RouteEvent{
+		{Method: "GET", Path: "/ws", MatchPath: "/ws", Source: SourceHAR, Check: "websocket", Status: RouteTested},
+		{Method: "WS", Path: "/ws", Source: SourceHAR, Check: "websocket", Status: RouteTested},
+	}
+	l := BuildLedger(run, "http://localhost:3000/", events)
+	if len(l.Routes) != 2 {
+		t.Fatalf("routes = %+v, want 2 (GET /ws and WS /ws)", l.Routes)
+	}
+	for _, rt := range l.Routes {
+		if rt.Status != RouteFinding {
+			t.Errorf("route %s %s status = %q, want finding", rt.Method, rt.Path, rt.Status)
+		}
+		if rt.Method == "" {
+			t.Errorf("unexpected methodless route: %+v", rt)
+		}
+		if rt.Method == "WS" {
+			var hasInc, hasRef bool
+			for _, ck := range rt.Checks {
+				if ck.Status == RouteInconclusive {
+					hasInc = true
+				}
+				if ck.Status == RouteRefuted {
+					hasRef = true
+				}
+			}
+			if !hasInc || !hasRef {
+				t.Errorf("WS route missing inconclusive/refuted candidate: %+v", rt.Checks)
+			}
+		}
+	}
+}

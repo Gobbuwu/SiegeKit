@@ -151,6 +151,51 @@ func unwrapRPCAnswer(a Answer, kind string) (unwrapped Answer, envRefused bool) 
 				}
 			}
 		}
+	case rpcRawDDP:
+		if inner, _, ok := wsDDPInner(a.Body); ok {
+			if r, has := inner["result"]; has {
+				if b, err := json.Marshal(map[string]any{"data": r}); err == nil {
+					out.Body = b
+				}
+			}
+		}
+	case rpcSocketIO:
+		if _, _, _, payload, ok := parseSocketIOPacket(a.Body); ok && len(payload) > 0 {
+			var data any
+			switch {
+			case len(payload) == 2 && payload[0] == nil:
+				data = payload[1]
+			case len(payload) == 1:
+				data = payload[0]
+			default:
+				data = payload
+			}
+			if b, err := json.Marshal(map[string]any{"data": data}); err == nil {
+				out.Body = b
+			}
+		}
+	case rpcWSJSON:
+		var one map[string]any
+		if decodeJSONUseNumber(a.Body, &one) == nil {
+			for _, k := range []string{"result", "data", "payload"} {
+				if v, has := one[k]; has {
+					if b, err := json.Marshal(map[string]any{"data": v}); err == nil {
+						out.Body = b
+					}
+					return out, false
+				}
+			}
+			cleaned := map[string]any{}
+			for k, v := range one {
+				if strings.EqualFold(k, "id") || strings.EqualFold(k, "reqId") || strings.EqualFold(k, "requestId") {
+					continue
+				}
+				cleaned[k] = v
+			}
+			if b, err := json.Marshal(map[string]any{"data": cleaned}); err == nil {
+				out.Body = b
+			}
+		}
 	}
 	return out, false
 }
@@ -198,6 +243,11 @@ func postReadOpLabel(p POSTRead, pathOnly string) string {
 	return opLabel(pathOnly, "", p.MethodName)
 }
 
+type rpcTarget struct {
+	read  POSTRead
+	setup [][]byte
+}
+
 // CheckPOSTReads replays read-named POST method calls as A, C, B and with no
 // login on local targets only (ADR 0109, DoD 1.18).
 func CheckPOSTReads(ctx context.Context, sess *egress.Session, reqs []POSTRead, acc Accounts, rate float64, mode target.Mode) (POSTReadResult, error) {
@@ -211,8 +261,11 @@ func CheckPOSTReads(ctx context.Context, sess *egress.Session, reqs []POSTRead, 
 	if rate > 0 {
 		interval = time.Duration(float64(time.Second) / rate)
 	}
-	res := POSTReadResult{BTested: acc.B != nil, CTested: acc.C != nil}
-	do := func(method, p string, h http.Header, body []byte) (Answer, error) {
+	targets := make([]rpcTarget, len(reqs))
+	for i, r := range reqs {
+		targets[i] = rpcTarget{read: r}
+	}
+	return checkRPCReads(ctx, targets, acc, func(rt rpcTarget, method, p string, h http.Header, body []byte, res *POSTReadResult) (Answer, error) {
 		if method == "" {
 			method = http.MethodPost
 		}
@@ -239,7 +292,11 @@ func CheckPOSTReads(ctx context.Context, sess *egress.Session, reqs []POSTRead, 
 			return Answer{Status: a.Status, Err: errString(err)}, nil
 		}
 		return Answer{Status: a.Status, Body: a.Body}, nil
-	}
+	})
+}
+
+func checkRPCReads(ctx context.Context, targets []rpcTarget, acc Accounts, sendRPC func(rt rpcTarget, method, p string, h http.Header, body []byte, res *POSTReadResult) (Answer, error)) (POSTReadResult, error) {
+	res := POSTReadResult{BTested: acc.B != nil, CTested: acc.C != nil}
 	session := sessionNames(acc.B, acc.C)
 	as := func(none, s http.Header) http.Header {
 		h := none.Clone()
@@ -248,12 +305,13 @@ func CheckPOSTReads(ctx context.Context, sess *egress.Session, reqs []POSTRead, 
 		}
 		return h
 	}
-	for _, r := range reqs {
+	for _, rt := range targets {
+		r := rt.read
 		rp := POSTReadReplay{POSTRead: r}
 		rp.obs = requestObservation{path: r.Path, body: r.Body}
 		var err error
 		res.ATried++
-		if rp.A, err = do(r.Method, r.Path, r.Header, r.Body); err != nil {
+		if rp.A, err = sendRPC(rt, r.Method, r.Path, r.Header, r.Body, &res); err != nil {
 			return res, err
 		}
 		rp.uA, rp.aRefused = unwrapRPCAnswer(rp.A, r.RPCKind)
@@ -265,14 +323,14 @@ func CheckPOSTReads(ctx context.Context, sess *egress.Session, reqs []POSTRead, 
 		}
 		none := without(r.Header, session)
 		if acc.C != nil {
-			if rp.C, err = do(r.Method, r.Path, as(none, acc.C), r.Body); err != nil {
+			if rp.C, err = sendRPC(rt, r.Method, r.Path, as(none, acc.C), r.Body, &res); err != nil {
 				return res, err
 			}
 			rp.uC, rp.cRefused = unwrapRPCAnswer(rp.C, r.RPCKind)
 			rp.CTested = true
 		}
 		if acc.B != nil {
-			if rp.B, err = do(r.Method, r.Path, as(none, acc.B), r.Body); err != nil {
+			if rp.B, err = sendRPC(rt, r.Method, r.Path, as(none, acc.B), r.Body, &res); err != nil {
 				return res, err
 			}
 			rp.uB, rp.bRefused = unwrapRPCAnswer(rp.B, r.RPCKind)
@@ -281,7 +339,7 @@ func CheckPOSTReads(ctx context.Context, sess *egress.Session, reqs []POSTRead, 
 				res.BRefused++
 			}
 		}
-		if rp.None, err = do(r.Method, r.Path, none, r.Body); err != nil {
+		if rp.None, err = sendRPC(rt, r.Method, r.Path, none, r.Body, &res); err != nil {
 			return res, err
 		}
 		rp.uNone, rp.noneRefused = unwrapRPCAnswer(rp.None, r.RPCKind)
@@ -292,7 +350,7 @@ func CheckPOSTReads(ctx context.Context, sess *egress.Session, reqs []POSTRead, 
 			firstCall := true
 			hasCtrl := compared && hasRequestID(r.Path, r.Body)
 			o, err := observeRequest(rp.uA, r.Path, r.Body, compared, func(p string, body []byte) (Answer, error) {
-				raw, sendErr := do(r.Method, p, r.Header, body)
+				raw, sendErr := sendRPC(rt, r.Method, p, r.Header, body, &res)
 				if sendErr != nil {
 					return Answer{}, sendErr
 				}
@@ -566,7 +624,13 @@ func postReadFindings(origin string, res POSTReadResult, cWorks bool, loginName,
 		}
 		verdict, blocker, step := r.readVerdict()
 		callKind := "POST method call"
-		if r.RPCKind == rpcGraphQL {
+		switch {
+		case r.Method == "WS":
+			callKind = "WebSocket message"
+			if verdict == findings.CheckByHand {
+				step = "Send this WebSocket message as account A and as another account; check that the other account sees account A's own data, not an answer every account gets, such as default settings."
+			}
+		case r.RPCKind == rpcGraphQL:
 			callKind = "GraphQL query"
 			if verdict == findings.CheckByHand {
 				step = "Send this GraphQL query as account A and as another account; check that the other account sees account A's own data, not an answer every account gets, such as default settings."

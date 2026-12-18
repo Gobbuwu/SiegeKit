@@ -264,6 +264,10 @@ func BuildLedger(run *Run, targetOrigin string, events []RouteEvent) *Ledger {
 	}
 
 	resolveCheckRoute := func(checkID, p, detail string) *routeAccum {
+		if m := methodFromDetail(detail); m == "WS" {
+			acc, _ := ensure(m, p, defaultSourceForPlugin(checkID))
+			return acc
+		}
 		if rk, matched := matchMap[checkID+"\x00"+p]; matched {
 			if acc := routes[rk]; acc != nil {
 				return acc
@@ -308,14 +312,20 @@ func BuildLedger(run *Run, targetOrigin string, events []RouteEvent) *Ledger {
 			if v == "" {
 				v = f.Verdict
 			}
-			rk, matched := matchMap[src.Plugin+"\x00"+p]
 			var acc *routeAccum
-			if matched {
-				acc = routes[rk]
-			} else if existing := findSingleCheckRoute(routes, src.Plugin, p); existing != nil {
-				acc = existing
-			} else {
-				acc, _ = ensure("", p, defaultSourceForPlugin(src.Plugin))
+			if src.Plugin == "websocket" && src.RuleID != "websocket-cross-origin" {
+				if wsAcc := routes[routeKey{"WS", p}]; wsAcc != nil {
+					acc = wsAcc
+				}
+			}
+			if acc == nil {
+				if rk, matched := matchMap[src.Plugin+"\x00"+p]; matched {
+					acc = routes[rk]
+				} else if existing := findSingleCheckRoute(routes, src.Plugin, p); existing != nil {
+					acc = existing
+				} else {
+					acc, _ = ensure("", p, defaultSourceForPlugin(src.Plugin))
+				}
 			}
 			addCheck(acc, RouteCheckEntry{
 				Check:       src.Plugin,
@@ -670,7 +680,7 @@ func gapRoutePath(p, targetOrigin string) (string, bool) {
 
 var detailMethods = []string{
 	http.MethodGet, http.MethodHead, http.MethodPost,
-	http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions,
+	http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions, "WS",
 }
 
 func methodFromDetail(detail string) string {

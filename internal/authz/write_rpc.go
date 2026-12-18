@@ -24,9 +24,12 @@ import (
 
 // RPC kinds.
 const (
-	rpcDDP     = "DDP"
-	rpcJSONRPC = "JSON-RPC"
-	rpcGraphQL = "GraphQL"
+	rpcDDP      = "DDP"
+	rpcJSONRPC  = "JSON-RPC"
+	rpcGraphQL  = "GraphQL"
+	rpcRawDDP   = "WS-DDP"
+	rpcSocketIO = "Socket.IO"
+	rpcWSJSON   = "WS-JSON"
 )
 
 // readVerbs: a method or last path word that starts with one of these
@@ -243,6 +246,22 @@ func rpcResult(v any) any {
 // and for a batch, every answer in it refused.
 func envelopeRefused(body []byte, kind string) bool {
 	body = bytes.TrimSpace(body)
+	switch kind {
+	case rpcRawDDP:
+		if inner, _, ok := wsDDPInner(body); ok {
+			if e, has := inner["error"]; has && e != nil {
+				return true
+			}
+			if msg, _ := inner["msg"].(string); msg == "error" {
+				return true
+			}
+		}
+		return false
+	case rpcSocketIO:
+		return socketIORefused(body)
+	case rpcWSJSON:
+		return wsJSONRefused(body)
+	}
 	if kind == rpcJSONRPC {
 		var batch []json.RawMessage
 		if json.Unmarshal(body, &batch) == nil && len(batch) > 0 {
@@ -276,6 +295,169 @@ func envelopeRefused(body []byte, kind string) bool {
 		}
 	case rpcGraphQL:
 		return graphQLRefused(body)
+	}
+	return false
+}
+
+// wsDDPInner decodes a raw DDP JSON object frame (`{"msg":...}`) or a SockJS
+// array frame (`["{\"msg\":...}"]` / server `a["{\"msg\":...}"]`).
+func wsDDPInner(frame []byte) (inner map[string]any, sockJS bool, ok bool) {
+	b := bytes.TrimSpace(frame)
+	if len(b) == 0 {
+		return nil, false, false
+	}
+	if b[0] == 'a' {
+		b = bytes.TrimSpace(b[1:])
+		sockJS = true
+	}
+	if len(b) > 0 && b[0] == '[' {
+		var arr []string
+		if decodeJSONUseNumber(b, &arr) == nil && len(arr) > 0 {
+			sockJS = true
+			b = []byte(arr[0])
+		}
+	}
+	if decodeJSONUseNumber(b, &inner) != nil {
+		return nil, sockJS, false
+	}
+	msg, _ := inner["msg"].(string)
+	if msg == "" {
+		return nil, sockJS, false
+	}
+	return inner, sockJS, true
+}
+
+func encodeWSDDP(inner map[string]any, sockJS bool) ([]byte, bool) {
+	b, err := json.Marshal(inner)
+	if err != nil {
+		return nil, false
+	}
+	if !sockJS {
+		return b, true
+	}
+	out, err := json.Marshal([]string{string(b)})
+	return out, err == nil
+}
+
+// parseSocketIOPacket parses Engine.IO '4' + Socket.IO packet type ('0'-'6'),
+// optional `/namespace,` prefix, optional numeric ack ID, and JSON array body.
+func parseSocketIOPacket(frame []byte) (pktType byte, prefix string, ackID string, payload []any, ok bool) {
+	s := strings.TrimSpace(string(frame))
+	if len(s) < 2 || s[0] != '4' || s[1] < '0' || s[1] > '6' {
+		return 0, "", "", nil, false
+	}
+	pktType = s[1]
+	rest := s[2:]
+	nspEnd := 0
+	if strings.HasPrefix(rest, "/") {
+		comma := strings.IndexByte(rest, ',')
+		if comma < 0 {
+			return pktType, "4" + string(pktType) + rest, "", nil, true
+		}
+		nspEnd = comma + 1
+	}
+	ackStart := nspEnd
+	ackEnd := ackStart
+	for ackEnd < len(rest) && rest[ackEnd] >= '0' && rest[ackEnd] <= '9' {
+		ackEnd++
+	}
+	ackID = rest[ackStart:ackEnd]
+	prefix = "4" + string(pktType) + rest[:ackEnd]
+	jsonPart := strings.TrimSpace(rest[ackEnd:])
+	if jsonPart == "" {
+		return pktType, prefix, ackID, nil, true
+	}
+	if strings.HasPrefix(jsonPart, "[") {
+		if decodeJSONUseNumber([]byte(jsonPart), &payload) != nil {
+			return 0, "", "", nil, false
+		}
+		return pktType, prefix, ackID, payload, true
+	}
+	var one any
+	if decodeJSONUseNumber([]byte(jsonPart), &one) != nil {
+		return 0, "", "", nil, false
+	}
+	return pktType, prefix, ackID, []any{one}, true
+}
+
+func encodeSocketIOPacket(prefix string, payload []any) ([]byte, bool) {
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return nil, false
+	}
+	return append([]byte(prefix), b...), true
+}
+
+func socketIORefused(frame []byte) bool {
+	pktType, _, _, payload, ok := parseSocketIOPacket(frame)
+	if !ok {
+		return false
+	}
+	if pktType == '4' { // CONNECT_ERROR
+		return true
+	}
+	if (pktType == '3' || pktType == '2') && len(payload) > 0 {
+		if len(payload) >= 2 && payload[0] != nil && payload[1] == nil {
+			return true
+		}
+		if m, isObj := payload[0].(map[string]any); isObj {
+			for _, k := range []string{"error", "err"} {
+				if v, has := m[k]; has && v != nil {
+					return true
+				}
+			}
+			for _, k := range []string{"ok", "success"} {
+				if b, isBool := m[k].(bool); isBool && !b {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func actionJSONMethod(m map[string]any) (string, bool) {
+	if _, hasMsg := m["msg"]; hasMsg {
+		return "", false
+	}
+	if _, hasQ := m["query"]; hasQ {
+		return "", false
+	}
+	for _, k := range []string{"method", "action", "type", "event", "op", "command"} {
+		if name, ok := m[k].(string); ok && name != "" {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+func wsJSONRefused(body []byte) bool {
+	b := bytes.TrimSpace(body)
+	var batch []json.RawMessage
+	if json.Unmarshal(b, &batch) == nil && len(batch) > 0 {
+		for _, item := range batch {
+			if !wsJSONRefused(item) {
+				return false
+			}
+		}
+		return true
+	}
+	var m map[string]any
+	if json.Unmarshal(b, &m) != nil {
+		return false
+	}
+	for _, k := range []string{"error", "err"} {
+		if v, has := m[k]; has && v != nil {
+			return true
+		}
+	}
+	for _, k := range []string{"ok", "success"} {
+		if v, isBool := m[k].(bool); isBool && !v {
+			return true
+		}
+	}
+	if st, isStr := m["status"].(string); isStr && (strings.EqualFold(st, "error") || strings.EqualFold(st, "denied") || strings.EqualFold(st, "unauthorized")) {
+		return true
 	}
 	return false
 }

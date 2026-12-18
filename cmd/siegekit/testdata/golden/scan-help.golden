@@ -176,6 +176,9 @@ Flags:
                     the graphql check (GET __schema introspection with --deployed;
                     POST/GET introspection, bounded batching and HAR query replay
                     on local targets)
+  --ws-url URL      the WebSocket endpoint URL or path on the target's origin for
+                    the websocket check (GET upgrade CSWSH check with --deployed
+                    or locally; plus HAR _webSocketMessages replay on local targets)
   --mail-catcher URL
                     a local Mailpit (its web address, such as
                     http://127.0.0.1:8025/) that the app sends its mail
