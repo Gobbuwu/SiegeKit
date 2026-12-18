@@ -96,7 +96,9 @@ func (c *WSConn) writeFrame(ctx context.Context, opcode byte, payload []byte) er
 	case n < 126:
 		hdr = append(hdr, 0x80|byte(n))
 	case n <= 0xffff:
-		hdr = append(hdr, 0x80|126, byte(n>>8), byte(n))
+		var ext [2]byte
+		binary.BigEndian.PutUint16(ext[:], uint16(n)) // #nosec G115 -- 126 <= len(payload) <= 0xffff
+		hdr = append(hdr, 0x80|126, ext[0], ext[1])
 	default:
 		var ext [8]byte
 		binary.BigEndian.PutUint64(ext[:], uint64(n))

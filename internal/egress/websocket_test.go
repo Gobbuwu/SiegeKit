@@ -230,6 +230,16 @@ func TestUpgradeAndSessionWS(t *testing.T) {
 		t.Fatalf("ReadText = (%q, %v), want echo:hello", got, err)
 	}
 
+	// Extended 16-bit payload length frame (>= 126 bytes).
+	payload200 := strings.Repeat("a", 200)
+	if err := up.Conn.WriteText(ctx, []byte(payload200)); err != nil {
+		t.Fatalf("WriteText 200: %v", err)
+	}
+	got200, err := up.Conn.ReadText(ctx, 1024)
+	if err != nil || string(got200) != "echo:"+payload200 {
+		t.Fatalf("ReadText 200 len=%d err=%v", len(got200), err)
+	}
+
 	// Oversized frame returns ErrTooLarge.
 	if err := up.Conn.WriteText(ctx, []byte("big")); err != nil {
 		t.Fatalf("WriteText big: %v", err)
