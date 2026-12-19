@@ -1160,8 +1160,9 @@ jobs:
             gitea)
               # Measured (ADR 0051, ADR 0054): carol refused on every write,
               # bob's 3 allowed by design (low), every CSRF write sent with
-              # the sender's own token.
-              jq -e '[.plugins[] | select(.id == "access-control-write" and (.input | startswith("a.har, 3 write(s) recorded as account A, 2 tried on A'"'"'s objects")) and (.result | contains(": 0 high, 0 medium, 3 low")) and (.result | contains("3 write(s) were sent with the sender'"'"'s own CSRF token")))] | length == 1' "$r" ;;
+              # the sender's own token; 1 tried write on A's issue after
+              # objectRead ignores static image/SVG responses (PR #155).
+              jq -e '[.plugins[] | select(.id == "access-control-write" and (.input | startswith("a.har, 3 write(s) recorded as account A, 1 tried on A'"'"'s objects")) and (.result | contains(": 0 high, 0 medium, 3 low")) and (.result | contains("3 write(s) were sent with the sender'"'"'s own CSRF token")))] | length == 1' "$r" ;;
           esac
       - name: Known answers
         if: ${{ !cancelled() }}
