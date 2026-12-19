@@ -167,6 +167,18 @@ func ReadStatus(statsReader, outReader io.Reader, limits DurationLimits) (Status
 			st.Reason = "ZAP active scan stopped before finishing all rules"
 		}
 	}
+	if raw, ok := doc.Statistics["stats.error.database.full"]; ok {
+		if n, ok := parseInt64(raw); ok && n > 0 {
+			st.Stopped = true
+			st.Reason = "ZAP stopped after reaching its HSQLDB session size limit"
+		}
+	}
+	if raw, ok := doc.Statistics["stats.error.diskspace.full"]; ok {
+		if n, ok := parseInt64(raw); ok && n > 0 {
+			st.Stopped = true
+			st.Reason = "ZAP stopped after running out of space in /tmp"
+		}
+	}
 	if raw, ok := doc.Statistics["stats.pscan.reqBodyTooBig"]; ok {
 		if n, ok := parseInt64(raw); ok && n > 0 {
 			st.ReqBodyTooBig = n

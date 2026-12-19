@@ -50,6 +50,8 @@
       "network.connection.httpProxy.port=8080",
       "-config",
       "alert.systemicLimit=0",
+      "-config",
+      "insights.exitAuto=false",
       "-autorun",
       "{config}"
     ],

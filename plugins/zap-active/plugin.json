@@ -35,7 +35,7 @@
   "run": {
     "args": [
       "zap.sh",
-      "-Xmx1024m",
+      "-Xmx1536m",
       "-cmd",
       "-silent",
       "-port",
@@ -50,6 +50,8 @@
       "network.connection.httpProxy.port=8080",
       "-config",
       "alert.systemicLimit=0",
+      "-config",
+      "insights.exitAuto=false",
       "-autorun",
       "{config}"
     ],
