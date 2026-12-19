@@ -215,6 +215,14 @@ func checkZAP(t *testing.T, m *manifest.Manifest) {
 	if !slices.Contains(m.Run.Args, "alert.systemicLimit=0") {
 		t.Errorf("%s: ZAP must report every alert instance (alert.systemicLimit=0)", m.ID)
 	}
+	// Leading hypothesis (ZAP 2.17.0's insights add-on source, not measured):
+	// on a HIGH insight (heap at 95%, disk full, database full) with no view
+	// it calls Control.exit, which discards the session (every alert) and ends
+	// with exit code 2. Gate run 50448064277 lost findings with no cause named
+	// in the job log (PR #156).
+	if !slices.Contains(m.Run.Args, "insights.exitAuto=false") {
+		t.Errorf("%s: ZAP must disable insights auto-exit so a HIGH insight cannot discard findings (insights.exitAuto=false)", m.ID)
+	}
 	// zap.sh sizes the Java heap from the host's memory on cgroup v2
 	// hosts, not from the container limit, so the container is
 	// killed (exit 137, seen in CI 2026-11-19). The heap must be
@@ -244,6 +252,9 @@ func checkZAP(t *testing.T, m *manifest.Manifest) {
 	}
 	if heap <= 0 || heap > m.Resources.MemoryMiB/2 {
 		t.Errorf("%s: Java heap %d MiB must be set and at most half of %d MiB", m.ID, heap, m.Resources.MemoryMiB)
+	}
+	if m.ID == "zap-active" && heap < 1536 {
+		t.Errorf("%s: Java heap %d MiB must be at least 1536 MiB", m.ID, heap)
 	}
 	if m.Output.StdoutFile != "zap-out.txt" {
 		t.Errorf("%s: output.stdoutFile = %q, want zap-out.txt", m.ID, m.Output.StdoutFile)

@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -68,6 +71,28 @@ func TestReadStatus(t *testing.T) {
 		}
 		if !st.Stopped || !strings.Contains(st.Reason, "database error") {
 			t.Fatalf("got %+v, want HSQLDB database error reason", st)
+		}
+	})
+
+	t.Run("diskspace full stat stops run even when ascan.stopped is zero", func(t *testing.T) {
+		stats := `{"statistics":{"stats.ascan.stopped":0,"stats.error.diskspace.full":1},"afPlanErrors":[]}`
+		st, err := ReadStatus(strings.NewReader(stats), strings.NewReader(""), limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.Stopped || !strings.Contains(st.Reason, "running out of space in /tmp") {
+			t.Fatalf("got %+v, want /tmp space reason from stats.error.diskspace.full", st)
+		}
+	})
+
+	t.Run("database full stat overrides generic active scan stopped reason", func(t *testing.T) {
+		stats := `{"statistics":{"stats.ascan.stopped":1,"stats.error.database.full":1},"afPlanErrors":[]}`
+		st, err := ReadStatus(strings.NewReader(stats), strings.NewReader(""), limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.Stopped || !strings.Contains(st.Reason, "HSQLDB") {
+			t.Fatalf("got %+v, want HSQLDB reason from stats.error.database.full", st)
 		}
 	})
 
@@ -315,4 +340,52 @@ func TestReadStatusRulesAndBodyCaps(t *testing.T) {
 			})
 		}
 	})
+}
+
+// TestBuiltinZAPManifestsDisableInsightsExitAutoAndSizeHeap holds PR #156.
+// Leading hypothesis, read from the source of ZAP 2.17.0's insights add-on
+// and not measured: on a HIGH insight (JVM heap at 95%, disk full, database
+// full) and with no view, the add-on calls Control.exit, which discards the
+// session (every alert) and ends the run with exit code 2. Gate run
+// 50448064277 lost zap-active's findings with no cause named in the job log.
+// Both ZAP plugins therefore turn the auto-exit off, and zap-active's heap is
+// 1536 MiB, half its memory limit.
+func TestBuiltinZAPManifestsDisableInsightsExitAutoAndSizeHeap(t *testing.T) {
+	for _, id := range []string{"zap", "zap-active"} {
+		t.Run(id, func(t *testing.T) {
+			b, err := os.ReadFile(filepath.Join("..", "..", "plugins", id, "plugin.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var m struct {
+				Resources struct {
+					MemoryMiB int `json:"memoryMiB"`
+				} `json:"resources"`
+				Run struct {
+					Args []string `json:"args"`
+				} `json:"run"`
+			}
+			if err := json.Unmarshal(b, &m); err != nil {
+				t.Fatal(err)
+			}
+			args := m.Run.Args
+			auto := slices.Index(args, "-autorun")
+			cfg := slices.Index(args, "insights.exitAuto=false")
+			if auto < 0 || cfg < 1 || cfg > auto || args[cfg-1] != "-config" {
+				t.Errorf("%s: args %v lack \"-config insights.exitAuto=false\" before -autorun", id, args)
+			}
+			heap := 0
+			for _, a := range args {
+				if v, ok := strings.CutPrefix(a, "-Xmx"); ok {
+					heap, _ = strconv.Atoi(strings.TrimSuffix(v, "m"))
+				}
+			}
+			if heap <= 0 || heap > m.Resources.MemoryMiB/2 {
+				t.Errorf("%s: heap %d MiB must be set and at most half of %d MiB", id, heap, m.Resources.MemoryMiB)
+			}
+			if id == "zap-active" && heap < 1536 {
+				t.Errorf("%s: heap %d MiB, want at least 1536 MiB", id, heap)
+			}
+		})
+	}
 }
