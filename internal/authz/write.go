@@ -1684,7 +1684,7 @@ const (
 // values, so an unchanged read says nothing about it and it stays
 // undetermined.
 func (r WriteReplay) keptByRead() bool {
-	return (r.MethodCheck == methodUnclear || (r.Tried && r.Action == "" && !r.FromSpec && r.MethodCheck != methodIgnored)) &&
+	return (r.MethodCheck == methodUnclear || (r.Tried && r.Action == "" && !r.FromSpec && r.took())) &&
 		r.Method == http.MethodDelete && r.Read &&
 		pathOf(r.ReadPath) == pathOf(r.Sent) && r.read() == readUnchanged
 }

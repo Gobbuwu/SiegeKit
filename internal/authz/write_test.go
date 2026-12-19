@@ -2621,6 +2621,10 @@ func TestTriedDeleteOnExtensionlessAvatarAndUnchangedRead(t *testing.T) {
 			http.Error(w, "log in", http.StatusUnauthorized)
 			return
 		}
+		if who == "Bearer C" {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/items/42":
@@ -2639,7 +2643,10 @@ func TestTriedDeleteOnExtensionlessAvatarAndUnchangedRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := WriteCheck(context.Background(), sess(cfg), parsed.Writes, Accounts{B: http.Header{"Authorization": {"Bearer B"}}}, "alice", 10, target.Local)
+	res, err := WriteCheck(context.Background(), sess(cfg), parsed.Writes, Accounts{
+		B: http.Header{"Authorization": {"Bearer B"}},
+		C: http.Header{"Authorization": {"Bearer C"}},
+	}, "alice", 10, target.Local)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2647,10 +2654,23 @@ func TestTriedDeleteOnExtensionlessAvatarAndUnchangedRead(t *testing.T) {
 		t.Errorf("got write findings %+v on unchanged Tried DELETE, want 0", fs)
 	}
 	for _, rp := range res.Replays {
-		if rp.Method == http.MethodDelete && rp.Tried && rp.Who == AsB {
-			if rp.judge() != vRefused || rp.refutedBy() != report.RefutedByRead {
-				t.Errorf("tried DELETE replay: judge=%v refutedBy=%q, want vRefused / RefutedByRead", rp.judge(), rp.refutedBy())
+		if rp.Method == http.MethodDelete && rp.Tried {
+			switch rp.Who {
+			case AsB:
+				if rp.judge() != vRefused || rp.refutedBy() != report.RefutedByRead {
+					t.Errorf("tried DELETE AsB: judge=%v refutedBy=%q, want vRefused / RefutedByRead", rp.judge(), rp.refutedBy())
+				}
+			case AsC, AsNoLogin:
+				if rp.judge() != vRefused || rp.refutedBy() != "" {
+					t.Errorf("tried DELETE %s: judge=%v refutedBy=%q, want vRefused / \"\" (normal HTTP negative)", rp.Who, rp.judge(), rp.refutedBy())
+				}
 			}
 		}
+	}
+	fin := report.NewFinish(WriteID, Family, "siegekit", "test")
+	RecordWriteCandidates(fin, srv.URL, res)
+	fin.Ran(0)
+	if got := fin.Done().RefutedCount(); got != 1 {
+		t.Errorf("RefutedCount = %d, want 1 (only AsB 200 unchanged read, not 401/405)", got)
 	}
 }
