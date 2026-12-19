@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -29,13 +30,17 @@ type recordedRead struct {
 
 // objectRead returns the recorded GET as a read of an object, leaving out
 // other origins, static files and paths SiegeKit cannot send.
-func objectRead(index int, raw string, hs []harHeader, status int, text, encoding string, t *target.URL) (recordedRead, bool) {
+func objectRead(index int, raw string, hs []harHeader, status int, respHeaders []harHeader, respMime, text, encoding string, t *target.URL) (recordedRead, bool) {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || status < 200 || status >= 300 {
 		return recordedRead{}, false
 	}
 	o, err := target.Parse(u.Scheme + "://" + u.Host + "/")
 	if err != nil || o.Origin() != t.Origin() || staticExt[strings.ToLower(path.Ext(u.Path))] {
+		return recordedRead{}, false
+	}
+	mt := respMediaType(respMime, respHeaders)
+	if isStaticAssetMime(mt) {
 		return recordedRead{}, false
 	}
 	p := u.EscapedPath()
@@ -49,11 +54,40 @@ func objectRead(index int, raw string, hs []harHeader, status int, text, encodin
 			b = nil
 		}
 	}
+	trimmed := bytes.TrimSpace(b)
+	if len(trimmed) >= 4 && strings.EqualFold(string(trimmed[:4]), "<svg") {
+		return recordedRead{}, false
+	}
 	var m map[string]any
 	if json.Unmarshal(b, &m) == nil {
 		rd.body = b
 	}
 	return rd, true
+}
+
+func respMediaType(mimeType string, respHeaders []harHeader) string {
+	raw := mimeType
+	if strings.TrimSpace(raw) == "" {
+		for _, h := range respHeaders {
+			if http.CanonicalHeaderKey(h.Name) == "Content-Type" {
+				raw = h.Value
+				break
+			}
+		}
+	}
+	mt, _, _ := strings.Cut(raw, ";")
+	return strings.ToLower(strings.TrimSpace(mt))
+}
+
+func isStaticAssetMime(mt string) bool {
+	if strings.HasPrefix(mt, "image/") || strings.HasPrefix(mt, "audio/") || strings.HasPrefix(mt, "video/") || strings.HasPrefix(mt, "font/") {
+		return true
+	}
+	switch mt {
+	case "text/css", "text/javascript", "application/javascript", "application/x-javascript", "application/wasm":
+		return true
+	}
+	return false
 }
 
 // lastSegment is the path's last non-empty segment, unescaped.

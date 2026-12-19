@@ -1568,13 +1568,14 @@ func fakePuller(t *testing.T, answers ...string) (*Engine, func() int) {
 
 // scriptEngine is a fake engine whose pull number N runs the shell steps
 // steps[N-1], the last repeated, with ADR 0081's waits cut to 1 ms; calls
-// counts its pulls.
+// counts its pulls. Uses O_APPEND rather than O_TRUNC so a killed child race
+// on shell redirection never truncates the pull counter back to 1.
 func scriptEngine(t *testing.T, steps ...string) (*Engine, func() int) {
 	t.Helper()
 	dir := t.TempDir()
-	script := "#!/bin/sh\nn=$(($(cat " + dir + "/n 2>/dev/null || echo 0)+1))\necho $n > " + dir + "/n\n"
+	script := "#!/bin/sh\nprintf 'x\\n' >> " + dir + "/n\nn=$(wc -l < " + dir + "/n)\n"
 	for i, s := range steps {
-		script += fmt.Sprintf("if [ $n -eq %d ] || [ $n -gt %d -a %d -eq %d ]; then\n%s\nfi\n", i+1, len(steps), i+1, len(steps), s)
+		script += fmt.Sprintf("if [ \"$n\" -eq %d ] || [ \"$n\" -gt %d -a %d -eq %d ]; then\n%s\nfi\n", i+1, len(steps), i+1, len(steps), s)
 	}
 	bin := filepath.Join(dir, "engine")
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
@@ -1585,9 +1586,7 @@ func scriptEngine(t *testing.T, steps ...string) (*Engine, func() int) {
 	t.Cleanup(func() { pullWaits = old })
 	return &Engine{Bin: bin}, func() int {
 		b, _ := os.ReadFile(filepath.Join(dir, "n"))
-		var n int
-		fmt.Sscan(string(b), &n)
-		return n
+		return strings.Count(string(b), "x")
 	}
 }
 
@@ -1776,13 +1775,16 @@ func TestLeftKeepsEveryFailedRemoval(t *testing.T) {
 	listed := filepath.Join(dir, "listed")
 	bin := filepath.Join(dir, "engine")
 	// "ps" lists the container while the file listed exists.
-	script := "#!/bin/sh\nif [ \"$1\" = ps ] && [ -e " + listed + " ]; then echo abc; fi\nexit 0\n"
+	script := "#!/bin/sh\nif [ \"$1\" = ps ] && [ -e " + listed + " ]; then\n  for a in \"$@\"; do case \"$a\" in name=*) printf '/%s\\n' \"${a#name=}\";; esac; done\nfi\nexit 0\n"
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	old := MetaLimit
-	MetaLimit = 300 * time.Millisecond
-	t.Cleanup(func() { MetaLimit = old })
+	if RelayStartLimit != 60*time.Second {
+		t.Fatalf("RelayStartLimit = %s, want 60s", RelayStartLimit)
+	}
+	oldMeta, oldRelay := MetaLimit, RelayStartLimit
+	MetaLimit, RelayStartLimit = 300*time.Millisecond, 300*time.Millisecond
+	t.Cleanup(func() { MetaLimit, RelayStartLimit = oldMeta, oldRelay })
 	e := &Engine{Bin: bin}
 	if err := e.forceRemove("siegekit-" + strings.Repeat("a", 16)); err != nil || e.Left() != nil {
 		t.Fatalf("removed: err %v, left %v", err, e.Left())
@@ -1844,9 +1846,12 @@ func TestRelayHalfStartRemoved(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
-	old := MetaLimit
-	MetaLimit = 300 * time.Millisecond
-	t.Cleanup(func() { MetaLimit = old })
+	if RelayStartLimit != 60*time.Second {
+		t.Fatalf("RelayStartLimit = %s, want 60s", RelayStartLimit)
+	}
+	oldMeta, oldRelay := MetaLimit, RelayStartLimit
+	MetaLimit, RelayStartLimit = 300*time.Millisecond, 300*time.Millisecond
+	t.Cleanup(func() { MetaLimit, RelayStartLimit = oldMeta, oldRelay })
 	e := &Engine{Bin: bin}
 	rdir := filepath.Join(dir, "relay")
 	if err := os.Mkdir(rdir, 0o711); err != nil {
@@ -1920,5 +1925,38 @@ func TestEngineHungBreakerState(t *testing.T) {
 	}
 	if got := e.Hung(); !strings.Contains(got, "the engine did not answer within 200ms") {
 		t.Fatalf("Hung() = %q, want engine timeout message", got)
+	}
+}
+
+func TestListedMatchesLeadingSlashDockerAndPodman(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "engine")
+	outFile := filepath.Join(dir, "ps-out")
+	script := "#!/bin/sh\ncat " + outFile + "\n"
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{Bin: bin}
+	for _, tc := range []struct {
+		name, psOut string
+		want        bool
+	}{
+		{"docker leading slash", "/siegekit-abc\n", true},
+		{"podman no slash", "siegekit-abc\n", true},
+		{"prefix superstring does not match", "/siegekit-abcdef\n", false},
+		{"empty output", "\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(outFile, []byte(tc.psOut), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := e.listed(context.Background(), "siegekit-abc")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("listed = %v, want %v (psOut=%q)", got, tc.want, tc.psOut)
+			}
+		})
 	}
 }

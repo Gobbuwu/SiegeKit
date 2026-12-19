@@ -447,3 +447,23 @@ func FuzzContent(f *testing.F) {
 		sameShape(x, y)
 	})
 }
+
+func TestPaginationQueryNotTreatedAsObjectID(t *testing.T) {
+	p := "/api/v1/commands.list?count=50&offset=0"
+	if hasID(p) {
+		t.Errorf("hasID(%q) = true, want false (pagination query params are not object IDs)", p)
+	}
+	if cp := controlPath(p); cp != "" {
+		t.Errorf("controlPath(%q) = %q, want empty", p, cp)
+	}
+	if hasID("/api/v1/users.info?userId=12") && controlPath("/api/v1/users.info?userId=12") == "" {
+		t.Errorf("object ID param should still have controlPath")
+	}
+	cmds := `{"commands":[{"command":"help"}],"count":1,"offset":0,"total":1,"success":true}`
+	r := reviewReplay(p, ok(cmds), ok(cmds), ok(cmds), Answer{})
+	res := Result{Replays: []Replay{r}, ATried: 1, BTested: true}
+	fs := Findings("", res, "alice@x.test")
+	if len(fs) != 1 || fs[0].Severity != findings.Medium || fs[0].Verdict != findings.CheckByHand || fs[0].Blocker != findings.NoControl {
+		t.Errorf("got %+v, want Medium CheckByHand NoControl", fs)
+	}
+}

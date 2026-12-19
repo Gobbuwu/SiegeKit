@@ -24,13 +24,13 @@ What was checked on Linux with Docker 29.10.0 (2026-11-19), using the relay imag
 3. **SiegeKit sets the proxy environment.** `HTTP_PROXY`, `HTTPS_PROXY` (and lower-case forms) and an empty `NO_PROXY` are set by SiegeKit, never by a manifest. For an https target, the per-run CA certificate is mounted read-only at `/siegekit/ca.pem`, and `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS` point at it. Plugins whose tool needs another trust store (Java) add the certificate in their own arguments.
 4. **The relay image** is `alpine/socat` 1.8.1.1 (Alpine 3.24 base, published 2026-06-20), pinned by index digest under ADR 0008. Like every other image, it is downloaded only after the user agrees (ADR 0016).
 5. **The proxy stays on the host.** It reaches a loopback target such as `http://localhost:3000` directly, and it is not exposed on any network.
-6. **macOS** stays refused, as in ADR 0018 item 7. Docker Desktop does not pass Unix sockets from the Mac into containers in general. A Linux-only check refuses `target-only` plugins elsewhere.
+6. **macOS** stays refused, as in ADR 0018 item 7. Whether Docker Desktop passes Unix sockets from the Mac into containers in general is unverified on macOS until M4 Colima/macOS work (ADR 0002). A Linux-only check refuses `target-only` plugins elsewhere.
 
 ## Consequences
 
 - The tool container cannot reach the host, other containers, DNS or the internet. It can reach only the proxy, which allows only the target.
 - No `--internal` network is created, so no network is left behind if SiegeKit is killed. A relay container could be left behind, but it is started with `--rm` and has no network.
-- It works with rootless Podman: CI's container tests, including `TestActiveRunOnlyReachesTarget`, run on rootless Podman 5.7.0 with cgroup v2 on GitHub's `ubuntu-latest` runners (found 2026-11-20; asserted by `TestDescribe` from PR #46, ADR 0038). Rootless Docker, and rootful Docker on cgroup v2, are unverified.
+- It works with rootless Podman: CI's container tests, including `TestActiveRunOnlyReachesTarget`, run on rootless Podman 5.7.0 with cgroup v2 on GitHub's `ubuntu-latest` runners (found 2026-11-20; asserted by `TestDescribe` from PR #46, ADR 0038). Rootful Docker on cgroup v2 was later verified in PR #47 (`ADR 0039`, CI run `44834908813`); rootless Docker remains unverified.
 - One more small image (about 15 MB) is downloaded before the first active test.
 
 ## Alternatives considered

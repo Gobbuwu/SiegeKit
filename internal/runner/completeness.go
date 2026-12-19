@@ -479,7 +479,7 @@ func applyActiveCompleteness(f *report.Finish, m *manifest.Manifest, cfgMap map[
 			f.Problem("Nuclei wrote no final statistics line")
 			return false, "", false
 		}
-		if st.Total > 0 && st.Requests < st.Total {
+		if st.StoppedEarly() {
 			pct := min(99, max(0, int(float64(st.Requests)*100/float64(st.Total))))
 			reason := fmt.Sprintf("Nuclei finished at %d of %d planned requests (%d%%)", st.Requests, st.Total, pct)
 			f.Stop(report.StopToolLimit, reason)

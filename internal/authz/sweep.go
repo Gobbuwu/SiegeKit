@@ -92,7 +92,7 @@ var reTimeKey = regexp.MustCompile(`(_at|[a-z]At|_unix|_ts)$|^(ts|at)$|(?i)date|
 
 // add records value v seen under key k.
 func (s *idSet) add(k, v string) {
-	if !isID(v) || reTimeKey.MatchString(k) {
+	if v == "0" || !isID(v) || reTimeKey.MatchString(k) || isPaginationQueryKey(k) {
 		return
 	}
 	nk := normKey(k)

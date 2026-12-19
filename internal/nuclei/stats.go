@@ -21,6 +21,7 @@ const MaxStatsLine = 1 << 20
 type Stats struct {
 	Requests              uint64
 	Total                 uint64
+	Matched               uint64
 	HasStats              bool
 	TargetUnresponsive    bool
 	RuntimeErrorTemplates int
@@ -30,6 +31,25 @@ type Stats struct {
 type statsLine struct {
 	Requests json.RawMessage `json:"requests"`
 	Total    json.RawMessage `json:"total"`
+	Matched  json.RawMessage `json:"matched"`
+}
+
+// StoppedEarly reports whether Nuclei sent fewer requests than planned for a
+// reason other than stop-at-first-match templates skipping remaining candidate
+// paths after a match (e.g. graphql-detect in nuclei-templates 10.5.2).
+func (st Stats) StoppedEarly() bool {
+	if st.Total == 0 || st.Requests >= st.Total {
+		return false
+	}
+	shortfall := st.Total - st.Requests
+	if st.Matched == 0 || shortfall > st.Total/20 {
+		return true
+	}
+	matchedCap := st.Matched
+	if matchedCap > 1_000_000 {
+		matchedCap = 1_000_000
+	}
+	return shortfall > matchedCap*32
 }
 
 // ReadStats reads Nuclei's stderr log (captured with -stats -sj). Tool output
@@ -58,6 +78,11 @@ func ReadStats(r io.Reader) (Stats, error) {
 				if ok1 && ok2 {
 					out.Requests = req
 					out.Total = tot
+					if len(s.Matched) > 0 {
+						if m, ok3 := parseUint(s.Matched); ok3 {
+							out.Matched = m
+						}
+					}
 					out.HasStats = true
 				}
 			}

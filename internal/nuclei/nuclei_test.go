@@ -124,7 +124,7 @@ func TestReadStats(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !st.HasStats || st.Requests != 1000 || st.Total != 1000 || st.TargetUnresponsive {
+		if !st.HasStats || st.Requests != 1000 || st.Total != 1000 || st.Matched != 2 || st.TargetUnresponsive {
 			t.Fatalf("got %+v", st)
 		}
 	})
@@ -191,4 +191,32 @@ func FuzzNucleiStats(f *testing.F) {
 			t.Fatalf("negative template error count: %+v", st)
 		}
 	})
+}
+
+func TestStatsStoppedEarly(t *testing.T) {
+	st, err := ReadStats(strings.NewReader(`{"matched":3,"requests":14889,"total":14891}` + "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Matched != 3 {
+		t.Fatalf("Matched = %d, want 3", st.Matched)
+	}
+	for _, tc := range []struct {
+		name string
+		st   Stats
+		want bool
+	}{
+		{"equal requests", Stats{Requests: 14891, Total: 14891}, false},
+		{"stop-at-first-match shortfall", Stats{Requests: 14889, Total: 14891, Matched: 3}, false},
+		{"shortfall with zero matches", Stats{Requests: 14889, Total: 14891, Matched: 0}, true},
+		{"large shortfall with one match", Stats{Requests: 10000, Total: 14891, Matched: 1}, true},
+		{"max uint64 shortfall overflow guard", Stats{Requests: 1, Total: ^uint64(0), Matched: ^uint64(0)}, true},
+		{"zero total", Stats{Requests: 0, Total: 0}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.st.StoppedEarly(); got != tc.want {
+				t.Errorf("%+v.StoppedEarly() = %v, want %v", tc.st, got, tc.want)
+			}
+		})
+	}
 }

@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-21
 - Amends: [0023](0023-active-web-scans.md) (ZAP's arguments), [0040](0040-tools-that-skip-work.md) (a tool can also drop results it found)
-- Amended by: [0067](0067-checks-finish-or-say-so.md) (the passive scan's alerts-a-rule cap is removed)
+- Amended by: [0067](0067-checks-finish-or-say-so.md) (the passive scan's alerts-a-rule cap is removed), [0088](0088-porchlet-pr-c.md), [0091](0091-recheck-tool-findings.md) (superseding Decision 3: `10104` is re-checked and refuted), [0102](0102-tool-completeness-signals.md), [0105](0105-porchlet-checks-and-engine-breaker.md)
 
 ## Context
 

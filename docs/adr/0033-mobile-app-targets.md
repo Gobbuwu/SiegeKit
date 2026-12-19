@@ -1,6 +1,6 @@
 # 0033. Mobile app targets
 
-- Status: Accepted (built in M3; two questions decided later, see Decision 4 and 5)
+- Status: Accepted (Decision 4 (`mobsfscan` pure-LGPL Semgrep rules in `opengrep`) shipped in [ADR 0100](0100-opengrep-plugin.md), PR #140; `.apk`/`.aab`/`.ipa` manifest extraction and Decision 5 dynamic emulator check remain for M3)
 - Date: 2026-11-20
 - Amends: [0004](0004-plugin-manifest.md) (a new target kind, when built)
 

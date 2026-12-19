@@ -7,9 +7,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -509,4 +512,122 @@ func walkKeys(n *yaml.Node, fn func(key string, line int)) {
 			walkKeys(c, fn)
 		}
 	}
+}
+
+// TestGateNpmCIAndJuiceShopHeap verifies that gate.yml routes every npm ci call
+// through .github/gate/npm-ci.sh, gives every Juice Shop container start 6 GiB
+// of V8 heap headroom, and that npm-ci.sh preserves non-zero failure exit codes.
+func TestGateNpmCIAndJuiceShopHeap(t *testing.T) {
+	t.Run("gate_yml_contract", func(t *testing.T) {
+		gateBytes, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "gate.yml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		gateText := string(gateBytes)
+		reBareNpmCI := regexp.MustCompile(`(?m)\bnpm\s+ci\b`)
+		if matches := reBareNpmCI.FindAllString(gateText, -1); len(matches) > 0 {
+			t.Fatalf("gate.yml still invokes bare npm ci (%d occurrences); use .github/gate/npm-ci.sh", len(matches))
+		}
+		if !strings.Contains(gateText, "npm-ci.sh") {
+			t.Fatal("gate.yml does not reference .github/gate/npm-ci.sh")
+		}
+
+		lines := strings.Split(gateText, "\n")
+		juiceShopStarts := 0
+		pendingJuiceShop := false
+		for i, line := range lines {
+			if strings.Contains(line, ".github/gate/pull.sh") && strings.Contains(line, "bkimminich/juice-shop@sha256:") {
+				if pendingJuiceShop {
+					t.Fatalf("gate.yml:%d Juice Shop pull without matching run -d container start", i+1)
+				}
+				pendingJuiceShop = true
+				continue
+			}
+			if strings.Contains(line, "run -d") && (pendingJuiceShop || strings.Contains(line, "bkimminich/juice-shop@sha256:")) {
+				if !strings.Contains(line, "NODE_OPTIONS=--max-old-space-size=6144") {
+					t.Fatalf("gate.yml:%d Juice Shop container start missing NODE_OPTIONS=--max-old-space-size=6144", i+1)
+				}
+				juiceShopStarts++
+				pendingJuiceShop = false
+			}
+		}
+		if pendingJuiceShop {
+			t.Fatal("gate.yml has trailing Juice Shop pull without matching run -d")
+		}
+		if juiceShopStarts == 0 {
+			t.Fatal("gate.yml contains zero Juice Shop container starts to check")
+		}
+
+		scriptPath := filepath.Join("..", ".github", "gate", "npm-ci.sh")
+		scriptBytes, err := os.ReadFile(scriptPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.ContainsRune(string(scriptBytes), '\r') {
+			t.Fatalf("%s contains CRLF line endings", scriptPath)
+		}
+		if strings.Contains(string(scriptBytes), "if npm ci ") {
+			t.Fatalf("%s must capture npm ci exit status without an else-less if resetting $?", scriptPath)
+		}
+	})
+
+	t.Run("npm_ci_sh_retry", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("MSYS2 sh on Windows resolves system sleep.exe ahead of extensionless stubs; verified on Linux/macOS CI")
+		}
+		shPath, err := exec.LookPath("sh")
+		if err != nil {
+			t.Skip("sh not found in PATH")
+		}
+		absScript, err := filepath.Abs(filepath.Join("..", ".github", "gate", "npm-ci.sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		stubDir := t.TempDir()
+		sleepLog := filepath.Join(stubDir, "sleep.log")
+		sleepStub := filepath.Join(stubDir, "sleep")
+		if err := os.WriteFile(sleepStub, []byte("#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$SLEEP_LOG\"\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		failCountFile := filepath.Join(stubDir, "fail_count")
+		npmStub := filepath.Join(stubDir, "npm")
+		if err := os.WriteFile(npmStub, []byte("#!/bin/sh\ncnt=$(cat \"$FAIL_COUNT_FILE\" 2>/dev/null || echo 0)\ncnt=$((cnt + 1))\nprintf '%s' \"$cnt\" > \"$FAIL_COUNT_FILE\"\nexit 7\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		cmd := exec.Command(shPath, absScript, "--silent")
+		cmd.Env = append(os.Environ(),
+			"PATH="+stubDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"SLEEP_LOG="+sleepLog,
+			"FAIL_COUNT_FILE="+failCountFile,
+		)
+		out, err := cmd.CombinedOutput()
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 7 {
+			t.Fatalf("expected exit code 7 when npm always fails, got err=%v output:\n%s", err, out)
+		}
+		gotCount, err := os.ReadFile(failCountFile)
+		if err != nil || string(gotCount) != "4" {
+			t.Fatalf("expected 4 npm attempts, got %q (err=%v)", string(gotCount), err)
+		}
+		gotSleeps, err := os.ReadFile(sleepLog)
+		if err != nil || strings.ReplaceAll(string(gotSleeps), "\r\n", "\n") != "2\n4\n6\n" {
+			t.Fatalf("expected backoff sleeps 2,4,6, got %q (err=%v)", string(gotSleeps), err)
+		}
+
+		attemptsFile := filepath.Join(stubDir, "attempts")
+		if err := os.WriteFile(npmStub, []byte("#!/bin/sh\ncnt=$(cat \"$ATTEMPTS_FILE\" 2>/dev/null || echo 0)\ncnt=$((cnt + 1))\nprintf '%s' \"$cnt\" > \"$ATTEMPTS_FILE\"\nif [ \"$cnt\" -lt 3 ]; then exit 5; fi\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cmdOK := exec.Command(shPath, absScript, "--silent")
+		cmdOK.Env = append(os.Environ(),
+			"PATH="+stubDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"SLEEP_LOG="+sleepLog,
+			"ATTEMPTS_FILE="+attemptsFile,
+		)
+		if outOK, errOK := cmdOK.CombinedOutput(); errOK != nil {
+			t.Fatalf("expected transient failure recovery on attempt 3, got err=%v output:\n%s", errOK, outOK)
+		}
+	})
 }

@@ -40,7 +40,7 @@ Cloudflare's `security-audit` skill builds a coverage ledger alongside its findi
 | `Run.Hide` redacts all `Ledger` fields | `TestHideEveryField` (`internal/report/hideall_test.go`) |
 | Skipped HAR/sweep/write routes record canonical templates and typed causes without queries | `TestHARRecordsSkippedRoutes`, `TestWritesRecordsSkippedLockoutRoutes` (`internal/authz/ledger_test.go`) |
 | End-to-end `urlcheck` route enumeration, stop causes, and start-page path fallback | `TestScanLedgerEventsEnumeratesSourcesAndStatuses`, `TestCheckDispositionUsesStopReasonAndStartPageUsesTargetPath` (`internal/urlcheck/ledger_test.go`) |
-| CLI directory scan omits `ledger.json`; URL scan writes mode `0600` `ledger.json` passing `ValidateLedger`; `SIEGEKIT_EXTRA_HEADERS` redacted | `TestScan`, `TestScanURL`, `TestScanURLHidesExtraHeaders` (`cmd/siegekit`) |
+| CLI directory scan omits `ledger.json`; URL scan writes mode `0600` `ledger.json` passing `ValidateLedger`; `SIEGEKIT_EXTRA_HEADERS` redacted | `TestScan`, `TestScanURL`, `TestScanURLHidesExtraHeaders` (`cmd/siegekit`), alongside `gate.yml` URL `checkledger` gate checks |
 | `docs/agents.md` documents every `ledger.json` field, status, source, and untested cause | `TestAgentsGuideListsEveryLedgerField` (`docs/embed_test.go`) |
 | Full Linux & macOS CI + URL gate jobs (`checkledger`) | PR `#134`: CI run `48517007141` (`5/5` green on `d267b60`) and Real-repo gate run `48517007126` (`132/132` green on `d267b60`) |
 

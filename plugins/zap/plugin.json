@@ -80,12 +80,24 @@
           }
         },
         {
+          "type": "delay",
+          "parameters": {
+            "time": "00:00:02"
+          }
+        },
+        {
           "type": "spider",
           "parameters": {
             "context": "target",
             "maxDuration": 5,
             "processForm": false,
             "postForm": false
+          }
+        },
+        {
+          "type": "delay",
+          "parameters": {
+            "time": "00:00:02"
           }
         },
         {

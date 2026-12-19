@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-10
-- Amends: [0006](0006-sandboxes.md) (private host run directories for containers), [0060](0060-arm-linux-ci.md) (macOS container runs), [0066](0066-go-module-download.md) (per-scan temp directories on macOS)
+- Amends: [0006](0006-sandbox.md) (private host run directories for containers), [0060](0060-arm-linux-ci.md) (macOS container runs), [0066](0066-go-module-download.md) (per-scan temp directories on macOS)
 - Serves: DoD 1.7 (complete runs), macOS container support
 
 ## Context
@@ -31,7 +31,7 @@ On macOS (`darwin`), `TMPDIR` defaults to `/var/folders/...`, which container VM
 |---|---|
 | `MkdirTemp` relocation, `XDG_DATA_HOME` inside vs outside `$HOME`, escaping-symlink & ancestor-symlink resolution (`resolveClean`), component-wise `ensureSafeHierarchy` symlink refusal, sibling prefix safety, trailing-slash `TMPDIR`, fallback, and Linux pass-through | `TestMkdirTemp` (`internal/sandbox/tmpdir_test.go`), `TestRunErrorsConsumed` (`cmd/siegekit/consumed_test.go`) |
 | Live macOS Colima scan with default `/var/folders/...` `TMPDIR` | PR `#135` temporary `macos-15-intel` Colima run `48534796086` (Docker 29.5.2 rootful, cgroup v2): `main` failed (`exit 4`, `gosec status=failed`, `go mod download failed`), branch succeeded (`exit 3`, `gosec status=ran findings=2`, `0` leftovers in `~/.local/share/siegekit/tmp`) |
-| Full Linux & macOS CI + Real-repo gate | Pending CI and gate runs on PR `#135` |
+| Full Linux & macOS CI + Real-repo gate | PR `#135` (`f9762aa`): CI run [`48538627528`](https://github.com/Gobbuwu/SiegeKit/actions/runs/48538627528) (success), DCO run [`48538627516`](https://github.com/Gobbuwu/SiegeKit/actions/runs/48538627516) (success), Real-repo gate run [`48538627571`](https://github.com/Gobbuwu/SiegeKit/actions/runs/48538627571) (success) |
 
 ## Consequences
 

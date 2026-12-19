@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-11
 - Serves: DoD 1.8, DoD 5: Supply chain
-- Amends: [0007](0007-report-format.md) (`sbom.cdx.json` output alongside repo scan reports), [0014](0014-offline-tool-data.md) (offline Grype DB update with `GRYPE_DB_VALIDATE_AGE=false` and `3072` MiB memory/`1536` MiB `/tmp`), [0039](0039-known-answers-and-engine-parity.md) (`mode=1777` on `--tmpfs /tmp` so `FROM scratch` images grant UID `65532` write access to `/tmp`), [0080](0080-self-scan-test-targets.md) (self-scan requires all four `sca` checks and validates `sbom.cdx.json`), [0083](0083-advisory-aliases.md) (Grype promotes sorted `CVE-...` aliases to primary `RuleID`)
+- Amends: [0007](0007-findings-format.md) (`sbom.cdx.json` output alongside repo scan reports), [0014](0014-offline-tool-data.md) (offline Grype DB update with `GRYPE_DB_VALIDATE_AGE=false` and `3072` MiB memory/`1536` MiB `/tmp`), [0039](0039-known-answers-and-engine-parity.md) (`mode=1777` on `--tmpfs /tmp` so `FROM scratch` images grant UID `65532` write access to `/tmp`), [0080](0080-self-scan-test-targets.md) (self-scan requires all four `sca` checks and validates `sbom.cdx.json`), [0083](0083-advisory-aliases.md) (Grype promotes sorted `CVE-...` aliases to primary `RuleID`)
 
 ## Context
 

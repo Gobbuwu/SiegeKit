@@ -496,7 +496,7 @@ func TestSeedURLs(t *testing.T) {
 		t.Errorf("seed URL dir not shared: %q vs %q", got[0].host, got[1].host)
 	}
 	for i, wantJobs := range []string{
-		"passiveScan-config,import,spider,passiveScan-wait,report,report",
+		"passiveScan-config,delay,import,spider,delay,passiveScan-wait,report,report",
 		"passiveScan-config,import,spider,activeScan,report,report",
 	} {
 		s := got[i]
@@ -821,7 +821,7 @@ func TestRunURLZAPBrowserSandboxIsolation(t *testing.T) {
 			t.Error("run.DOMXSSTested = true without --zap-browser, want false")
 		}
 		sp := specs["zap-active"]
-		if sp.ExecTmp || sp.MemoryMiB != 2048 || sp.TmpMiB != 1024 || sp.ShmMiB != 0 || sp.PidsLimit != 0 || sp.Timeout != 45*time.Minute {
+		if sp.ExecTmp || sp.MemoryMiB != 3072 || sp.TmpMiB != 1536 || sp.ShmMiB != 0 || sp.PidsLimit != 0 || sp.Timeout != 45*time.Minute {
 			t.Errorf("default zap-active spec weakened: %+v", sp)
 		}
 		if sp.Env["MOZ_DISABLE_CONTENT_SANDBOX"] != "" || sp.Env["MOZ_ASSUME_USER_NS"] != "" {
@@ -841,8 +841,8 @@ func TestRunURLZAPBrowserSandboxIsolation(t *testing.T) {
 		if !r.DOMXSSTested {
 			t.Error("run.DOMXSSTested = false when 40026 started, want true")
 		}
-		if ZAPBrowserMemoryMiB != 6144 || ZAPBrowserPidsLimit != 2048 {
-			t.Errorf("ZAPBrowser limits = (%d MiB, %d pids), want (6144 MiB, 2048 pids)", ZAPBrowserMemoryMiB, ZAPBrowserPidsLimit)
+		if ZAPBrowserMemoryMiB != 6144 || ZAPBrowserTmpMiB != 2560 || ZAPBrowserPidsLimit != 2048 {
+			t.Errorf("ZAPBrowser limits = (%d MiB, %d MiB tmp, %d pids), want (6144 MiB, 2560 MiB tmp, 2048 pids)", ZAPBrowserMemoryMiB, ZAPBrowserTmpMiB, ZAPBrowserPidsLimit)
 		}
 		sp := specs["zap-active"]
 		if !sp.ExecTmp || sp.MemoryMiB != ZAPBrowserMemoryMiB || sp.TmpMiB != ZAPBrowserTmpMiB || sp.ShmMiB != ZAPBrowserShmMiB || sp.PidsLimit != ZAPBrowserPidsLimit || sp.Timeout != ZAPBrowserTimeout {
