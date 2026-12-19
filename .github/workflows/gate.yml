@@ -248,7 +248,7 @@ jobs:
       - name: Start Juice Shop
         run: |
           img=$(.github/gate/pull.sh docker bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b)
-          docker run -d --name juice-shop -p 127.0.0.1:3000:3000 "$img"
+          docker run -d --name juice-shop -p 127.0.0.1:3000:3000 -e NODE_OPTIONS=--max-old-space-size=6144 "$img"
           for i in $(seq 1 60); do
             curl -sf -o /dev/null http://127.0.0.1:3000/ && exit 0
             sleep 2
@@ -515,7 +515,7 @@ jobs:
       - name: Start Juice Shop
         run: |
           img=$(.github/gate/pull.sh docker bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b)
-          docker run -d --name juice-shop -p 127.0.0.1:3000:3000 "$img"
+          docker run -d --name juice-shop -p 127.0.0.1:3000:3000 -e NODE_OPTIONS=--max-old-space-size=6144 "$img"
           for i in $(seq 1 60); do
             curl -sf -o /dev/null http://127.0.0.1:3000/ && exit 0
             sleep 2
@@ -688,7 +688,7 @@ jobs:
         # no step that runs curl reads it (Checkov CKV_GHA_3).
         run: |
           img=$(.github/gate/pull.sh docker bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b)
-          docker run -d --name juice-shop -p 127.0.0.1:3001:3000 "$img"
+          docker run -d --name juice-shop -p 127.0.0.1:3001:3000 -e NODE_OPTIONS=--max-old-space-size=6144 "$img"
           secret=$(openssl rand -hex 16)
           echo "::add-mask::$secret"
           printf '%s' "$secret" > "$RUNNER_TEMP/secret"
@@ -864,7 +864,7 @@ jobs:
         # On 3001; the stand-in listens on 3000 for each scan.
         run: |
           img=$(.github/gate/pull.sh docker bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b)
-          docker run -d --name juice-shop -p 127.0.0.1:3001:3000 "$img"
+          docker run -d --name juice-shop -p 127.0.0.1:3001:3000 -e NODE_OPTIONS=--max-old-space-size=6144 "$img"
           for i in $(seq 1 60); do
             curl -sf -o /dev/null http://127.0.0.1:3001/ && exit 0
             sleep 2
@@ -1061,7 +1061,7 @@ jobs:
         working-directory: .github/gate
         run: |
           node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)'
-          npm ci --ignore-scripts --no-audit --no-fund
+          "$GITHUB_WORKSPACE/.github/gate/npm-ci.sh" --ignore-scripts --no-audit --no-fund
           npx --no-install playwright install chromium
       - name: Start the app
         # Images pinned to the digests measured on 2026-11-22 (Juice Shop:
@@ -1072,7 +1072,7 @@ jobs:
           case "${{ matrix.app }}" in
             juice-shop)
               img=$(.github/gate/pull.sh "$APP_ENGINE" bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b)
-              "$APP_ENGINE" run -d --name app -p 127.0.0.1:3000:3000 "$img"
+              "$APP_ENGINE" run -d --name app -p 127.0.0.1:3000:3000 -e NODE_OPTIONS=--max-old-space-size=6144 "$img"
               base=http://127.0.0.1:3000 ;;
             gitea)
               img=$(.github/gate/pull.sh "$APP_ENGINE" gitea/gitea@sha256:2edc102cbb636ae1ddac5fa0c715aa5b03079dee13ac6800b2cef6d4e912e718)
@@ -1160,8 +1160,9 @@ jobs:
             gitea)
               # Measured (ADR 0051, ADR 0054): carol refused on every write,
               # bob's 3 allowed by design (low), every CSRF write sent with
-              # the sender's own token.
-              jq -e '[.plugins[] | select(.id == "access-control-write" and (.input | startswith("a.har, 3 write(s) recorded as account A, 2 tried on A'"'"'s objects")) and (.result | contains(": 0 high, 0 medium, 3 low")) and (.result | contains("3 write(s) were sent with the sender'"'"'s own CSRF token")))] | length == 1' "$r" ;;
+              # the sender's own token; 1 tried write on A's issue after
+              # objectRead ignores static image/SVG responses (PR #155).
+              jq -e '[.plugins[] | select(.id == "access-control-write" and (.input | startswith("a.har, 3 write(s) recorded as account A, 1 tried on A'"'"'s objects")) and (.result | contains(": 0 high, 0 medium, 3 low")) and (.result | contains("3 write(s) were sent with the sender'"'"'s own CSRF token")))] | length == 1' "$r" ;;
           esac
       - name: Known answers
         if: ${{ !cancelled() }}
@@ -1210,12 +1211,12 @@ jobs:
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
       - name: App dependencies
         working-directory: .github/gate/logins
-        run: npm ci --ignore-scripts --no-audit --no-fund
+        run: '"$GITHUB_WORKSPACE/.github/gate/npm-ci.sh" --ignore-scripts --no-audit --no-fund'
       - name: Recorder
         # As in the writes job: Playwright 1.63.0 and its own Chromium.
         working-directory: .github/gate
         run: |
-          npm ci --ignore-scripts --no-audit --no-fund
+          "$GITHUB_WORKSPACE/.github/gate/npm-ci.sh" --ignore-scripts --no-audit --no-fund
           npx --no-install playwright install chromium
       - name: Start Supabase Auth and the app
         run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/logins" REPO="$GITHUB_WORKSPACE" .github/gate/logins/gate.sh start
@@ -1392,7 +1393,7 @@ jobs:
         working-directory: .github/gate
         run: |
           node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)'
-          npm ci --ignore-scripts --no-audit --no-fund
+          "$GITHUB_WORKSPACE/.github/gate/npm-ci.sh" --ignore-scripts --no-audit --no-fund
           npx --no-install playwright install chromium
       - name: Start Juice Shop
         # The web job's image.
@@ -1400,7 +1401,7 @@ jobs:
           set -euo pipefail
           if [ "$APP_ENGINE" = podman ]; then test "$(podman info --format '{{.Host.Security.Rootless}}')" = true; fi
           img=$(.github/gate/pull.sh "$APP_ENGINE" bkimminich/juice-shop@sha256:9bbaecc41791f00b002bc65931cc5ff355fbdb941fa72b06558c18dace43197b)
-          "$APP_ENGINE" run -d --name app -p 127.0.0.1:3000:3000 "$img"
+          "$APP_ENGINE" run -d --name app -p 127.0.0.1:3000:3000 -e NODE_OPTIONS=--max-old-space-size=6144 "$img"
           for i in $(seq 1 60); do
             curl -sf -o /dev/null "$BASE/" && exit 0
             sleep 2
@@ -1506,7 +1507,7 @@ jobs:
         working-directory: .github/gate/storage
         run: |
           node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)'
-          npm ci --ignore-scripts --no-audit --no-fund
+          "$GITHUB_WORKSPACE/.github/gate/npm-ci.sh" --ignore-scripts --no-audit --no-fund
       - name: Start the storage and the app
         run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/storage" REPO="$GITHUB_WORKSPACE" .github/gate/storage/gate.sh start
       - name: Scan each rule set
@@ -1549,7 +1550,7 @@ jobs:
       - name: App dependencies
         # Pinned in package-lock.json: Next.js, React and Supabase's SDKs.
         working-directory: .github/gate/logins
-        run: npm ci --ignore-scripts --no-audit --no-fund
+        run: '"$GITHUB_WORKSPACE/.github/gate/npm-ci.sh" --ignore-scripts --no-audit --no-fund'
       - name: Start Supabase Auth and the app
         run: SK="$RUNNER_TEMP/siegekit" W="$RUNNER_TEMP/logins" REPO="$GITHUB_WORKSPACE" .github/gate/logins/gate.sh start
       - name: Scan each login

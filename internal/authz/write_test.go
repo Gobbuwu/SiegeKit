@@ -2595,3 +2595,82 @@ func TestShownOnlyFromPageReads(t *testing.T) {
 		}
 	}
 }
+
+func TestTriedDeleteOnExtensionlessAvatarAndUnchangedRead(t *testing.T) {
+	u := "http://app.test"
+	rawHAR := []byte(`{"log":{"entries":[` +
+		`{"request":{"method":"GET","url":"http://app.test/avatar/room/123456","headers":[{"name":"Authorization","value":"Bearer A"}]},"response":{"status":200,"headers":[{"name":"Content-Type","value":"image/svg+xml"}],"content":{"mimeType":"image/svg+xml","text":"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"}}},` +
+		`{"request":{"method":"GET","url":"http://app.test/avatar/user/789012","headers":[{"name":"Authorization","value":"Bearer A"}]},"response":{"status":200,"content":{"text":"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"}}}` +
+		`]}}`)
+	ws, err := ParseWrites(rawHAR, mustTarget(t, u+"/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ws.Writes) != 0 {
+		t.Errorf("synthesized writes %+v for extensionless SVG/avatar routes, want 0", ws.Writes)
+	}
+
+	// Unrecorded Tried DELETE on a JSON object whose server ignores DELETE
+	// with 200 while A's read shows the object unchanged must be refuted by read.
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		who := r.Header.Get("Authorization")
+		if who == "" {
+			http.Error(w, "log in", http.StatusUnauthorized)
+			return
+		}
+		if who == "Bearer C" {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/items/42":
+			fmt.Fprint(w, `{"id":42,"name":"alice-secret"}`)
+		case "DELETE /api/items/42":
+			fmt.Fprint(w, `{"ok":true}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	noSleep(t)
+	cfg := egress.Config{Local: true, Target: mustTarget(t, srv.URL+"/"), Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	harJSON := []byte(`{"log":{"entries":[{"request":{"method":"GET","url":"` + srv.URL + `/api/items/42","headers":[{"name":"Authorization","value":"Bearer A"}]},"response":{"status":200,"content":{"mimeType":"application/json","text":"{\"id\":42,\"name\":\"alice-secret\"}"}}}]}}`)
+	parsed, err := ParseWrites(harJSON, mustTarget(t, srv.URL+"/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := WriteCheck(context.Background(), sess(cfg), parsed.Writes, Accounts{
+		B: http.Header{"Authorization": {"Bearer B"}},
+		C: http.Header{"Authorization": {"Bearer C"}},
+	}, "alice", 10, target.Local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fs := WriteFindings(srv.URL, res); len(fs) != 0 {
+		t.Errorf("got write findings %+v on unchanged Tried DELETE, want 0", fs)
+	}
+	for _, rp := range res.Replays {
+		if rp.Method == http.MethodDelete && rp.Tried {
+			switch rp.Who {
+			case AsB:
+				if rp.judge() != vRefused || rp.refutedBy() != report.RefutedByRead {
+					t.Errorf("tried DELETE AsB: judge=%v refutedBy=%q, want vRefused / RefutedByRead", rp.judge(), rp.refutedBy())
+				}
+			case AsC, AsNoLogin:
+				if rp.judge() != vRefused || rp.refutedBy() != "" {
+					t.Errorf("tried DELETE %s: judge=%v refutedBy=%q, want vRefused / \"\" (normal HTTP negative)", rp.Who, rp.judge(), rp.refutedBy())
+				}
+			}
+		}
+	}
+	fin := report.NewFinish(WriteID, Family, "siegekit", "test")
+	RecordWriteCandidates(fin, srv.URL, res)
+	fin.Ran(0)
+	if got := fin.Done().RefutedCount(); got != 1 {
+		t.Errorf("RefutedCount = %d, want 1 (only AsB 200 unchanged read, not 401/405)", got)
+	}
+}

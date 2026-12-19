@@ -47,7 +47,7 @@ var (
 // --zap-browser is enabled for DOM XSS rule 40026 (DoD 1.16, ADR 0106).
 const (
 	ZAPBrowserMemoryMiB = 6144
-	ZAPBrowserTmpMiB    = 1024
+	ZAPBrowserTmpMiB    = 2560
 	ZAPBrowserShmMiB    = 512
 	ZAPBrowserPidsLimit = 2048
 	ZAPBrowserRuleMins  = 15

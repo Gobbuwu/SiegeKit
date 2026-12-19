@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-11
 - Serves: DoD 1.9, DoD 3 (static LLM05)
-- Amends: [0009](0009-honest-results.md) (reports languages detected versus languages analyzed on repository scans), [0024](0024-pinned-files.md) (optional `file` name on `kind: "binary"` artifacts for platform-suffixed downloads), [0033](0033-mobile-app-targets.md) (Decision 4: runs `mobsfscan` pure-LGPL Semgrep rules directly in Opengrep with no second engine)
+- Amends: [0009](0009-honest-results.md) (reports languages detected versus languages analyzed on repository scans), [0024](0024-pinned-file-downloads.md) (optional `file` name on `kind: "binary"` artifacts for platform-suffixed downloads), [0033](0033-mobile-app-targets.md) (Decision 4: runs `mobsfscan` pure-LGPL Semgrep rules directly in Opengrep with no second engine)
 
 ## Context
 

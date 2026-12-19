@@ -1377,24 +1377,36 @@ func (e *Engine) Left() error {
 var ErrNoEngine = errors.New("no container engine (Docker or Podman) found")
 
 // listed reports whether the engine still lists the container name.
+// Docker prefixes container names with "/" when queried or filtered, whereas
+// Podman omits the prefix; query with substring filter and match exact normalized names.
 func (e *Engine) listed(ctx context.Context, name string) (bool, error) {
 	var errOut tailBuffer
-	cmd := e.command(ctx, MetaLimit, "ps", "--all", "--quiet", "--filter", "name=^"+name+"$")
+	cmd := e.command(ctx, MetaLimit, "ps", "--all", "--filter", "name="+name, "--format", "{{.Names}}")
 	defer cmd.cancel()
 	cmd.Stderr = &errOut
 	out, err := cmd.Output()
 	if err != nil {
 		return false, cmd.failure(errOut.String(), err)
 	}
-	return len(bytes.TrimSpace(out)) > 0, nil
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.TrimPrefix(strings.TrimSpace(line), "/") == name {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // MetaLimit bounds every engine command that does not run a tool or
-// download an image: inspect, info, logs, ps, rm and the relay's "run -d".
+// download an image: inspect, info, logs, ps and rm.
 // With no limit, an engine that stopped answering held the scan for good
 // (measured 420 s and still waiting on both engines and both chips,
 // error-handling audit 2026-11-29, ADR 0076). Tests shorten it.
 var MetaLimit = 30 * time.Second
+
+// RelayStartLimit bounds starting the egress relay container ("run -d").
+// Immediately after unpacking a multi-hundred-MiB tool image, Docker 29.x's
+// overlayfs writeback can push relay creation past MetaLimit (CI run 50134980668).
+var RelayStartLimit = 60 * time.Second
 
 // waitDelay is how long a killed engine command's output is still read.
 const waitDelay = 5 * time.Second
@@ -1632,7 +1644,7 @@ func (e *Engine) StartRelay(ctx context.Context, dir, bin string) (string, error
 		relay.Command, fmt.Sprintf("127.0.0.1:%d", RelayPort), relayMount + "/" + RelaySocket,
 	}
 	args = e.sameOnEveryEngine(args)
-	cmd := e.command(ctx, MetaLimit, args...) // fixed arguments; dir is checked above
+	cmd := e.command(ctx, RelayStartLimit, args...) // fixed arguments; dir is checked above
 	out, err := cmd.CombinedOutput()
 	cmd.cancel()
 	if err != nil {

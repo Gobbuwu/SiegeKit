@@ -348,3 +348,22 @@ func TestAddSweepRoutesAppSessionHeader(t *testing.T) {
 		t.Errorf("swept %d, last %s %v", h.FromSweep, last.Path, last.Header)
 	}
 }
+
+func TestHarvestSkipsZeroAndPaginationKeys(t *testing.T) {
+	s := newIDSet()
+	s.harvest(
+		"count=50&offset=0&limit=25&page=1&size=10&per_page=20&perPage=30&id=0&team_id=42",
+		&harPostData{Text: `{"id":0,"count":50,"offset":0,"limit":25,"page":1,"size":10,"per_page":20,"roomId":77}`},
+		`{"total":0,"count":50,"offset":0,"items":[{"id":"88"}]}`,
+	)
+	for _, skip := range []string{"0", "50", "25", "1", "10", "20", "30"} {
+		if containsStr(s.all, skip) {
+			t.Errorf("s.all contains skipped value %q: %v", skip, s.all)
+		}
+	}
+	for _, keep := range []string{"42", "77", "88"} {
+		if !containsStr(s.all, keep) {
+			t.Errorf("s.all missing real ID %q: %v", keep, s.all)
+		}
+	}
+}

@@ -339,7 +339,7 @@ func ParseWrites(data []byte, t *target.URL) (*Writes, error) {
 			}
 		}
 		if method == http.MethodGet {
-			if rd, ok := objectRead(i, r.URL, r.Headers, e.Response.Status, e.Response.Content.Text, e.Response.Content.Encoding, t); ok {
+			if rd, ok := objectRead(i, r.URL, r.Headers, e.Response.Status, e.Response.Headers, e.Response.Content.MimeType, e.Response.Content.Text, e.Response.Content.Encoding, t); ok {
 				reads = append(reads, rd)
 			}
 			continue
@@ -1438,6 +1438,9 @@ func (r WriteReplay) judge() verdict {
 		panic("authz: unknown read result")
 	}
 	if r.Action == "" {
+		if r.keptByRead() {
+			return vRefused
+		}
 		return vAccepted
 	}
 	switch r.outcomeMatch() {
@@ -1681,7 +1684,8 @@ const (
 // values, so an unchanged read says nothing about it and it stays
 // undetermined.
 func (r WriteReplay) keptByRead() bool {
-	return r.MethodCheck == methodUnclear && r.Method == http.MethodDelete && r.Read &&
+	return (r.MethodCheck == methodUnclear || (r.Tried && r.Action == "" && !r.FromSpec && r.took())) &&
+		r.Method == http.MethodDelete && r.Read &&
 		pathOf(r.ReadPath) == pathOf(r.Sent) && r.read() == readUnchanged
 }
 

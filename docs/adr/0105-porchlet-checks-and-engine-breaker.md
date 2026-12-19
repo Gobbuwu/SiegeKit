@@ -51,3 +51,8 @@ Five open Porchlet-derived GitHub issues and one reliability item in `docs/miles
 
 - **Reporting any 200 on default `/install` or `/setup` paths without checking for a POST form**: rejected because marketing and documentation pages commonly serve 200 HTML at `/install` or `/setup`, producing high-severity false positives.
 - **Tripping the engine breaker on `Spec.Timeout` or `Engine.Run` itself**: rejected because a single slow tool container (such as ZAP hitting its per-plugin timeout) does not mean the container daemon is wedged, and blocking `Engine.Remove` would prevent cleanup of stopped containers.
+
+## Evidence
+
+- Unit & integration tests: `internal/ratelimit` (`--code-page`, `SIEGEKIT_SESSION_CODE`), `internal/setuppage`, `internal/sandbox` (`Hung()`, `errEngineLimit` circuit breaker), `internal/runner` (circuit breaker across `Run`, `RunURL`, `Update`), and `cmd/siegekit` (`plugins list` driven by `urlcheck.Checks()`).
+- PR `#145` (`03276c9`): CI run [`50025486950`](https://github.com/Gobbuwu/SiegeKit/actions/runs/50025486950) (success) and Real-repo gate run [`50025486836`](https://github.com/Gobbuwu/SiegeKit/actions/runs/50025486836) (success).

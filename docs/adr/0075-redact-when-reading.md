@@ -55,7 +55,7 @@ Items 2-5 replace a first version of this change that added the missing steps pa
 | Case | First version | P | R |
 |---|---|---|---|
 | `TestFailedEndNamesUnreadableFiles` (a Failed normal end names unreadable files; 3 cases) | 0 of 3 | 2 of 3 (not when no finding is kept) | 3 of 3 |
-| `TestScanURLServedSecretsTakesTheWholeOutcome` (served-secrets keeps ignore markers; keeps its time-limit stop under a host block) | fail | pass (the reason says "kept" twice) | pass |
+| `TestScanURLServedSecretsTakesTheWholeOutcome` (moved to `internal/urlcheck.TestServedSecretsTakesTheWholeOutcome` in PR #115, [ADR 0078](0078-url-checks-module.md); `served-secrets` keeps ignore markers; keeps its time-limit stop under a host block) | fail | pass (the reason says "kept" twice) | pass |
 | every earlier test above | pass | pass | pass |
 
 Under R a new exit path has one place to call; under P, one per step. R's other effects, each tested: a run incomplete because of unreadable files also names the missing-input note; "the tool was also cut short" comes right after the block reason; a stop whose report cannot be read gets no unreadable, note or old-data text (as on main).
@@ -65,24 +65,24 @@ A fresh review of R found two more cases of the same class: served-secrets' coun
 | Test | R | Patch: recount in `runServed`, steps' text copied for a later stop | Remove the kept sentence by exact match in `HostBlocked` | Facts, rendered once (item 4, taken) |
 |---|---|---|---|---|
 | local Gitleaks with a duplicate: count equals the findings listed | fail | fail (the patch has no merge) | pass | not a claim (below) |
-| `TestScanURLServedSecretsCountsWhatItReports` (a whole scan) | fail | pass | pass | pass |
+| `TestScanURLServedSecretsCountsWhatItReports` (a whole scan; moved to `internal/urlcheck.TestServedSecretsCountsWhatItReports` in PR #115, [ADR 0078](0078-url-checks-module.md)) | fail | pass | pass | pass |
 | `TestHostBlockedKeepsEveryEarlierReason` (block after a time limit with a step error and a note; finding kept or dropped) | fail | pass | pass | pass |
 | every earlier exit-path test | pass | pass | pass | pass |
 | places that edit or replace a reason another step wrote (the tail, the cleanup, `HostBlocked`, the URL block branch, `runServed`) | 4 | 5 | 4 | 0 |
 
 A fresh review of the facts version found three more things, now fixed:
 - Merging duplicates in `readReport` changed what a check's count means. The real-repository gate's known answers hold the tool's own count, duplicates included (`internal/knownanswers`), so 10 known counts on 7 repositories could no longer match. The merge is not part of this change. A reason's count is now rendered from the check's final count, so the two cannot disagree (`TestReasonCountIsTheCheckCount`: 2 in both, with 1 listed after the merge). That a check's count can exceed the findings it lists is an M2 check item recorded before this change.
-- served-secrets named a block twice when the host blocked before it started: its collection error is the block, and `HostBlocked` added the block again. A block is now added once, by `HostBlocked` (`TestScanURLServedSecretsBlockSaidOnce`, a whole scan: twice on the facts version, once now).
+- served-secrets named a block twice when the host blocked before it started: its collection error is the block, and `HostBlocked` added the block again. A block is now added once, by `HostBlocked` (`TestScanURLServedSecretsBlockSaidOnce`, moved to `internal/urlcheck.TestServedSecretsBlockSaidOnce` in PR #115, [ADR 0078](0078-url-checks-module.md), a whole scan: twice on the facts version, once now).
 - The stop now leads the reason, and each fact is its own sentence (`TestExplain` pins the text for each kind of fact). Before, the steps' problems came first and ran into the next sentence.
 
-`TestScanURLServedSecretsCutShort` (a whole scan, Gitleaks on the served files, normal end and time limit): on main the time-limit run reports 0 findings and no stop, with "the 1 finding(s) reported before the stop are kept" in its reason; with this change it keeps the finding, placed at its URL and masked, with the `time-limit` stop.
+`TestScanURLServedSecretsCutShort` (moved to `internal/urlcheck.TestServedSecretsCutShort` in PR #115, [ADR 0078](0078-url-checks-module.md); a whole scan, Gitleaks on the served files, normal end and time limit): on main the time-limit run reports 0 findings and no stop, with "the 1 finding(s) reported before the stop are kept" in its reason; with this change it keeps the finding, placed at its URL and masked, with the `time-limit` stop.
 
 Not measured: a real scanner's credential finding on a host-blocked run, because no pinned URL tool reports one (above).
 
 ## Consequences
 
 - No exit path, present or future, keeps a tool's finding unmasked or without its other steps, as long as it reads findings through `readReport` and, for local runs, reaches `runPlugin`'s one tail. A check that wraps another run takes its outcome whole.
-- SiegeKit's own URL checks still write their reason as text, so a host block after one of them failed replaces that reason, as on main (fixed as a class by [ADR 0077](0077-one-check-finish.md): every kind of run records facts in one finish record). The two that could reach it were access-control and access-control-write (issue #107, `TestURLCheckExits`).
+- SiegeKit's own URL checks still write their reason as text, so a host block after one of them failed replaces that reason, as on main (fixed as a class by [ADR 0077](0077-one-check-finish.md): every kind of run records facts in one finish record). The two that could reach it were access-control and access-control-write (issue #107, `TestURLCheckExits`, moved to `internal/urlcheck.TestErrorThenBlock` in PR #115, [ADR 0078](0078-url-checks-module.md)).
 - Redaction now runs before the git-ignored note is added to a message (before, after it). The note holds no quoted text, so the output is unchanged. served-secrets adds its "Found in ... served at <URL>" after redaction, as before.
 - A run cut short reports `suppressed`, `repoSettings` and `ignoreMarkers` like a run that ends. When counting the ignore comments fails (a folder SiegeKit cannot list), the findings are kept on every path and the run is incomplete with the error in its reason; before, a normal end failed with no findings (found by the fresh review of this change).
 - Gap: runs saved on `main` between 2026-11-26 and this change could hold an unmasked value from a host-blocked check, if a tool had reported one (none can, above). A later scan lists the previous run's findings in its comparison as they were saved. SiegeKit does not mask saved runs again, because that would garble its own findings, as option C does.

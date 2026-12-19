@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-10
-- Amends: [0030](0030-login-throttling.md) (`login-throttle` baseline), [0055](0055-page-limits-and-spraying.md) (`login-spray`), [0062](0062-login-forms.md) (first-attempt spray limit check), [0089](0089-typed-verdicts.md) (typed verdicts)
+- Amends: [0030](0030-login-throttling.md) (`login-throttle` baseline), [0055](0055-rate-limit-pages.md) (`login-spray`), [0062](0062-form-logins.md) (first-attempt spray limit check), [0089](0089-typed-verdicts.md) (typed verdicts)
 - Serves: DoD 1.7 (complete checks), Porchlet finding 5 (`from-porchlet` queue item 3)
 
 ## Context

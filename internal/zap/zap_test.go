@@ -3,16 +3,11 @@ package zap
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
 )
-
-type failReader struct{}
-
-func (failReader) Read([]byte) (int, error) { return 0, errors.New("should not read") }
 
 func TestReadStatus(t *testing.T) {
 	limits := DurationLimits{SpiderMins: 5, PassiveWaitMins: 5, ActiveScanMins: 30}
@@ -29,14 +24,50 @@ func TestReadStatus(t *testing.T) {
 		}
 	})
 
-	t.Run("active scan stopped stat skips stdout read", func(t *testing.T) {
+	t.Run("active scan stopped stat with empty stdout", func(t *testing.T) {
 		stats := `{"statistics":{"stats.ascan.stopped":1},"afPlanErrors":[]}`
-		st, err := ReadStatus(strings.NewReader(stats), failReader{}, limits)
+		st, err := ReadStatus(strings.NewReader(stats), strings.NewReader(""), limits)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !st.Stopped || !strings.Contains(st.Reason, "active scan") {
 			t.Fatalf("got %+v", st)
+		}
+	})
+
+	t.Run("active scan stopped with No space left on device surfaces tmp error", func(t *testing.T) {
+		stats := `{"statistics":{"stats.ascan.stopped":1},"afPlanErrors":[]}`
+		out := "org.parosproxy.paros.db.DatabaseException: java.sql.SQLException: S1000 General error java.io.IOException: No space left on device\n"
+		st, err := ReadStatus(strings.NewReader(stats), strings.NewReader(out), limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.Stopped || !strings.Contains(st.Reason, "No space left on device") {
+			t.Fatalf("got %+v, want /tmp ENOSPC reason", st)
+		}
+	})
+
+	t.Run("database exception on later caused-by No space left on device", func(t *testing.T) {
+		stats := `{"statistics":{"stats.ascan.stopped":0},"afPlanErrors":[]}`
+		out := "org.parosproxy.paros.db.DatabaseException: java.sql.SQLException\n\tCaused by: java.io.IOException: No space left on device\n"
+		st, err := ReadStatus(strings.NewReader(stats), strings.NewReader(out), limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.Stopped || !strings.Contains(st.Reason, "No space left on device") {
+			t.Fatalf("got %+v, want /tmp ENOSPC reason overriding generic DB error", st)
+		}
+	})
+
+	t.Run("HSQLDB exception stops run without stats.ascan.stopped", func(t *testing.T) {
+		stats := `{"statistics":{},"afPlanErrors":[]}`
+		out := "ERROR org.parosproxy.paros.db.DatabaseException: java.sql.SQLException: file input/output error\n"
+		st, err := ReadStatus(strings.NewReader(stats), strings.NewReader(out), limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !st.Stopped || !strings.Contains(st.Reason, "database error") {
+			t.Fatalf("got %+v, want HSQLDB database error reason", st)
 		}
 	})
 

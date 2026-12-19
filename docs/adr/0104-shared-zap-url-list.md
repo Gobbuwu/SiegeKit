@@ -47,3 +47,8 @@ At the same time, SiegeKit already fetches the target's start page, up to 20 sam
 - **Spider only without a shared URL list (ADR 0067 Q7 B).** Misses SPA API routes entirely without `--har`, including Juice Shop's search SQL injection. Rejected.
 - **Dump OpenAPI GET routes into ZAP's URL list.** Multiplies active-scan request volume on large specs (such as Gitea's 229 GET routes) that `schemathesis` already covers. Rejected.
 - **Separate start-page fetch inside `runner.RunURL`.** Duplicates HTTP traffic when `served-secrets` or `public-maps` already fetched the start page and scripts, and violates the single start-page watch count. Rejected.
+
+## Evidence
+
+- Unit & wiring tests: `coderoutes` (`ScriptPaths`, `CleanSeedPath`, `DedupeSeedPaths`), `internal/urlcheck` (`buildSeedURLs` reuse and `MaxSeedURLs = 200` `GapOverLimit`), `internal/runner` (`withImport`, `UsesSeedURLs`, `SeedGaps`).
+- PR `#144` (`0d67063`): CI run [`48879463144`](https://github.com/Gobbuwu/SiegeKit/actions/runs/48879463144) (success) and Real-repo gate run [`48879463311`](https://github.com/Gobbuwu/SiegeKit/actions/runs/48879463311) (success, including `zap-juice-shop` `testdata/known-answers/juice-shop-no-har.json` across rootless Podman and rootful Docker on `amd64` and `arm64`).

@@ -9,7 +9,7 @@
 
 Three kinds of run wrote `report.PluginResult` themselves (plan 01, "Problem"): tool runs added facts to `report.Outcome` and called `Explain()` (ADR 0075); SiegeKit's in-repo checks and its own URL checks wrote `Status`, `Reason` and `Stop` directly. `PluginResult` had 22 exported fields, so any package could change any of them. This caused:
 
-- #107: access-control and access-control-write wrote a replay error into `Reason`; when `End` then reported a host block, `runner.HostBlocked` rebuilt `Reason` from the tool facts alone and the error was lost. Reproduced by `TestURLCheckExits` on main at c6e2ac8 (both cases fail, record `arch-01/step1-failing-on-main-c6e2ac8.log` in the project files).
+- #107: access-control and access-control-write wrote a replay error into `Reason`; when `End` then reported a host block, `runner.HostBlocked` rebuilt `Reason` from the tool facts alone and the error was lost. Reproduced by `TestURLCheckExits` on main at c6e2ac8 (both cases fail, record `arch-01/step1-failing-on-main-c6e2ac8.log` in the project files; later moved to `internal/urlcheck.TestErrorThenBlock` in PR #115, [ADR 0078](0078-url-checks-module.md)).
 - `checks.ReadSource` names the files and folders of `--source` it could not read, and nothing reported them.
 - `report.Outcome` (a check's facts) and `errkind.Outcome` (one request's outcome, ADR 0076) had the same name.
 

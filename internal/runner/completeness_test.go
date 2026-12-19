@@ -351,12 +351,14 @@ func TestActiveCompletenessSignals(t *testing.T) {
 			wantStatus report.Status
 			wantStop   report.Stop
 		}{
-			"complete":     {`{"requests":"100","total":"100","percent":"100"}` + "\n", true, report.Ran, ""},
-			"partial":      {`{"requests":"50","total":"100","percent":"50"}` + "\n", true, report.Failed, report.StopToolLimit},
-			"max uint64":   {`{"requests":"18446744073709551614","total":"18446744073709551615"}` + "\n", true, report.Failed, report.StopToolLimit},
-			"unresponsive": {"[WRN] Skipped http://app.test:8000 from target list as found unresponsive permanently\n" + `{"requests":"5","total":"100"}` + "\n", true, report.Failed, report.StopTargetStopped},
-			"no stats":     {"[INF] banner\n", true, report.Failed, ""},
-			"missing file": {"", false, report.Failed, ""},
+			"complete":                      {`{"requests":"100","total":"100","percent":"100"}` + "\n", true, report.Ran, ""},
+			"stop-at-first-match shortfall": {`{"requests":"14889","total":"14891","matched":"3"}` + "\n", true, report.Ran, ""},
+			"partial":                       {`{"requests":"50","total":"100","percent":"50"}` + "\n", true, report.Failed, report.StopToolLimit},
+			"large shortfall with match":    {`{"requests":"10000","total":"14891","matched":"1"}` + "\n", true, report.Failed, report.StopToolLimit},
+			"max uint64":                    {`{"requests":"18446744073709551614","total":"18446744073709551615"}` + "\n", true, report.Failed, report.StopToolLimit},
+			"unresponsive":                  {"[WRN] Skipped http://app.test:8000 from target list as found unresponsive permanently\n" + `{"requests":"5","total":"100"}` + "\n", true, report.Failed, report.StopTargetStopped},
+			"no stats":                      {"[INF] banner\n", true, report.Failed, ""},
+			"missing file":                  {"", false, report.Failed, ""},
 		} {
 			t.Run(name, func(t *testing.T) {
 				r, err := RunURL(context.Background(), func(_ context.Context, sp sandbox.Spec, _ egress.Config) (*ActiveResult, error) {

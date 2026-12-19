@@ -20,7 +20,7 @@ Because a method whose name starts with a read verb can still mutate state (for 
 
 2. **Replay order, envelope unwrapping, and refusals (`internal/authz/post_reads.go`).**
    - Each `POSTRead` is replayed in read order: `A -> C -> B -> no login` on the same `egress.Session` as `WriteCheck`.
-   - Raw wire answers are kept for `findings.Answer` block-page matching ([ADR 0071](0071-host-blocked-or-down.md)) and status/byte reporting.
+   - Raw wire answers are kept for `findings.Answer` block-page matching ([ADR 0071](0071-host-block-detector.md)) and status/byte reporting.
    - Before comparison (`HoldsData`, `sameShape`, `compare`, `contentNoise`, `namesA`, and `SecretFields`), 2xx RPC answers are unwrapped via `unwrapRPCAnswer`:
      - Non-refused DDP (`{"message":"{\"msg\":\"result\",...,\"result\":<R>}","success":true}`) and JSON-RPC (`{"jsonrpc":"2.0","result":<R>,"id":...}` or batch) answers are re-encoded as `{"data": <R>}` using `json.Number`, so top-level `statusKeys` (`"message"`, `"result"`, `"success"`) do not hide payload data and DDP's stringified JSON is unpacked into per-field slots.
      - 2xx answers matching `envelopeRefused(body, kind)` (`success: false`, DDP inner `error`, or JSON-RPC non-null `error` / all-error batch) are treated as explicit RPC refusals (`eChanged` for senders, and `rpcTurnedAway` for unauthenticated calls alongside HTTP `401`/`403`/`3xx`). For a DDP control answer that returns an error inside HTTP `200`, the inner DDP JSON string is surfaced so `control.go` extracts error slots rather than a single escaped string.

@@ -67,10 +67,10 @@ CI run 45469559561 (round 2: SiegeKit scanning the 18 gate repositories and Juic
 
 ## Unverified
 
-- Peaks were read from Podman amd64 and Docker arm64 only; the other two setups ran green, but their logs were not read.
+- Peaks were read from Podman amd64 and Docker arm64 only; the other two setups ran green, but their logs were not read (later closed by [ADR 0103](0103-peak-limits-and-rules-not-run.md), PR #143, which enforces the peak memory/PID bar across all 4 matrix combinations).
 - The waiter's counters inside the ZAP, Checkov, Schemathesis and ffuf images: only that the tool starts is verified. Build PR 1 checks them. Verified in build PR 1 (#85): counters read in every pinned image on both engines and both architectures.
 - The kernel's memory `max` event stayed 0 even while Trivy sat at its limit. The cause is unknown, so the design does not use that counter.
-- A precise Trivy signal. All 5 lockfiles with no result on the gate repositories had no pinned packages, so "no result" is not a drop. Build PR 2 measures one against the broken-lockfile test.
+- A precise Trivy signal. All 5 lockfiles with no result on the gate repositories had no pinned packages, so "no result" is not a drop. Build PR 2 measures one against the broken-lockfile test (closed by [ADR 0102](0102-tool-completeness-signals.md), PR #142, via malformed lockfile / skipped-file gap detection).
 - Gitleaks archive scanning in history mode (its source applies the same setting) and `.tgz` files, which are never opened.
 - The URL list on other frameworks; Memos was not run again.
 - Counters on macOS (Colima) and on a real Apple-chip Mac: measured on Linux only. Build PR 1 (#85) read them on an Intel Mac with Colima (flask, all five container checks); a real Apple-chip Mac stays unmeasured.
@@ -91,7 +91,7 @@ Where the build differs from the decision above, or settles what it left open, a
 - **SiegeKit's own repository checks name their gaps:** text files over 1 MiB (`too-large`) and folders deeper than 40 levels (`too-deep`) for `backend-rules`, `weak-passwords`, `dotenv-gitignore` (including an ignore file too large to read) and the `--source` reader. A large file whose first 8,000 bytes hold a NUL byte (git's test for binary files) is not named: these checks look for text, and naming every large image would hide the files that matter. Dependency and version-control folders (`.git`, `node_modules`, `vendor`, `.venv`, `venv`, `__pycache__`) are left out by design and named in "Not tested by SiegeKit" instead of as gaps, so `--require-complete` stays usable on any JavaScript or Go repository. These checks are `complete` when they name no gap.
 - **`dotenv-gitignore` on a folder with no `.git` is skipped** (`no-files`), not reported as ran with nothing found.
 - **The root-only list of unreadable files** (PR #21) no longer drops its 200,000-entry cap silently: past it every check the list affects fails, as when the list cannot be made. The count of ignore comments past the cap is a gap.
-- **The caps of SiegeKit's URL checks get their own PR** right after this one (served-secrets, public-maps, backend-live, storage-write, access-control's 2 MiB answers, rate-limit, zap-active's recordings over 100; coordinator, 2026-11-24, as recommended), after its order with the Porchlet fix plan's PR C, which changes served-secrets, is agreed. Until then they are counted in each check's `result` as today, not typed.
+- **The caps of SiegeKit's URL checks get their own PR** right after this one (served-secrets, public-maps, backend-live, storage-write, access-control's 2 MiB answers, rate-limit, zap-active's recordings over 100; coordinator, 2026-11-24, as recommended), after its order with the Porchlet fix plan's PR C, which changes served-secrets, is agreed. Until then they are counted in each check's `result` as today, not typed. *(Closed by [ADR 0087](0087-url-check-caps-are-gaps.md), PR #126.)*
 
 ## Alternatives considered
 

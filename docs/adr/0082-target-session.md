@@ -3,7 +3,7 @@
 - Status: Accepted (coordinator under the owner's full-control rule, 2026-12-02; plan Q21-Q29 settled by the maintainer 2026-11-30)
 - Date: 2026-12-02
 - Serves: DoD 1.7 (one place for each check's request outcomes, which 03b counts as failures) and DoD 5: Trust-boundary review (SiegeKit's own checks reach ReadOnly and the extra headers through one egress path)
-- Amends: nothing. Amended by plan step 03c (2026-12-05, below).
+- Amends: nothing. Amended by [0084](0084-session-counts.md) (step 03b) and plan step 03c (2026-12-05, below).
 - Related: ADR [0018](0018-egress-proxy.md) (egress), [0070](0070-extra-headers.md) (extra headers), [0071](0071-host-block-detector.md) (host watch), [0076](0076-failures-counted-and-bounded.md) (request outcome), [0078](0078-url-checks-module.md) (URL checks); plan [03](../agents/plan-01-02-03.md) step 03a; threat model T31
 
 ## Context

@@ -62,7 +62,12 @@ func mapIDs(p string, f func(noun, v string) (string, bool)) string {
 			if u, err := url.QueryUnescape(v); err == nil {
 				val = u
 			}
-			if n, ok := f(nounOf(key), val); ok {
+			if n, ok := func() (string, bool) {
+				if isPaginationQueryKey(key) {
+					return "", false
+				}
+				return f(nounOf(key), val)
+			}(); ok {
 				kv = k + "=" + url.QueryEscape(n)
 			}
 		}
@@ -73,6 +78,16 @@ func mapIDs(p string, f func(noun, v string) (string, bool)) string {
 		start = i + 1
 	}
 	return out + "?" + b.String()
+}
+
+// isPaginationQueryKey reports whether query parameter k selects a page window
+// or count rather than identifying an object (e.g. Rocket.Chat commands.list).
+func isPaginationQueryKey(k string) bool {
+	switch strings.ToLower(strings.TrimSpace(k)) {
+	case "page", "limit", "offset", "count", "size", "per_page", "perpage":
+		return true
+	}
+	return false
 }
 
 // hasID reports whether the path or query holds what looks like an object

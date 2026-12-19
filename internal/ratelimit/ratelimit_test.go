@@ -511,3 +511,93 @@ func TestCheckTooLargeIsGap(t *testing.T) {
 		t.Errorf("gaps %+v", r.Gaps())
 	}
 }
+
+func TestCheckSPACatchAllRefused(t *testing.T) {
+	tu := mustTarget(t, "http://localhost:3000/")
+	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "test"}
+	shell := []byte("<!doctype html><html><body><app-root></app-root></body></html>")
+	install := func(t *testing.T, fn func(method, reqPath string) (*egress.Answer, error)) *[]string {
+		oldSend, oldSleep, oldNow := send, sleep, now
+		t.Cleanup(func() { send, sleep, now = oldSend, oldSleep, oldNow })
+		start := time.Now()
+		now = func() time.Time { return start }
+		sleep = func(context.Context, time.Duration) error { return nil }
+		var paths []string
+		send = func(_ context.Context, _ egress.Config, method, reqPath string, _ http.Header, _ []byte, _ int64) (*egress.Answer, error) {
+			paths = append(paths, method+" "+reqPath)
+			a, err := fn(method, reqPath)
+			if a != nil && a.Header == nil {
+				a.Header = http.Header{}
+			}
+			return a, err
+		}
+		return &paths
+	}
+
+	t.Run("mistyped SPA GET returns same HTML shell on unknown sibling", func(t *testing.T) {
+		e, err := Parse("http://localhost:3000/rest/prodcuts/search?q=apple", "", tu)
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths := install(t, func(method, reqPath string) (*egress.Answer, error) {
+			if method == http.MethodGet && (reqPath == "/rest/prodcuts/search?q=apple" || reqPath == "/rest/prodcuts/siegekit-not-a-route-9f8e7d6c") {
+				return &egress.Answer{Status: 200, Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}}, Body: shell}, nil
+			}
+			return answer(404, nil), nil
+		})
+		r, err := Check(context.Background(), sess(t, cfg), e, DefaultRequests)
+		if err == nil || !strings.Contains(err.Error(), "single-page app") || !strings.Contains(err.Error(), "--rate-limit-url") {
+			t.Fatalf("got r=%+v err=%v, want single-page app refusal", r, err)
+		}
+		if r.Requests != 1 || len(*paths) != 2 {
+			t.Errorf("Requests=%d paths=%v, want 1 endpoint req + 1 probe", r.Requests, *paths)
+		}
+		if fs := Findings(e, r, DefaultRequests); len(fs) != 0 {
+			t.Errorf("findings=%+v, want 0", fs)
+		}
+	})
+
+	t.Run("real SSR HTML page with 404 sibling proceeds normally", func(t *testing.T) {
+		e, err := Parse("http://localhost:3000/account/export", "", tu)
+		if err != nil {
+			t.Fatal(err)
+		}
+		install(t, func(method, reqPath string) (*egress.Answer, error) {
+			if method == http.MethodGet && reqPath == "/account/export" {
+				return &egress.Answer{Status: 200, Header: http.Header{"Content-Type": {"text/html; charset=utf-8"}}, Body: shell}, nil
+			}
+			return &egress.Answer{Status: 404, Header: http.Header{"Content-Type": {"text/html"}}, Body: []byte("Not Found")}, nil
+		})
+		r, err := Check(context.Background(), sess(t, cfg), e, DefaultRequests)
+		if err != nil || r.Requests != DefaultRequests || r.Limited {
+			t.Fatalf("r=%+v err=%v, want completed 20-request check", r, err)
+		}
+		if fs := Findings(e, r, DefaultRequests); len(fs) != 1 || fs[0].RuleID != "rate-not-limited" {
+			t.Errorf("findings=%+v, want 1 rate-not-limited", fs)
+		}
+	})
+
+	t.Run("JSON endpoint and root HTML send zero extra probe requests", func(t *testing.T) {
+		for _, tc := range []struct {
+			rawURL string
+			ct     string
+			body   []byte
+		}{
+			{"http://localhost:3000/api/items", "application/json", []byte(`{"ok":true}`)},
+			{"http://localhost:3000/", "text/html", shell},
+			{"http://localhost:3000/index.html", "text/html", shell},
+		} {
+			e, err := Parse(tc.rawURL, "", tu)
+			if err != nil {
+				t.Fatal(err)
+			}
+			paths := install(t, func(string, string) (*egress.Answer, error) {
+				return &egress.Answer{Status: 200, Header: http.Header{"Content-Type": {tc.ct}}, Body: tc.body}, nil
+			})
+			r, err := Check(context.Background(), sess(t, cfg), e, 3)
+			if err != nil || r.Requests != 3 || len(*paths) != 3 {
+				t.Errorf("%s: r=%+v err=%v paths=%v, want 3 requests and 0 probes", tc.rawURL, r, err, *paths)
+			}
+		}
+	})
+}

@@ -237,7 +237,7 @@ func ReadStatus(statsReader, outReader io.Reader, limits DurationLimits) (Status
 	if len(st.SkippedRules) > MaxSkippedRules {
 		st.SkippedRules = st.SkippedRules[:MaxSkippedRules]
 	}
-	if outReader != nil && !st.Stopped {
+	if outReader != nil {
 		if err := readStdout(outReader, limits, &st); err != nil {
 			return Status{}, err
 		}
@@ -245,21 +245,35 @@ func ReadStatus(statsReader, outReader io.Reader, limits DurationLimits) (Status
 	return st, nil
 }
 
+const genericActiveStoppedReason = "ZAP active scan stopped before finishing all rules"
+
 func readStdout(r io.Reader, limits DurationLimits, st *Status) error {
+	setReason := func(reason string) {
+		if st.Reason == "" || st.Reason == genericActiveStoppedReason {
+			st.Reason = reason
+		}
+	}
 	err := logparse.ScanLines(r, MaxOutSize, MaxOutLine, func(line string) bool {
 		if line == "" {
 			return true
 		}
 		l := logparse.StripANSI(line)
 		switch {
+		case strings.Contains(l, "No space left on device"):
+			st.Stopped = true
+			st.Reason = "ZAP stopped after running out of space in /tmp (No space left on device)"
+			return false
+		case strings.Contains(l, "org.parosproxy.paros.db.DatabaseException") || strings.Contains(l, "java.sql.SQLException") || strings.Contains(l, "org.hsqldb.HsqlException"):
+			st.Stopped = true
+			setReason("ZAP stopped after an internal HSQLDB database error")
 		case strings.Contains(l, "Plan stopped after reaching maximum"):
 			st.Stopped = true
-			st.Reason = "ZAP plan stopped at its maximum duration"
+			setReason("ZAP plan stopped at its maximum duration")
 			return false
 		case strings.Contains(l, "Job "):
 			if m := reJobTerminated.FindStringSubmatch(l); len(m) == 2 {
 				st.Stopped = true
-				st.Reason = fmt.Sprintf("ZAP %s job stopped at its duration limit", m[1])
+				setReason(fmt.Sprintf("ZAP %s job stopped at its duration limit", m[1]))
 				return false
 			}
 			if m := reJobFinished.FindStringSubmatch(l); len(m) == 5 {
@@ -268,19 +282,19 @@ func readStdout(r io.Reader, limits DurationLimits, st *Status) error {
 				case "spider":
 					if limits.SpiderMins > 0 && secs >= limits.SpiderMins*60 {
 						st.Stopped = true
-						st.Reason = fmt.Sprintf("ZAP spider reached its %d-minute limit", limits.SpiderMins)
+						setReason(fmt.Sprintf("ZAP spider reached its %d-minute limit", limits.SpiderMins))
 						return false
 					}
 				case "passiveScan-wait":
 					if limits.PassiveWaitMins > 0 && secs >= limits.PassiveWaitMins*60 {
 						st.Stopped = true
-						st.Reason = fmt.Sprintf("ZAP passiveScan-wait reached its %d-minute limit", limits.PassiveWaitMins)
+						setReason(fmt.Sprintf("ZAP passiveScan-wait reached its %d-minute limit", limits.PassiveWaitMins))
 						return false
 					}
 				case "activeScan":
 					if limits.ActiveScanMins > 0 && secs >= limits.ActiveScanMins*60 {
 						st.Stopped = true
-						st.Reason = fmt.Sprintf("ZAP activeScan reached its %d-minute limit", limits.ActiveScanMins)
+						setReason(fmt.Sprintf("ZAP activeScan reached its %d-minute limit", limits.ActiveScanMins))
 						return false
 					}
 				}

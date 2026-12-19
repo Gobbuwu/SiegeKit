@@ -123,16 +123,21 @@ func TestEveryWriteCandidateEnds(t *testing.T) {
 	page := ok("<h1>Item 1</h1><p>alice</p>")
 	other := ok("<h1>Item 1</h1><p>bob</p>")
 	var all []WriteReplay
-	for _, method := range []string{"PUT", "POST"} {
-		for _, fromSpec := range []bool{false, true} {
-			for _, action := range []string{"", "a1b2"} {
-				for _, answer := range []Answer{ok(`{"ok":true}`), page, {Status: 403}, {Status: 302}} {
-					for _, mc := range []methodCheck{methodNotChecked, methodIgnored, methodOther, methodUnclear} {
-						for _, after := range []Answer{page, other} {
-							for _, blocked := range []bool{false, true} {
-								r := WriteReplay{Write: Write{Method: method, Path: "/items/1", Action: action, FromSpec: fromSpec, RecordedStatus: 200}, Who: AsB, Answer: answer, MethodCheck: mc,
-									Read: true, ReadPath: "/items/1", Before: page, Again: page, After: after, Settle: after, Blocked: blocked, Control: Answer{Status: 404}}
-								all = append(all, r)
+	for _, method := range []string{"PUT", "POST", "DELETE"} {
+		for _, tried := range []bool{false, true} {
+			for _, fromSpec := range []bool{false, true} {
+				for _, action := range []string{"", "a1b2"} {
+					for _, answer := range []Answer{ok(`{"ok":true}`), page, {Status: 403}, {Status: 302}} {
+						for _, mc := range []methodCheck{methodNotChecked, methodIgnored, methodOther, methodUnclear} {
+							if method == "DELETE" && mc != methodNotChecked && answer.Status != 200 {
+								continue
+							}
+							for _, after := range []Answer{page, other} {
+								for _, blocked := range []bool{false, true} {
+									r := WriteReplay{Write: Write{Method: method, Path: "/items/1", Action: action, FromSpec: fromSpec, Tried: tried, RecordedStatus: 200}, Who: AsB, Sent: "/items/1", Answer: answer, MethodCheck: mc,
+										Read: true, ReadPath: "/items/1", Before: page, Again: page, After: after, Settle: after, Blocked: blocked, Control: Answer{Status: 404}}
+									all = append(all, r)
+								}
 							}
 						}
 					}
@@ -145,6 +150,9 @@ func TestEveryWriteCandidateEnds(t *testing.T) {
 	for _, r := range all {
 		_, rep := r.Severity()
 		c := r.refutedBy()
+		if !r.Blocked && !r.took() && r.MethodCheck == methodNotChecked && c != "" {
+			t.Fatalf("non-accepted answer refuted as candidate (%s): %+v", c, r)
+		}
 		if rep && c != "" {
 			t.Fatalf("reported and refuted (%s): %+v", c, r)
 		}

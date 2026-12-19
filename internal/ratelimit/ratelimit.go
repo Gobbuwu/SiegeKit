@@ -13,6 +13,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -439,6 +440,18 @@ func Check(ctx context.Context, sess *egress.Session, e *Endpoint, n int) (Resul
 			case e.Page == SignUp && a.Status >= 400:
 				return r, fmt.Errorf("the sign-up answered %d, so it made no account and its limit cannot be tested; check %s", a.Status, e.source())
 			}
+			if e.Page == "" && e.Method == http.MethodGet && a.Status == http.StatusOK && len(a.Body) > 0 && isHTMLContentType(a.Header.Get("Content-Type")) {
+				pathOnly := report.URLGapPath(e.Path)
+				if pathOnly != "" && pathOnly != "/" && !strings.EqualFold(pathOnly, "/index.html") {
+					probePath := spaProbePath(pathOnly)
+					probe, po, perr := sess.Send(ctx, http.MethodGet, probePath, nil, nil, MaxAnswer)
+					if po == errkind.TooLarge {
+						r.tooLarge(probePath)
+					} else if usable(probe, po, perr) && probe.Status == http.StatusOK && isHTMLContentType(probe.Header.Get("Content-Type")) && bytes.Equal(bytes.TrimSpace(probe.Body), bytes.TrimSpace(a.Body)) {
+						return r, fmt.Errorf("the URL answered 200 with the same HTML page (%d bytes) as an unknown route (%s): this looks like a single-page app's catch-all page rather than the endpoint; check %s", len(a.Body), probePath, e.source())
+					}
+				}
+			}
 			r.Baseline, baseWords, baseLoc, baseNext = a.Status, LimitWords(a.Body), loc, s.nextWords
 			continue
 		}
@@ -581,4 +594,18 @@ func Findings(e *Endpoint, r Result, planned int) []findings.Finding {
 	f.Sources = []findings.Source{{Plugin: ID, RuleID: f.RuleID}}
 	f.ComputeFingerprint()
 	return []findings.Finding{f}
+}
+
+func isHTMLContentType(ct string) bool {
+	mt, _, _ := strings.Cut(ct, ";")
+	mt = strings.ToLower(strings.TrimSpace(mt))
+	return mt == "text/html" || mt == "application/xhtml+xml"
+}
+
+func spaProbePath(pathOnly string) string {
+	dir := path.Dir(pathOnly)
+	if dir == "." || dir == "/" {
+		return "/siegekit-not-a-route-9f8e7d6c"
+	}
+	return strings.TrimSuffix(dir, "/") + "/siegekit-not-a-route-9f8e7d6c"
 }
