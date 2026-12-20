@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "id": "cargo-fuzz",
+  "name": "cargo-fuzz Rust fuzzing",
+  "version": "1.0.0",
+  "description": "Compiles and runs Rust cargo-fuzz libFuzzer targets offline using vendored libfuzzer-sys and arbitrary crates against a disposable staged copy of the repository.",
+  "family": "fuzz",
+  "mode": "offline",
+  "destructive": false,
+  "optIn": true,
+  "targets": [
+    "repo"
+  ],
+  "appliesTo": [
+    "Cargo.toml"
+  ],
+  "tool": {
+    "name": "cargo-fuzz",
+    "version": "0.13.2",
+    "license": "MIT OR Apache-2.0",
+    "homepage": "https://github.com/rust-fuzz/cargo-fuzz",
+    "artifacts": [
+      {
+        "platform": "any",
+        "kind": "oci-image",
+        "ref": "docker.io/rustlang/rust@sha256:166d7cf30451ab5bc12fa29b291ec7d6f43638541c61acc8e173938b7ce45b85",
+        "sha256": "166d7cf30451ab5bc12fa29b291ec7d6f43638541c61acc8e173938b7ce45b85"
+      },
+      {
+        "platform": "linux/amd64",
+        "kind": "archive",
+        "ref": "https://github.com/Gobbuwu/SiegeKit/releases/download/tools-fuzz-2026-12-20/cargo-fuzz-0.13.2-bundle-linux-amd64.tar.gz",
+        "sha256": "b0deb90cac64b9f96ef2bd2e89d9e9b3ac98a66fff1e616e1777fce7f3f49016",
+        "size": 2925321,
+        "mount": "/siegekit/files/cargo-fuzz"
+      },
+      {
+        "platform": "linux/arm64",
+        "kind": "archive",
+        "ref": "https://github.com/Gobbuwu/SiegeKit/releases/download/tools-fuzz-2026-12-20/cargo-fuzz-0.13.2-bundle-linux-arm64.tar.gz",
+        "sha256": "a0b0f7ed2f275d16c0740a2c42bf21016ab5fa69996e4731ab6ce870b0373677",
+        "size": 2895061,
+        "mount": "/siegekit/files/cargo-fuzz"
+      }
+    ]
+  },
+  "resources": {
+    "cpus": 2,
+    "memoryMiB": 4096,
+    "gpu": "none",
+    "timeoutSeconds": 600,
+    "maxTimeoutSeconds": 90000
+  },
+  "network": "none",
+  "run": {
+    "env": {
+      "CARGO_HOME": "/siegekit/scratch/cargo-home",
+      "CARGO_TARGET_DIR": "/siegekit/scratch/cargo-target",
+      "CARGO_NET_OFFLINE": "true",
+      "ASAN_OPTIONS": "detect_leaks=0:symbolize=1",
+      "RUST_BACKTRACE": "1"
+    },
+    "findingsExitCodes": [
+      1,
+      70,
+      77,
+      101
+    ],
+    "args": [
+      "/siegekit/files/cargo-fuzz/cargo-fuzz",
+      "run",
+      "--fuzz-dir",
+      "{fuzzdir}",
+      "{fuzztarget}",
+      "--",
+      "-artifact_prefix={outdir}/crash-",
+      "-max_total_time={fuzzseconds}"
+    ]
+  },
+  "output": {
+    "format": "text",
+    "parser": "cargo-fuzz-text",
+    "file": "fuzz-output.txt"
+  }
+}

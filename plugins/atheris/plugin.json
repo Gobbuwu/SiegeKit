@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "id": "atheris",
+  "name": "Atheris Python fuzzing",
+  "version": "1.0.0",
+  "description": "Runs Python Atheris coverage-guided fuzz harnesses inside an offline container against a disposable staged copy of the repository.",
+  "family": "fuzz",
+  "mode": "offline",
+  "destructive": false,
+  "optIn": true,
+  "targets": [
+    "repo"
+  ],
+  "appliesTo": [
+    "*.py"
+  ],
+  "tool": {
+    "name": "atheris",
+    "version": "3.1.0",
+    "license": "Apache-2.0",
+    "homepage": "https://github.com/google/atheris",
+    "artifacts": [
+      {
+        "platform": "any",
+        "kind": "oci-image",
+        "ref": "docker.io/library/python@sha256:e32be0e55814a08977501ca863271d9bd02443710db8f2afaf8372e2c4508530",
+        "sha256": "e32be0e55814a08977501ca863271d9bd02443710db8f2afaf8372e2c4508530"
+      },
+      {
+        "platform": "linux/amd64",
+        "kind": "archive",
+        "ref": "https://github.com/Gobbuwu/SiegeKit/releases/download/tools-fuzz-2026-12-20/atheris-3.1.0-cp313-linux-amd64.tar.gz",
+        "sha256": "79b5a066a14887c9e4c8fee803b04a98f9cc71bfaab840ec9286dfc2672490bf",
+        "size": 14924909,
+        "mount": "/siegekit/files/atheris"
+      },
+      {
+        "platform": "linux/arm64",
+        "kind": "archive",
+        "ref": "https://github.com/Gobbuwu/SiegeKit/releases/download/tools-fuzz-2026-12-20/atheris-3.1.0-cp313-linux-arm64.tar.gz",
+        "sha256": "14849b48b0254656738f7b2ffa3e02c0359a3efe47367da0c8571bd4b1cbd784",
+        "size": 14498890,
+        "mount": "/siegekit/files/atheris"
+      }
+    ]
+  },
+  "resources": {
+    "cpus": 2,
+    "memoryMiB": 2048,
+    "gpu": "none",
+    "timeoutSeconds": 300,
+    "maxTimeoutSeconds": 90000
+  },
+  "network": "none",
+  "run": {
+    "env": {
+      "PYTHONPATH": "/siegekit/files/atheris:/siegekit/scratch/repo",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONNOUSERSITE": "1",
+      "ASAN_OPTIONS": "detect_leaks=0:symbolize=1"
+    },
+    "findingsExitCodes": [
+      1,
+      70,
+      77
+    ],
+    "args": [
+      "python3",
+      "-B",
+      "{fuzztarget}",
+      "-artifact_prefix={outdir}/crash-",
+      "-max_total_time={fuzzseconds}"
+    ]
+  },
+  "output": {
+    "format": "text",
+    "parser": "atheris-text",
+    "file": "fuzz-output.txt"
+  }
+}

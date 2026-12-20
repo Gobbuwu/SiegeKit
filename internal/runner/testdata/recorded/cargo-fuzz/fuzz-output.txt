@@ -1,0 +1,8 @@
+    Finished release profile [optimized + debuginfo] target(s) in 4.2s
+     Running `/siegekit/scratch/cargo-target/x86_64-unknown-linux-gnu/release/fuzz_decode -artifact_prefix=/out/crash- -max_total_time=15`
+INFO: Seed: 42
+thread '<unnamed>' panicked at /siegekit/scratch/repo/src/lib.rs:14:9:
+seeded crash triggered
+note: run with RUST_BACKTRACE=1 environment variable to display a backtrace
+artifact_prefix='/out/crash-'; Test unit written to /out/crash-deadbeef
+Base64: UEFOSUM=

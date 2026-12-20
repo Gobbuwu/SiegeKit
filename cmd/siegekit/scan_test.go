@@ -456,3 +456,56 @@ func TestScanEngineSettingNamesMissingEngine(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, got)
 	}
 }
+
+func TestScanFuzzFlags(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	target := t.TempDir()
+	// Plain non-fuzz repo skips fuzz plugins as no-files when --fuzz is given.
+	if err := os.WriteFile(filepath.Join(target, "app.py"), []byte("def f(): return 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "main.go"), []byte("package main\nfunc main() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "web.js"), []byte("console.log(1);\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reports := filepath.Join(t.TempDir(), "rep")
+	useExecutor(t, emptySARIF, nil)
+	var out, errb bytes.Buffer
+	code := run([]string{"scan", "--yes", "--no-save", "--fuzz", "--fuzz-time", "10s", "--skip", "trivy,osv-scanner,grype", "--report-dir", reports, target}, &out, &errb)
+	if code != exitOK {
+		t.Fatalf("exit %d: %s\n%s", code, out.String(), errb.String())
+	}
+	for _, id := range []string{"go-fuzz", "atheris", "cargo-fuzz"} {
+		if !strings.Contains(out.String(), id) {
+			t.Errorf("expected %s in --fuzz scan output:\n%s", id, out.String())
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"fuzz with only", []string{"--fuzz", "--only", "sast", target}, "--fuzz cannot be combined with --only"},
+		{"fuzz with quick profile", []string{"--fuzz", "--profile", "quick", target}, "fuzzing does not run with --profile quick"},
+		{"only fuzz with quick profile", []string{"--only", "fuzz", "--profile", "quick", target}, "fuzzing does not run with --profile quick"},
+		{"only go-fuzz with quick profile", []string{"--only", "go-fuzz", "--profile", "quick", target}, "fuzzing does not run with --profile quick"},
+		{"fuzz-time too short", []string{"--fuzz-time", "500ms", target}, "--fuzz-time must be between 1s and 24h"},
+		{"fuzz-time too long", []string{"--fuzz-time", "25h", target}, "--fuzz-time must be between 1s and 24h"},
+		{"fuzz-time invalid", []string{"--fuzz-time", "forever", target}, "invalid value"},
+		{"fuzz on URL", []string{"--fuzz", "http://127.0.0.1:3000"}, "--fuzz and --fuzz-time only apply to directory scans"},
+		{"fuzz-time on URL", []string{"--fuzz-time", "10s", "http://127.0.0.1:3000"}, "--fuzz and --fuzz-time only apply to directory scans"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out.Reset()
+			errb.Reset()
+			c := run(append([]string{"scan"}, tc.args...), &out, &errb)
+			if c != exitUsage || !strings.Contains(out.String()+errb.String(), tc.want) {
+				t.Fatalf("exit %d (want %d), output %q (want %q)", c, exitUsage, out.String()+errb.String(), tc.want)
+			}
+		})
+	}
+}

@@ -18,7 +18,7 @@ func TestBuiltin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"bandit", "checkov", "ffuf", "gitleaks", "gitleaks-history", "gosec", "grype", "nuclei", "nuclei-default-login", "nuclei-intrusive", "opengrep", "opengrep-community", "osv-scanner", "schemathesis", "syft", "trivy", "zap", "zap-active"}
+	want := []string{"atheris", "bandit", "cargo-fuzz", "checkov", "ffuf", "gitleaks", "gitleaks-history", "go-fuzz", "gosec", "grype", "nuclei", "nuclei-default-login", "nuclei-intrusive", "opengrep", "opengrep-community", "osv-scanner", "schemathesis", "syft", "trivy", "zap", "zap-active"}
 	if len(ms) != len(want) {
 		t.Fatalf("got %d plugins, want %v", len(ms), want)
 	}
@@ -102,9 +102,47 @@ func TestBuiltin(t *testing.T) {
 			default:
 				t.Errorf("%s: no rules for active tool %s", m.ID, m.Tool.Name)
 			}
+		case "offline":
+			if *m.Destructive || m.Network != "none" || !m.OptIn || m.Family != "fuzz" || !slices.Equal(m.Targets, []string{"repo"}) {
+				t.Errorf("%s: offline fuzz built-ins must be opt-in, non-destructive, network none, repo target", m.ID)
+			}
+			checkFuzz(t, m)
 		default:
 			t.Errorf("%s: mode %s", m.ID, m.Mode)
 		}
+	}
+}
+
+func checkFuzz(t *testing.T, m *manifest.Manifest) {
+	t.Helper()
+	if m.Output.Format != "text" || m.Output.Parser != m.ID+"-text" {
+		t.Errorf("%s: output = %+v, want text/%s-text", m.ID, m.Output, m.ID)
+	}
+	args := strings.Join(m.Run.Args, " ")
+	switch m.ID {
+	case "go-fuzz":
+		if !m.Run.GoModules || !slices.Contains(m.Run.FindingsExitCodes, 1) {
+			t.Errorf("%s: go-fuzz must set goModules and findingsExitCodes [1]", m.ID)
+		}
+		if !strings.Contains(args, "-fuzz=^{fuzztarget}$") || !strings.Contains(args, "-fuzztime={fuzztime}") {
+			t.Errorf("%s: args %q missing fuzz flags", m.ID, args)
+		}
+	case "atheris":
+		if m.Run.Env["ASAN_OPTIONS"] != "detect_leaks=0:symbolize=1" || m.Run.Env["PYTHONNOUSERSITE"] != "1" {
+			t.Errorf("%s: env = %+v", m.ID, m.Run.Env)
+		}
+		if !strings.Contains(args, "-artifact_prefix={outdir}/crash-") || !strings.Contains(args, "-max_total_time={fuzzseconds}") {
+			t.Errorf("%s: args %q missing libFuzzer flags", m.ID, args)
+		}
+	case "cargo-fuzz":
+		if m.Run.Env["ASAN_OPTIONS"] != "detect_leaks=0:symbolize=1" || m.Run.Env["CARGO_NET_OFFLINE"] != "true" {
+			t.Errorf("%s: env = %+v", m.ID, m.Run.Env)
+		}
+		if !strings.Contains(args, "-artifact_prefix={outdir}/crash-") || !strings.Contains(args, "-max_total_time={fuzzseconds}") {
+			t.Errorf("%s: args %q missing libFuzzer flags", m.ID, args)
+		}
+	default:
+		t.Errorf("unexpected offline fuzz plugin %s", m.ID)
 	}
 }
 

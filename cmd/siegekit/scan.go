@@ -96,7 +96,7 @@ See docs/protected-previews.md.
 
 Flags:
   --only a,b        run only these plugins or families (sast, sca,
-                    secrets, iac, dast), for example --only secrets,trivy
+                    secrets, iac, dast, fuzz), for example --only secrets,trivy
   --skip a,b        do not run these plugins or families
 {{profile}}
                     ZAP's attack scan alone can take 30 minutes
@@ -113,6 +113,13 @@ Flags:
                     opengrep-rules (LGPL-2.1 + Commons Clause) and enable the
                     opt-in opengrep-community plugin (persisted unless
                     --no-save; directory scans only)
+  --fuzz            also run the opt-in fuzzing plugins (go-fuzz, atheris,
+                    cargo-fuzz) against discovered harnesses in a disposable
+                    workspace; compiles and runs target harness code offline
+                    without network (directory scans only, not with --profile quick)
+  --fuzz-time DURATION
+                    how long to fuzz each target (1s to 24h, default 30s;
+                    directory scans only)
   --no-install      install nothing; tests that need a missing dependency
                     are skipped. The install question also offers the
                     target's Go modules for gosec, downloaded from
@@ -295,6 +302,8 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	doUpdate := fl.Bool("update", false, "")
 	yes := fl.Bool("yes", false, "")
 	acceptCommons := fl.Bool("accept-commons-clause", false, "")
+	fuzzFlag := fl.Bool("fuzz", false, "")
+	fuzzTime := fl.Duration("fuzz-time", 30*time.Second, "")
 	noInstall := fl.Bool("no-install", false, "")
 	requireAll := fl.Bool("require-all", false, "")
 	requireComplete := fl.Bool("require-complete", false, "")
@@ -359,11 +368,16 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "siegekit scan: --profile must be one of %s\n", strings.Join(runner.Profiles, ", "))
 		return exitUsage
 	}
-	attemptsSet, requestsSet := false, false
+	attemptsSet, requestsSet, fuzzTimeSet := false, false, false
 	fl.Visit(func(f *flag.Flag) {
 		attemptsSet = attemptsSet || f.Name == "login-attempts"
 		requestsSet = requestsSet || f.Name == "rate-limit-requests"
+		fuzzTimeSet = fuzzTimeSet || f.Name == "fuzz-time"
 	})
+	if fuzzTimeSet && (*fuzzTime < time.Second || *fuzzTime > 24*time.Hour) {
+		fmt.Fprint(stderr, "siegekit scan: --fuzz-time must be between 1s and 24h\n")
+		return exitUsage
+	}
 	if err := lf.check(attemptsSet); err != nil {
 		fmt.Fprintf(stderr, "siegekit scan: %v\n", err)
 		return exitUsage
@@ -446,6 +460,10 @@ func scan(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprint(stderr, "siegekit scan: --accept-commons-clause only applies to directory scans\n")
 			return exitUsage
 		}
+		if *fuzzFlag || fuzzTimeSet {
+			fmt.Fprint(stderr, "siegekit scan: --fuzz and --fuzz-time only apply to directory scans\n")
+			return exitUsage
+		}
 		if *caFile != "" || *proxy != "" {
 			fmt.Fprint(stderr, "siegekit scan: --ca-file and --proxy only apply to directory scans and siegekit update\n")
 			return exitUsage
@@ -486,19 +504,27 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	roots.Target, roots.Egress = target, egress
 	accepted := *acceptCommons || commonsClauseAccepted(dir)
 	available := all
-	if accepted {
+	if accepted || *fuzzFlag {
 		available = slices.Clone(all)
 		for i, m := range available {
-			if m.ID == commonsClausePluginID && m.OptIn {
+			if (accepted && m.ID == commonsClausePluginID && m.OptIn) || (*fuzzFlag && m.Family == "fuzz" && m.OptIn) {
 				clone := *m
 				clone.OptIn = false
 				available[i] = &clone
 			}
 		}
 	}
+	if *fuzzFlag && *only != "" {
+		fmt.Fprint(stderr, "siegekit scan: --fuzz cannot be combined with --only; add fuzz to --only instead, such as --only sast,fuzz\n")
+		return exitUsage
+	}
 	selected, builtins, err := runner.Select(available, checks.Builtin(), "repo", splitList(*only), splitList(*skip))
 	if err != nil {
 		return fail(err)
+	}
+	if *profile == "quick" && (*fuzzFlag || slices.ContainsFunc(selected, func(m *manifest.Manifest) bool { return m.Family == "fuzz" })) {
+		fmt.Fprint(stderr, "siegekit scan: fuzzing does not run with --profile quick; use --profile full (the default)\n")
+		return exitUsage
 	}
 	if *acceptCommons && !*noSave {
 		if err := saveCommonsClauseAcceptance(dir); err != nil {
@@ -560,7 +586,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	env := runner.Environment(ctx, ex)
 	fmt.Fprintf(stdout, "Environment: %s\n", env)
 	fmt.Fprintf(stdout, "Scanning %s with %d check(s).\n", target, len(selected)+len(builtins))
-	run, err := runner.Run(ctx, ex, selected, runner.Options{Version: version, TargetDir: target, DataRoot: dataRoot, FilesRoot: roots.Files, Checks: builtins, Unavailable: unavailable, Notes: notes, Environment: env})
+	run, err := runner.Run(ctx, ex, selected, runner.Options{Version: version, TargetDir: target, DataRoot: dataRoot, FilesRoot: roots.Files, Checks: builtins, Unavailable: unavailable, Notes: notes, Environment: env, FuzzTime: *fuzzTime})
 	if errors.Is(err, context.Canceled) {
 		return fail(errors.New("interrupted; no report written"))
 	}

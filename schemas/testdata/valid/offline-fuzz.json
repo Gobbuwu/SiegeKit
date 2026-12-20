@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "id": "go-fuzz-sample",
+  "name": "Go fuzz sample",
+  "version": "1.0.0",
+  "family": "fuzz",
+  "mode": "offline",
+  "destructive": false,
+  "optIn": true,
+  "targets": [
+    "repo"
+  ],
+  "appliesTo": [
+    "*_test.go"
+  ],
+  "tool": {
+    "name": "go",
+    "version": "1.27.5",
+    "license": "BSD-3-Clause",
+    "homepage": "https://go.dev/doc/security/fuzz/",
+    "artifacts": [
+      {
+        "platform": "any",
+        "kind": "oci-image",
+        "ref": "docker.io/library/golang@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868",
+        "sha256": "73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868"
+      }
+    ]
+  },
+  "resources": {
+    "cpus": 2,
+    "memoryMiB": 2048,
+    "gpu": "none",
+    "timeoutSeconds": 300,
+    "maxTimeoutSeconds": 3600
+  },
+  "network": "none",
+  "run": {
+    "goModules": true,
+    "findingsExitCodes": [
+      1
+    ],
+    "args": [
+      "go",
+      "-C",
+      "{fuzzdir}",
+      "test",
+      "-run=^$",
+      "-fuzz=^{fuzztarget}$",
+      "-fuzztime={fuzztime}",
+      "-parallel=1",
+      "-maxtime={fuzzseconds}s",
+      "{fuzzpkg}"
+    ]
+  },
+  "output": {
+    "format": "text",
+    "parser": "go-fuzz-text",
+    "file": "fuzz-output.txt"
+  }
+}

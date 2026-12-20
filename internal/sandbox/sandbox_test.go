@@ -84,6 +84,15 @@ func TestEngineArgsWorkdir(t *testing.T) {
 	if _, err := s.EngineArgs("n", 1000, 1000); err == nil {
 		t.Error("working directory in the target without a target")
 	}
+	s2 := spec(t, "fuzz")
+	s2.TargetDir = ""
+	s2.ScratchDir = t.TempDir()
+	s2.InScratchRepo = true
+	args, err = s2.EngineArgs("n", 1000, 1000)
+	joined = strings.Join(args, " ")
+	if err != nil || !strings.Contains(joined, "--workdir /siegekit/scratch/repo ") || strings.Contains(joined, "--workdir /tmp") {
+		t.Fatalf("in scratch repo: %s %v", joined, err)
+	}
 }
 
 func TestEngineArgsData(t *testing.T) {
@@ -172,6 +181,15 @@ func TestSpecRejections(t *testing.T) {
 		},
 		"exec tmp with scratch": func(s *Spec) {
 			s.TargetDir, s.ScratchDir, s.ExecTmp = "", s.OutDir, true
+		},
+		"scratch repo without scratch dir": func(s *Spec) {
+			s.TargetDir, s.InScratchRepo = "", true
+		},
+		"scratch repo with inTarget": func(s *Spec) {
+			s.ScratchDir, s.InScratchRepo, s.InTarget = s.OutDir, true, true
+		},
+		"scratch repo with egress": func(s *Spec) {
+			s.TargetDir, s.Network, s.DataDir, s.DataMount, s.DataWritable, s.ScratchDir, s.InScratchRepo = "", "egress", s.OutDir, "/tmp/db", true, s.OutDir, true
 		},
 		"negative shm":     func(s *Spec) { s.ShmMiB = -1 },
 		"shm above memory": func(s *Spec) { s.ShmMiB = s.MemoryMiB + 1 },

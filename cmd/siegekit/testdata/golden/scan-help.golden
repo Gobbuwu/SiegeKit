@@ -38,7 +38,7 @@ See docs/protected-previews.md.
 
 Flags:
   --only a,b        run only these plugins or families (sast, sca,
-                    secrets, iac, dast), for example --only secrets,trivy
+                    secrets, iac, dast, fuzz), for example --only secrets,trivy
   --skip a,b        do not run these plugins or families
   --profile NAME    full (default) runs every check; quick leaves out the
                     attack tests of URL scans (zap-active, nuclei-intrusive,
@@ -59,6 +59,13 @@ Flags:
                     opengrep-rules (LGPL-2.1 + Commons Clause) and enable the
                     opt-in opengrep-community plugin (persisted unless
                     --no-save; directory scans only)
+  --fuzz            also run the opt-in fuzzing plugins (go-fuzz, atheris,
+                    cargo-fuzz) against discovered harnesses in a disposable
+                    workspace; compiles and runs target harness code offline
+                    without network (directory scans only, not with --profile quick)
+  --fuzz-time DURATION
+                    how long to fuzz each target (1s to 24h, default 30s;
+                    directory scans only)
   --no-install      install nothing; tests that need a missing dependency
                     are skipped. The install question also offers the
                     target's Go modules for gosec, downloaded from

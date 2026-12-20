@@ -307,6 +307,25 @@ func TestRejections(t *testing.T) {
 				"sha256": strings.Repeat("a", 64), "size": 100, "mount": "/siegekit/files/tool", "file": "bin/tool",
 			})
 		},
+		"fuzz parser on json": func(m map[string]any) {
+			m["family"] = "fuzz"
+			m["mode"] = "offline"
+			m["output"].(map[string]any)["format"] = "json"
+			m["output"].(map[string]any)["parser"] = "go-fuzz-text"
+		},
+		"fuzz parser on non-fuzz family": func(m map[string]any) {
+			m["mode"] = "offline"
+			m["output"].(map[string]any)["format"] = "text"
+			m["output"].(map[string]any)["parser"] = "atheris-text"
+		},
+		"fuzz placeholder on passive sast": func(m map[string]any) {
+			m["run"].(map[string]any)["args"] = []string{"--fuzz", "{fuzztarget}"}
+		},
+		"goModules on active plugin": func(m map[string]any) {
+			m["mode"] = "active"
+			m["targets"] = []string{"url"}
+			m["run"].(map[string]any)["goModules"] = true
+		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {

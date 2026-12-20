@@ -54,7 +54,7 @@ Items 11 to 14, 18 and 19 are placed in M2, before its milestone check. Each get
 
 M3 has no design yet; these lines are the roadmap gate made checkable, and the M3 design adds detail.
 
-- [ ] Go native fuzzing, Atheris and cargo-fuzz each find a seeded crash in a fixture, in CI. AFL++ only if the owner keeps it in.
+- [x] Go native fuzzing, Atheris and cargo-fuzz each find a seeded crash in a fixture, in CI. AFL++ only if the owner keeps it in — delivered in [ADR 0114](adr/0114-fuzzing-plugins.md) (`go-fuzz`, `atheris`, `cargo-fuzz`, `AFL++` excluded; verified in `TestFuzzPluginsFindSeededCrashes` on CI PR `#158`).
 - [ ] Container-image targets: a test image with a planted secret and an outdated OS package is scanned, and Trivy reports both.
 - [ ] Mobile apps: MobSF static analysis finds planted issues in a test `.apk`, `.aab` and `.ipa`, offline in the sandbox; an encrypted App Store `.ipa` is refused (negative test); dynamic testing is decided in an ADR after one measured emulator run (ADR 0033).
 - [ ] hashcat on the CPU cracks a known test hash. GPU detection and the GPU path move to M5 or later (owner, 2026-11-21), tested on the owner's own machine if needed.

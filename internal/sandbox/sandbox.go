@@ -112,6 +112,11 @@ type Spec struct {
 	// own settings files and matches their repository-relative paths as
 	// in the repository's own runs (ADR 0068). It needs TargetDir.
 	InTarget bool
+	// InScratchRepo sets the working directory to ScratchMount/repo, where a
+	// fuzz plugin stages a writable copy of the repository without touching
+	// the host TargetDir (ADR 0114). It requires ScratchDir, network "none",
+	// and !InTarget.
+	InScratchRepo bool
 	// TmpMiB is the size of the in-memory /tmp; 0 means 256. Its pages count
 	// against MemoryMiB, so it cannot exceed the memory limit.
 	TmpMiB int
@@ -421,6 +426,9 @@ func (s *Spec) validate() error {
 	if s.InTarget && s.TargetDir == "" {
 		return errors.New("the target can only be the working directory when a target is mounted")
 	}
+	if s.InScratchRepo && (s.ScratchDir == "" || s.Network != "none" || s.InTarget) {
+		return errors.New("in-scratch-repo requires a scratch directory, network \"none\", and not in-target")
+	}
 	if s.DataWritable && s.TargetDir != "" {
 		return errors.New("data can only be writable when no target is mounted")
 	}
@@ -525,6 +533,8 @@ func (s *Spec) EngineArgs(name string, uid, gid int) ([]string, error) {
 	workdir := "/tmp"
 	if s.InTarget {
 		workdir = TargetMount
+	} else if s.InScratchRepo {
+		workdir = ScratchMount + "/repo"
 	}
 	args := []string{
 		"run", "--rm",

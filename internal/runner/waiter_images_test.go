@@ -30,7 +30,8 @@ func TestContainerWaiterInEveryImage(t *testing.T) {
 	// Arguments that make each tool print its version and exit; the exit
 	// code does not matter, the counters do.
 	version := map[string][]string{
-		"bandit": {"--version"}, "checkov": {"--version"}, "gitleaks": {"version"}, "gosec": {"-version"},
+		"atheris": {"python3", "--version"}, "bandit": {"--version"}, "cargo-fuzz": {"cargo", "--version"},
+		"checkov": {"--version"}, "gitleaks": {"version"}, "go-fuzz": {"go", "version"}, "gosec": {"-version"},
 		"grype": {"version"}, "nuclei": {"-version"}, "osv-scanner": {"--version"}, "schemathesis": {"--version"},
 		"syft": {"version"}, "trivy": {"--version"}, "zap": {"zap.sh", "-version"}, "ffuf": {"sh", "-c", "echo alpine"},
 	}

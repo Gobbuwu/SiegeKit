@@ -96,14 +96,18 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pullAll(t, e, all)
+	repo, _, err := Select(all, nil, "repo", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pullAll(t, e, repo)
 	// SIEGEKIT_TEST_DATA_ROOT reuses already downloaded data (for networks
 	// where the update container cannot reach the publisher); otherwise the
 	// real update runs first.
 	dataRoot := os.Getenv("SIEGEKIT_TEST_DATA_ROOT")
 	if dataRoot == "" {
 		dataRoot = filepath.Join(t.TempDir(), "data")
-		res, err := Update(context.Background(), e, all, dataRoot, "", sandbox.Egress{})
+		res, err := Update(context.Background(), e, repo, dataRoot, "", sandbox.Egress{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -112,10 +116,6 @@ func TestBuiltinPluginsFindPlantedIssues(t *testing.T) {
 				t.Fatalf("update %s: %v", u.ID, u.Err)
 			}
 		}
-	}
-	repo, _, err := Select(all, nil, "repo", nil, nil)
-	if err != nil {
-		t.Fatal(err)
 	}
 	filesRoot := pinnedFiles(t, "opengrep")
 	r, err := Run(context.Background(), e, repo, Options{Version: "test", TargetDir: target, DataRoot: dataRoot, FilesRoot: filesRoot, Checks: checks.Builtin()})
@@ -470,8 +470,12 @@ func TestPinnedImageVersions(t *testing.T) {
 	// 2.30.0 tag that the digest was resolved from (THIRD_PARTY.md).
 	unversioned := map[string]bool{"gosec": true}
 	versionArgs := map[string][]string{
-		"bandit": {"--version"}, "checkov": {"--version"}, "gitleaks": {"version"},
-		"gosec": {"-fmt", "sarif", "-out", "/out/v.sarif", "-no-fail", "/target/..."}, "grype": {"version"}, "osv-scanner": {"--version"}, "syft": {"version"}, "trivy": {"--version"}, "gitleaks-history": {"version"},
+		"atheris":    {"python3", "-B", "-c", "import sys, importlib.metadata; sys.path.insert(0, '/siegekit/files/atheris'); import atheris; print('atheris', importlib.metadata.version('atheris'))"},
+		"bandit":     {"--version"},
+		"cargo-fuzz": {"/siegekit/files/cargo-fuzz/cargo-fuzz", "--version"},
+		"checkov":    {"--version"}, "gitleaks": {"version"},
+		"go-fuzz": {"go", "env", "GOVERSION"},
+		"gosec":   {"-fmt", "sarif", "-out", "/out/v.sarif", "-no-fail", "/target/..."}, "grype": {"version"}, "osv-scanner": {"--version"}, "syft": {"version"}, "trivy": {"--version"}, "gitleaks-history": {"version"},
 		"zap": {"zap.sh", "-Xmx512m", "-cmd", "-silent", "-dir", "/tmp/zap", "-version"}, "zap-active": {"zap.sh", "-Xmx512m", "-cmd", "-silent", "-dir", "/tmp/zap", "-version"},
 		"nuclei": {"-version", "-duc"}, "nuclei-intrusive": {"-version", "-duc"}, "nuclei-default-login": {"-version", "-duc"},
 		"ffuf": {"/siegekit/files/ffuf/ffuf", "-V"}, "opengrep": {"/siegekit/files/opengrep/opengrep", "--version"}, "opengrep-community": {"/siegekit/files/opengrep/opengrep", "--version"}, "schemathesis": {"--version"},
@@ -504,9 +508,12 @@ func TestPinnedImageVersions(t *testing.T) {
 		src := t.TempDir()
 		os.WriteFile(filepath.Join(src, "go.mod"), []byte("module v.test\n\ngo 1.22\n"), 0o644)
 		os.WriteFile(filepath.Join(src, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644)
-		os.Chmod(src, 0o755)
+		if err := os.Chmod(src, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		// Run with Env when the manifest declares one (e.g. fuzzers).
 		r, err := e.Run(context.Background(), sandbox.Spec{
-			Image: image, Args: args, OutDir: out, TargetDir: src, Network: "none", Files: fileMounts,
+			Image: image, Args: args, OutDir: out, TargetDir: src, Network: "none", Files: fileMounts, Env: m.Run.Env,
 			// ZAP needs more than 512 MiB just to start (OOM-killed at 512
 			// MiB even with a 256 MiB heap, measured 2026-11-19).
 			CPUs: 1, MemoryMiB: max(512, m.Resources.MemoryMiB), Timeout: 120 * time.Second,
@@ -561,5 +568,167 @@ func pullAll(t *testing.T, e *sandbox.Engine, ms []*manifest.Manifest) {
 				t.Fatalf("%s: %v", m.ID, err)
 			}
 		}
+	}
+}
+
+// TestFuzzPluginsFindSeededCrashes verifies DoD 3 item 1 across rootless
+// Podman and rootful Docker on amd64 and arm64: Go native fuzzing, Atheris,
+// and cargo-fuzz each run offline (--network none, read-only rootfs, unmounted
+// host TargetDir) and report a seeded crash in a fixture without writing any
+// files back to the target directory (ADR 0114).
+func TestFuzzPluginsFindSeededCrashes(t *testing.T) {
+	if os.Getenv("SIEGEKIT_CONTAINER_TESTS") != "1" {
+		t.Skip("set SIEGEKIT_CONTAINER_TESTS=1 to run container tests")
+	}
+	e, err := sandbox.Detect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := t.TempDir()
+	for name, body := range map[string]string{
+		"go.mod": "module example.test/fuzzfixture\n\ngo 1.24\n",
+		"parse.go": `package fuzzfixture
+
+func ParsePacket(b []byte) {
+	if len(b) >= 4 && b[0] == 'C' && b[1] == 'R' && b[2] == 'S' && b[3] == 'H' {
+		panic("seeded go fuzz crash")
+	}
+}
+`,
+		"parse_test.go": `package fuzzfixture
+
+import "testing"
+
+func FuzzParsePacket(f *testing.F) {
+	f.Fuzz(func(t *testing.T, data []byte) {
+		ParsePacket(data)
+	})
+}
+`,
+		"codec.py": `def decode_packet(data: bytes) -> None:
+    if len(data) >= 4 and data[0] == 66 and data[1] == 79 and data[2] == 79 and data[3] == 77:
+        raise ValueError("seeded atheris crash")
+`,
+		"fuzz_codec.py": `import sys
+import atheris
+
+with atheris.instrument_imports():
+    import codec
+
+@atheris.instrument_func
+def TestOneInput(data: bytes) -> None:
+    codec.decode_packet(data)
+
+atheris.Setup(sys.argv, TestOneInput)
+atheris.Fuzz()
+`,
+		"Cargo.toml": `[package]
+name = "fuzz-fixture"
+version = "0.1.0"
+edition = "2021"
+`,
+		"src/lib.rs": `pub fn decode(data: &[u8]) {
+    if data.len() >= 4 && data[0] == b'P' && data[1] == b'A' && data[2] == b'N' && data[3] == b'I' {
+        panic!("seeded cargo-fuzz crash");
+    }
+}
+`,
+		"fuzz/Cargo.toml": `[package]
+name = "fuzz-fixture-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+fuzz-fixture = { path = ".." }
+
+[[bin]]
+name = "fuzz_decode"
+path = "fuzz_targets/fuzz_decode.rs"
+doc = false
+`,
+		"fuzz/fuzz_targets/fuzz_decode.rs": `#![no_main]
+use libfuzzer_sys::fuzz_target;
+
+fuzz_target!(|data: &[u8]| {
+    fuzz_fixture::decode(data);
+});
+`,
+	} {
+		p := filepath.Join(target, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	beforeFiles, err := os.ReadDir(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := plugins.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fuzzPlugins, _, err := Select(all, nil, "repo", []string{"fuzz"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pullAll(t, e, fuzzPlugins)
+	filesRoot := pinnedFiles(t, "atheris", "cargo-fuzz")
+	dataRoot := filepath.Join(t.TempDir(), "data")
+	if err := os.MkdirAll(dataRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Run(context.Background(), e, fuzzPlugins, Options{
+		Version:   "test",
+		TargetDir: target,
+		DataRoot:  dataRoot,
+		FilesRoot: filesRoot,
+		FuzzTime:  15 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range r.Plugins {
+		if p.Status() != report.Ran {
+			t.Fatalf("%s: status=%s reason=%q", p.ID, p.Status(), p.Reason())
+		}
+	}
+	var goCrash, pyCrash, rsCrash bool
+	for _, f := range r.Findings {
+		t.Logf("%s %s %s:%d (%s)", f.Severity, f.RuleID, f.Location.URI, f.Location.StartLine, f.Sources[0].Plugin)
+		if strings.Contains(f.Location.URI+f.Message, "/siegekit/") || strings.Contains(f.Location.URI, "/target") {
+			t.Errorf("container path leaked: %+v", f)
+		}
+		if f.Verdict != findings.Tool || f.Severity != findings.High {
+			t.Errorf("unexpected verdict/severity on fuzz finding %+v", f)
+		}
+		switch f.RuleID {
+		case "go-fuzz-crash":
+			goCrash = goCrash || f.Location.URI == "parse.go"
+		case "atheris-crash":
+			pyCrash = pyCrash || f.Location.URI == "codec.py" || f.Location.URI == "fuzz_codec.py"
+		case "cargo-fuzz-crash":
+			rsCrash = rsCrash || f.Location.URI == "src/lib.rs" || f.Location.URI == "fuzz/fuzz_targets/fuzz_decode.rs"
+		}
+	}
+	if !goCrash || !pyCrash || !rsCrash {
+		t.Errorf("seeded fuzz crashes missing: go=%v atheris=%v cargo-fuzz=%v", goCrash, pyCrash, rsCrash)
+	}
+	afterFiles, err := os.ReadDir(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterFiles) != len(beforeFiles) {
+		t.Errorf("host target directory modified during fuzzing: before=%d after=%d", len(beforeFiles), len(afterFiles))
 	}
 }

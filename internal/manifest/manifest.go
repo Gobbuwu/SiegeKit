@@ -39,10 +39,10 @@ var (
 	GPUModes   = []string{"none", "optional", "required"}
 	Networks   = []string{"none", "target-only"}
 	Formats    = []string{"sarif", "json", "jsonl", "xml", "text"}
-	Placeholds = []string{"target", "target-base", "target-origin", "outdir", "workdir", "threads", "ratelimit", "data", "config", "wordlist", "openapi"}
+	Placeholds = []string{"target", "target-base", "target-origin", "outdir", "workdir", "threads", "ratelimit", "data", "config", "wordlist", "openapi", "fuzzdir", "fuzzpkg", "fuzztarget", "fuzztime", "fuzzseconds"}
 	// ConfigPlaceholds are the placeholders allowed in run.config strings.
 	ConfigPlaceholds = []string{"target", "target-regex"}
-	Parsers          = []string{"sarif", "sarif-gitleaks", "sarif-checkov", "sarif-zap", "bandit-json", "nuclei-jsonl", "ffuf-json", "schemathesis-json", "trivy-json", "osv-json", "syft-cdx-json", "grype-json"}
+	Parsers          = []string{"sarif", "sarif-gitleaks", "sarif-checkov", "sarif-zap", "bandit-json", "nuclei-jsonl", "ffuf-json", "schemathesis-json", "trivy-json", "osv-json", "syft-cdx-json", "grype-json", "go-fuzz-text", "atheris-text", "cargo-fuzz-text"}
 	// StdoutParsers read a tool's standard output for work it did not do
 	// (ADR 0040).
 	StdoutParsers = []string{"gosec-errors"}
@@ -466,8 +466,16 @@ func (m *Manifest) Validate() error {
 					add("run.env must not set %s with run.goModules", k)
 				}
 			}
-			if m.Mode != "passive" || !slices.Equal(m.Targets, []string{"repo"}) || m.Data != nil {
-				add("run.goModules is only for passive plugins whose only target is repo, with no data section")
+			if (m.Mode != "passive" && m.Mode != "offline") || !slices.Equal(m.Targets, []string{"repo"}) || m.Data != nil {
+				add("run.goModules is only for passive or offline plugins whose only target is repo, with no data section")
+			}
+		}
+		for _, fp := range []string{"{fuzzdir}", "{fuzzpkg}", "{fuzztarget}", "{fuzztime}", "{fuzzseconds}"} {
+			if slices.ContainsFunc(m.Run.Args, func(a string) bool { return strings.Contains(a, fp) }) {
+				if m.Family != "fuzz" || m.Mode != "offline" || !slices.Equal(m.Targets, []string{"repo"}) {
+					add("%s is only allowed for offline fuzz plugins whose only target is repo", fp)
+				}
+				break
 			}
 		}
 		if g := m.Run.GitleaksRules; g != "" {
@@ -573,6 +581,14 @@ func (m *Manifest) Validate() error {
 		}
 		if m.Output.Parser == "grype-json" && m.Output.Format != "json" {
 			add("output.parser \"grype-json\" needs output.format \"json\"")
+		}
+		if m.Output.Parser == "go-fuzz-text" || m.Output.Parser == "atheris-text" || m.Output.Parser == "cargo-fuzz-text" {
+			if m.Output.Format != "text" {
+				add("output.parser %q needs output.format \"text\"", m.Output.Parser)
+			}
+			if m.Family != "fuzz" || m.Mode != "offline" || !slices.Equal(m.Targets, []string{"repo"}) {
+				add("output.parser %q is only for offline fuzz plugins whose only target is repo", m.Output.Parser)
+			}
 		}
 		if o := m.Output.Stdout; o != nil {
 			checkEnum(&p, "output.stdout.parser", o.Parser, StdoutParsers)

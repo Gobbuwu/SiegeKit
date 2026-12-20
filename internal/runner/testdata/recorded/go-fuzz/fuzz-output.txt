@@ -1,0 +1,14 @@
+fuzz: elapsed: 0s, gathering baseline coverage: 0/1 completed
+--- FAIL: FuzzParsePacket (0.04s)
+    --- FAIL: FuzzParsePacket (0.00s)
+        testing.go:1591: panic: runtime error: index out of range [5] with length 4
+
+        goroutine 22 [running]:
+        example.test/app.Parse(...)
+        	/siegekit/scratch/repo/pkg/parse.go:18 +0x44
+    Failing input written to testdata/fuzz/FuzzParsePacket/abcdef0123456789
+    To re-run:
+    go test -run=FuzzParsePacket/abcdef0123456789
+FAIL
+exit status 1
+FAIL	example.test/app	0.234s

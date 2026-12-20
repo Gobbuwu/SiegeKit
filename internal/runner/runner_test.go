@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/checks"
 	"github.com/Gobbuwu/SiegeKit/internal/files"
@@ -259,6 +260,8 @@ func TestSelectFamilies(t *testing.T) {
 		{"repo", []string{"secrets"}, nil, []string{"gitleaks", "gitleaks-history", "dotenv-gitignore", "weak-passwords"}},
 		{"repo", []string{"sast", "trivy"}, nil, []string{"bandit", "gosec", "opengrep", "trivy"}},
 		{"repo", []string{"sca"}, nil, []string{"grype", "osv-scanner", "syft", "trivy"}},
+		{"repo", []string{"fuzz"}, nil, []string{"atheris", "cargo-fuzz", "go-fuzz"}},
+		{"repo", []string{"fuzz"}, []string{"cargo-fuzz"}, []string{"atheris", "go-fuzz"}},
 		{"repo", nil, []string{"secrets", "iac"}, []string{"bandit", "gosec", "grype", "opengrep", "osv-scanner", "syft", "trivy"}},
 		{"repo", []string{"secrets"}, []string{"gitleaks-history"}, []string{"gitleaks", "dotenv-gitignore", "weak-passwords"}},
 		{"url", []string{"dast"}, []string{"zap-active"}, []string{"ffuf", "nuclei", "nuclei-default-login", "nuclei-intrusive", "schemathesis", "zap"}},
@@ -1031,4 +1034,174 @@ func TestRemoveScratchSkipsContainerWhenEngineHangs(t *testing.T) {
 	if err := removeScratch(ex, "img", dir); err == nil || ex.calls != 0 {
 		t.Fatalf("removeScratch on hung engine: err=%v calls=%d", err, ex.calls)
 	}
+}
+
+func TestRunFuzzPlugins(t *testing.T) {
+	t.Run("no fuzz harnesses skips no-files", func(t *testing.T) {
+		o := opts(t)
+		write(t, o.TargetDir, "main.go", "package main\nfunc main() {}\n")
+		write(t, o.TargetDir, "app.py", "def f(): return 1\n")
+		write(t, o.TargetDir, "Cargo.toml", "[package]\nname = \"app\"\nversion = \"0.1.0\"\n")
+		f := &fake{}
+		ms := []*manifest.Manifest{builtin(t, "go-fuzz"), builtin(t, "atheris"), builtin(t, "cargo-fuzz")}
+		r, err := Run(context.Background(), f, ms, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(f.specs) != 0 {
+			t.Fatalf("expected 0 container calls, got %d", len(f.specs))
+		}
+		for _, p := range r.Plugins {
+			if p.Status() != report.Skipped || p.Cause() != report.CauseNoFiles {
+				t.Errorf("%s: status=%v cause=%q, want skipped/no-files", p.ID, p.Status(), p.Cause())
+			}
+		}
+	})
+
+	t.Run("multi-target crash and clean plus symlink gap and host untouched", func(t *testing.T) {
+		o := opts(t)
+		o.FuzzTime = 12 * time.Second
+		o.FilesRoot = t.TempDir()
+		write(t, o.TargetDir, "go.mod", "module example.test/app\n\ngo 1.24\n")
+		write(t, o.TargetDir, "parse_test.go", "package app\nimport \"testing\"\nfunc FuzzOne(f *testing.F) {}\nfunc FuzzTwo(f *testing.F) {}\n")
+		outside := filepath.Join(t.TempDir(), "outside.txt")
+		if err := os.WriteFile(outside, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(o.TargetDir, "sym.txt")); err != nil {
+			t.Fatal(err)
+		}
+		var calls int
+		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+			calls++
+			if s.TargetDir != "" || !s.InScratchRepo || s.ScratchDir == "" || s.Network != "none" {
+				return nil, errors.New("sandbox spec mismatch for fuzzing")
+			}
+			// Simulate writing inside /siegekit/scratch/repo inside the container: host target must remain untouched.
+			_ = os.MkdirAll(filepath.Join(s.ScratchDir, "repo", "testdata", "fuzz", "FuzzOne"), 0o755)
+			if slices.Contains(s.Args, "-fuzz=^FuzzOne$") {
+				write(t, s.OutDir, s.StdoutFile, "--- FAIL: FuzzOne (0.10s)\n\t/siegekit/scratch/repo/parse.go:7 +0x10\nFAIL\n")
+				write(t, s.OutDir, s.StderrFile, "")
+				return &sandbox.Result{Status: sandbox.Completed, ExitCode: 1, Usage: &waiter.Status{MemoryPeak: 200 << 20, ProcessesPeak: 4, Samples: 1}}, nil
+			}
+			write(t, s.OutDir, s.StdoutFile, "fuzz: elapsed: 12s, execs: 5000 (400/sec)\nPASS\n")
+			write(t, s.OutDir, s.StderrFile, "")
+			return &sandbox.Result{Status: sandbox.Completed, ExitCode: 0, Usage: &waiter.Status{MemoryPeak: 300 << 20, ProcessesPeak: 7, Samples: 1}}, nil
+		}}
+		r, err := Run(context.Background(), f, []*manifest.Manifest{builtin(t, "go-fuzz")}, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if calls != 2 {
+			t.Fatalf("calls=%d, want 2", calls)
+		}
+		if _, err := os.Stat(filepath.Join(o.TargetDir, "testdata")); !os.IsNotExist(err) {
+			t.Errorf("host TargetDir must remain untouched, got testdata err=%v", err)
+		}
+		p := r.Plugins[0]
+		if p.Status() != report.Ran || p.Completeness() != report.WithGaps || len(r.Findings) != 1 {
+			t.Fatalf("plugin=%+v findings=%d", p, len(r.Findings))
+		}
+		if !slices.ContainsFunc(p.Gaps(), func(g report.Gap) bool { return g.Cause == report.GapSymlink && g.Path == "sym.txt" }) {
+			t.Errorf("missing symlink gap: %+v", p.Gaps())
+		}
+		if p.Usage() == nil || p.Usage().MemoryPeak != 300<<20 || p.Usage().ProcessPeak != 7 {
+			t.Errorf("usage = %+v, want max 300MiB/7", p.Usage())
+		}
+		if !strings.Contains(p.Input(), "12s") || !strings.Contains(p.Result(), "2 target(s)") {
+			t.Errorf("input=%q result=%q", p.Input(), p.Result())
+		}
+	})
+
+	t.Run("compile error marks incomplete while keeping prior crash", func(t *testing.T) {
+		o := opts(t)
+		o.FuzzTime = 5 * time.Second
+		write(t, o.TargetDir, "go.mod", "module example.test/app\n\ngo 1.24\n")
+		write(t, o.TargetDir, "a_test.go", "package app\nimport \"testing\"\nfunc FuzzA(f *testing.F) {}\nfunc FuzzB(f *testing.F) {}\n")
+		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+			if slices.Contains(s.Args, "-fuzz=^FuzzA$") {
+				write(t, s.OutDir, s.StdoutFile, "--- FAIL: FuzzA (0.01s)\n\t/siegekit/scratch/repo/a.go:9 +0x1\nFAIL\n")
+				return &sandbox.Result{Status: sandbox.Completed, ExitCode: 1}, nil
+			}
+			write(t, s.OutDir, s.StderrFile, "FAIL example.test/app [build failed]\n")
+			return &sandbox.Result{Status: sandbox.Completed, ExitCode: 1}, nil
+		}}
+		r, err := Run(context.Background(), f, []*manifest.Manifest{builtin(t, "go-fuzz")}, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := r.Plugins[0]
+		if p.Status() != report.Failed || len(r.Findings) != 1 || r.Complete() {
+			t.Fatalf("status=%v findings=%d complete=%v reason=%q", p.Status(), len(r.Findings), r.Complete(), p.Reason())
+		}
+		if !strings.Contains(p.Result(), "1 of 2 target(s)") {
+			t.Errorf("result = %q, want executed count 1 of 2", p.Result())
+		}
+	})
+
+	t.Run("missing output files on exit 0 marks incomplete", func(t *testing.T) {
+		o := opts(t)
+		o.FuzzTime = 5 * time.Second
+		write(t, o.TargetDir, "go.mod", "module example.test/app\n\ngo 1.24\n")
+		write(t, o.TargetDir, "a_test.go", "package app\nimport \"testing\"\nfunc FuzzA(f *testing.F) {}\n")
+		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+			// Neither StdoutFile nor StderrFile written on exit 0.
+			return &sandbox.Result{Status: sandbox.Completed, ExitCode: 0}, nil
+		}}
+		r, err := Run(context.Background(), f, []*manifest.Manifest{builtin(t, "go-fuzz")}, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := r.Plugins[0]
+		if p.Status() != report.Failed || r.Complete() || !strings.Contains(p.Reason(), "missing tool output streams") {
+			t.Fatalf("want Failed/incomplete with missing tool output streams, got status=%v reason=%q", p.Status(), p.Reason())
+		}
+	})
+
+	t.Run("symlinked stdout on exit 0 marks incomplete", func(t *testing.T) {
+		o := opts(t)
+		o.FuzzTime = 5 * time.Second
+		write(t, o.TargetDir, "go.mod", "module example.test/app\n\ngo 1.24\n")
+		write(t, o.TargetDir, "a_test.go", "package app\nimport \"testing\"\nfunc FuzzA(f *testing.F) {}\n")
+		outside := filepath.Join(t.TempDir(), "clean.txt")
+		if err := os.WriteFile(outside, []byte("PASS\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+			if err := os.Symlink(outside, filepath.Join(s.OutDir, s.StdoutFile)); err != nil {
+				return nil, err
+			}
+			return &sandbox.Result{Status: sandbox.Completed, ExitCode: 0}, nil
+		}}
+		r, err := Run(context.Background(), f, []*manifest.Manifest{builtin(t, "go-fuzz")}, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := r.Plugins[0]
+		if p.Status() != report.Failed || r.Complete() || !strings.Contains(p.Reason(), "read stdout:") {
+			t.Fatalf("want Failed/incomplete on symlinked stdout, got status=%v reason=%q", p.Status(), p.Reason())
+		}
+	})
+
+	t.Run("stopped container records stop while keeping prior crash", func(t *testing.T) {
+		o := opts(t)
+		o.FuzzTime = 5 * time.Second
+		write(t, o.TargetDir, "go.mod", "module example.test/app\n\ngo 1.24\n")
+		write(t, o.TargetDir, "a_test.go", "package app\nimport \"testing\"\nfunc FuzzA(f *testing.F) {}\nfunc FuzzB(f *testing.F) {}\n")
+		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+			if slices.Contains(s.Args, "-fuzz=^FuzzA$") {
+				write(t, s.OutDir, s.StdoutFile, "--- FAIL: FuzzA (0.01s)\n\t/siegekit/scratch/repo/a.go:9 +0x1\nFAIL\n")
+				return &sandbox.Result{Status: sandbox.Completed, ExitCode: 1}, nil
+			}
+			return &sandbox.Result{Status: sandbox.Failed, ExitCode: -1, Stop: sandbox.StopMemoryKill, StopReason: "the kernel killed 1 process(es) of the tool"}, nil
+		}}
+		r, err := Run(context.Background(), f, []*manifest.Manifest{builtin(t, "go-fuzz")}, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := r.Plugins[0]
+		if p.Stop() != report.StopMemoryKill || len(r.Findings) != 1 {
+			t.Fatalf("stop=%q findings=%d reason=%q", p.Stop(), len(r.Findings), p.Reason())
+		}
+	})
 }
