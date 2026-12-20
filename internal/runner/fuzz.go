@@ -322,7 +322,7 @@ func runOneFuzzTarget(
 			}
 		}
 		cfg := "[source.crates-io]\nreplace-with = \"vendored-sources\"\n\n[source.vendored-sources]\ndirectory = \"/siegekit/files/cargo-fuzz/vendor\"\n"
-		if err := os.WriteFile(filepath.Join(scratchDir, "cargo-home", "config.toml"), []byte(cfg), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(scratchDir, "cargo-home", "config.toml"), []byte(cfg), 0o644); err != nil { // #nosec G306 -- non-secret offline cargo config inside 0700 scratch parent, readable by container user
 			return nil, nil, stageGaps, cleanupErr, fmt.Errorf("write cargo offline config: %w", err)
 		}
 	}
