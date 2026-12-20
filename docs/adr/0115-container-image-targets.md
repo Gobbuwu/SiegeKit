@@ -12,7 +12,7 @@ Several container-specific hazards differ from repository scans:
 1. **Whiteout deletions and overwritten layer files:** `COPY` or `RUN rm` in a lower image layer can remove or overwrite a file carrying credentials in an upper layer. Scanning only a squashed final rootfs would miss secrets preserved in lower layers.
 2. **Symlink escapes and host file permissions (`T5`):** Image layer tars frequently contain arbitrary symlinks or restrictive file modes (`0600`), while SiegeKit runs scanner containers read-only as non-root UID `65532` (or rootless subuid).
 3. **Hostile image `.gitleaks.toml` / `.gitleaksignore` (`T22`):** An untrusted image built from third-party layers could drop an allowlist at `/.gitleaks.toml` that suppresses secret findings across the image.
-4. **Offline Trivy execution:** Existing `trivy` runs `filesystem` on `/target`; scanning a `.tar` archive requires `trivy image --input /siegekit/input/image.tar --offline-scan --scanners vuln,secret --list-all-pkgs` with `/tmp/trivy/db` mounted read-only.
+4. **Offline Trivy execution:** Existing `trivy` runs `filesystem` on `/target`; scanning a `.tar` archive requires `trivy image --input /siegekit/input/image.tar --cache-backend memory --offline-scan --scanners vuln,secret --list-all-pkgs` with `/tmp/trivy/db` mounted read-only (keeping layer analysis cache in RAM because Docker/Podman auto-create `/tmp/trivy` with root-owned `0755` permissions for the `/tmp/trivy/db` bind mount).
 
 ## Decision
 

@@ -185,6 +185,7 @@ func runImagePlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt 
 			"image",
 			"--input", sandbox.InputMount + "/image.tar",
 			"--cache-dir", "/tmp/trivy",
+			"--cache-backend", "memory",
 			"--skip-db-update",
 			"--skip-java-db-update",
 			"--skip-check-update",

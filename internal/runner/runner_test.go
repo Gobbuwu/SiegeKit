@@ -1347,6 +1347,10 @@ func TestRunImage(t *testing.T) {
 				if s.TargetDir != "" || s.InputDir == "" {
 					t.Errorf("trivy image spec TargetDir=%q InputDir=%q", s.TargetDir, s.InputDir)
 				}
+				cbIdx := slices.Index(s.Args, "--cache-backend")
+				if cbIdx < 0 || cbIdx+1 >= len(s.Args) || s.Args[cbIdx+1] != "memory" {
+					t.Errorf("trivy image args missing --cache-backend memory: %v", s.Args)
+				}
 				st, err := os.Stat(filepath.Join(s.InputDir, "image.tar"))
 				if err != nil {
 					t.Fatalf("staged image.tar missing: %v", err)
