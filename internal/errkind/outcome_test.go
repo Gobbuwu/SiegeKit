@@ -139,7 +139,7 @@ func TestOneOutcomeRule(t *testing.T) {
 		"runner/runner.go:runLanguages: errors.Is(err, checks.ErrTooManyFiles)":               "the file cap (ADR 0067), not a request",
 		"runner/runner.go:runPlugin: errors.Is(err, checks.ErrTooManyFiles)":                  "the file cap (ADR 0067), not a request",
 		"runner/runner.go:repoIgnores: errors.Is(err, checks.ErrTooManyFiles)":                "the file cap (ADR 0067), not a request",
-		"runner/fuzz.go:runFuzzPlugin: errors.Is(err, checks.ErrTooManyFiles)":               "the file cap (ADR 0067, 0114), not a request",
+		"runner/fuzz.go:runFuzzPlugin: errors.Is(err, checks.ErrTooManyFiles)":                "the file cap (ADR 0067, 0114), not a request",
 		"runner/gitleaks.go:readRepoConfig: errors.Is(err, syscall.ELOOP)":                    "a file that is a link, not a request",
 		"checks/checks.go:HasFile: errors.Is(err, errFound)":                                  "the file walk's own stop when it finds a match, not a request",
 		"sandbox/sandbox.go:Run: runCtx.Err() == context.DeadlineExceeded":                    "a container's own time limit, not a request",
