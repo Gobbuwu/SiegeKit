@@ -1,10 +1,15 @@
 exit: 0
 --- stdout
 Usage: siegekit scan [flags] DIR
+       siegekit scan [flags] image REF_OR_TAR
        siegekit scan [--deployed] [--authorized-host HOST] URL
 
 Scans a source directory with the passive checks (no network, nothing is
 executed from DIR). Reports are written to --report-dir.
+
+With "image REF_OR_TAR", scans a local container image (or Docker/OCI .tar
+archive) offline with trivy and gitleaks (OS and language packages plus secrets
+across extracted layers; nothing from the image is executed).
 
 A URL target is checked against the target rules (ADR 0005) first: this
 machine is allowed, a private network address needs you to type its host

@@ -36,6 +36,9 @@ import (
 type engine interface {
 	runner.Executor
 	deps.Engine
+	HasAnyImage(ctx context.Context, ref string) (bool, error)
+	PullRef(ctx context.Context, ref string) error
+	SaveImage(ctx context.Context, ref, dstTar string) error
 	// Left returns the containers the engine could not remove (sandbox.Engine.Left).
 	Left() error
 }
@@ -59,10 +62,15 @@ var (
 var scanUsage = strings.Replace(scanUsageText, "{{profile}}", profileHelp(), 1)
 
 const scanUsageText = `Usage: siegekit scan [flags] DIR
+       siegekit scan [flags] image REF_OR_TAR
        siegekit scan [--deployed] [--authorized-host HOST] URL
 
 Scans a source directory with the passive checks (no network, nothing is
 executed from DIR). Reports are written to --report-dir.
+
+With "image REF_OR_TAR", scans a local container image (or Docker/OCI .tar
+archive) offline with trivy and gitleaks (OS and language packages plus secrets
+across extracted layers; nothing from the image is executed).
 
 A URL target is checked against the target rules (ADR 0005) first: this
 machine is allowed, a private network address needs you to type its host
@@ -356,7 +364,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		pos = append(pos, fl.Arg(0))
 		args = fl.Args()[1:]
 	}
-	if len(pos) != 1 {
+	if len(pos) == 0 || len(pos) > 2 || (len(pos) == 2 && pos[0] != "image") {
 		fmt.Fprint(stderr, scanUsage)
 		return exitUsage
 	}
@@ -444,6 +452,38 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	if *deployed && rl.requests > ratelimit.DefaultRequests {
 		fmt.Fprintf(stderr, "siegekit scan: --rate-limit-requests over %d is not allowed with --deployed (at most %d GET requests on deployed targets)\n", ratelimit.DefaultRequests, ratelimit.DefaultRequests)
 		return exitUsage
+	}
+	if len(pos) == 1 && pos[0] == "image" {
+		st, statErr := os.Stat(pos[0])
+		if statErr != nil || !st.IsDir() {
+			fmt.Fprint(stderr, "siegekit scan: missing image reference or .tar path (usage: siegekit scan [flags] image REF_OR_TAR)\n")
+			return exitUsage
+		}
+	}
+	if len(pos) == 2 && pos[0] == "image" {
+		egress, err := egressFrom(*caFile, *proxy)
+		if err != nil {
+			fmt.Fprintf(stderr, "siegekit scan: %v\n", err)
+			return exitUsage
+		}
+		if *deployed || *authorizedHost != "" || *openAPI != "" || lf.url != "" || lf.page != "" || attemptsSet || *har != "" || *replayWrites || *zapBrowser || rl.url != "" || anyPage || *mailCatcher != "" || *setupPath != "" || *graphQLURL != "" || *wsURL != "" || *backendURL != "" || *storageURL != "" || *source != "" {
+			fmt.Fprint(stderr, "siegekit scan: --deployed, --authorized-host, --openapi, --har, --replay-writes, --zap-browser, --graphql-url, --ws-url, --backend-url, --storage-url, --source, --setup-path, --mail-catcher, the --login flags, the --rate-limit flags and the --reset, --signup and --code flags only apply to URL targets\n")
+			return exitUsage
+		}
+		if *fuzzFlag || fuzzTimeSet {
+			fmt.Fprint(stderr, "siegekit scan: --fuzz and --fuzz-time only apply to directory scans\n")
+			return exitUsage
+		}
+		if *acceptCommons {
+			fmt.Fprint(stderr, "siegekit scan: --accept-commons-clause only applies to directory scans\n")
+			return exitUsage
+		}
+		return scanImage(pos[1], imageScan{
+			only: splitList(*only), skip: splitList(*skip), threshold: threshold,
+			reportDir: *reportDir, noSave: *noSave, doUpdate: *doUpdate,
+			yes: *yes, noInstall: *noInstall, requireAll: *requireAll, requireComplete: *requireComplete,
+			egress: egress,
+		}, stdout, stderr)
 	}
 	if sc := otherScheme(pos[0]); sc != "" {
 		if _, err := os.Stat(pos[0]); err != nil {
@@ -560,27 +600,8 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		unavailable[commonsClausePluginID] = report.Skip(report.CauseNotConfirmed, "Commons Clause license not accepted (type \"accept commons clause\" in a terminal or pass --accept-commons-clause; --yes does not accept it)")
 	}
 	if *doUpdate && ex != nil {
-		if dataRoot == "" {
-			return fail(errors.New("cannot find a directory for downloaded data"))
-		}
-		var refresh []*manifest.Manifest
-		for _, m := range selected {
-			if _, ok := unavailable[m.ID]; !ok && m.Data != nil && !fetched[m.ID] {
-				refresh = append(refresh, m)
-			}
-		}
-		if len(refresh) > 0 {
-			fmt.Fprintln(stdout, "Updating tool data (network access, none of your files).")
-			results, err := runner.Update(ctx, ex, refresh, dataRoot, "", egress)
-			if err != nil {
-				return fail(err)
-			}
-			for _, r := range results {
-				if r.Err != nil {
-					// Keep going: the scan uses the older data.
-					fmt.Fprintf(stdout, "  %-18s update failed - %v\n", r.ID, r.Err)
-				}
-			}
+		if err := refreshSelectedData(ctx, ex, selected, unavailable, fetched, dataRoot, egress, stdout); err != nil {
+			return fail(err)
 		}
 	}
 	env := runner.Environment(ctx, ex)
@@ -595,6 +616,33 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	}
 
 	return finish(run, *reportDir, *noSave, filepath.Base(target), threshold, *requireAll, *requireComplete, stdout, stderr)
+}
+
+func refreshSelectedData(ctx context.Context, ex engine, selected []*manifest.Manifest, unavailable map[string]report.Unavailable, fetched map[string]bool, dataRoot string, egress sandbox.Egress, stdout io.Writer) error {
+	if dataRoot == "" {
+		return errors.New("cannot find a directory for downloaded data")
+	}
+	var refresh []*manifest.Manifest
+	for _, m := range selected {
+		if _, ok := unavailable[m.ID]; !ok && m.Data != nil && !fetched[m.ID] {
+			refresh = append(refresh, m)
+		}
+	}
+	if len(refresh) == 0 {
+		return nil
+	}
+	fmt.Fprintln(stdout, "Updating tool data (network access, none of your files).")
+	results, err := runner.Update(ctx, ex, refresh, dataRoot, "", egress)
+	if err != nil {
+		return err
+	}
+	for _, r := range results {
+		if r.Err != nil {
+			// Keep going: the scan uses the older data.
+			fmt.Fprintf(stdout, "  %-18s update failed - %v\n", r.ID, r.Err)
+		}
+	}
+	return nil
 }
 
 // badCause is told which checks were skipped with no valid cause; the

@@ -1978,3 +1978,59 @@ func TestListedMatchesLeadingSlashDockerAndPodman(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckImageRef(t *testing.T) {
+	for _, valid := range []string{
+		"alpine:3.18",
+		"localhost:5000/my-app:v1.2.3",
+		testImage,
+		"1234567890abcdef",
+	} {
+		if err := CheckImageRef(valid); err != nil {
+			t.Errorf("CheckImageRef(%q) = %v, want nil", valid, err)
+		}
+	}
+	for _, bad := range []string{
+		"",
+		"-o=/etc/passwd",
+		"--help",
+		"alpine 3.18",
+		"alpine:3.18\n-bad",
+		strings.Repeat("a", 257),
+		"/leading/slash",
+	} {
+		if err := CheckImageRef(bad); err == nil {
+			t.Errorf("CheckImageRef(%q) = nil, want error", bad)
+		}
+	}
+}
+
+func TestSaveImagePrivateParent(t *testing.T) {
+	outer := t.TempDir()
+	if err := os.Chmod(outer, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	saveDir, err := MkdirTemp(outer, "siegekit-imgsave-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(saveDir) })
+
+	bin := filepath.Join(t.TempDir(), "engine")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf 'tarbytes'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{Bin: bin}
+	dst := filepath.Join(saveDir, "target.tar")
+	if err := e.SaveImage(context.Background(), "alpine:3.18", dst); err != nil {
+		t.Fatalf("SaveImage into 0700 dir inside 0755 outer failed: %v", err)
+	}
+	st, err := os.Stat(dst)
+	if err != nil || st.Mode().Perm() != 0o644 {
+		t.Fatalf("saved tar stat=%v err=%v", st, err)
+	}
+
+	if err := e.SaveImage(context.Background(), "alpine:3.18", filepath.Join(outer, "bad.tar")); err == nil {
+		t.Error("SaveImage into 0755 parent succeeded, want error")
+	}
+}

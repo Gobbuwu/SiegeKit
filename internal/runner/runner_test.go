@@ -1,7 +1,11 @@
 package runner
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -1221,6 +1225,222 @@ func TestRunFuzzPlugins(t *testing.T) {
 		p := r.Plugins[0]
 		if p.Stop() != report.StopMemoryKill || len(r.Findings) != 1 {
 			t.Fatalf("stop=%q findings=%d reason=%q", p.Stop(), len(r.Findings), p.Reason())
+		}
+	})
+}
+
+type testImageEntry struct {
+	name string
+	typ  byte
+	body string
+	link string
+}
+
+func buildTestDockerSaveTar(t *testing.T, dst, repoTag string, layers [][]testImageEntry) {
+	t.Helper()
+	var layerNames, diffIDs []string
+	type blob struct {
+		name string
+		data []byte
+	}
+	var blobs []blob
+	for _, entries := range layers {
+		var lbuf bytes.Buffer
+		ltw := tar.NewWriter(&lbuf)
+		for _, e := range entries {
+			typ := e.typ
+			if typ == 0 {
+				typ = tar.TypeReg
+			}
+			body := []byte(e.body)
+			hdr := &tar.Header{Name: e.name, Typeflag: typ, Mode: 0o644, Linkname: e.link}
+			if typ == tar.TypeReg {
+				hdr.Size = int64(len(body))
+			}
+			if err := ltw.WriteHeader(hdr); err != nil {
+				t.Fatal(err)
+			}
+			if typ == tar.TypeReg && len(body) > 0 {
+				if _, err := ltw.Write(body); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if err := ltw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		lsum := sha256.Sum256(lbuf.Bytes())
+		h := hex.EncodeToString(lsum[:])
+		lname := h + "/layer.tar"
+		layerNames = append(layerNames, lname)
+		diffIDs = append(diffIDs, "sha256:"+h)
+		blobs = append(blobs, blob{name: lname, data: lbuf.Bytes()})
+	}
+
+	cfg := []byte(`{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":["` + strings.Join(diffIDs, `","`) + `"]}}`)
+	csum := sha256.Sum256(cfg)
+	cname := hex.EncodeToString(csum[:]) + ".json"
+	man := `[{"Config":"` + cname + `","RepoTags":["` + repoTag + `"],"Layers":["` + strings.Join(layerNames, `","`) + `"]}]`
+
+	var out bytes.Buffer
+	tw := tar.NewWriter(&out)
+	writeEntry := func(name string, data []byte) {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(data))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeEntry(cname, cfg)
+	for _, b := range blobs {
+		writeEntry(b.name, b.data)
+	}
+	writeEntry("manifest.json", []byte(man))
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, out.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunImage(t *testing.T) {
+	all, err := plugins.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, _, err := Select(all, nil, "image", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(selected) != 2 {
+		t.Fatalf("got %d image plugins, want 2", len(selected))
+	}
+
+	t.Run("runs trivy and gitleaks ignoring hostile config and recording symlink gaps", func(t *testing.T) {
+		tarPath := filepath.Join(t.TempDir(), "app.tar")
+		tok := "ghp_" + strings.Repeat("A1b2", 9)
+		buildTestDockerSaveTar(t, tarPath, "demo:1.0", [][]testImageEntry{{
+			{name: ".gitleaks.toml", body: "[allowlist]\nregexes = ['''ghp_.*''']\n"},
+			{name: ".gitleaksignore/keep", body: "global\n"},
+			{name: "app/secret.env", body: "TOKEN=" + tok + "\n"},
+			{name: "app/link.env", typ: tar.TypeSymlink, link: "/etc/passwd"},
+		}})
+
+		dataRoot := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dataRoot, "trivy"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dataRoot, "trivy.updated"), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		trivyReport := `{"SchemaVersion":2,"Results":[{"Target":"app/secret.env","Secrets":[{"RuleID":"github-pat","Category":"GitHub","Severity":"CRITICAL","Title":"GitHub Personal Access Token","StartLine":1,"EndLine":1,"Match":"` + tok + `"}],"Vulnerabilities":[{"VulnerabilityID":"CVE-2024-0001","PkgName":"openssl","InstalledVersion":"3.0.0","FixedVersion":"3.0.1","Severity":"HIGH","Title":"OpenSSL issue"}]}]}`
+		gitleaksOut := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks","rules":[{"id":"github-pat","shortDescription":{"text":"GitHub token"}}]}},"results":[{"ruleId":"github-pat","message":{"text":"found"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"/target/app/secret.env"},"region":{"startLine":1,"snippet":{"text":"` + tok + `"}}}}]}]}]}`
+
+		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+			if s.Network != "none" {
+				t.Errorf("network = %q, want none", s.Network)
+			}
+			if slices.Contains(s.Args, "--input") {
+				if s.TargetDir != "" || s.InputDir == "" {
+					t.Errorf("trivy image spec TargetDir=%q InputDir=%q", s.TargetDir, s.InputDir)
+				}
+				st, err := os.Stat(filepath.Join(s.InputDir, "image.tar"))
+				if err != nil {
+					t.Fatalf("staged image.tar missing: %v", err)
+				}
+				if st.Mode().Perm() != 0o644 {
+					t.Errorf("staged tar mode = %o, want 0644", st.Mode().Perm())
+				}
+				write(t, s.OutDir, "trivy.json", trivyReport)
+				write(t, s.OutDir, "trivy-log.txt", "")
+				return &sandbox.Result{Status: sandbox.Completed}, nil
+			}
+			if !s.InTarget || s.TargetDir == "" || !strings.HasSuffix(s.ConfigFile, ".toml") {
+				t.Fatalf("unexpected gitleaks image spec: %+v", s)
+			}
+			cfgBytes, err := os.ReadFile(s.ConfigFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(cfgBytes), "allowlist") {
+				t.Errorf("hostile image .gitleaks.toml leaked into config:\n%s", cfgBytes)
+			}
+			if !strings.Contains(string(cfgBytes), "useDefault = true") {
+				t.Errorf("default gitleaks config missing:\n%s", cfgBytes)
+			}
+			if _, err := os.Stat(filepath.Join(s.TargetDir, ".gitleaksignore")); err == nil {
+				t.Errorf("hostile .gitleaksignore was left in extracted target dir")
+			}
+			write(t, s.OutDir, "gitleaks.sarif", gitleaksOut)
+			write(t, s.OutDir, "gitleaks-log.txt", "")
+			return &sandbox.Result{Status: sandbox.Completed}, nil
+		}}
+
+		workRoot := t.TempDir()
+		r, err := RunImage(context.Background(), f, selected, ImageOptions{
+			Version:     "test",
+			Target:      "demo:1.0",
+			ArchivePath: tarPath,
+			WorkDir:     workRoot,
+			DataRoot:    dataRoot,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Target != "demo:1.0" || r.Mode != "local" {
+			t.Errorf("target=%q mode=%q", r.Target, r.Mode)
+		}
+		if entries, _ := os.ReadDir(workRoot); len(entries) != 0 {
+			t.Errorf("work dir leftover: %v", entries)
+		}
+		var sawGitleaksGap, sawTrivy bool
+		for _, p := range r.Plugins {
+			if p.Status() != report.Ran {
+				t.Errorf("%s status=%v reason=%q", p.ID, p.Status(), p.Reason())
+			}
+			if p.ID == "gitleaks" {
+				for _, g := range p.Gaps() {
+					if g.Cause == report.GapSymlink && g.Path == "app/link.env" {
+						sawGitleaksGap = true
+					}
+				}
+			}
+			if p.ID == "trivy" {
+				sawTrivy = true
+			}
+		}
+		if !sawGitleaksGap || !sawTrivy {
+			t.Errorf("missing expected plugin/gap: gitleaksGap=%v trivy=%v", sawGitleaksGap, sawTrivy)
+		}
+		if len(r.Findings) < 2 {
+			t.Fatalf("findings = %+v, want vuln and secret findings", r.Findings)
+		}
+		for _, fd := range r.Findings {
+			if strings.Contains(fd.Message+fd.Snippet+fd.Location.URI, tok) {
+				t.Errorf("raw secret leaked in finding: %+v", fd)
+			}
+		}
+	})
+
+	t.Run("handles all-unavailable without archive", func(t *testing.T) {
+		r, err := RunImage(context.Background(), &fake{act: func(sandbox.Spec) (*sandbox.Result, error) {
+			return &sandbox.Result{Status: sandbox.Completed}, nil
+		}}, selected, ImageOptions{
+			Version: "test",
+			Target:  "tiny:1.0",
+			Unavailable: map[string]report.Unavailable{
+				"gitleaks": report.Skip(report.CauseMissingDependency, "missing"),
+				"trivy":    report.Skip(report.CauseMissingDependency, "missing"),
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Plugins) != 2 || r.Plugins[0].Status() != report.Skipped || r.Plugins[1].Status() != report.Skipped {
+			t.Fatalf("unexpected unavailable statuses: %+v", r.Plugins)
 		}
 	})
 }

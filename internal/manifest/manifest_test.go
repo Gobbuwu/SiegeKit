@@ -703,3 +703,26 @@ func TestBuiltinZAPAcceptsWarningExitCode(t *testing.T) {
 		}
 	}
 }
+
+func TestImageTargetRules(t *testing.T) {
+	b, err := os.ReadFile("../../plugins/gitleaks/plugin.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := Parse(b)
+	if err != nil {
+		t.Fatalf("gitleaks repo+image manifest rejected: %v", err)
+	}
+	if !slices.Equal(m.Targets, []string{"repo", "image"}) {
+		t.Fatalf("targets = %v", m.Targets)
+	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(b, &raw); err != nil {
+		t.Fatal(err)
+	}
+	raw["targets"] = []string{"repo", "url"}
+	if _, err := Parse(mustMarshal(t, raw)); err == nil || !strings.Contains(err.Error(), "repo (and optionally image)") {
+		t.Fatalf("expected repo+url rejection, got %v", err)
+	}
+}
