@@ -46,9 +46,9 @@ Items 11 to 14, 18 and 19 are placed in M2, before its milestone check. Each get
 - [x] **Hand triage** to the README's sampling rule (`372` sampled: `219` True, `151` False, `2` Unclear, `9` Missed); counts per check under "Result quality" in [M2.md](milestones/M2.md), with the labelled list in [m2-triage-2026-12-18.md](milestones/m2-triage-2026-12-18.md).
 - [x] **ADR evidence check:** every key claim in each ADR written in M2 (`0017`–`0113`) verified and 25 ADRs updated in PR `#155` ([m2-check-2026-12-18.md](milestones/m2-check-2026-12-18.md)).
 - [x] **Every "Unverified" and "Known gaps" line re-read** against later PRs and corrected in [M2.md](milestones/M2.md) (PR `#155`).
-- [ ] **One report and one fix plan;** every fix merged; the gate run again on `main` afterwards, green on both engines.
-- [ ] **Confirmation:** 10 green gate runs per engine after the fixes. They confirm, they do not prove: a flake that fails 1 run in 5 passes 10 runs about 11% of the time (0.8^10).
-- [ ] The owner signs off; `M2.md` gets the date and the evidence for each gate item.
+- [x] **One report and one fix plan;** every fix merged; the gate run again on `main` afterwards, green on both engines — consolidated in [m2-check-2026-12-18.md](milestones/m2-check-2026-12-18.md), merged in PR `#155` (`199aed5`, `CI` `50422445459`, `Gate` `50422445500`) and PR `#156` (`ed9e3f9`, `CI` `50516481057`, `Gate` `50516481063`), with post-merge `main` `CI` (`50523121934`) and `Real-repo gate` (`50523183132`) green on both engines.
+- [x] **Confirmation:** 10 green gate runs per engine after the fixes. They confirm, they do not prove: a flake that fails 1 run in 5 passes 10 runs about 11% of the time (0.8^10) — verified across 10 consecutive 140-job `Real-repo gate` runs on frozen `main` (`ed9e3f9`) covering rootless Podman (`5.7.0` `amd64`, `4.9.3` `arm64`) and rootful Docker (`29.4.2` `amd64`, `28.0.4` `arm64`): `50523183132`, `50529535825`, `50541161799`, `50546878642`, `50552562413`, `50558009394`, `50563371626`, `50568588916`, `50573661457`, and `50578645673` (`1,400/1,400` jobs green).
+- [x] The owner signs off; `M2.md` gets the date and the evidence for each gate item — signed off 2026-12-20 in [M2.md](milestones/M2.md) (PR `#157`).
 
 ## 3. M3 Fuzzing and more targets
 
