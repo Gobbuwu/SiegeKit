@@ -442,6 +442,11 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	if !ok {
 		return skip(report.CausePlatform, "no container image for linux/%s", runtime.GOARCH)
 	}
+	cpus := min(m.Resources.CPUs, runtime.NumCPU())
+	if m.Mode == "offline" && m.Family == "fuzz" {
+		fs, sbom := runFuzzPlugin(ctx, ex, m, opt, work, unread, image, cpus, f)
+		return f, fs, sbom
+	}
 	if why := engineHung(ex); why != "" {
 		return fail("not started, because an earlier container check timed out waiting for the engine (%s)", why)
 	}
@@ -457,11 +462,6 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	fileMounts, err := FileMounts(m, opt.FilesRoot)
 	if err != nil {
 		return fail("%v", err)
-	}
-	cpus := min(m.Resources.CPUs, runtime.NumCPU())
-	if m.Mode == "offline" && m.Family == "fuzz" {
-		fs, sbom := runFuzzPlugin(ctx, ex, m, opt, work, unread, fileMounts, image, cpus, f)
-		return f, fs, sbom
 	}
 	args, err := substitute(m.Run.Args, cpus, dataMount)
 	if err != nil {

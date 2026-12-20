@@ -108,10 +108,11 @@ func removeScratch(ex Executor, image, dir string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	rmArgs := []string{"-rf", sandbox.ScratchMount + "/" + scratchCache, sandbox.ScratchMount + "/" + scratchTmp}
-	if entries, derr := os.ReadDir(dir); derr == nil && len(entries) > 0 {
-		rmArgs = rmArgs[:1]
+	if entries, derr := os.ReadDir(dir); derr == nil {
 		for _, e := range entries {
-			rmArgs = append(rmArgs, sandbox.ScratchMount+"/"+e.Name())
+			if name := e.Name(); name != scratchCache && name != scratchTmp {
+				rmArgs = append(rmArgs, sandbox.ScratchMount+"/"+name)
+			}
 		}
 	}
 	out, err := os.MkdirTemp(filepath.Dir(dir), "cleanup-")

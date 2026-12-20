@@ -85,7 +85,7 @@ func discoverFuzzTargets(ctx context.Context, m *manifest.Manifest, targetDir st
 	}
 }
 
-func runFuzzPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Options, work string, unread *unreadable, fileMounts []sandbox.FileMount, image string, cpus int, f *report.Finish) ([]findings.Finding, []byte) {
+func runFuzzPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Options, work string, unread *unreadable, image string, cpus int, f *report.Finish) ([]findings.Finding, []byte) {
 	fail := func(format string, a ...any) ([]findings.Finding, []byte) {
 		f.Fail("", fmt.Sprintf(format, a...))
 		return nil, nil
@@ -109,6 +109,13 @@ func runFuzzPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt O
 		f.Ran(0)
 		f.SetResult("0 runnable fuzz targets (see gaps)")
 		return nil, nil
+	}
+	if why := engineHung(ex); why != "" {
+		return fail("not started, because an earlier container check timed out waiting for the engine (%s)", why)
+	}
+	fileMounts, err := FileMounts(m, opt.FilesRoot)
+	if err != nil {
+		return fail("%v", err)
 	}
 
 	fuzzSec, fuzzTimeStr := resolveFuzzDuration(opt.FuzzTime)

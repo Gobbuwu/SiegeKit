@@ -650,10 +650,10 @@ func TestGoModulesRules(t *testing.T) {
 		mutate func(m map[string]any)
 		want   string
 	}{
-		{"url target", func(m map[string]any) { m["targets"] = []string{"repo", "url"} }, "run.goModules is only for passive plugins whose only target is repo"},
+		{"url target", func(m map[string]any) { m["targets"] = []string{"repo", "url"} }, "run.goModules is only for passive or offline plugins whose only target is repo"},
 		{"data section", func(m map[string]any) {
 			m["data"] = map[string]any{"mount": "/tmp/x", "updateArgs": []string{"u"}, "maxAgeDays": 7, "allowedHosts": []string{"db.example.com"}}
-		}, "run.goModules is only for passive plugins whose only target is repo, with no data section"},
+		}, "run.goModules is only for passive or offline plugins whose only target is repo, with no data section"},
 		{"env sets GOCACHE", func(m map[string]any) { m["run"].(map[string]any)["env"].(map[string]any)["GOCACHE"] = "/tmp/c" }, "must not set GOCACHE"},
 		{"env sets GOFLAGS", func(m map[string]any) { m["run"].(map[string]any)["env"].(map[string]any)["GOFLAGS"] = "-mod=mod" }, "must not set GOFLAGS"},
 	} {

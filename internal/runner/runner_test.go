@@ -731,6 +731,25 @@ func TestRemoveScratch(t *testing.T) {
 	if err := removeScratch(f, "img", dir); err == nil || !strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), "rm: denied") {
 		t.Errorf("%v", err)
 	}
+	// Extra subdirs alongside cache (for example fuzz repo) are removed after cache and tmp.
+	extra := filepath.Join(parent, "fuzz-1")
+	extraRepo := filepath.Join(extra, "repo", "sub")
+	if err := os.MkdirAll(extraRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, extraRepo, "y", "y")
+	os.Chmod(extraRepo, 0o555)
+	defer os.Chmod(extraRepo, 0o755)
+	f = &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+		if !slices.Equal(s.Args, []string{"-rf", "/siegekit/scratch/cache", "/siegekit/scratch/tmp", "/siegekit/scratch/repo"}) {
+			t.Errorf("extra cleanup args = %v", s.Args)
+		}
+		os.Chmod(extraRepo, 0o755)
+		return &sandbox.Result{Status: sandbox.Completed}, nil
+	}}
+	if err := removeScratch(f, "img", extra); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // A run cut short fails with its typed stop and keeps the findings the tool
