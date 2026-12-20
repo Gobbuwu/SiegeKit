@@ -1,6 +1,6 @@
 # M2 plan: active web and API testing
 
-Status: in progress (started 2026-11-19, after the M1 sign-off). This splits the [roadmap](roadmap.md) M2 scope into small pull requests. Each one keeps CI and the real-repository gate green and is merged when all checks pass. Security-critical parts come first, before any tool can send traffic.
+Status: done (started 2026-11-19; signed off 2026-12-20 in [M2.md](milestones/M2.md), PR #157). This splits the [roadmap](roadmap.md) M2 scope into small pull requests. Each one keeps CI and the real-repository gate green and is merged when all checks pass. Security-critical parts come first, before any tool can send traffic.
 
 | PR | Scope | Main design | Done when |
 | --- | --- | --- | --- |

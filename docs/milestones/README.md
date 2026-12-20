@@ -6,7 +6,7 @@ One file per milestone records what was built, how it was checked and what is st
 | --- | --- | --- |
 | M0 Design | Done, signed off | [M0.md](M0.md) |
 | M1 Core and passive scans | Done, signed off 2026-11-19 | [M1.md](M1.md) |
-| M2 Active web and API testing | In progress | [M2.md](M2.md) |
+| M2 Active web and API testing | Done, signed off 2026-12-20 | [M2.md](M2.md) |
 
 ## Rules
 
