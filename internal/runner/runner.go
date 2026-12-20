@@ -23,6 +23,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/ffuf"
 	"github.com/Gobbuwu/SiegeKit/internal/files"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/fuzz"
 	"github.com/Gobbuwu/SiegeKit/internal/gosec"
 	"github.com/Gobbuwu/SiegeKit/internal/grype"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
@@ -107,6 +108,23 @@ func Select(all []*manifest.Manifest, builtins []checks.Check, targetKind string
 			return nil, nil, fmt.Errorf("no %s plugin can scan a %s target", name, targetKind)
 		}
 	}
+	optInFamily := map[string]bool{}
+	nonOptInFamily := map[string]bool{}
+	for _, m := range all {
+		if !slices.Contains(m.Targets, targetKind) {
+			continue
+		}
+		if m.OptIn {
+			optInFamily[m.Family] = true
+		} else {
+			nonOptInFamily[m.Family] = true
+		}
+	}
+	for _, c := range builtins {
+		if slices.Contains(c.Targets, targetKind) {
+			nonOptInFamily[c.Family] = true
+		}
+	}
 	named := func(list []string, id, family string) bool {
 		return slices.Contains(list, id) || slices.Contains(list, family)
 	}
@@ -115,7 +133,7 @@ func Select(all []*manifest.Manifest, builtins []checks.Check, targetKind string
 			return false
 		}
 		if optIn {
-			return slices.Contains(only, id)
+			return slices.Contains(only, id) || (!nonOptInFamily[family] && optInFamily[family] && slices.Contains(only, family))
 		}
 		return len(only) == 0 || named(only, id, family)
 	}
@@ -177,6 +195,8 @@ type Options struct {
 	// the plugin's reason when a run that kept its findings did not run to
 	// the end (ADR 0075).
 	Notes map[string]string
+	// FuzzTime is the per-target fuzz duration for fuzz plugins (default 30s).
+	FuzzTime time.Duration
 }
 
 // getuid and getgid are replaced in tests.
@@ -396,7 +416,7 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 		f.Skip(cause, fmt.Sprintf(format, a...))
 		return f, nil, nil
 	}
-	if m.Mode != "passive" {
+	if m.Mode != "passive" && !(m.Mode == "offline" && m.Family == "fuzz") {
 		return skip(report.CauseUnsupported, "%s plugins are not supported yet", m.Mode)
 	}
 	if len(m.AppliesTo) > 0 {
@@ -422,6 +442,11 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	if !ok {
 		return skip(report.CausePlatform, "no container image for linux/%s", runtime.GOARCH)
 	}
+	cpus := min(m.Resources.CPUs, runtime.NumCPU())
+	if m.Mode == "offline" && m.Family == "fuzz" {
+		fs, sbom := runFuzzPlugin(ctx, ex, m, opt, work, unread, image, cpus, f)
+		return f, fs, sbom
+	}
 	if why := engineHung(ex); why != "" {
 		return fail("not started, because an earlier container check timed out waiting for the engine (%s)", why)
 	}
@@ -438,7 +463,6 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 	if err != nil {
 		return fail("%v", err)
 	}
-	cpus := min(m.Resources.CPUs, runtime.NumCPU())
 	args, err := substitute(m.Run.Args, cpus, dataMount)
 	if err != nil {
 		return fail("%v", err)
@@ -778,6 +802,11 @@ func substitute(args []string, cpus int, dataMount string) ([]string, error) {
 				return nil, fmt.Errorf("%s is only available to plugins that scan URLs", p)
 			}
 		}
+		for _, p := range []string{"{fuzzdir}", "{fuzzpkg}", "{fuzztarget}", "{fuzztime}", "{fuzzseconds}"} {
+			if strings.Contains(a, p) {
+				return nil, fmt.Errorf("%s is only available to offline fuzz plugins", p)
+			}
+		}
 		if strings.Contains(a, "{ratelimit}") {
 			return nil, errors.New("{ratelimit} is only available to active plugins, which are not supported yet")
 		}
@@ -871,6 +900,10 @@ func parseReport(path string, m *manifest.Manifest, suppressed *int, rc reportCo
 	if m.Output.Parser == "grype-json" {
 		fs, err := grype.ToFindings(f, grype.Options{Plugin: m.ID, Family: m.Family, MountPath: mount})
 		return fs, reportMeta{}, err
+	}
+	if m.Output.Parser == "go-fuzz-text" || m.Output.Parser == "atheris-text" || m.Output.Parser == "cargo-fuzz-text" {
+		res, err := parseFuzzStreamReader(m.Output.Parser, f, fuzz.ParseOptions{Plugin: m.ID, Family: m.Family, MountPath: sandbox.ScratchMount + "/repo", ExitCode: 1})
+		return res.Findings, reportMeta{}, err
 	}
 	log, err := sarif.Read(f)
 	if err != nil {

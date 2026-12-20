@@ -20,7 +20,8 @@ SiegeKit runs security checks on code and apps the person owns. The person stays
 
 ```sh
 siegekit scan DIR                  # passive checks of a source directory (no network)
-siegekit scan --only gitleaks DIR  # selected checks or families (--only secrets,dast); --skip a,b leaves some out
+siegekit scan --fuzz DIR           # passive checks plus opt-in offline fuzzing (go-fuzz, atheris, cargo-fuzz)
+siegekit scan --only gitleaks DIR  # selected checks or families (--only secrets,dast,fuzz); --skip a,b leaves some out
 siegekit scan --profile quick URL  # no attack tests (zap-active, nuclei-intrusive, nuclei-default-login, schemathesis, login-throttle, login-spray, rate-limit, reset-limit, signup-limit, code-limit); full is the default
 siegekit scan http://localhost:3000   # a running app: target rules first, then ZAP web tests
 siegekit update                    # refresh vulnerability data (network; asks first)
@@ -35,6 +36,7 @@ Useful scan flags:
 - `--no-install`: install nothing.
 - `--yes`: install missing dependencies without asking, only after the person agrees. Does not accept Commons Clause license terms.
 - `--accept-commons-clause`: accept the Commons Clause License Condition v1.0 for `opengrep-rules` and enable the opt-in `opengrep-community` plugin on directory scans (persisted in `~/.local/share/siegekit/consents/` unless `--no-save`). Pass only when the person explicitly instructs you to accept the Commons Clause.
+- `--fuzz` and `--fuzz-time DURATION`: enable opt-in offline fuzzing (`go-fuzz`, `atheris`, `cargo-fuzz`) on directory scans (default `30s` per target, `1s` to `24h`). Unlike passive directory checks, fuzzing compiles and executes target harness code inside `--network none` containers against a disposable copy of the directory (the original directory is never modified; incompatible with `--profile quick` and `--only`).
 - `--require-all`: treat checks skipped for a missing or declined dependency (`cause` `missing-dependency` or `declined`) as an incomplete run. Checks left out by the mode, the profile, a missing input or the target's files do not count.
 - `--require-complete`: treat files or items a check could not read (its `gaps`) as an incomplete run. Without it, gaps are named in `report.json` and the summary but do not change the exit code. A check cut short (`stop`) always makes the run incomplete.
 - `--login-url URL` (or `--login-page URL`), `--login-user NAME`, `--login-body TEMPLATE`: a login for the login throttling check, all three together, with the account's password in the environment variable `SIEGEKIT_LOGIN_PASSWORD`. Use only a test account the person gave you for this; the check can lock it.

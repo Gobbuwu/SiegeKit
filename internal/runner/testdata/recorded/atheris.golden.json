@@ -1,0 +1,24 @@
+[
+  {
+    "ruleId": "atheris-crash",
+    "title": "Atheris fuzz target crashed",
+    "message": "Atheris fuzz target crashed: ValueError: seeded crash triggered",
+    "severity": "high",
+    "cwes": [
+      "CWE-20"
+    ],
+    "location": {
+      "uri": "codec.py",
+      "startLine": 5
+    },
+    "family": "fuzz",
+    "sources": [
+      {
+        "plugin": "atheris",
+        "ruleId": "atheris-crash"
+      }
+    ],
+    "fingerprint": "aefeb09ec0da726092f083c81d308d53",
+    "verdict": "tool"
+  }
+]

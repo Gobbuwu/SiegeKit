@@ -301,9 +301,9 @@
           "minItems": 1,
           "items": {
             "type": "string",
-            "pattern": "^([^{}]|\\{(target|target-base|target-origin|outdir|workdir|threads|ratelimit|data|config|wordlist|openapi)\\})*$"
+            "pattern": "^([^{}]|\\{(target|target-base|target-origin|outdir|workdir|threads|ratelimit|data|config|wordlist|openapi|fuzzdir|fuzzpkg|fuzztarget|fuzztime|fuzzseconds)\\})*$"
           },
-          "description": "Argument vector passed directly to the tool, never through a shell. Only the listed placeholders are allowed; {data} needs a data section, {config} needs run.config and {wordlist} needs run.wordlist. {openapi} is the OpenAPI spec's path (ADR 0028) and is only for plugins whose only target is url."
+          "description": "Argument vector passed directly to the tool, never through a shell. Only the listed placeholders are allowed; {data} needs a data section, {config} needs run.config and {wordlist} needs run.wordlist. {openapi} is the OpenAPI spec's path (ADR 0028) and is only for plugins whose only target is url. Fuzz placeholders ({fuzzdir}, {fuzzpkg}, {fuzztarget}, {fuzztime}, {fuzzseconds}) are only for offline fuzz plugins."
         },
         "env": {
           "type": "object",
@@ -342,7 +342,7 @@
         },
         "goModules": {
           "type": "boolean",
-          "description": "The tool loads Go packages with the Go in its image, such as gosec (ADR 0066). SiegeKit gives each run an empty scratch folder on disk for Go's build cache and compile scratch (GOCACHE, GOTMPDIR), and mounts the shared Go module cache read-only (GOMODCACHE, GOPROXY=off) when it exists; the install question offers to download the target's modules into it. Only for passive plugins whose only target is repo, with no data section; run.env must not set GOCACHE, GOTMPDIR, GOMODCACHE, GOPROXY or GOFLAGS."
+          "description": "The tool loads Go packages with the Go in its image, such as gosec (ADR 0066). SiegeKit gives each run an empty scratch folder on disk for Go's build cache and compile scratch (GOCACHE, GOTMPDIR), and mounts the shared Go module cache read-only (GOMODCACHE, GOPROXY=off) when it exists; the install question offers to download the target's modules into it. Only for passive or offline plugins whose only target is repo, with no data section; run.env must not set GOCACHE, GOTMPDIR, GOMODCACHE, GOPROXY or GOFLAGS."
         },
         "recordedRequests": {
           "type": "boolean",
@@ -469,7 +469,10 @@
             "trivy-json",
             "osv-json",
             "syft-cdx-json",
-            "grype-json"
+            "grype-json",
+            "go-fuzz-text",
+            "atheris-text",
+            "cargo-fuzz-text"
           ]
         },
         "file": {

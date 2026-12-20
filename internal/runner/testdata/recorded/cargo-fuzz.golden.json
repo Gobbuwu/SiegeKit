@@ -1,0 +1,24 @@
+[
+  {
+    "ruleId": "cargo-fuzz-crash",
+    "title": "cargo-fuzz target crashed",
+    "message": "cargo-fuzz target panicked: seeded crash triggered",
+    "severity": "high",
+    "cwes": [
+      "CWE-20"
+    ],
+    "location": {
+      "uri": "src/lib.rs",
+      "startLine": 14
+    },
+    "family": "fuzz",
+    "sources": [
+      {
+        "plugin": "cargo-fuzz",
+        "ruleId": "cargo-fuzz-crash"
+      }
+    ],
+    "fingerprint": "8ffa80cb71e586e06185c389d4023bbd",
+    "verdict": "tool"
+  }
+]

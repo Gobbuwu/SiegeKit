@@ -1,0 +1,15 @@
+INFO: Instrumenting codec
+INFO: Using built-in libfuzzer
+#2	INITED cov: 2 ft: 2 corp: 1/1b exec/s: 0 rss: 46Mb
+
+ === Uncaught Python exception: ===
+ValueError: seeded crash triggered
+Traceback (most recent call last):
+  File "/siegekit/scratch/repo/fuzz_codec.py", line 9, in TestOneInput
+    codec.decode(data)
+  File "/siegekit/scratch/repo/codec.py", line 5, in decode
+    raise ValueError("seeded crash triggered")
+==1== ERROR: libFuzzer: fuzz target exited
+SUMMARY: libFuzzer: fuzz target exited
+artifact_prefix='/out/crash-'; Test unit written to /out/crash-2deb1bb4344e
+Base64: Qk9PTQ==

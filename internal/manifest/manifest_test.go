@@ -307,6 +307,25 @@ func TestRejections(t *testing.T) {
 				"sha256": strings.Repeat("a", 64), "size": 100, "mount": "/siegekit/files/tool", "file": "bin/tool",
 			})
 		},
+		"fuzz parser on json": func(m map[string]any) {
+			m["family"] = "fuzz"
+			m["mode"] = "offline"
+			m["output"].(map[string]any)["format"] = "json"
+			m["output"].(map[string]any)["parser"] = "go-fuzz-text"
+		},
+		"fuzz parser on non-fuzz family": func(m map[string]any) {
+			m["mode"] = "offline"
+			m["output"].(map[string]any)["format"] = "text"
+			m["output"].(map[string]any)["parser"] = "atheris-text"
+		},
+		"fuzz placeholder on passive sast": func(m map[string]any) {
+			m["run"].(map[string]any)["args"] = []string{"--fuzz", "{fuzztarget}"}
+		},
+		"goModules on active plugin": func(m map[string]any) {
+			m["mode"] = "active"
+			m["targets"] = []string{"url"}
+			m["run"].(map[string]any)["goModules"] = true
+		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -631,10 +650,10 @@ func TestGoModulesRules(t *testing.T) {
 		mutate func(m map[string]any)
 		want   string
 	}{
-		{"url target", func(m map[string]any) { m["targets"] = []string{"repo", "url"} }, "run.goModules is only for passive plugins whose only target is repo"},
+		{"url target", func(m map[string]any) { m["targets"] = []string{"repo", "url"} }, "run.goModules is only for passive or offline plugins whose only target is repo"},
 		{"data section", func(m map[string]any) {
 			m["data"] = map[string]any{"mount": "/tmp/x", "updateArgs": []string{"u"}, "maxAgeDays": 7, "allowedHosts": []string{"db.example.com"}}
-		}, "run.goModules is only for passive plugins whose only target is repo, with no data section"},
+		}, "run.goModules is only for passive or offline plugins whose only target is repo, with no data section"},
 		{"env sets GOCACHE", func(m map[string]any) { m["run"].(map[string]any)["env"].(map[string]any)["GOCACHE"] = "/tmp/c" }, "must not set GOCACHE"},
 		{"env sets GOFLAGS", func(m map[string]any) { m["run"].(map[string]any)["env"].(map[string]any)["GOFLAGS"] = "-mod=mod" }, "must not set GOFLAGS"},
 	} {

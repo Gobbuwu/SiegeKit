@@ -1,0 +1,24 @@
+[
+  {
+    "ruleId": "go-fuzz-crash",
+    "title": "Go fuzz target crashed",
+    "message": "Go fuzz target FuzzParsePacket crashed: panic: runtime error: index out of range [5] with length 4",
+    "severity": "high",
+    "cwes": [
+      "CWE-20"
+    ],
+    "location": {
+      "uri": "pkg/parse.go",
+      "startLine": 18
+    },
+    "family": "fuzz",
+    "sources": [
+      {
+        "plugin": "go-fuzz",
+        "ruleId": "go-fuzz-crash"
+      }
+    ],
+    "fingerprint": "08ff1b2c0914369f22156b334a9000ca",
+    "verdict": "tool"
+  }
+]
