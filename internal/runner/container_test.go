@@ -769,7 +769,7 @@ func TestImageScanFindsPlantedSecretAndVuln(t *testing.T) {
 
 	deletedToken := "ghp_" + strings.Repeat("1a2B3c4D5e6F", 3)
 	liveToken := "ghp_" + strings.Repeat("9z8Y7x6W5v4U", 3)
-	supaToken := "sb_secret_" + strings.Repeat("aB9_", 8)
+	supaToken := "sb_secret_" + "k7M9pQ2x" + "R4vL8nW3" + "y5B6cD1f"
 	apkInstalled := "C:Q1deadbeef00000000000000000000=\nP:openssl\nV:3.1.0-r0\nA:x86_64\nT:OpenSSL toolkit\nU:https://www.openssl.org/\nL:Apache-2.0\n\n"
 	osRelease := "NAME=\"Alpine Linux\"\nID=alpine\nVERSION_ID=3.18.0\nPRETTY_NAME=\"Alpine Linux v3.18\"\n"
 
