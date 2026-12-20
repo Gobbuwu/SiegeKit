@@ -1336,7 +1336,7 @@ func TestRunImage(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		trivyReport := `{"SchemaVersion":2,"Results":[{"Target":"app/secret.env","Secrets":[{"RuleID":"github-pat","Category":"GitHub","Severity":"CRITICAL","Title":"GitHub Personal Access Token","StartLine":1,"EndLine":1,"Match":"` + tok + `"}],"Vulnerabilities":[{"VulnerabilityID":"CVE-2024-0001","PkgName":"openssl","InstalledVersion":"3.0.0","FixedVersion":"3.0.1","Severity":"HIGH","Title":"OpenSSL issue"}]}]}`
+		trivyReport := `{"SchemaVersion":2,"ArtifactName":"/siegekit/input/image.tar","Results":[{"Target":"app/secret.env","Secrets":[{"RuleID":"github-pat","Category":"GitHub","Severity":"CRITICAL","Title":"GitHub Personal Access Token","StartLine":1,"EndLine":1,"Match":"` + tok + `"}],"Vulnerabilities":[{"VulnerabilityID":"CVE-2024-0001","PkgName":"openssl","InstalledVersion":"3.0.0","FixedVersion":"3.0.1","Severity":"HIGH","Title":"OpenSSL issue"}]}]}`
 		gitleaksOut := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gitleaks","rules":[{"id":"github-pat","shortDescription":{"text":"GitHub token"}}]}},"results":[{"ruleId":"github-pat","message":{"text":"found"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"/target/app/secret.env"},"region":{"startLine":1,"snippet":{"text":"` + tok + `"}}}}]}]}]}`
 
 		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
@@ -1365,7 +1365,7 @@ func TestRunImage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(string(cfgBytes), "allowlist") {
+			if strings.Contains(string(cfgBytes), "ghp_.*") {
 				t.Errorf("hostile image .gitleaks.toml leaked into config:\n%s", cfgBytes)
 			}
 			if !strings.Contains(string(cfgBytes), "useDefault = true") {

@@ -574,8 +574,8 @@ func TestGitleaksRulesRules(t *testing.T) {
 		mutate func(m map[string]any)
 		want   string
 	}{
-		{"not gitleaks", func(m map[string]any) { m["tool"].(map[string]any)["name"] = "trufflehog" }, "only for Gitleaks plugins whose only target is repo"},
-		{"url target", func(m map[string]any) { m["targets"] = []string{"repo", "url"} }, "only for Gitleaks plugins whose only target is repo"},
+		{"not gitleaks", func(m map[string]any) { m["tool"].(map[string]any)["name"] = "trufflehog" }, "only for Gitleaks plugins that target repo (and optionally image)"},
+		{"url target", func(m map[string]any) { m["targets"] = []string{"repo", "url"} }, "only for Gitleaks plugins that target repo (and optionally image)"},
 		{"id not on its own line", func(m map[string]any) {
 			run(m)["gitleaksRules"] = "[[rules]]\nid=\"x-y\"\nregex = '''x'''\n"
 		}, "must write each rule's id"},
@@ -618,7 +618,7 @@ func TestRepoRootRules(t *testing.T) {
 		mutate func(m map[string]any)
 		want   string
 	}{
-		{"url target", func(m map[string]any) { m["targets"] = []string{"repo", "url"} }, "run.inRepoRoot is only for plugins whose only target is repo"},
+		{"url target", func(m map[string]any) { m["targets"] = []string{"repo", "url"} }, "run.inRepoRoot is only for plugins that target repo (and optionally image)"},
 		{"{target} in args", func(m map[string]any) { m["run"].(map[string]any)["args"] = []string{"dir", "{target}"} }, "must name the repository as \".\", not {target}"},
 		{"{target} inside an arg", func(m map[string]any) { m["run"].(map[string]any)["args"] = []string{"--source={target}"} }, "not {target}"},
 		{"note on a history scan", func(m map[string]any) { m["requiresGit"] = true }, "output.gitIgnoredNote is only for secrets plugins"},
