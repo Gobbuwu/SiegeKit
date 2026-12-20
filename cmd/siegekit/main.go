@@ -25,9 +25,10 @@ var version = "0.0.0-dev"
 const usage = `SiegeKit - local security testing for software you own.
 
 Usage:
-  siegekit scan [flags] DIR       scan a source directory (see: siegekit scan -h)
-  siegekit scan [flags] URL       test a running web app you own (Linux; see: siegekit scan -h)
-  siegekit update [--only a,b]    download vulnerability databases for offline scans
+  siegekit scan [flags] DIR               scan a source directory (see: siegekit scan -h)
+  siegekit scan [flags] image REF_OR_TAR  scan a container image or .tar archive (see: siegekit scan -h)
+  siegekit scan [flags] URL               test a running web app you own (Linux; see: siegekit scan -h)
+  siegekit update [--only a,b]            download vulnerability databases for offline scans
   siegekit plugins list           show the built-in checks and pinned tool versions
   siegekit plugins validate FILE...
   siegekit agents                 how AI coding assistants should use SiegeKit

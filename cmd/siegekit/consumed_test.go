@@ -27,7 +27,7 @@ func TestRunErrorsConsumed(t *testing.T) {
 	}
 	// Calls on the run's path whose error must be used (qualified names
 	// for package functions, method names for the engine's own).
-	runPath := []string{"sandbox.Detect", "newEngine", "deps.Plan", "deps.PlanGo", "deps.Install", "runner.Run", "runner.RunURL", "runner.RunTargetOnly", "runner.Update", "StartRelay", "StopRelay", "forceRemove", "isPodman", "Pull", "HasImage"}
+	runPath := []string{"sandbox.Detect", "newEngine", "deps.Plan", "deps.PlanGo", "deps.Install", "runner.Run", "runner.RunURL", "runner.RunTargetOnly", "runner.RunImage", "runner.Update", "StartRelay", "StopRelay", "forceRemove", "isPodman", "Pull", "HasImage", "HasAnyImage", "PullRef", "SaveImage"}
 	root := filepath.Join("..", "..")
 	var files []string
 	for _, dir := range []string{"cmd/siegekit", "internal/urlcheck", "internal/runner", "internal/sandbox", "internal/deps", "internal/egress"} {

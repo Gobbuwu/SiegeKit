@@ -574,8 +574,8 @@ func TestGitleaksRulesRules(t *testing.T) {
 		mutate func(m map[string]any)
 		want   string
 	}{
-		{"not gitleaks", func(m map[string]any) { m["tool"].(map[string]any)["name"] = "trufflehog" }, "only for Gitleaks plugins whose only target is repo"},
-		{"url target", func(m map[string]any) { m["targets"] = []string{"repo", "url"} }, "only for Gitleaks plugins whose only target is repo"},
+		{"not gitleaks", func(m map[string]any) { m["tool"].(map[string]any)["name"] = "trufflehog" }, "only for Gitleaks plugins that target repo (and optionally image)"},
+		{"url target", func(m map[string]any) { m["targets"] = []string{"repo", "url"} }, "only for Gitleaks plugins that target repo (and optionally image)"},
 		{"id not on its own line", func(m map[string]any) {
 			run(m)["gitleaksRules"] = "[[rules]]\nid=\"x-y\"\nregex = '''x'''\n"
 		}, "must write each rule's id"},
@@ -618,7 +618,7 @@ func TestRepoRootRules(t *testing.T) {
 		mutate func(m map[string]any)
 		want   string
 	}{
-		{"url target", func(m map[string]any) { m["targets"] = []string{"repo", "url"} }, "run.inRepoRoot is only for plugins whose only target is repo"},
+		{"url target", func(m map[string]any) { m["targets"] = []string{"repo", "url"} }, "run.inRepoRoot is only for plugins that target repo (and optionally image)"},
 		{"{target} in args", func(m map[string]any) { m["run"].(map[string]any)["args"] = []string{"dir", "{target}"} }, "must name the repository as \".\", not {target}"},
 		{"{target} inside an arg", func(m map[string]any) { m["run"].(map[string]any)["args"] = []string{"--source={target}"} }, "not {target}"},
 		{"note on a history scan", func(m map[string]any) { m["requiresGit"] = true }, "output.gitIgnoredNote is only for secrets plugins"},
@@ -701,5 +701,28 @@ func TestBuiltinZAPAcceptsWarningExitCode(t *testing.T) {
 		if !slices.Equal(m.Run.FindingsExitCodes, []int{2}) {
 			t.Errorf("%s: findingsExitCodes = %v, want [2]", id, m.Run.FindingsExitCodes)
 		}
+	}
+}
+
+func TestImageTargetRules(t *testing.T) {
+	b, err := os.ReadFile("../../plugins/gitleaks/plugin.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := Parse(b)
+	if err != nil {
+		t.Fatalf("gitleaks repo+image manifest rejected: %v", err)
+	}
+	if !slices.Equal(m.Targets, []string{"repo", "image"}) {
+		t.Fatalf("targets = %v", m.Targets)
+	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(b, &raw); err != nil {
+		t.Fatal(err)
+	}
+	raw["targets"] = []string{"repo", "url"}
+	if _, err := Parse(mustMarshal(t, raw)); err == nil || !strings.Contains(err.Error(), "repo (and optionally image)") {
+		t.Fatalf("expected repo+url rejection, got %v", err)
 	}
 }

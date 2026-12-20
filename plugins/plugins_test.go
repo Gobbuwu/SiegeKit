@@ -39,8 +39,12 @@ func TestBuiltin(t *testing.T) {
 		}
 		switch m.Mode {
 		case "passive":
-			if *m.Destructive || m.Network != "none" || !slices.Equal(m.Targets, []string{"repo"}) {
-				t.Errorf("%s: passive built-ins must be non-destructive, offline and scan directories", m.ID)
+			wantTargets := []string{"repo"}
+			if m.ID == "trivy" || m.ID == "gitleaks" {
+				wantTargets = []string{"repo", "image"}
+			}
+			if *m.Destructive || m.Network != "none" || !slices.Equal(m.Targets, wantTargets) {
+				t.Errorf("%s: passive built-ins must be non-destructive, offline and scan %v", m.ID, wantTargets)
 			}
 			if m.Data != nil {
 				if len(m.Data.AllowedHosts) == 0 {

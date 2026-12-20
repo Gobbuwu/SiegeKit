@@ -1056,7 +1056,11 @@ func (e *Engine) HasImage(ctx context.Context, image string) (bool, error) {
 	if !reImage.MatchString(image) {
 		return false, fmt.Errorf("image %q must be pinned by digest", image)
 	}
-	cmd := e.command(ctx, MetaLimit, "image", "inspect", "--format", "{{.Id}}", image) // image is checked against reImage above
+	return e.hasImageRef(ctx, image)
+}
+
+func (e *Engine) hasImageRef(ctx context.Context, image string) (bool, error) {
+	cmd := e.command(ctx, MetaLimit, "image", "inspect", "--format", "{{.Id}}", image) // caller validated image
 	defer cmd.cancel()
 	var out tailBuffer
 	cmd.Stdout, cmd.Stderr = io.Discard, &out
@@ -1150,6 +1154,10 @@ func (e *Engine) Pull(ctx context.Context, image string) error {
 	if !reImage.MatchString(image) {
 		return fmt.Errorf("image %q must be pinned by digest", image)
 	}
+	return e.pullWithRetry(ctx, image)
+}
+
+func (e *Engine) pullWithRetry(ctx context.Context, image string) error {
 	for attempt := 1; ; attempt++ {
 		out, err := e.pullOnce(ctx, image)
 		if err == nil {

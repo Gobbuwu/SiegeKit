@@ -123,6 +123,7 @@ func TestRejects(t *testing.T) {
 		"schema 1":       `{"SchemaVersion":1,"ArtifactName":"x"}`,
 		"no artifact":    `{"SchemaVersion":2}`,
 		"no ID":          `{"SchemaVersion":2,"ArtifactName":"x","Results":[{"Target":"a","Vulnerabilities":[{"PkgName":"a"}]}]}`,
+		"secret no ID":   `{"SchemaVersion":2,"ArtifactName":"x","Results":[{"Target":"/etc/app.env","Secrets":[{"Category":"GitHub","Severity":"HIGH"}]}]}`,
 		"too large":      `{"SchemaVersion":2,"ArtifactName":"x","Results":[]}` + strings.Repeat(" ", MaxSize),
 		"wrong type":     `{"SchemaVersion":"2","ArtifactName":"x"}`,
 		"trailing value": `{"SchemaVersion":2,"ArtifactName":"x"} {}`,
@@ -134,6 +135,81 @@ func TestRejects(t *testing.T) {
 	if _, err := ToFindings(strings.NewReader(sample), Options{Family: "sca"}); err == nil {
 		t.Error("no plugin accepted")
 	}
+}
+
+func TestToFindingsSecrets(t *testing.T) {
+	rawToken := "ghp_" + strings.Repeat("1a2B3c4D5e6F", 3)
+	doc := fmt.Sprintf(`{
+  "SchemaVersion": 2,
+  "ArtifactName": "test:local",
+  "Results": [
+    {
+      "Target": "test:local (alpine 3.18.0)",
+      "Class": "os-pkgs",
+      "Type": "alpine",
+      "Packages": [{"Name": "openssl", "Version": "3.1.0-r0"}],
+      "Vulnerabilities": [
+        {"VulnerabilityID": "CVE-2023-2650", "PkgName": "openssl", "InstalledVersion": "3.1.0-r0", "FixedVersion": "3.1.0-r1", "Title": "openssl DoS", "Severity": "HIGH"}
+      ]
+    },
+    {
+      "Target": "/app/.env",
+      "Class": "secret",
+      "Secrets": [
+        {"RuleID": "github-pat", "Category": "GitHub", "Severity": "CRITICAL", "Title": "GitHub Personal Access Token", "StartLine": 4, "EndLine": 4, "Match": %q},
+        {"RuleID": "generic-api-key", "Category": "general", "Severity": "CUSTOM", "Title": "Generic API Key", "StartLine": 0, "Deleted": true, "Match": %q}
+      ]
+    }
+  ]
+}`, "GITHUB_TOKEN="+rawToken, "KEY="+rawToken)
+
+	fs, err := ToFindings(strings.NewReader(doc), Options{Plugin: "trivy", Family: "sca"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs) != 3 {
+		t.Fatalf("got %d findings, want 3: %+v", len(fs), fs)
+	}
+	if fs[0].Family != "sca" || fs[0].RuleID != "CVE-2023-2650" {
+		t.Errorf("vuln finding = %+v", fs[0])
+	}
+	s1 := fs[1]
+	if s1.Family != "secrets" || s1.Verdict != findings.Tool || s1.RuleID != "github-pat" || s1.Severity != findings.Critical ||
+		s1.Location.URI != "app/.env" || s1.Location.StartLine != 4 || !slices.Equal(s1.CWEs, []string{"CWE-798"}) ||
+		len(s1.Sources) != 1 || s1.Sources[0].Plugin != "trivy" || s1.Sources[0].RuleID != "github-pat" || s1.Fingerprint == "" {
+		t.Errorf("first secret finding = %+v", s1)
+	}
+	s2 := fs[2]
+	if s2.Family != "secrets" || s2.Severity != findings.High || s2.Location.StartLine != 1 ||
+		!strings.Contains(s2.Message, "earlier image layer") {
+		t.Errorf("deleted secret finding = %+v", s2)
+	}
+	for _, f := range fs {
+		if strings.Contains(f.Title+f.Message+f.Snippet, rawToken) {
+			t.Errorf("raw secret leaked in %+v", f)
+		}
+	}
+}
+
+func FuzzToFindings(f *testing.F) {
+	f.Add([]byte(fuzzSeed))
+	f.Add([]byte(`{"SchemaVersion":2,"ArtifactName":"img.tar","Results":[{"Target":"/etc/app.env","Secrets":[{"RuleID":"github-pat","Severity":"HIGH","Title":"Token","StartLine":0,"Deleted":true,"Match":"SECRET=123"}]}]}`))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		fs, err := ToFindings(bytes.NewReader(b), Options{Plugin: "trivy", Family: "sca", MountPath: "/target"})
+		if err != nil {
+			return
+		}
+		for _, x := range fs {
+			if x.Location.StartLine < 1 || x.Fingerprint == "" {
+				t.Fatalf("invalid finding metadata: %+v", x)
+			}
+			if x.Family == "secrets" {
+				if !slices.Contains(x.CWEs, "CWE-798") || x.Snippet != "" {
+					t.Fatalf("secret invariant violated: %+v", x)
+				}
+			}
+		}
+	})
 }
 
 // fuzzSeed is a small report: Go minimizes each new input for up to 60 s by

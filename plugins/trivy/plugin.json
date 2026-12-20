@@ -2,13 +2,14 @@
   "schemaVersion": 1,
   "id": "trivy",
   "name": "Trivy dependency vulnerability scan",
-  "version": "1.2.0",
-  "description": "Finds known vulnerabilities (CVE, GHSA) in dependency lock and manifest files, including development dependencies of npm, Yarn and Gradle projects, which are marked as such. Uses a vulnerability database downloaded by 'siegekit update'; the scan itself runs offline. Java archives are not checked yet.",
+  "version": "1.3.0",
+  "description": "Finds known vulnerabilities (CVE, GHSA) in dependency lockfiles, container image OS/language packages, and secrets in container images. Uses a vulnerability database downloaded by 'siegekit update'; the scan itself runs offline. Java archives are not checked yet.",
   "family": "sca",
   "mode": "passive",
   "destructive": false,
   "targets": [
-    "repo"
+    "repo",
+    "image"
   ],
   "tool": {
     "name": "trivy",

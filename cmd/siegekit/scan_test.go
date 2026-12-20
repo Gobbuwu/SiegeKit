@@ -1,8 +1,11 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -30,12 +33,16 @@ func (f fakeExec) Run(_ context.Context, s sandbox.Spec) (*sandbox.Result, error
 
 // fakeEngine runs tools with run and holds the images in have.
 type fakeEngine struct {
-	run     runner.Executor
-	have    map[string]bool // nil: every image is present
-	hasErr  error
-	pullErr error
-	pulled  []string
-	left    error // containers it could not remove
+	run        runner.Executor
+	have       map[string]bool // nil: every image is present
+	haveRef    map[string]bool // nil: every target image ref is present
+	hasErr     error
+	pullErr    error
+	pulled     []string
+	pulledRefs []string
+	saveTar    []byte
+	saveErr    error
+	left       error // containers it could not remove
 }
 
 func (f *fakeEngine) Left() error {
@@ -62,6 +69,71 @@ func (f *fakeEngine) Pull(_ context.Context, image string) error {
 		f.have[image] = true
 	}
 	return nil
+}
+
+func (f *fakeEngine) HasAnyImage(_ context.Context, ref string) (bool, error) {
+	return f.haveRef == nil || f.haveRef[ref], f.hasErr
+}
+
+func (f *fakeEngine) PullRef(_ context.Context, ref string) error {
+	if f.pullErr != nil {
+		return f.pullErr
+	}
+	f.pulledRefs = append(f.pulledRefs, ref)
+	if f.haveRef != nil {
+		f.haveRef[ref] = true
+	}
+	return nil
+}
+
+func writeTestTinyDockerTar(dst, repoTag string) error {
+	var lbuf bytes.Buffer
+	ltw := tar.NewWriter(&lbuf)
+	body := []byte("hello\n")
+	if err := ltw.WriteHeader(&tar.Header{Name: "app/readme.txt", Mode: 0o644, Size: int64(len(body))}); err != nil {
+		return err
+	}
+	if _, err := ltw.Write(body); err != nil {
+		return err
+	}
+	if err := ltw.Close(); err != nil {
+		return err
+	}
+	lsum := sha256.Sum256(lbuf.Bytes())
+	lh := hex.EncodeToString(lsum[:])
+	lname := lh + "/layer.tar"
+	cfg := []byte(`{"architecture":"amd64","os":"linux","rootfs":{"type":"layers","diff_ids":["sha256:` + lh + `"]}}`)
+	csum := sha256.Sum256(cfg)
+	cname := hex.EncodeToString(csum[:]) + ".json"
+	man := []byte(`[{"Config":"` + cname + `","RepoTags":["` + repoTag + `"],"Layers":["` + lname + `"]}]`)
+
+	var out bytes.Buffer
+	tw := tar.NewWriter(&out)
+	for _, f := range []struct {
+		name string
+		data []byte
+	}{{cname, cfg}, {lname, lbuf.Bytes()}, {"manifest.json", man}} {
+		if err := tw.WriteHeader(&tar.Header{Name: f.name, Mode: 0o644, Size: int64(len(f.data))}); err != nil {
+			return err
+		}
+		if _, err := tw.Write(f.data); err != nil {
+			return err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	return os.WriteFile(dst, out.Bytes(), 0o644)
+}
+
+func (f *fakeEngine) SaveImage(_ context.Context, ref, dstTar string) error {
+	if f.saveErr != nil {
+		return f.saveErr
+	}
+	if f.saveTar != nil {
+		return os.WriteFile(dstTar, f.saveTar, 0o644)
+	}
+	return writeTestTinyDockerTar(dstTar, ref)
 }
 
 type fakeSizer struct{}
@@ -508,4 +580,156 @@ func TestScanFuzzFlags(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestScanImage(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Run("flag and argument validation", func(t *testing.T) {
+		wd := t.TempDir()
+		oldWD, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chdir(wd); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chdir(oldWD) })
+
+		var out, errb bytes.Buffer
+		if code := run([]string{"scan", "image"}, &out, &errb); code != exitUsage || !strings.Contains(errb.String(), "missing image reference or .tar path") {
+			t.Fatalf("missing image arg: exit %d stderr=%q", code, errb.String())
+		}
+
+		for _, tc := range []struct {
+			name string
+			args []string
+			code int
+		}{
+			{"missing tar", []string{"image", "missing.tar"}, exitInvalid},
+			{"fuzz with image", []string{"--fuzz", "image", "app:1.0"}, exitUsage},
+			{"fuzz-time with image", []string{"--fuzz-time", "10s", "image", "app:1.0"}, exitUsage},
+			{"accept commons clause with image", []string{"--accept-commons-clause", "image", "app:1.0"}, exitUsage},
+			{"deployed with image", []string{"--deployed", "image", "app:1.0"}, exitUsage},
+			{"extra positional after image", []string{"image", "app:1.0", "extra"}, exitUsage},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				out.Reset()
+				errb.Reset()
+				if code := run(append([]string{"scan"}, tc.args...), &out, &errb); code != tc.code {
+					t.Fatalf("exit %d (want %d): out=%q err=%q", code, tc.code, out.String(), errb.String())
+				}
+			})
+		}
+
+		// When a real directory named ./image exists on disk, `siegekit scan image` scans it.
+		if err := os.MkdirAll(filepath.Join(wd, "image"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		errb.Reset()
+		useExecutor(t, emptySARIF, nil)
+		if code := run([]string{"scan", "--no-save", "--yes", "--report-dir", filepath.Join(t.TempDir(), "rep-dir"), "image"}, &out, &errb); code != exitOK {
+			t.Fatalf("real ./image directory scan: exit %d out=%q err=%q", code, out.String(), errb.String())
+		}
+	})
+
+	t.Run("missing image ref prompts on terminal and respects non-terminal", func(t *testing.T) {
+		e := &fakeEngine{run: emptySARIF, haveRef: map[string]bool{}}
+		useEngine(t, e, nil)
+		var out, errb bytes.Buffer
+		if code := run([]string{"scan", "--no-save", "--report-dir", filepath.Join(t.TempDir(), "r1"), "image", "app:1.0"}, &out, &errb); code != exitInvalid || !strings.Contains(errb.String(), "no terminal to ask") {
+			t.Fatalf("non-tty refusal: exit %d out=%q err=%q", code, out.String(), errb.String())
+		}
+
+		t.Setenv("XDG_DATA_HOME", t.TempDir())
+		stdin = strings.NewReader("a\nn\n")
+		stdinIsTerminal = func() bool { return true }
+		out.Reset()
+		errb.Reset()
+		if code := run([]string{"scan", "--no-save", "--report-dir", filepath.Join(t.TempDir(), "r2"), "image", "app:1.0"}, &out, &errb); code != exitInvalid || len(e.pulledRefs) != 0 {
+			t.Fatalf("declined pull: exit %d pulled=%v out=%q err=%q", code, e.pulledRefs, out.String(), errb.String())
+		}
+
+		// Reset XDG_DATA_HOME so trivy data prompts consistently and then 'y' pulls target image.
+		t.Setenv("XDG_DATA_HOME", t.TempDir())
+		stdin = strings.NewReader("a\ny\n")
+		stdinIsTerminal = func() bool { return true }
+		out.Reset()
+		errb.Reset()
+		if code := run([]string{"scan", "--no-save", "--report-dir", filepath.Join(t.TempDir(), "r3"), "image", "app:1.0"}, &out, &errb); code != exitOK || !slices.Equal(e.pulledRefs, []string{"app:1.0"}) {
+			t.Fatalf("interactive pull: exit %d pulled=%v out=%q err=%q", code, e.pulledRefs, out.String(), errb.String())
+		}
+	})
+
+	t.Run("tar archive scan runs gitleaks and trivy", func(t *testing.T) {
+		tarPath := filepath.Join(t.TempDir(), "app.tar")
+		if err := writeTestTinyDockerTar(tarPath, "demo:1.0"); err != nil {
+			t.Fatal(err)
+		}
+		reports := filepath.Join(t.TempDir(), "rep")
+		useExecutor(t, emptySARIF, nil)
+		var out, errb bytes.Buffer
+		code := run([]string{"scan", "--no-save", "--yes", "--report-dir", reports, "image", tarPath}, &out, &errb)
+		if code != exitOK {
+			t.Fatalf("exit %d: out=%s err=%s", code, out.String(), errb.String())
+		}
+		if !strings.Contains(out.String(), "trivy") || !strings.Contains(out.String(), "gitleaks") {
+			t.Errorf("expected trivy and gitleaks in output:\n%s", out.String())
+		}
+		b, err := os.ReadFile(filepath.Join(reports, "report.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r report.Run
+		if err := json.Unmarshal(b, &r); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(r.Target, filepath.Base(tarPath)) || len(r.Plugins) != 2 {
+			t.Errorf("target=%q plugins=%d", r.Target, len(r.Plugins))
+		}
+	})
+
+	t.Run("missing image ref without pull permission fails without pulling", func(t *testing.T) {
+		e := &fakeEngine{
+			run:     emptySARIF,
+			haveRef: map[string]bool{},
+		}
+		useEngine(t, e, nil)
+		var out, errb bytes.Buffer
+		code := run([]string{"scan", "--no-save", "--no-install", "--report-dir", filepath.Join(t.TempDir(), "rep"), "image", "app:missing"}, &out, &errb)
+		if code != exitInvalid {
+			t.Fatalf("exit %d (want %d): out=%q err=%q", code, exitInvalid, out.String(), errb.String())
+		}
+		if len(e.pulledRefs) != 0 {
+			t.Errorf("pulled %v despite --no-install", e.pulledRefs)
+		}
+	})
+
+	t.Run("missing image ref with --yes pulls, saves, and scans", func(t *testing.T) {
+		e := &fakeEngine{
+			run:     emptySARIF,
+			haveRef: map[string]bool{},
+		}
+		useEngine(t, e, nil)
+		reports := filepath.Join(t.TempDir(), "rep")
+		var out, errb bytes.Buffer
+		code := run([]string{"scan", "--no-save", "--yes", "--report-dir", reports, "image", "app:1.0"}, &out, &errb)
+		if code != exitOK {
+			t.Fatalf("exit %d: out=%s err=%s", code, out.String(), errb.String())
+		}
+		if !slices.Equal(e.pulledRefs, []string{"app:1.0"}) {
+			t.Errorf("pulledRefs = %v, want [app:1.0]", e.pulledRefs)
+		}
+		b, err := os.ReadFile(filepath.Join(reports, "report.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r report.Run
+		if err := json.Unmarshal(b, &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Target != "image app:1.0" || len(r.Plugins) != 2 {
+			t.Errorf("target=%q plugins=%d", r.Target, len(r.Plugins))
+		}
+	})
 }

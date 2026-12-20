@@ -483,8 +483,8 @@ func (m *Manifest) Validate() error {
 			_, setsConfig := m.Run.Env["GITLEAKS_CONFIG"]
 			_, setsTOML := m.Run.Env["GITLEAKS_CONFIG_TOML"]
 			switch {
-			case m.Tool.Name != "gitleaks" || !slices.Equal(m.Targets, []string{"repo"}):
-				add("run.gitleaksRules is only for Gitleaks plugins whose only target is repo")
+			case m.Tool.Name != "gitleaks" || !onlyRepoOrImage(m.Targets):
+				add("run.gitleaksRules is only for Gitleaks plugins that target repo (and optionally image)")
 			case len(g) > 16<<10 || !utf8.ValidString(g) || strings.ContainsRune(g, 0):
 				add("run.gitleaksRules must be UTF-8 text up to 16 KiB")
 			case len(ids) == 0 || len(ids) != strings.Count(g, "[[rules]]"):
@@ -501,8 +501,8 @@ func (m *Manifest) Validate() error {
 			}
 		}
 		if m.Run.InRepoRoot {
-			if !slices.Equal(m.Targets, []string{"repo"}) {
-				add("run.inRepoRoot is only for plugins whose only target is repo")
+			if !onlyRepoOrImage(m.Targets) {
+				add("run.inRepoRoot is only for plugins that target repo (and optionally image)")
 			}
 			if slices.ContainsFunc(m.Run.Args, func(a string) bool { return strings.Contains(a, "{target}") }) {
 				add("run.args must name the repository as \".\", not {target}, with run.inRepoRoot")
@@ -555,8 +555,8 @@ func (m *Manifest) Validate() error {
 		if strings.HasPrefix(m.Output.Parser, "sarif") && m.Output.Format != "sarif" {
 			add("output.parser %q needs output.format \"sarif\"", m.Output.Parser)
 		}
-		if m.Output.GitIgnoredNote && (m.Family != "secrets" || !slices.Equal(m.Targets, []string{"repo"}) || m.RequiresGit) {
-			add("output.gitIgnoredNote is only for secrets plugins whose only target is repo, without requiresGit")
+		if m.Output.GitIgnoredNote && (m.Family != "secrets" || !onlyRepoOrImage(m.Targets) || m.RequiresGit) {
+			add("output.gitIgnoredNote is only for secrets plugins targeting repo (and optionally image), without requiresGit")
 		}
 		if m.Output.Parser == "bandit-json" && m.Output.Format != "json" {
 			add("output.parser \"bandit-json\" needs output.format \"json\"")
@@ -772,6 +772,18 @@ func (m *Manifest) validateResources(p *[]string) {
 	if r.TimeoutSeconds > r.MaxTimeoutSeconds {
 		*p = append(*p, "resources.timeoutSeconds must not exceed maxTimeoutSeconds")
 	}
+}
+
+func onlyRepoOrImage(targets []string) bool {
+	if !slices.Contains(targets, "repo") {
+		return false
+	}
+	for _, t := range targets {
+		if t != "repo" && t != "image" {
+			return false
+		}
+	}
+	return true
 }
 
 func checkEnum(p *[]string, field, v string, allowed []string) {

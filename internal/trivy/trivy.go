@@ -35,9 +35,21 @@ type report struct {
 }
 
 type result struct {
-	Target          string `json:"Target"`
-	Packages        []pkg  `json:"Packages"`
-	Vulnerabilities []vuln `json:"Vulnerabilities"`
+	Target          string   `json:"Target"`
+	Packages        []pkg    `json:"Packages"`
+	Vulnerabilities []vuln   `json:"Vulnerabilities"`
+	Secrets         []secret `json:"Secrets"`
+}
+
+type secret struct {
+	RuleID    string `json:"RuleID"`
+	Category  string `json:"Category"`
+	Severity  string `json:"Severity"`
+	Title     string `json:"Title"`
+	StartLine int    `json:"StartLine"`
+	EndLine   int    `json:"EndLine"`
+	Match     string `json:"Match"`
+	Deleted   bool   `json:"Deleted"`
 }
 
 type pkg struct {
@@ -140,6 +152,39 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 			f.ComputeFingerprint()
 			out = append(out, f)
 		}
+		for _, s := range res.Secrets {
+			ruleID := cleanTrivyText(s.RuleID, 120)
+			if ruleID == "" {
+				return nil, errors.New("decode Trivy report: secret without a rule ID")
+			}
+			title := cleanTrivyText(s.Title, 200)
+			if title == "" {
+				title = ruleID
+			}
+			msg := fmt.Sprintf("Secret detected (%s): %s", ruleID, title)
+			if s.Deleted {
+				msg += " (present in an earlier image layer)"
+			}
+			uri := sarif.RelURI(res.Target, opt.MountPath)
+			uri = strings.TrimLeft(uri, "/")
+			if uri == "" || uri == "." {
+				uri = "image"
+			}
+			f := findings.Finding{
+				Verdict:  findings.Tool,
+				RuleID:   ruleID,
+				Title:    title,
+				Message:  msg,
+				Severity: secretSeverity(s.Severity),
+				CWEs:     []string{"CWE-798"},
+				Location: findings.Location{URI: uri, StartLine: max(1, s.StartLine)},
+				Family:   "secrets",
+				Sources:  []findings.Source{{Plugin: opt.Plugin, RuleID: ruleID}},
+			}
+			f.RedactCredentials()
+			f.ComputeFingerprint()
+			out = append(out, f)
+		}
 	}
 	return out, nil
 }
@@ -198,6 +243,35 @@ func severity(v vuln) findings.Severity {
 		return findings.Low
 	}
 	return findings.Info
+}
+
+func secretSeverity(s string) findings.Severity {
+	switch strings.ToUpper(strings.TrimSpace(s)) {
+	case "CRITICAL":
+		return findings.Critical
+	case "HIGH":
+		return findings.High
+	case "MEDIUM":
+		return findings.Medium
+	case "LOW":
+		return findings.Low
+	default:
+		return findings.High
+	}
+}
+
+func cleanTrivyText(s string, maxRunes int) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || (r >= 0x7f && r < 0xa0) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(s, ""))
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > maxRunes {
+		return strings.TrimSpace(string(r[:maxRunes]))
+	}
+	return s
 }
 
 func cwes(ids []string) []string {

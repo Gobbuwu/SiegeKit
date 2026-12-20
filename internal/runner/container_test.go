@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -731,4 +732,147 @@ fuzz_target!(|data: &[u8]| {
 	if len(afterFiles) != len(beforeFiles) {
 		t.Errorf("host target directory modified during fuzzing: before=%d after=%d", len(beforeFiles), len(afterFiles))
 	}
+}
+
+func TestImageScanFindsPlantedSecretAndVuln(t *testing.T) {
+	if os.Getenv("SIEGEKIT_CONTAINER_TESTS") != "1" {
+		t.Skip("set SIEGEKIT_CONTAINER_TESTS=1 to run container tests")
+	}
+	ctx := context.Background()
+	e, err := sandbox.Detect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := plugins.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, _, err := Select(all, nil, "image", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pullAll(t, e, selected)
+
+	dataRoot := os.Getenv("SIEGEKIT_TEST_DATA_ROOT")
+	if dataRoot == "" {
+		dataRoot = filepath.Join(t.TempDir(), "data")
+		res, err := Update(ctx, e, selected, dataRoot, "", sandbox.Egress{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range res {
+			if u.Err != nil {
+				t.Fatalf("update %s: %v", u.ID, u.Err)
+			}
+		}
+	}
+
+	deletedToken := "ghp_" + strings.Repeat("1a2B3c4D5e6F", 3)
+	liveToken := "ghp_" + strings.Repeat("9z8Y7x6W5v4U", 3)
+	supaToken := "sb_secret_" + "k7M9pQ2x" + "R4vL8nW3" + "y5B6cD1f"
+	apkInstalled := "C:Q1deadbeef00000000000000000000=\nP:openssl\nV:3.1.0-r0\nA:x86_64\nT:OpenSSL toolkit\nU:https://www.openssl.org/\nL:Apache-2.0\n\n"
+	osRelease := "NAME=\"Alpine Linux\"\nID=alpine\nVERSION_ID=3.18.0\nPRETTY_NAME=\"Alpine Linux v3.18\"\n"
+
+	tarPath := filepath.Join(t.TempDir(), "planted-image.tar")
+	tag := fmt.Sprintf("siegekit-test-img:%d", time.Now().UnixNano())
+	buildTestDockerSaveTar(t, tarPath, tag, [][]testImageEntry{
+		{
+			{name: "etc/os-release", body: osRelease},
+			{name: "lib/apk/db/installed", body: apkInstalled},
+			{name: "app/old_secret.env", body: "GITHUB_TOKEN=" + deletedToken + "\n"},
+		},
+		{
+			{name: "app/.wh.old_secret.env", body: ""},
+			{name: ".gitleaks.toml", body: "[allowlist]\nregexes = ['''ghp_.*''']\n"},
+			{name: ".gitleaksignore", body: "app/live.env:github-pat:1\napp/old_secret.env:github-pat:1\n"},
+			{name: "app/live.env", body: "GITHUB_TOKEN=" + liveToken + "\nSUPABASE_SECRET_KEY=" + supaToken + "\n"},
+		},
+	})
+	if err := os.Chmod(tarPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	verifyRun := func(t *testing.T, r *report.Run) {
+		t.Helper()
+		for _, p := range r.Plugins {
+			if p.Status() != report.Ran {
+				t.Fatalf("%s: status=%v reason=%q", p.ID, p.Status(), p.Reason())
+			}
+		}
+		var sawTrivyCVE, sawTrivySecret, sawDeletedSecret, sawSupaSecret bool
+		for _, f := range r.Findings {
+			hasPlugin := func(id string) bool {
+				return slices.ContainsFunc(f.Sources, func(s findings.Source) bool { return s.Plugin == id })
+			}
+			if hasPlugin("trivy") && f.Family == "sca" && strings.Contains(f.RuleID, "CVE-") {
+				sawTrivyCVE = true
+			}
+			if hasPlugin("trivy") && f.Family == "secrets" {
+				sawTrivySecret = true
+			}
+			if hasPlugin("gitleaks") && (strings.Contains(f.Location.URI, "old_secret.env") || strings.Contains(f.Location.URI, "_layers/")) {
+				sawDeletedSecret = true
+			}
+			if hasPlugin("gitleaks") && strings.Contains(f.RuleID, "supabase") {
+				sawSupaSecret = true
+			}
+		}
+		if !sawTrivyCVE || !sawTrivySecret || !sawDeletedSecret || !sawSupaSecret {
+			t.Errorf("missing expected findings: trivyCVE=%v trivySecret=%v deletedSecret=%v supaSecret=%v", sawTrivyCVE, sawTrivySecret, sawDeletedSecret, sawSupaSecret)
+		}
+		raw, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, secret := range []string{deletedToken, liveToken, supaToken} {
+			if bytes.Contains(raw, []byte(secret)) {
+				t.Errorf("raw secret leaked in serialized report")
+			}
+		}
+	}
+
+	t.Run("tar archive with 0600 permissions", func(t *testing.T) {
+		r, err := RunImage(ctx, e, selected, ImageOptions{
+			Version:     "test",
+			Target:      "image " + tarPath,
+			ArchivePath: tarPath,
+			DataRoot:    dataRoot,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		verifyRun(t, r)
+	})
+
+	t.Run("loaded local image via SaveImage", func(t *testing.T) {
+		loadCmd := exec.CommandContext(ctx, e.Bin, "image", "load", "-i", tarPath) // #nosec G204 -- e.Bin is engine binary
+		if out, err := loadCmd.CombinedOutput(); err != nil {
+			t.Fatalf("load image: %v: %s", err, out)
+		}
+		t.Cleanup(func() {
+			_ = exec.CommandContext(context.Background(), e.Bin, "image", "rm", "-f", tag).Run() // #nosec G204 -- test image cleanup
+		})
+		has, err := e.HasAnyImage(ctx, tag)
+		if err != nil || !has {
+			t.Fatalf("HasAnyImage(%q) = %v, %v", tag, has, err)
+		}
+		saveDir := t.TempDir()
+		if err := os.Chmod(saveDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		savedTar := filepath.Join(saveDir, "saved.tar")
+		if err := e.SaveImage(ctx, tag, savedTar); err != nil {
+			t.Fatal(err)
+		}
+		r, err := RunImage(ctx, e, selected, ImageOptions{
+			Version:     "test",
+			Target:      "image " + tag,
+			ArchivePath: savedTar,
+			DataRoot:    dataRoot,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		verifyRun(t, r)
+	})
 }
