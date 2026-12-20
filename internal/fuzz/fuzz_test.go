@@ -420,10 +420,33 @@ location searched: /siegekit/files/cargo-fuzz/vendor
 			t.Fatalf("want problem, got %+v", res)
 		}
 	})
+
+	t.Run("consecutive dots in filename allowed while parent traversal falls back", func(t *testing.T) {
+		dots := ParseCargoFuzz(strings.NewReader("thread '<unnamed>' panicked at /siegekit/scratch/repo/src/li..00:9:5:\nboom\n"), ParseOptions{
+			Plugin: "cargo-fuzz", Family: "fuzz", MountPath: "/siegekit/scratch/repo", ExitCode: 101,
+			Target: Target{Dir: "fuzz", Name: "fuzz_decode", Display: "fuzz/fuzz_decode"},
+		})
+		if len(dots.Findings) != 1 || dots.Findings[0].Location.URI != "src/li..00" {
+			t.Fatalf("got %+v, want Location.URI=src/li..00", dots)
+		}
+		trav := ParseCargoFuzz(strings.NewReader("thread '<unnamed>' panicked at /siegekit/scratch/repo/../../etc/passwd:9:5:\nboom\n"), ParseOptions{
+			Plugin: "cargo-fuzz", Family: "fuzz", MountPath: "/siegekit/scratch/repo", ExitCode: 101,
+			Target: Target{Dir: "fuzz", Name: "fuzz_decode", Display: "fuzz/fuzz_decode"},
+		})
+		if len(trav.Findings) != 1 || trav.Findings[0].Location.URI != "fuzz/fuzz_decode.rs" {
+			t.Fatalf("got %+v, want fallback URI fuzz/fuzz_decode.rs", trav)
+		}
+	})
+}
+
+func hasTraversalURI(u string) bool {
+	return u == "" || strings.HasPrefix(u, "/") || strings.Contains(u, `\`) || slices.Contains(strings.Split(u, "/"), "..")
 }
 
 func FuzzParseGoFuzz(f *testing.F) {
 	f.Add("--- FAIL: FuzzX (0.01s)\n\t/siegekit/scratch/repo/a.go:5 +0x1\nFAIL\n")
+	f.Add("--- FAIL: FuzzX (0.01s)\n\t/siegekit/scratch/repo/src/a..b.go:5 +0x1\nFAIL\n")
+	f.Add("--- FAIL: FuzzX (0.01s)\n\t/siegekit/scratch/repo/../../etc/passwd.go:5 +0x1\nFAIL\n")
 	f.Add("PASS\nok example.test 1.0s\n")
 	f.Fuzz(func(t *testing.T, s string) {
 		res := ParseGoFuzz(strings.NewReader(s), ParseOptions{
@@ -433,12 +456,19 @@ func FuzzParseGoFuzz(f *testing.F) {
 		if strings.Contains(res.Problem, "\r") {
 			t.Errorf("CR in problem: %q", res.Problem)
 		}
+		for _, x := range res.Findings {
+			if hasTraversalURI(x.Location.URI) {
+				t.Errorf("traversal in URI: %q", x.Location.URI)
+			}
+		}
 		_ = res.Summary
 	})
 }
 
 func FuzzParseAtheris(f *testing.F) {
 	f.Add("\n === Uncaught Python exception: ===\nValueError: x\n  File \"/siegekit/scratch/repo/a.py\", line 3, in f\n")
+	f.Add("\n === Uncaught Python exception: ===\nValueError: x\n  File \"/siegekit/scratch/repo/src/a..b.py\", line 3, in f\n")
+	f.Add("\n === Uncaught Python exception: ===\nValueError: x\n  File \"/siegekit/scratch/repo/../../etc/passwd.py\", line 3, in f\n")
 	f.Add("Done 10 in 1 second(s)\n")
 	f.Fuzz(func(t *testing.T, s string) {
 		res := ParseAtheris(strings.NewReader(s), ParseOptions{
@@ -446,7 +476,7 @@ func FuzzParseAtheris(f *testing.F) {
 			Target: Target{Dir: ".", Name: "f.py", Display: "f.py"},
 		})
 		for _, x := range res.Findings {
-			if strings.Contains(x.Location.URI, "..") {
+			if hasTraversalURI(x.Location.URI) {
 				t.Errorf("traversal in URI: %q", x.Location.URI)
 			}
 		}
@@ -455,6 +485,8 @@ func FuzzParseAtheris(f *testing.F) {
 
 func FuzzParseCargoFuzz(f *testing.F) {
 	f.Add("thread '<unnamed>' panicked at /siegekit/scratch/repo/src/lib.rs:9:5:\nboom\n")
+	f.Add("thread '<unnamed>' panicked at /siegekit/scratch/repo/src/li..00:9:5:\nboom\n")
+	f.Add("thread '<unnamed>' panicked at /siegekit/scratch/repo/../../etc/passwd:9:5:\nboom\n")
 	f.Add("Done 100 runs in 1 second(s)\n")
 	f.Fuzz(func(t *testing.T, s string) {
 		res := ParseCargoFuzz(strings.NewReader(s), ParseOptions{
@@ -462,7 +494,7 @@ func FuzzParseCargoFuzz(f *testing.F) {
 			Target: Target{Dir: "fuzz", Name: "f", Display: "fuzz/f"},
 		})
 		for _, x := range res.Findings {
-			if strings.Contains(x.Location.URI, "..") {
+			if hasTraversalURI(x.Location.URI) {
 				t.Errorf("traversal in URI: %q", x.Location.URI)
 			}
 		}
