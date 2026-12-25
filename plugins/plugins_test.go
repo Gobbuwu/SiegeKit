@@ -18,7 +18,7 @@ func TestBuiltin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"atheris", "bandit", "cargo-fuzz", "checkov", "ffuf", "gitleaks", "gitleaks-history", "go-fuzz", "gosec", "grype", "nuclei", "nuclei-default-login", "nuclei-intrusive", "opengrep", "opengrep-community", "osv-scanner", "schemathesis", "syft", "trivy", "zap", "zap-active"}
+	want := []string{"atheris", "bandit", "cargo-fuzz", "checkov", "ffuf", "gitleaks", "gitleaks-history", "go-fuzz", "gosec", "grype", "mobsf", "nuclei", "nuclei-default-login", "nuclei-intrusive", "opengrep", "opengrep-community", "osv-scanner", "schemathesis", "syft", "trivy", "zap", "zap-active"}
 	if len(ms) != len(want) {
 		t.Fatalf("got %d plugins, want %v", len(ms), want)
 	}
@@ -42,6 +42,9 @@ func TestBuiltin(t *testing.T) {
 			wantTargets := []string{"repo"}
 			if m.ID == "trivy" || m.ID == "gitleaks" {
 				wantTargets = []string{"repo", "image"}
+			}
+			if m.ID == "mobsf" {
+				wantTargets = []string{"mobile"}
 			}
 			if *m.Destructive || m.Network != "none" || !slices.Equal(m.Targets, wantTargets) {
 				t.Errorf("%s: passive built-ins must be non-destructive, offline and scan %v", m.ID, wantTargets)
@@ -88,6 +91,9 @@ func TestBuiltin(t *testing.T) {
 			}
 			if m.ID == "opengrep-community" {
 				checkOpengrepCommunity(t, m)
+			}
+			if m.ID == "mobsf" {
+				checkMobSF(t, m)
 			}
 		case "active":
 			// Attack scans never run on deployed targets (ADR 0023, 0025).
@@ -630,6 +636,16 @@ func checkOpengrepCommunity(t *testing.T, m *manifest.Manifest) {
 	}
 	if slices.Contains(m.Run.Args, dirPrefix+"generic") {
 		t.Errorf("%s: must list non-secret generic/ subdirs instead of generic/ root (T9)", m.ID)
+	}
+}
+
+func checkMobSF(t *testing.T, m *manifest.Manifest) {
+	t.Helper()
+	if m.Output.Format != "json" || m.Output.Parser != "mobsf-json" || m.Output.File != "mobsf.json" {
+		t.Errorf("%s: output = %+v, want json/mobsf-json/mobsf.json", m.ID, m.Output)
+	}
+	if m.Resources.MemoryMiB < 2048 || m.Run.Env["PYTHONNOUSERSITE"] != "1" {
+		t.Errorf("%s: resources=%+v env=%+v", m.ID, m.Resources, m.Run.Env)
 	}
 }
 

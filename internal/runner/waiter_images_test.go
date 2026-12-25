@@ -33,7 +33,7 @@ func TestContainerWaiterInEveryImage(t *testing.T) {
 		"atheris": {"python3", "--version"}, "bandit": {"--version"}, "cargo-fuzz": {"cargo", "--version"},
 		"checkov": {"--version"}, "gitleaks": {"version"}, "go-fuzz": {"go", "version"}, "gosec": {"-version"},
 		"grype": {"version"}, "nuclei": {"-version"}, "osv-scanner": {"--version"}, "schemathesis": {"--version"},
-		"syft": {"version"}, "trivy": {"--version"}, "zap": {"zap.sh", "-version"}, "ffuf": {"sh", "-c", "echo alpine"},
+		"syft": {"version"}, "trivy": {"--version"}, "zap": {"zap.sh", "-version"}, "ffuf": {"sh", "-c", "echo alpine"}, "mobsf": {"python3", "--version"},
 	}
 	var seen []string
 	for _, m := range all {

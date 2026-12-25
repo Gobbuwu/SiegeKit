@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "id": "mobsf",
+  "name": "MobSF",
+  "version": "0.1.0",
+  "description": "Offline static security analysis of Android .apk/.aab and iOS .ipa packages via MobSF.",
+  "family": "sast",
+  "mode": "passive",
+  "destructive": false,
+  "targets": [
+    "mobile"
+  ],
+  "tool": {
+    "name": "mobsf",
+    "version": "4.7.1",
+    "license": "GPL-3.0-only",
+    "homepage": "https://github.com/MobSF/Mobile-Security-Framework-MobSF",
+    "artifacts": [
+      {
+        "platform": "linux/amd64",
+        "kind": "oci-image",
+        "ref": "docker.io/opensecurity/mobile-security-framework-mobsf@sha256:1b45341273da0e3e520a979903b5c75a5814d165e31e3093fe20540ae70dec96",
+        "sha256": "1b45341273da0e3e520a979903b5c75a5814d165e31e3093fe20540ae70dec96"
+      },
+      {
+        "platform": "linux/arm64",
+        "kind": "oci-image",
+        "ref": "docker.io/opensecurity/mobile-security-framework-mobsf@sha256:1b45341273da0e3e520a979903b5c75a5814d165e31e3093fe20540ae70dec96",
+        "sha256": "1b45341273da0e3e520a979903b5c75a5814d165e31e3093fe20540ae70dec96"
+      }
+    ]
+  },
+  "resources": {
+    "cpus": 2,
+    "memoryMiB": 2560,
+    "gpu": "none",
+    "timeoutSeconds": 600,
+    "maxTimeoutSeconds": 1800
+  },
+  "network": "none",
+  "run": {
+    "args": [
+      "/siegekit/scratch/drive_mobsf.py",
+      "/siegekit/input",
+      "{outdir}/mobsf.json"
+    ],
+    "env": {
+      "PYTHONNOUSERSITE": "1"
+    }
+  },
+  "output": {
+    "format": "json",
+    "parser": "mobsf-json",
+    "file": "mobsf.json"
+  }
+}

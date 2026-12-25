@@ -143,6 +143,8 @@ jobs:
           go test -run='^$' -fuzz='^FuzzDiscoverGo$' -fuzztime=30s ./internal/fuzz
           go test -run='^$' -fuzz='^FuzzToFindings$' -fuzztime=30s ./internal/trivy
           go test -run='^$' -fuzz='^FuzzExtractImageTar$' -fuzztime=30s ./internal/imagetar
+          go test -run='^$' -fuzz='^FuzzParse$' -fuzztime=30s ./internal/mobsf
+          go test -run='^$' -fuzz='^FuzzCheckUnencryptedIPA$' -fuzztime=30s ./internal/mobsf
       - name: Staticcheck
         # On both architectures: each checks the code built for its GOARCH.
         if: matrix.engine == 'podman'

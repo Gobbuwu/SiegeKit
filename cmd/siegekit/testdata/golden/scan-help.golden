@@ -2,6 +2,7 @@ exit: 0
 --- stdout
 Usage: siegekit scan [flags] DIR
        siegekit scan [flags] image REF_OR_TAR
+       siegekit scan [flags] APP.(apk|aab|ipa)
        siegekit scan [--deployed] [--authorized-host HOST] URL
 
 Scans a source directory with the passive checks (no network, nothing is
@@ -10,6 +11,11 @@ executed from DIR). Reports are written to --report-dir.
 With "image REF_OR_TAR", scans a local container image (or Docker/OCI .tar
 archive) offline with trivy and gitleaks (OS and language packages plus secrets
 across extracted layers; nothing from the image is executed).
+
+With "APP.(apk|aab|ipa)", scans an Android .apk/.aab or iOS .ipa archive offline
+with mobsf (manifest, Info.plist, permissions, certificates, mobile code and
+binary hardening checks; nothing from the archive is executed). FairPlay-
+encrypted App Store .ipa files are refused.
 
 A URL target is checked against the target rules (ADR 0005) first: this
 machine is allowed, a private network address needs you to type its host

@@ -479,7 +479,7 @@ func TestPinnedImageVersions(t *testing.T) {
 		"gosec":   {"-fmt", "sarif", "-out", "/out/v.sarif", "-no-fail", "/target/..."}, "grype": {"version"}, "osv-scanner": {"--version"}, "syft": {"version"}, "trivy": {"--version"}, "gitleaks-history": {"version"},
 		"zap": {"zap.sh", "-Xmx512m", "-cmd", "-silent", "-dir", "/tmp/zap", "-version"}, "zap-active": {"zap.sh", "-Xmx512m", "-cmd", "-silent", "-dir", "/tmp/zap", "-version"},
 		"nuclei": {"-version", "-duc"}, "nuclei-intrusive": {"-version", "-duc"}, "nuclei-default-login": {"-version", "-duc"},
-		"ffuf": {"/siegekit/files/ffuf/ffuf", "-V"}, "opengrep": {"/siegekit/files/opengrep/opengrep", "--version"}, "opengrep-community": {"/siegekit/files/opengrep/opengrep", "--version"}, "schemathesis": {"--version"},
+		"ffuf": {"/siegekit/files/ffuf/ffuf", "-V"}, "mobsf": {"python3", "-B", "-c", "import sys, tomllib; sys.stderr.write('mobsf ' + tomllib.load(open('/home/mobsf/Mobile-Security-Framework-MobSF/pyproject.toml', 'rb'))['tool']['poetry']['version'] + '\\n')"}, "opengrep": {"/siegekit/files/opengrep/opengrep", "--version"}, "opengrep-community": {"/siegekit/files/opengrep/opengrep", "--version"}, "schemathesis": {"--version"},
 	}
 	all, err := plugins.Builtin()
 	if err != nil {
@@ -874,5 +874,122 @@ func TestImageScanFindsPlantedSecretAndVuln(t *testing.T) {
 			t.Fatal(err)
 		}
 		verifyRun(t, r)
+	})
+}
+
+// TestMobileScanFindsPlantedIssuesAndRefusesEncryptedIPA runs the real pinned
+// MobSF image against synthetic .apk, .aab, and .ipa fixtures offline in CI.
+func TestMobileScanFindsPlantedIssuesAndRefusesEncryptedIPA(t *testing.T) {
+	if os.Getenv("SIEGEKIT_CONTAINER_TESTS") != "1" {
+		t.Skip("set SIEGEKIT_CONTAINER_TESTS=1 to run container tests")
+	}
+	e, err := sandbox.Detect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := plugins.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, _, err := Select(all, nil, "mobile", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, ok := ImageFor(selected[0])
+	if !ok {
+		t.Fatalf("mobsf missing image for current architecture")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	defer cancel()
+	if err := e.Pull(ctx, img); err != nil {
+		t.Fatal(err)
+	}
+
+	tmp := t.TempDir()
+	apkPath := filepath.Join(tmp, "planted.apk")
+	buildTestAPK(t, apkPath, "io.siegekit.testapp")
+
+	skippedAPKPath := filepath.Join(tmp, "skipped.apk")
+	buildTestAPK(t, skippedAPKPath, "com.google.skippedapp")
+
+	aabPath := filepath.Join(tmp, "planted.aab")
+	buildTestAAB(t, aabPath, "io.siegekit.bundleapp")
+
+	ipaPath := filepath.Join(tmp, "planted.ipa")
+	buildTestIPA(t, ipaPath, "io.siegekit.iosdemo", 0)
+
+	encryptedIPAPath := filepath.Join(tmp, "encrypted.ipa")
+	buildTestIPA(t, encryptedIPAPath, "io.siegekit.encrypted", 1)
+
+	containsAny := func(haystack string, needles ...string) bool {
+		low := strings.ToLower(haystack)
+		for _, n := range needles {
+			if strings.Contains(low, n) {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, tc := range []struct {
+		name    string
+		path    string
+		markers []string
+	}{
+		{name: "apk", path: apkPath, markers: []string{"debuggable", "allowbackup", "cleartext", "exported"}},
+		{name: "aab", path: aabPath, markers: []string{"debuggable", "allowbackup", "cleartext", "exported"}},
+		{name: "ipa", path: ipaPath, markers: []string{"arbitrary", "transport", "pie", "canary", "arc"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run, err := RunMobile(ctx, e, selected, MobileOptions{
+				Version: "container-test",
+				Target:  tc.path,
+				AppPath: tc.path,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(run.Plugins) != 1 || run.Plugins[0].Status() != report.Ran {
+				t.Fatalf("%s plugin status=%v reason=%q", tc.name, run.Plugins[0].Status(), run.Plugins[0].Reason())
+			}
+			if len(run.Findings) == 0 {
+				t.Fatalf("%s reported 0 findings, want planted mobile issues", tc.name)
+			}
+			raw, _ := json.Marshal(run.Findings)
+			if !containsAny(string(raw), tc.markers...) {
+				t.Fatalf("%s findings %s missing expected planted issue markers %v", tc.name, raw, tc.markers)
+			}
+		})
+	}
+
+	t.Run("skipped-package-apk", func(t *testing.T) {
+		run, err := RunMobile(ctx, e, selected, MobileOptions{
+			Version: "container-test",
+			Target:  skippedAPKPath,
+			AppPath: skippedAPKPath,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sawGap bool
+		for _, g := range run.Plugins[0].Gaps() {
+			if g.Cause == report.GapNotRun && g.Path == "com.google.skippedapp" {
+				sawGap = true
+			}
+		}
+		if !sawGap {
+			t.Fatalf("missing GapNotRun for SKIP_CLASS_PATH package: gaps=%+v reason=%q", run.Plugins[0].Gaps(), run.Plugins[0].Reason())
+		}
+	})
+
+	t.Run("encrypted-ipa-refused", func(t *testing.T) {
+		_, err := RunMobile(ctx, e, selected, MobileOptions{
+			Version: "container-test",
+			Target:  encryptedIPAPath,
+			AppPath: encryptedIPAPath,
+		})
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "encrypted") {
+			t.Fatalf("got err=%v, want encrypted IPA refusal", err)
+		}
 	})
 }
