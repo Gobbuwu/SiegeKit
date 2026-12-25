@@ -73,7 +73,8 @@
           "openapi",
           "image",
           "binary",
-          "hashfile"
+          "hashfile",
+          "mobile"
         ]
       }
     },
@@ -472,7 +473,8 @@
             "grype-json",
             "go-fuzz-text",
             "atheris-text",
-            "cargo-fuzz-text"
+            "cargo-fuzz-text",
+            "mobsf-json"
           ]
         },
         "file": {

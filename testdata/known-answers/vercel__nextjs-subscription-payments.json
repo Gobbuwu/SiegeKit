@@ -99,7 +99,6 @@
         "CVE-2026-140006 pnpm-lock.yaml:1",
         "CVE-2026-140009 pnpm-lock.yaml:1",
         "CVE-2026-14257 pnpm-lock.yaml:1",
-        "CVE-2026-144291 pnpm-lock.yaml:1",
         "CVE-2026-2391 pnpm-lock.yaml:1",
         "CVE-2026-26996 pnpm-lock.yaml:1",
         "CVE-2026-27903 pnpm-lock.yaml:1",
@@ -148,7 +147,7 @@
         "GHSA-mwv6-3258-q52c pnpm-lock.yaml:1",
         "GHSA-q4gf-8mx6-v5v3 pnpm-lock.yaml:1"
       ],
-      "why": "Grype downloads its vulnerability database at runtime (siegekit update); exact finding counts grow over time as new CVEs are published. Baseline harvested from 4-leg Real-repo gate run 48699434432."
+      "why": "Grype downloads its vulnerability database at runtime (siegekit update); exact finding counts grow over time as new CVEs are published. Baseline harvested from 4-leg Real-repo gate run 48699434432; CVE-2026-144291 (GHSA-c6wh-w8c3-cv3g, npm/glob) removed after upstream GHSA narrowed affected range on 2026-12-21 to >=14.0.0 <14.0.6 (Real-repo gate 51690842161)."
     },
     "opengrep": {
       "status": "ran"
@@ -210,7 +209,6 @@
         "CVE-2026-140246 pnpm-lock.yaml:1",
         "CVE-2026-140247 pnpm-lock.yaml:1",
         "CVE-2026-14257 pnpm-lock.yaml:1",
-        "CVE-2026-144291 pnpm-lock.yaml:1",
         "CVE-2026-23745 pnpm-lock.yaml:1",
         "CVE-2026-2391 pnpm-lock.yaml:1",
         "CVE-2026-23950 pnpm-lock.yaml:1",
@@ -279,7 +277,7 @@
         "GHSA-mwv6-3258-q52c pnpm-lock.yaml:1",
         "GHSA-q4gf-8mx6-v5v3 pnpm-lock.yaml:1"
       ],
-      "why": "osv-scanner's advisory data is downloaded at run time (--update), so new advisories can add findings; measured across all 4 matrix legs (rootless Podman and rootful Docker on amd64 and arm64) in CI gate run 48672567124 on 2026-12-10"
+      "why": "osv-scanner's advisory data is downloaded at run time (--update), so new advisories can add findings; measured across all 4 matrix legs (rootless Podman and rootful Docker on amd64 and arm64) in CI gate run 48672567124 on 2026-12-10; CVE-2026-144291 (GHSA-c6wh-w8c3-cv3g, npm/glob) removed after upstream GHSA narrowed affected range on 2026-12-21 to >=14.0.0 <14.0.6 (Real-repo gate 51690842161)."
     },
     "syft": {
       "status": "ran"

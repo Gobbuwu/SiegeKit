@@ -63,6 +63,7 @@ var scanUsage = strings.Replace(scanUsageText, "{{profile}}", profileHelp(), 1)
 
 const scanUsageText = `Usage: siegekit scan [flags] DIR
        siegekit scan [flags] image REF_OR_TAR
+       siegekit scan [flags] APP.(apk|aab|ipa)
        siegekit scan [--deployed] [--authorized-host HOST] URL
 
 Scans a source directory with the passive checks (no network, nothing is
@@ -71,6 +72,11 @@ executed from DIR). Reports are written to --report-dir.
 With "image REF_OR_TAR", scans a local container image (or Docker/OCI .tar
 archive) offline with trivy and gitleaks (OS and language packages plus secrets
 across extracted layers; nothing from the image is executed).
+
+With "APP.(apk|aab|ipa)", scans an Android .apk/.aab or iOS .ipa archive offline
+with mobsf (manifest, Info.plist, permissions, certificates, mobile code and
+binary hardening checks; nothing from the archive is executed). FairPlay-
+encrypted App Store .ipa files are refused.
 
 A URL target is checked against the target rules (ADR 0005) first: this
 machine is allowed, a private network address needs you to type its host
@@ -525,6 +531,33 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	if *deployed || *authorizedHost != "" || *openAPI != "" || lf.url != "" || lf.page != "" || attemptsSet || *har != "" || *replayWrites || *zapBrowser || rl.url != "" || anyPage || *mailCatcher != "" || *setupPath != "" || *graphQLURL != "" || *wsURL != "" || *backendURL != "" || *storageURL != "" || *source != "" {
 		fmt.Fprint(stderr, "siegekit scan: --deployed, --authorized-host, --openapi, --har, --replay-writes, --zap-browser, --graphql-url, --ws-url, --backend-url, --storage-url, --source, --setup-path, --mail-catcher, the --login flags, the --rate-limit flags and the --reset, --signup and --code flags only apply to URL targets\n")
 		return exitUsage
+	}
+	if hasMobileExt(pos[0]) {
+		st, statErr := os.Stat(pos[0])
+		if statErr != nil || !st.IsDir() {
+			if *fuzzFlag || fuzzTimeSet {
+				fmt.Fprint(stderr, "siegekit scan: --fuzz and --fuzz-time only apply to directory scans\n")
+				return exitUsage
+			}
+			if *doUpdate {
+				fmt.Fprint(stderr, "siegekit scan: --update only applies to directory and container image scans\n")
+				return exitUsage
+			}
+			if *acceptCommons {
+				fmt.Fprint(stderr, "siegekit scan: --accept-commons-clause only applies to directory scans\n")
+				return exitUsage
+			}
+			if *caFile != "" || *proxy != "" {
+				fmt.Fprint(stderr, "siegekit scan: --ca-file and --proxy only apply to directory scans and siegekit update\n")
+				return exitUsage
+			}
+			return scanMobile(pos[0], mobileScan{
+				only: splitList(*only), skip: splitList(*skip), threshold: threshold,
+				reportDir: *reportDir, noSave: *noSave,
+				yes: *yes, noInstall: *noInstall, requireAll: *requireAll, requireComplete: *requireComplete,
+				egress: egress,
+			}, stdout, stderr)
+		}
 	}
 	target, err := resolveDir(pos[0])
 	if err != nil {

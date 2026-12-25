@@ -22,6 +22,7 @@ SiegeKit runs security checks on code and apps the person owns. The person stays
 siegekit scan DIR                  # passive checks of a source directory (no network)
 siegekit scan --fuzz DIR           # passive checks plus opt-in offline fuzzing (go-fuzz, atheris, cargo-fuzz)
 siegekit scan image REF_OR_TAR     # offline scan of a local container image or Docker/OCI .tar archive (trivy + gitleaks)
+siegekit scan app.apk              # offline static scan of an Android .apk/.aab or iOS .ipa archive (mobsf)
 siegekit scan --only gitleaks DIR  # selected checks or families (--only secrets,dast,fuzz); --skip a,b leaves some out
 siegekit scan --profile quick URL  # no attack tests (zap-active, nuclei-intrusive, nuclei-default-login, schemathesis, login-throttle, login-spray, rate-limit, reset-limit, signup-limit, code-limit); full is the default
 siegekit scan http://localhost:3000   # a running app: target rules first, then ZAP web tests

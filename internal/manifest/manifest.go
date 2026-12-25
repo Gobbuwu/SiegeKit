@@ -33,7 +33,7 @@ const MaxFileDownload = 1 << 30
 var (
 	Families   = []string{"sast", "sca", "secrets", "iac", "dast", "fuzz", "credential-audit"}
 	Modes      = []string{"passive", "active", "offline"}
-	Targets    = []string{"repo", "url", "openapi", "image", "binary", "hashfile"}
+	Targets    = []string{"repo", "url", "openapi", "image", "binary", "hashfile", "mobile"}
 	Platforms  = []string{"linux/amd64", "linux/arm64", "darwin/amd64", "darwin/arm64", "any"}
 	Kinds      = []string{"oci-image", "archive", "binary"}
 	GPUModes   = []string{"none", "optional", "required"}
@@ -42,7 +42,7 @@ var (
 	Placeholds = []string{"target", "target-base", "target-origin", "outdir", "workdir", "threads", "ratelimit", "data", "config", "wordlist", "openapi", "fuzzdir", "fuzzpkg", "fuzztarget", "fuzztime", "fuzzseconds"}
 	// ConfigPlaceholds are the placeholders allowed in run.config strings.
 	ConfigPlaceholds = []string{"target", "target-regex"}
-	Parsers          = []string{"sarif", "sarif-gitleaks", "sarif-checkov", "sarif-zap", "bandit-json", "nuclei-jsonl", "ffuf-json", "schemathesis-json", "trivy-json", "osv-json", "syft-cdx-json", "grype-json", "go-fuzz-text", "atheris-text", "cargo-fuzz-text"}
+	Parsers          = []string{"sarif", "sarif-gitleaks", "sarif-checkov", "sarif-zap", "bandit-json", "nuclei-jsonl", "ffuf-json", "schemathesis-json", "trivy-json", "osv-json", "syft-cdx-json", "grype-json", "go-fuzz-text", "atheris-text", "cargo-fuzz-text", "mobsf-json"}
 	// StdoutParsers read a tool's standard output for work it did not do
 	// (ADR 0040).
 	StdoutParsers = []string{"gosec-errors"}
@@ -581,6 +581,14 @@ func (m *Manifest) Validate() error {
 		}
 		if m.Output.Parser == "grype-json" && m.Output.Format != "json" {
 			add("output.parser \"grype-json\" needs output.format \"json\"")
+		}
+		if m.Output.Parser == "mobsf-json" {
+			if m.Output.Format != "json" {
+				add("output.parser \"mobsf-json\" needs output.format \"json\"")
+			}
+			if m.Mode != "passive" || !slices.Equal(m.Targets, []string{"mobile"}) {
+				add("output.parser \"mobsf-json\" is only for passive plugins whose only target is mobile")
+			}
 		}
 		if m.Output.Parser == "go-fuzz-text" || m.Output.Parser == "atheris-text" || m.Output.Parser == "cargo-fuzz-text" {
 			if m.Output.Format != "text" {

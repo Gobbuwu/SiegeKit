@@ -138,6 +138,11 @@ func TestRejections(t *testing.T) {
 		"osv parser on sarif":    func(m map[string]any) { m["output"].(map[string]any)["parser"] = "osv-json" },
 		"syft parser on sarif":   func(m map[string]any) { m["output"].(map[string]any)["parser"] = "syft-cdx-json" },
 		"grype parser on sarif":  func(m map[string]any) { m["output"].(map[string]any)["parser"] = "grype-json" },
+		"mobsf parser on sarif":  func(m map[string]any) { m["output"].(map[string]any)["parser"] = "mobsf-json" },
+		"mobsf parser on repo": func(m map[string]any) {
+			m["output"].(map[string]any)["format"] = "json"
+			m["output"].(map[string]any)["parser"] = "mobsf-json"
+		},
 		"wordlist placeholder without wordlist": func(m map[string]any) {
 			m["run"].(map[string]any)["args"] = []string{"-w", "{wordlist}"}
 		},

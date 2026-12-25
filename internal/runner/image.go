@@ -277,60 +277,64 @@ func runImagePlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt 
 }
 
 func stageImageArchive(srcPath, archiveDir string) (string, error) {
+	return stageInputFile(srcPath, archiveDir, "image.tar", "image archive", sandbox.MaxImageArchiveBytes)
+}
+
+func stageInputFile(srcPath, dstDir, dstName, label string, maxBytes int64) (string, error) {
 	if !filepath.IsAbs(srcPath) {
-		return "", fmt.Errorf("image archive %q must be an absolute path", srcPath)
+		return "", fmt.Errorf("%s %q must be an absolute path", label, srcPath)
 	}
-	src, err := os.OpenFile(srcPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // #nosec G304 -- user-selected or engine-saved image tar; symlinks refused
+	src, err := os.OpenFile(srcPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) // #nosec G304 -- user-selected input file; symlinks refused
 	if err != nil {
-		return "", fmt.Errorf("open image archive %q: %w", srcPath, err)
+		return "", fmt.Errorf("open %s %q: %w", label, srcPath, err)
 	}
 	defer func() { _ = src.Close() }()
 
 	st, err := src.Stat()
 	if err != nil {
-		return "", fmt.Errorf("stat image archive %q: %w", srcPath, err)
+		return "", fmt.Errorf("stat %s %q: %w", label, srcPath, err)
 	}
 	if !st.Mode().IsRegular() {
-		return "", fmt.Errorf("image archive %q must be a regular file", srcPath)
+		return "", fmt.Errorf("%s %q must be a regular file", label, srcPath)
 	}
 	if st.Size() == 0 {
-		return "", fmt.Errorf("image archive %q is empty", srcPath)
+		return "", fmt.Errorf("%s %q is empty", label, srcPath)
 	}
-	if st.Size() > sandbox.MaxImageArchiveBytes {
-		return "", fmt.Errorf("image archive %q exceeds %d MiB limit", srcPath, sandbox.MaxImageArchiveBytes>>20)
+	if st.Size() > maxBytes {
+		return "", fmt.Errorf("%s %q exceeds %d MiB limit", label, srcPath, maxBytes>>20)
 	}
 
-	if err := os.MkdirAll(archiveDir, 0o755); err != nil { // #nosec G301 -- inside 0700 work dir; readable by container UID
-		return "", fmt.Errorf("create staged archive dir: %w", err)
+	if err := os.MkdirAll(dstDir, 0o755); err != nil { // #nosec G301 -- inside 0700 work dir; readable by container UID
+		return "", fmt.Errorf("create staged %s dir: %w", label, err)
 	}
-	if err := os.Chmod(archiveDir, 0o755); err != nil { // #nosec G302 -- readable by non-root container user
-		return "", fmt.Errorf("chmod staged archive dir: %w", err)
+	if err := os.Chmod(dstDir, 0o755); err != nil { // #nosec G302 -- readable by non-root container user
+		return "", fmt.Errorf("chmod staged %s dir: %w", label, err)
 	}
-	dstPath := filepath.Join(archiveDir, "image.tar")
+	dstPath := filepath.Join(dstDir, dstName)
 	dst, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o644) // #nosec G302 G304 -- staged inside private 0700 work dir; readable by non-root container user
 	if err != nil {
-		return "", fmt.Errorf("create staged archive: %w", err)
+		return "", fmt.Errorf("create staged %s: %w", label, err)
 	}
 	if err := os.Chmod(dstPath, 0o644); err != nil { // #nosec G302 -- readable inside read-only input mount by container UID
 		_ = dst.Close()
-		return "", fmt.Errorf("chmod staged archive: %w", err)
+		return "", fmt.Errorf("chmod staged %s: %w", label, err)
 	}
 
-	n, cpErr := io.Copy(dst, io.LimitReader(src, sandbox.MaxImageArchiveBytes+1))
+	n, cpErr := io.Copy(dst, io.LimitReader(src, maxBytes+1))
 	clErr := dst.Close()
 	if cpErr != nil {
-		return "", fmt.Errorf("copy image archive: %w", cpErr)
+		return "", fmt.Errorf("copy %s: %w", label, cpErr)
 	}
 	if clErr != nil {
-		return "", fmt.Errorf("close staged archive: %w", clErr)
+		return "", fmt.Errorf("close staged %s: %w", label, clErr)
 	}
 	if n == 0 {
-		return "", fmt.Errorf("image archive %q is empty", srcPath)
+		return "", fmt.Errorf("%s %q is empty", label, srcPath)
 	}
-	if n > sandbox.MaxImageArchiveBytes {
-		return "", fmt.Errorf("image archive %q exceeds %d MiB limit", srcPath, sandbox.MaxImageArchiveBytes>>20)
+	if n > maxBytes {
+		return "", fmt.Errorf("%s %q exceeds %d MiB limit", label, srcPath, maxBytes>>20)
 	}
-	return archiveDir, nil
+	return dstDir, nil
 }
 
 // gitleaksImageConfig writes a Gitleaks config containing only SiegeKit's

@@ -14,6 +14,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/checkov"
 	"github.com/Gobbuwu/SiegeKit/internal/gitleaks"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
+	"github.com/Gobbuwu/SiegeKit/internal/mobsf"
 	"github.com/Gobbuwu/SiegeKit/internal/nuclei"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
@@ -29,6 +30,7 @@ type reportMeta struct {
 	schemathesis        *schemathesis.Result
 	schemathesisSkipped []schemathesis.SkippedOperation
 	schemathesisProblem string
+	mobsf               *mobsf.Result
 }
 
 func addBanditGaps(f *report.Finish, errs []bandit.ParseError) {

@@ -1448,3 +1448,158 @@ func TestRunImage(t *testing.T) {
 		}
 	})
 }
+
+func TestRunMobile(t *testing.T) {
+	all, err := plugins.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, _, err := Select(all, nil, "mobile", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(selected) != 1 || selected[0].ID != "mobsf" {
+		t.Fatalf("got mobile plugins %+v, want [mobsf]", selected)
+	}
+
+	t.Run("runs mobsf offline with staged archive and driver script", func(t *testing.T) {
+		apkPath := filepath.Join(t.TempDir(), "sample.apk")
+		buildTestAPK(t, apkPath, "io.siegekit.demo")
+
+		tok := "ghp_" + strings.Repeat("A1b2", 9)
+		mobsfReport := `{"file_name":"app.apk","app_type":"apk","package_name":"io.siegekit.demo","manifest_analysis":{"manifest_findings":[{"title":"Application Data can be Backed up","severity":"warning","description":"android:allowBackup is true"},{"title":"Debuggable app","severity":"high","description":"android:debuggable is true"}]},"secrets":["` + tok + `"]}`
+
+		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+			if s.Network != "none" || s.Entrypoint != "python3" {
+				t.Errorf("network=%q entrypoint=%q", s.Network, s.Entrypoint)
+			}
+			if s.TargetDir != "" || s.InputDir == "" || s.ScratchDir == "" || s.TmpMiB != 1024 {
+				t.Errorf("unexpected spec dirs/tmp: %+v", s)
+			}
+			if st, err := os.Stat(filepath.Join(s.InputDir, "app.apk")); err != nil || st.Mode().Perm() != 0o644 {
+				t.Errorf("staged app.apk err=%v mode=%v", err, st)
+			}
+			if st, err := os.Stat(filepath.Join(s.ScratchDir, "drive_mobsf.py")); err != nil || st.Mode().Perm() != 0o644 {
+				t.Errorf("driver script err=%v mode=%v", err, st)
+			}
+			write(t, s.OutDir, "mobsf.json", mobsfReport)
+			write(t, s.OutDir, "mobsf-log.txt", "")
+			return &sandbox.Result{Status: sandbox.Completed}, nil
+		}}
+
+		workRoot := t.TempDir()
+		r, err := RunMobile(context.Background(), f, selected, MobileOptions{
+			Version: "test",
+			Target:  apkPath,
+			AppPath: apkPath,
+			WorkDir: workRoot,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if entries, _ := os.ReadDir(workRoot); len(entries) != 0 {
+			t.Errorf("work dir leftover: %v", entries)
+		}
+		if len(r.Plugins) != 1 || r.Plugins[0].Status() != report.Ran {
+			t.Fatalf("unexpected plugin status: %+v", r.Plugins)
+		}
+		if r.Plugins[0].Completeness() != report.Complete {
+			t.Errorf("Completeness() = %q, want %q", r.Plugins[0].Completeness(), report.Complete)
+		}
+		if len(r.Findings) < 3 {
+			t.Fatalf("got %d findings, want manifest + secrets findings: %+v", len(r.Findings), r.Findings)
+		}
+		for _, fd := range r.Findings {
+			if strings.Contains(fd.Message+fd.Snippet+fd.Title, tok) {
+				t.Errorf("raw secret leaked in finding: %+v", fd)
+			}
+		}
+	})
+
+	t.Run("records GapNotRun when package_name matches MobSF SKIP_CLASS_PATH", func(t *testing.T) {
+		apkPath := filepath.Join(t.TempDir(), "google.apk")
+		buildTestAPK(t, apkPath, "com.google.sampleapp")
+
+		mobsfReport := `{"file_name":"app.apk","app_type":"apk","package_name":"com.google.sampleapp","manifest_analysis":{"manifest_findings":[{"title":"Debuggable app","severity":"high","description":"debug"}]}}`
+		f := &fake{act: func(s sandbox.Spec) (*sandbox.Result, error) {
+			write(t, s.OutDir, "mobsf.json", mobsfReport)
+			return &sandbox.Result{Status: sandbox.Completed}, nil
+		}}
+
+		r, err := RunMobile(context.Background(), f, selected, MobileOptions{
+			Version: "test",
+			Target:  apkPath,
+			AppPath: apkPath,
+			WorkDir: t.TempDir(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sawGap bool
+		for _, g := range r.Plugins[0].Gaps() {
+			if g.Cause == report.GapNotRun && g.Path == "com.google.sampleapp" {
+				sawGap = true
+			}
+		}
+		if !sawGap {
+			t.Errorf("missing GapNotRun for SKIP_CLASS_PATH package: %+v", r.Plugins[0].Gaps())
+		}
+		if r.Plugins[0].Completeness() != report.WithGaps {
+			t.Errorf("Completeness() = %q, want %q", r.Plugins[0].Completeness(), report.WithGaps)
+		}
+	})
+
+	t.Run("refuses FairPlay-encrypted IPA before starting any container", func(t *testing.T) {
+		ipaPath := filepath.Join(t.TempDir(), "encrypted.ipa")
+		buildTestIPA(t, ipaPath, "io.siegekit.encrypted", 1)
+
+		var calls int
+		f := &fake{act: func(sandbox.Spec) (*sandbox.Result, error) {
+			calls++
+			return &sandbox.Result{Status: sandbox.Completed}, nil
+		}}
+
+		_, err := RunMobile(context.Background(), f, selected, MobileOptions{
+			Version: "test",
+			Target:  ipaPath,
+			AppPath: ipaPath,
+			WorkDir: t.TempDir(),
+		})
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "encrypted") {
+			t.Fatalf("got err=%v, want encrypted IPA refusal", err)
+		}
+		if calls != 0 {
+			t.Fatalf("executor ran %d times on encrypted IPA, want 0", calls)
+		}
+	})
+
+	t.Run("handles unavailable mobsf without staging archive", func(t *testing.T) {
+		var calls int
+		f := &fake{act: func(sandbox.Spec) (*sandbox.Result, error) {
+			calls++
+			return &sandbox.Result{Status: sandbox.Completed}, nil
+		}}
+
+		missingAPK := filepath.Join(t.TempDir(), "does-not-exist.apk")
+		r, err := RunMobile(context.Background(), f, selected, MobileOptions{
+			Version: "test",
+			Target:  missingAPK,
+			AppPath: missingAPK,
+			Unavailable: map[string]report.Unavailable{
+				"mobsf": report.Skip(report.CauseMissingDependency, "missing"),
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if calls != 0 {
+			t.Fatalf("executor ran %d times when mobsf unavailable", calls)
+		}
+		if len(r.Plugins) != 1 || r.Plugins[0].Status() != report.Skipped {
+			t.Fatalf("unexpected unavailable status: %+v", r.Plugins)
+		}
+		if r.Environment == nil {
+			t.Errorf("expected Environment to be populated even when plugins are unavailable")
+		}
+	})
+}

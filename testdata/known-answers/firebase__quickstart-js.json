@@ -419,8 +419,6 @@
         "CVE-2026-141469 functions/functions/package-lock.json:1",
         "CVE-2026-14257 firestore/functions/package-lock.json:1",
         "CVE-2026-14257 functions/functions/package-lock.json:1",
-        "CVE-2026-144291 firestore/functions/package-lock.json:1",
-        "CVE-2026-144291 functions/functions/package-lock.json:1",
         "CVE-2026-144302 ai/ai-react-app/yarn.lock:1",
         "CVE-2026-144302 ai/ai-samples/package-lock.json:1",
         "CVE-2026-144302 auth/package-lock.json:1",
@@ -729,7 +727,7 @@
         "GHSA-253c-mchw-3w2r firestore/functions/package-lock.json:1",
         "GHSA-253c-mchw-3w2r functions/functions/package-lock.json:1"
       ],
-      "why": "Grype downloads its vulnerability database at runtime (siegekit update); exact finding counts grow over time as new CVEs are published. Baseline harvested from 4-leg Real-repo gate run 48699434432."
+      "why": "Grype downloads its vulnerability database at runtime (siegekit update); exact finding counts grow over time as new CVEs are published. Baseline harvested from 4-leg Real-repo gate run 48699434432; CVE-2026-144291 (GHSA-c6wh-w8c3-cv3g, npm/glob) removed after upstream GHSA narrowed affected range on 2026-12-21 to >=14.0.0 <14.0.6 (Real-repo gate 51690842161)."
     },
     "opengrep": {
       "status": "ran",
@@ -1439,11 +1437,6 @@
         "CVE-2026-14257 firestore/package-lock.json:1",
         "CVE-2026-14257 functions/functions/package-lock.json:1",
         "CVE-2026-14257 package-lock.json:1",
-        "CVE-2026-144291 auth/package-lock.json:1",
-        "CVE-2026-144291 firestore/functions/package-lock.json:1",
-        "CVE-2026-144291 firestore/package-lock.json:1",
-        "CVE-2026-144291 functions/functions/package-lock.json:1",
-        "CVE-2026-144291 package-lock.json:1",
         "CVE-2026-144302 ai/ai-react-app/yarn.lock:1",
         "CVE-2026-144302 ai/ai-samples/package-lock.json:1",
         "CVE-2026-144302 auth/package-lock.json:1",
@@ -2100,7 +2093,7 @@
         "GHSA-w2vw-w76x-qr89 package-lock.json:1",
         "GHSA-xffm-g5w8-qvg7 ai/ai-react-app/yarn.lock:1"
       ],
-      "why": "osv-scanner's advisory data is downloaded at run time (--update), so new advisories can add findings; measured across all 4 matrix legs (rootless Podman and rootful Docker on amd64 and arm64) in CI gate run 48672567124 on 2026-12-10"
+      "why": "osv-scanner's advisory data is downloaded at run time (--update), so new advisories can add findings; measured across all 4 matrix legs (rootless Podman and rootful Docker on amd64 and arm64) in CI gate run 48672567124 on 2026-12-10; CVE-2026-144291 (GHSA-c6wh-w8c3-cv3g, npm/glob) removed after upstream GHSA narrowed affected range on 2026-12-21 to >=14.0.0 <14.0.6 (Real-repo gate 51690842161)."
     },
     "syft": {
       "status": "ran"

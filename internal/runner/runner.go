@@ -27,6 +27,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/gosec"
 	"github.com/Gobbuwu/SiegeKit/internal/grype"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
+	"github.com/Gobbuwu/SiegeKit/internal/mobsf"
 	"github.com/Gobbuwu/SiegeKit/internal/nuclei"
 	"github.com/Gobbuwu/SiegeKit/internal/opengrep"
 	"github.com/Gobbuwu/SiegeKit/internal/osv"
@@ -818,11 +819,12 @@ func substitute(args []string, cpus int, dataMount string) ([]string, error) {
 	return out, nil
 }
 
-// reportContext is what a URL plugin's parser needs to know about the run.
+// reportContext is what a plugin's parser needs to know about the run.
 type reportContext struct {
-	Origin    string // the target's scheme, host and port
-	BasePath  string // the OpenAPI spec's base path, if BaseKnown
-	BaseKnown bool
+	Origin     string // the target's scheme, host and port
+	BasePath   string // the OpenAPI spec's base path, if BaseKnown
+	BaseKnown  bool
+	MobileFile string // base filename of the scanned mobile archive
 }
 
 // readReport reads the tool's report and masks the credentials its
@@ -896,6 +898,13 @@ func parseReport(path string, m *manifest.Manifest, suppressed *int, rc reportCo
 	if m.Output.Parser == "osv-json" {
 		fs, err := osv.ToFindings(f, osv.Options{Plugin: m.ID, Family: m.Family, MountPath: mount})
 		return fs, reportMeta{}, err
+	}
+	if m.Output.Parser == "mobsf-json" {
+		res, err := mobsf.Parse(f, mobsf.Options{Plugin: m.ID, Family: m.Family, TargetFile: rc.MobileFile})
+		if err != nil {
+			return nil, reportMeta{}, err
+		}
+		return res.Findings, reportMeta{mobsf: &res}, nil
 	}
 	if m.Output.Parser == "grype-json" {
 		fs, err := grype.ToFindings(f, grype.Options{Plugin: m.ID, Family: m.Family, MountPath: mount})

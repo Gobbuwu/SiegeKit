@@ -553,9 +553,6 @@
         "CVE-2026-14257 vuejs/vuejs/yarn.lock:1",
         "CVE-2026-142595 react-express-mongodb/backend/package-lock.json:1",
         "CVE-2026-142597 react-express-mongodb/backend/package-lock.json:1",
-        "CVE-2026-144291 react-nginx/package-lock.json:1",
-        "CVE-2026-144291 react-rust-postgres/frontend/package-lock.json:1",
-        "CVE-2026-144291 vuejs/vuejs/yarn.lock:1",
         "CVE-2026-144302 react-nginx/package-lock.json:1",
         "CVE-2026-144302 react-rust-postgres/frontend/package-lock.json:1",
         "CVE-2026-144302 vuejs/vuejs/yarn.lock:1",
@@ -819,7 +816,7 @@
         "GHSA-rjr7-jggh-pgcp nginx-golang/backend/go.mod:1",
         "GO-2026-5775 nginx-golang/backend/go.mod:1"
       ],
-      "why": "Grype downloads its vulnerability database at runtime (siegekit update); exact finding counts grow over time as new CVEs are published. Baseline harvested from 4-leg Real-repo gate run 48699434432. GO-2026-5777 re-keyed upstream to GHSA-rjr7-jggh-pgcp without GO alias on 2026-12-18 (gate run 50248977458, all 4 legs), matching trivy."
+      "why": "Grype downloads its vulnerability database at runtime (siegekit update); exact finding counts grow over time as new CVEs are published. Baseline harvested from 4-leg Real-repo gate run 48699434432. GO-2026-5777 re-keyed upstream to GHSA-rjr7-jggh-pgcp without GO alias on 2026-12-18 (gate run 50248977458, all 4 legs), matching trivy; CVE-2026-144291 (GHSA-c6wh-w8c3-cv3g, npm/glob) removed after upstream GHSA narrowed affected range on 2026-12-21 to >=14.0.0 <14.0.6 (Real-repo gate 51690842161)."
     },
     "opengrep": {
       "status": "ran",
@@ -1696,14 +1693,6 @@
         "CVE-2026-14257 vuejs/vuejs/yarn.lock:1",
         "CVE-2026-142595 react-express-mongodb/backend/package-lock.json:1",
         "CVE-2026-142597 react-express-mongodb/backend/package-lock.json:1",
-        "CVE-2026-144291 angular/angular/package-lock.json:1",
-        "CVE-2026-144291 react-express-mongodb/frontend/package-lock.json:1",
-        "CVE-2026-144291 react-express-mysql/backend/package-lock.json:1",
-        "CVE-2026-144291 react-express-mysql/frontend/package-lock.json:1",
-        "CVE-2026-144291 react-java-mysql/frontend/package-lock.json:1",
-        "CVE-2026-144291 react-nginx/package-lock.json:1",
-        "CVE-2026-144291 react-rust-postgres/frontend/package-lock.json:1",
-        "CVE-2026-144291 vuejs/vuejs/yarn.lock:1",
         "CVE-2026-144302 angular/angular/package-lock.json:1",
         "CVE-2026-144302 react-express-mongodb/frontend/package-lock.json:1",
         "CVE-2026-144302 react-express-mysql/frontend/package-lock.json:1",
@@ -2240,7 +2229,7 @@
         "GHSA-67mh-4wv8-2f99 angular/angular/package-lock.json:1",
         "GHSA-rgwj-5xj2-c3m3 react-express-mysql/backend/package-lock.json:1"
       ],
-      "why": "osv-scanner's advisory data is downloaded at run time (--update), so new advisories can add findings; measured across all 4 matrix legs (rootless Podman and rootful Docker on amd64 and arm64) in CI gate run 48672567124 on 2026-12-10"
+      "why": "osv-scanner's advisory data is downloaded at run time (--update), so new advisories can add findings; measured across all 4 matrix legs (rootless Podman and rootful Docker on amd64 and arm64) in CI gate run 48672567124 on 2026-12-10; CVE-2026-144291 (GHSA-c6wh-w8c3-cv3g, npm/glob) removed after upstream GHSA narrowed affected range on 2026-12-21 to >=14.0.0 <14.0.6 (Real-repo gate 51690842161)."
     },
     "syft": {
       "status": "ran"
