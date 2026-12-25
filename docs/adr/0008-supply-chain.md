@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-18
-- Amended by: [0024](0024-pinned-file-downloads.md) (pinned files come only from the publisher's GitHub releases)
+- Amended by: [0024](0024-pinned-file-downloads.md) (pinned files come only from the publisher's GitHub releases), [0107](0107-supply-chain-update-egress-and-signatures.md) (CI Cosign verification + allowlisted update egress), [0114](0114-fuzzing-plugins.md) (`tools-fuzz-2026-12-20` reproducible `atheris` & `cargo-fuzz` bundles)
 
 ## Context
 

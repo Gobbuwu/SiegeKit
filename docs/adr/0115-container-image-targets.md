@@ -2,7 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-20
-- Amends: [0004](0004-plugin-manifest.md), [0006](0006-sandbox.md), [0007](0007-parsing-and-reports.md), [0029](0029-check-selection.md), [0063](0063-gitleaks-rules-and-repo-config.md)
+- Serves: `DoD 3` (`Container-image targets: a test image with a planted secret and an outdated OS package is scanned, and Trivy reports both`)
+- Amends: [0004](0004-plugin-manifest.md), [0006](0006-sandbox.md), [0007](0007-findings-format.md), [0029](0029-check-selection.md), [0063](0063-repo-gitleaks-rules-supabase-keys-trivy-dev-deps.md)
 
 ## Context
 

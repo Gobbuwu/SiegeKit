@@ -3,6 +3,7 @@
 - Status: Accepted (Porchlet fix plan PR D, owner approval of 2026-11-23 21:54 UTC, decisions D1 to D6 as recommended; D5: scan Trivy's development dependencies. Owner card of 2026-11-23 22:02 UTC: "Read Trivy's JSON instead")
 - Date: 2026-11-23
 - Amends: [0013](0013-run-storage.md) (the comparison with the last run), [0039](0039-known-answers-and-engine-parity.md) (a new known-answer fixture)
+- Amended by: [0115](0115-container-image-targets.md) (extends image scans to `trivy` secret/vuln scanning and host-controlled `gitleaksImageConfig`)
 
 ## Context
 

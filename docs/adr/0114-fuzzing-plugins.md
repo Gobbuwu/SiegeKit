@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-20
+- Serves: `DoD 3` (`Go native fuzzing, Atheris and cargo-fuzz each find a seeded crash in a fixture, in CI. AFL++ only if the owner keeps it in`)
 - Amends: [0004](0004-plugin-manifest.md), [0006](0006-sandbox.md), [0008](0008-supply-chain.md), [0029](0029-check-selection.md)
 
 ## Context

@@ -630,4 +630,25 @@ func TestGateNpmCIAndJuiceShopHeap(t *testing.T) {
 			t.Fatalf("expected transient failure recovery on attempt 3, got err=%v output:\n%s", errOK, outOK)
 		}
 	})
+
+	t.Run("storage_gate_sh_contract", func(t *testing.T) {
+		storageScriptPath := filepath.Join("..", ".github", "gate", "storage", "gate.sh")
+		b, err := os.ReadFile(storageScriptPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(b)
+		if runtime.GOOS != "windows" && strings.ContainsRune(text, '\r') {
+			t.Fatalf("%s contains CRLF line endings", storageScriptPath)
+		}
+		if strings.Contains(text, "curl -sfL --retry 3") {
+			t.Fatalf("%s still uses bare curl -sfL --retry 3 without --retry-all-errors on Envoy config fetch", storageScriptPath)
+		}
+		if strings.Count(text, "--retry-all-errors") < 2 {
+			t.Fatalf("%s missing --retry-all-errors on both Firebase and Envoy curl fetches", storageScriptPath)
+		}
+		if !strings.Contains(text, "$E logs storage 2>&1 | tail -50 || true") || !strings.Contains(text, "for c in sbdb sbauth sbgw; do $E logs \"$c\" 2>&1 | tail -20 || true; done") {
+			t.Fatalf("%s logs) case must guard missing storage/supabase containers with || true", storageScriptPath)
+		}
+	})
 }

@@ -3,6 +3,7 @@
 - Status: Accepted
 - Date: 2026-12-25
 - Serves: `DoD 3` (`hashcat on the CPU cracks a known test hash`)
+- Amends: [0004](0004-plugin-manifest.md), [0006](0006-sandbox.md), [0007](0007-findings-format.md), [0024](0024-pinned-file-downloads.md), [0034](0034-weak-passwords.md), [0067](0067-checks-finish-or-say-so.md)
 
 ## Context
 
