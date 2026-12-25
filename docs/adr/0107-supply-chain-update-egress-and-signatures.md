@@ -4,6 +4,7 @@
 - Date: 2026-12-17
 - Serves: DoD 1.17, DoD 5: Supply chain
 - Amends: [0008](0008-supply-chain.md) (CI verification of upstream OCI image signatures and attestations), [0014](0014-offline-tool-data.md) (restricts update containers on Linux to declared `data.allowedHosts`), [0066](0066-go-module-download.md) (chains `--proxy` through SiegeKit's host allowlist proxy on Linux data updates)
+- Amended by: [0116](0116-mobile-mobsf-targets.md) (documents MobSF `v4.7.1` upstream Cosign unsigned inventory status)
 
 ## Context
 

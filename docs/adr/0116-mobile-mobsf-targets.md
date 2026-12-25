@@ -2,7 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-12-20
-- Amends: [0033](0033-mobile-app-targets.md), [0004](0004-plugin-manifest.md), [0007](0007-findings-and-reports.md), [0067](0067-checks-that-finish-or-say-so.md), [0107](0107-image-signatures-and-update-proxy.md)
+- Serves: `DoD 3` (`Mobile apps: MobSF static analysis finds planted issues in a test .apk, .aab and .ipa, offline in the sandbox; an encrypted App Store .ipa is refused`)
+- Amends: [0033](0033-mobile-app-targets.md), [0004](0004-plugin-manifest.md), [0006](0006-sandbox.md), [0007](0007-findings-format.md), [0067](0067-checks-finish-or-say-so.md), [0107](0107-supply-chain-update-egress-and-signatures.md)
 
 ## Context
 
@@ -12,10 +13,10 @@ Before building PR `#161`, Phase A measured MobSF `v4.7.1` and Android KVM avail
 
 1. **Pinned upstream image (`mobsf` `v4.7.1`):**
    - `docker.io/opensecurity/mobile-security-framework-mobsf@sha256:1b45341273da0e3e520a979903b5c75a5814d165e31e3093fe20540ae70dec96` (published `2026-12-07T03:01:09Z`, `GPL-3.0-only`), multi-arch manifest list supporting `linux/amd64` (`sha256:7d35ec80...`) and `linux/arm64` (`sha256:ed38c5fd...`).
-   - Cosign verification confirmed **zero** upstream Cosign signatures or attestations (`UNSIGNED_IMAGES`, alongside `trufflehog`, `syft`, `grype`, `zap`, `nuclei`, `ffuf`, `schemathesis`, `opengrep`, `osv-scanner`, `go-fuzz`, `atheris`, `cargo-fuzz`, and `alpine` relay per [ADR 0107](0107-image-signatures-and-update-proxy.md)).
+   - Cosign verification confirmed **zero** upstream Cosign signatures or attestations (`UNSIGNED_IMAGES`, alongside `trufflehog`, `syft`, `grype`, `zap`, `nuclei`, `ffuf`, `schemathesis`, `opengrep`, `osv-scanner`, `go-fuzz`, `atheris`, `cargo-fuzz`, and `alpine` relay per [ADR 0107](0107-supply-chain-update-egress-and-signatures.md)).
 2. **Offline server startup under `--read-only --network=none --cap-drop=ALL --user 65532:65532`:**
    - Setting `HOME=/tmp`, symlinking `/tmp/.MobSF/tools/* -> /home/mobsf/.MobSF/tools/*`, running `python3 -c "import mobsf.MobSF.settings"` so `first_run()` writes `/tmp/.MobSF/config.py` (preserving `JAVA_DIRECTORY`), appending `MIGRATION_MODULES = {'StaticAnalyzer': None}`, initializing the ephemeral SQLite schema (`manage.py migrate --run-syncdb --noinput`, `createsuperuser --noinput --email ""`, `create_roles`), and running `gunicorn` on `127.0.0.1:8000` with `MOBSF_API_KEY` completed `.apk`, `.aab`, and `.ipa` static scans in `20–36 s` with `~559 MiB` peak memory across all 4 `(amd64, arm64) x (podman, docker)` targets.
-   - Because `bundletool-all-1.17.2.jar` embeds only an `x86_64` `linux/aapt2` and extracts it into `/tmp` (`noexec` under [ADR 0039](0039-identical-container-sandboxes.md)), `drive_mobsf.py` pre-builds `/tmp/.MobSF/uploads/{hash}/{hash}.apks` with `bundletool build-apks --mode=universal --aapt2=/usr/bin/aapt2` using the native `amd64`/`arm64` `aapt2` installed on the executable rootfs before calling `/api/v1/scan`.
+   - Because `bundletool-all-1.17.2.jar` embeds only an `x86_64` `linux/aapt2` and extracts it into `/tmp` (`noexec` under [ADR 0039](0039-known-answers-and-engine-parity.md)), `drive_mobsf.py` pre-builds `/tmp/.MobSF/uploads/{hash}/{hash}.apks` with `bundletool build-apks --mode=universal --aapt2=/usr/bin/aapt2` using the native `amd64`/`arm64` `aapt2` installed on the executable rootfs before calling `/api/v1/scan`.
    - Because `sandbox.CheckEnv` requires `^[A-Z][A-Z0-9_]{0,63}$`, JVM tmp/intrinsics configuration uses `JAVA_TOOL_OPTIONS` and `TMPDIR` (never `_JAVA_OPTIONS`).
 3. **Dynamic emulator / Frida feasibility on CI runners (`ADR 0033` Decision 5):**
    - `ubuntu-24.04-arm` has no `/dev/kvm` device and no preinstalled Android SDK.
@@ -37,5 +38,5 @@ Before building PR `#161`, Phase A measured MobSF `v4.7.1` and Android KVM avail
 
 ## Consequences
 
-- `siegekit scan APP.(apk|aab|ipa)` runs offline on Linux and macOS (Docker / Podman / Colima) across `amd64` and `arm64` with zero container network access and zero modification of the host archive.
+- `siegekit scan APP.(apk|aab|ipa)` runs offline on Linux `amd64` and `arm64` across rootless Podman (`5.7.0`, `4.9.3`) and rootful Docker (`29.4.2`, `28.0.4`), cgroup v2 (`CI` `50652060140`, `50652554341`, `50653236051`, `50653744982`, `51705972134`) with zero container network access and zero modification of the host archive; macOS (Colima) container execution is supported in code and remains unverified until the M4 macOS gate (Milestone Rule 16, [ADR 0038](0038-run-environment.md)).
 - Reports carry `notTested` wording making clear that mobile scans are static-only and exclude runtime behavior, network APIs (scanned separately via URL scans), packed/obfuscated native logic outside static metadata/protections, and FairPlay-encrypted App Store `.ipa` files.

@@ -94,7 +94,7 @@ start() {
       local jar url sum name
       read -r url sum name < <(jq -r '.storage | "\(.remoteUrl) \(.expectedChecksumSHA256) \(.downloadPathRelativeToCacheDir)"' node_modules/firebase-tools/lib/emulator/downloadableEmulatorInfo.json)
       jar=$W/fbcache/emulators/$name
-      curl -sfL --retry 3 -o "$jar" "$url"
+      curl -sSfL --retry 6 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 60 -o "$jar" "$url"
       echo "$sum  $jar" | sha256sum -c --quiet
       printf '{"storage":{"rules":"storage.rules"},"emulators":{"storage":{"host":"0.0.0.0","port":9199},"ui":{"enabled":false},"singleProjectMode":true}}' > "$W/fb/firebase.json"
       cp firebase/v4.rules.txt "$W/fb/storage.rules"
@@ -174,7 +174,7 @@ gateway() {
   mkdir -p "$W/envoy"
   while read -r f; do
     name=${f%%:*}
-    curl -sfL --retry 3 -o "$W/envoy/$name" "https://raw.githubusercontent.com/supabase/supabase/$SBREF/docker/volumes/api/envoy/$name"
+    curl -sSfL --retry 6 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 60 -o "$W/envoy/$name" "https://raw.githubusercontent.com/supabase/supabase/$SBREF/docker/volumes/api/envoy/$name"
     echo "${f#*:}  $W/envoy/$name" | sha256sum -c --quiet
   done <<< "$ENVOY_FILES"
   token() { python3 -c 'import secrets; print(secrets.token_urlsafe(16))'; }
@@ -315,6 +315,6 @@ serveronly() {
 case ${1:-} in
   start) start ;;
   scan) scan ;;
-  logs) $E logs storage 2>&1 | tail -50; if [ "$BACKEND" = supabase ]; then $E logs sbdb 2>&1 | tail -20; $E logs sbauth 2>&1 | tail -20; $E logs sbgw 2>&1 | tail -20; fi ;;
+  logs) $E logs storage 2>&1 | tail -50 || true; if [ "$BACKEND" = supabase ]; then for c in sbdb sbauth sbgw; do $E logs "$c" 2>&1 | tail -20 || true; done; fi ;;
   *) echo "usage: gate.sh start|scan|logs" >&2; exit 2 ;;
 esac

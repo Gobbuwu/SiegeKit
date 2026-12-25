@@ -3,6 +3,7 @@
 - Status: Accepted (owner, 2026-11-24 20:05 UTC: "All recommended (round 2)" on the design's decision card, after every option was measured; to be built in five PRs)
 - Date: 2026-11-24
 - Amends: [0009](0009-honest-results.md) (a check can be complete, have named gaps, or be not proven complete), [0040](0040-tools-that-skip-work.md) (file gaps are named without failing the check; run stops fail it), [0043](0043-zap-reports-every-alert.md) (the passive scan's alerts-a-rule cap is removed)
+- Amended by: [0116](0116-mobile-mobsf-targets.md) (`SKIP_CLASS_PATH` `GapNotRun` completeness on mobile `.apk`/`.aab` scans), [0117](0117-hashcat-cpu-plugin.md) (`GapNotParsed` / `GapOverLimit` completeness on `hashfile` inputs)
 - Related: [0038](0038-run-environment.md) (the design "checks that finish or say so", parts 0 to 2 in #46 and #47), [0047](0047-recorded-requests-to-zap.md) (part 5 seeds GET URLs when no recording is given), [0048](0048-get-replay-skips-actions.md) (the action-word skip), 1.0 item 7
 
 ## Context

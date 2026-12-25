@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-18
-- Amended by: [0014](0014-offline-tool-data.md) (network for data updates), [0015](0015-built-in-checks.md) (read-only built-in checks in-process), [0016](0016-dependency-consent.md) (images pulled only after consent), [0018](0018-egress-proxy.md) (egress proxy design), [0019](0019-egress-relay.md) (relay with no network instead of an internal network), [0038](0038-run-environment.md) (the engine is recorded), [0039](0039-known-answers-and-engine-parity.md) (the same filesystem on both engines, `SIEGEKIT_ENGINE`)
+- Amended by: [0014](0014-offline-tool-data.md) (network for data updates), [0015](0015-built-in-checks.md) (read-only built-in checks in-process), [0016](0016-dependency-consent.md) (images pulled only after consent), [0018](0018-egress-proxy.md) (egress proxy design), [0019](0019-egress-relay.md) (relay with no network instead of an internal network), [0038](0038-run-environment.md) (the engine is recorded), [0039](0039-known-answers-and-engine-parity.md) (the same filesystem on both engines, `SIEGEKIT_ENGINE`), [0114](0114-fuzzing-plugins.md) (`ScratchDir/repo` disposable fuzzing with `TargetDir` unmounted), [0115](0115-container-image-targets.md) (`CheckImageRef`, `PullRef`, `SaveImage`, `image.tar` read-only staging), [0116](0116-mobile-mobsf-targets.md) (offline MobSF single-shot loopback REST driver under `--network none`), [0117](0117-hashcat-cpu-plugin.md) (offline `hashcat` + `PoCL` CPU execution inside pinned Python container)
 
 ## Context
 

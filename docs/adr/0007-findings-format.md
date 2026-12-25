@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-18
-- Amended by: [0013](0013-run-storage.md) (runs stored as JSON files, not SQLite), [0074](0074-server-actions-and-rsc-prefetch.md) (a finding's key can hold a variant; a merged finding keeps the most severe one's own text)
+- Amended by: [0013](0013-run-storage.md) (runs stored as JSON files, not SQLite), [0074](0074-server-actions-and-rsc-prefetch.md) (a finding's key can hold a variant; a merged finding keeps the most severe one's own text), [0115](0115-container-image-targets.md) (Trivy `Results[].Secrets[]` `CWE-798` + `Deleted: true` image notes), [0116](0116-mobile-mobsf-targets.md) (`mobsf` aggregated `CWE-798` secret suppression), [0117](0117-hashcat-cpu-plugin.md) (`--outfile-format=1` zero-plaintext `CWE-521`/`CWE-916` reporting)
 
 ## Context
 
