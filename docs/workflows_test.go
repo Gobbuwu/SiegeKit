@@ -642,10 +642,16 @@ func TestGateNpmCIAndJuiceShopHeap(t *testing.T) {
 			t.Fatalf("%s contains CRLF line endings", storageScriptPath)
 		}
 		if strings.Contains(text, "curl -sfL --retry 3") {
-			t.Fatalf("%s still uses bare curl -sfL --retry 3 without --retry-all-errors on Envoy config fetch", storageScriptPath)
+			t.Fatalf("%s still uses bare curl -sfL --retry 3 without --retry-all-errors", storageScriptPath)
+		}
+		if strings.Contains(text, "--retry-delay") {
+			t.Fatalf("%s must not override curl exponential backoff with flat --retry-delay", storageScriptPath)
 		}
 		if strings.Count(text, "--retry-all-errors") < 2 {
 			t.Fatalf("%s missing --retry-all-errors on both Firebase and Envoy curl fetches", storageScriptPath)
+		}
+		if !strings.Contains(text, "--filter=blob:none") || !strings.Contains(text, "https://github.com/supabase/supabase.git") || !strings.Contains(text, "sha256sum -c --quiet") {
+			t.Fatalf("%s missing dual-origin git sparse-checkout primary and SHA-256 verification for ENVOY_FILES", storageScriptPath)
 		}
 		if !strings.Contains(text, "$E logs storage 2>&1 | tail -50 || true") || !strings.Contains(text, "for c in sbdb sbauth sbgw; do $E logs \"$c\" 2>&1 | tail -20 || true; done") {
 			t.Fatalf("%s logs) case must guard missing storage/supabase containers with || true", storageScriptPath)

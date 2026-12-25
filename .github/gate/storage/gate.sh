@@ -94,7 +94,7 @@ start() {
       local jar url sum name
       read -r url sum name < <(jq -r '.storage | "\(.remoteUrl) \(.expectedChecksumSHA256) \(.downloadPathRelativeToCacheDir)"' node_modules/firebase-tools/lib/emulator/downloadableEmulatorInfo.json)
       jar=$W/fbcache/emulators/$name
-      curl -sSfL --retry 6 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 60 -o "$jar" "$url"
+      curl -sSfL --retry 8 --retry-max-time 240 --retry-all-errors --connect-timeout 15 --max-time 60 -o "$jar" "$url"
       echo "$sum  $jar" | sha256sum -c --quiet
       printf '{"storage":{"rules":"storage.rules"},"emulators":{"storage":{"host":"0.0.0.0","port":9199},"ui":{"enabled":false},"singleProjectMode":true}}' > "$W/fb/firebase.json"
       cp firebase/v4.rules.txt "$W/fb/storage.rules"
@@ -165,18 +165,58 @@ start() {
   echo "storage and app up; objects at start: $(objects | wc -l)"
 }
 
+# check_envoy_sums verifies all ENVOY_FILES SHA-256 checksums under $W/envoy.
+check_envoy_sums() {
+  local f name
+  while read -r f; do
+    name=${f%%:*}
+    echo "${f#*:}  $W/envoy/$name" | sha256sum -c --quiet || return 1
+  done <<< "$ENVOY_FILES"
+}
+
+# fetch_envoy downloads ENVOY_FILES from GitHub git sparse-checkout first and
+# falls back to raw.githubusercontent.com with exponential backoff across 3 rounds.
+fetch_envoy() {
+  local round ok f name sbrepo
+  mkdir -p "$W/envoy"
+  for round in 1 2 3; do
+    sbrepo="$W/sbrepo-$round"
+    if git init -q "$sbrepo" &&
+       git -C "$sbrepo" sparse-checkout set --no-cone /docker/volumes/api/envoy &&
+       git -C "$sbrepo" fetch -q --depth 1 --filter=blob:none https://github.com/supabase/supabase.git "$SBREF" &&
+       git -C "$sbrepo" -c core.autocrlf=false -c advice.detachedHead=false checkout -q FETCH_HEAD &&
+       [ "$(git -C "$sbrepo" rev-parse HEAD)" = "$SBREF" ]; then
+      ok=1
+      while read -r f; do
+        name=${f%%:*}
+        cp "$sbrepo/docker/volumes/api/envoy/$name" "$W/envoy/$name" || { ok=; break; }
+      done <<< "$ENVOY_FILES"
+      rm -rf "$sbrepo"
+      if [ -n "$ok" ] && check_envoy_sums; then return 0; fi
+    fi
+    rm -rf "$sbrepo"
+    ok=1
+    while read -r f; do
+      name=${f%%:*}
+      if ! curl -sSfL --retry 5 --retry-max-time 120 --retry-all-errors --connect-timeout 15 --max-time 60 -o "$W/envoy/$name" "https://raw.githubusercontent.com/supabase/supabase/$SBREF/docker/volumes/api/envoy/$name"; then
+        ok=
+        break
+      fi
+    done <<< "$ENVOY_FILES"
+    if [ -n "$ok" ] && check_envoy_sums; then return 0; fi
+    echo "fetch_envoy: round $round of 3 did not succeed" >&2
+    if [ "$round" != 3 ]; then sleep 20; fi
+  done
+  return 1
+}
+
 # gateway starts Supabase Auth and Supabase's self-hosted API gateway in
 # front of it and the storage (ADR 0061), with sb_ key translation on, and
 # writes the keys the server-only runs use: the project's publishable key and
 # anon key, and another project's publishable key.
 gateway() {
-  local sec=$1 dbpw=$2 anon=$3 service=$4 f name gt ev pub secr
-  mkdir -p "$W/envoy"
-  while read -r f; do
-    name=${f%%:*}
-    curl -sSfL --retry 6 --retry-delay 2 --retry-all-errors --connect-timeout 15 --max-time 60 -o "$W/envoy/$name" "https://raw.githubusercontent.com/supabase/supabase/$SBREF/docker/volumes/api/envoy/$name"
-    echo "${f#*:}  $W/envoy/$name" | sha256sum -c --quiet
-  done <<< "$ENVOY_FILES"
+  local sec=$1 dbpw=$2 anon=$3 service=$4 gt ev pub secr
+  fetch_envoy
   token() { python3 -c 'import secrets; print(secrets.token_urlsafe(16))'; }
   pub=sb_publishable_$(token)
   secr=sb_secret_$(token)
