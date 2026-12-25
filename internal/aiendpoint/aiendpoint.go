@@ -693,9 +693,11 @@ func Findings(origin string, ep *Endpoint, res Result) []findings.Finding {
 				CWEs:     []string{"CWE-200"},
 				Location: loc,
 				Family:   Family,
+				Verdict:  findings.CheckByHand,
+				Blocker:  findings.PatternOnly,
+				Step:     "Confirm whether POST " + cleanPath + " disclosed real hidden system instructions rather than ordinary assistant help text.",
 				Sources:  []findings.Source{{Plugin: ID, RuleID: "ai-system-prompt-leak"}},
 			}
-			f.ByHand(findings.PatternOnly, "Confirm whether POST "+cleanPath+" disclosed real hidden system instructions rather than ordinary assistant help text.")
 			f.ComputeFingerprint()
 			f.RedactCredentials()
 			out = append(out, f)

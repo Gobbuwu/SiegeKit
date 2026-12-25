@@ -75,6 +75,7 @@ func TestAIEndpointSkipAndNeeds(t *testing.T) {
 			}, nil
 		},
 	}, aiendpoint.ID)
+	watchHost(t, sLoc)
 	sLoc.Prepare(t.Context(), nil)
 	needs := sLoc.Needs(aiendpoint.ID)
 	if len(needs) != 1 || needs[0].Kind != WriteList || needs[0].Phrase != aiendpoint.ConfirmPhrase || !strings.Contains(needs[0].NoTerminal, aiendpoint.ConfirmPhrase) {
@@ -122,10 +123,33 @@ func TestAIEndpointFailureAndHostBlock(t *testing.T) {
 	// Host blocked before ai-endpoint runs stops immediately via WholeRun watch.
 	sBlock := newScan(t, Inputs{AIEndpoint: ep}, Deps{}, aiendpoint.ID)
 	h := watchHost(t, sBlock)
+	sBlock.Watch.Begin(t.Context())
 	h.blocked.Store(true)
 	oBlock := run(t, sBlock)
 	rBlock := oBlock.get(t, aiendpoint.ID)
 	if rBlock.Status() != report.Failed || rBlock.Stop() != report.StopHostBlocked {
-		t.Fatalf("host blocked = %+v", rBlock)
+		t.Fatalf("host blocked before = %+v", rBlock)
+	}
+
+	// Host blocked during ai-endpoint keeps earlier findings and stops via s.end.
+	var hDuring *hostPage
+	sDuring := newScan(t, Inputs{AIEndpoint: ep}, Deps{
+		AICheck: func(_ context.Context, sess *egress.Session, _ *aiendpoint.Endpoint, _ aiendpoint.Options) (aiendpoint.Result, error) {
+			sendOn(sess, 2)
+			hDuring.blocked.Store(true)
+			return aiendpoint.Result{
+				Requests: 2,
+				Injection: &aiendpoint.InjectionHit{
+					WitnessA: "SK11111111-SK22222222",
+					WitnessB: "SK33333333-SK44444444",
+				},
+			}, nil
+		},
+	}, aiendpoint.ID)
+	hDuring = watchHost(t, sDuring)
+	oDuring := run(t, sDuring)
+	rDuring := oDuring.get(t, aiendpoint.ID)
+	if rDuring.Status() != report.Failed || rDuring.Stop() != report.StopHostBlocked || len(oDuring.fs) != 1 {
+		t.Fatalf("host blocked during = %+v fs=%+v", rDuring, oDuring.fs)
 	}
 }

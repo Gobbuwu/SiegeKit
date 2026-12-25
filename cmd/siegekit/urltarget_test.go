@@ -1614,6 +1614,7 @@ func TestScanURLAIEndpoint(t *testing.T) {
 	called = false
 	out.Reset()
 	errb.Reset()
+	stdinIsTerminal = func() bool { return true }
 	stdin = strings.NewReader(aiendpoint.ConfirmPhrase + "\n")
 	if code := run([]string{"scan", "--no-save", "--only", "ai-endpoint", "--ai-url", "/api/ai/chat", "--ai-body", `{"message":"{prompt}"}`, "http://localhost:3000/"}, &out, &errb); code != report.ExitFindings || !called {
 		t.Fatalf("tty ai-endpoint: exit %d called=%v\n%s%s", code, called, out.String(), errb.String())
