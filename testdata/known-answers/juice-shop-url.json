@@ -75,6 +75,11 @@
       "reason": "no WebSocket endpoint was given or found in a.har: pass --ws-url, or open a WebSocket while recording",
       "cause": "no-input"
     },
+    "ai-endpoint": {
+      "status": "skipped",
+      "reason": "no AI endpoint was given: pass --ai-url and --ai-body (containing {prompt}) to test direct prompt injection, system-prompt leakage and unescaped HTML output",
+      "cause": "no-input"
+    },
     "login-spray": {
       "status": "skipped",
       "reason": "login-throttle saw no limit on one account",

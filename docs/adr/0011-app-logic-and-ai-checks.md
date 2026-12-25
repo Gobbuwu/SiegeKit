@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-11-18
-- Amended by: [0015](0015-built-in-checks.md) (static backend-rules check written in Go), [0035](0035-access-control-replay.md) (item 1: requests from a browser recording, what counts as a finding), [0036](0036-rate-limit-check.md) (item 2: the rate-limit check), [0037](0037-backend-live-check.md) (item 3, live part), [0108](0108-m2-10-rates-deployed-and-dropped-scanners.md) (item 2: opt-in `--deployed` `GET` `rate-limit` capped at 20 requests)
+- Amended by: [0015](0015-built-in-checks.md) (static backend-rules check written in Go), [0035](0035-access-control-replay.md) (item 1: requests from a browser recording, what counts as a finding), [0036](0036-rate-limit-check.md) (item 2: the rate-limit check), [0037](0037-backend-live-check.md) (item 3, live part), [0108](0108-m2-10-rates-deployed-and-dropped-scanners.md) (item 2: opt-in `--deployed` `GET` `rate-limit` capped at 20 requests), [0118](0118-ai-endpoint-check.md) (item 4: native Go `ai-endpoint` check replacing `garak`/`promptfoo`)
 
 ## Context
 

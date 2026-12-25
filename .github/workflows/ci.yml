@@ -147,6 +147,8 @@ jobs:
           go test -run='^$' -fuzz='^FuzzCheckUnencryptedIPA$' -fuzztime=30s ./internal/mobsf
           go test -run='^$' -fuzz='^FuzzParse$' -fuzztime=30s ./internal/hashcat
           go test -run='^$' -fuzz='^FuzzParseInput$' -fuzztime=30s ./internal/hashcat
+          go test -run='^$' -fuzz='^FuzzParse$' -fuzztime=30s ./internal/aiendpoint
+          go test -run='^$' -fuzz='^FuzzExtractReply$' -fuzztime=30s ./internal/aiendpoint
       - name: Staticcheck
         # On both architectures: each checks the code built for its GOARCH.
         if: matrix.engine == 'podman'

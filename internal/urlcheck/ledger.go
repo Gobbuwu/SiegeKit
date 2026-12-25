@@ -65,6 +65,9 @@ func (s *Scan) LedgerEvents() []report.RouteEvent {
 	// 9. WebSocket endpoints and read messages (DoD 1.14, ADR 0113).
 	events = append(events, s.websocketLedgerEvents()...)
 
+	// 10. AI endpoint target (DoD 3, ADR 0118).
+	events = append(events, s.aiLedgerEvents()...)
+
 	return events
 }
 

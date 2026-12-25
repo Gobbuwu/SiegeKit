@@ -49,13 +49,13 @@ How SiegeKit's planned checks map to four widely used lists. "Auto" means a plan
 
 | Item | Coverage | How |
 | --- | --- | --- |
-| LLM01 Prompt Injection | Partial | garak or promptfoo probes (ADR 0011, optional, M3) |
-| LLM02 Sensitive Information Disclosure | Partial | Probes; AI keys found by Gitleaks |
+| LLM01 Prompt Injection | Partial | `ai-endpoint` direct instruction-override composite canaries (`ai-prompt-injection`, `--ai-url`, `--ai-body`, local targets, [ADR 0118](adr/0118-ai-endpoint-check.md)); indirect prompt injection and multi-turn jailbreaks stay manual (`garak`/`promptfoo` excluded) |
+| LLM02 Sensitive Information Disclosure | Partial | Masked credential/token disclosure in `ai-endpoint` probes (`ai-system-prompt-leak`, [ADR 0118](adr/0118-ai-endpoint-check.md)); AI keys in code and served scripts found by Gitleaks |
 | LLM03 Supply Chain | Partial | SCA on AI libraries; model files not scanned |
 | LLM04 Data and Model Poisoning | Manual | Not in scope |
-| LLM05 Improper Output Handling | Auto | Static rules for model output reaching eval, shell, SQL or HTML |
+| LLM05 Improper Output Handling | Auto | Static `opengrep` JS/TS rules for model output reaching eval, shell, SQL or HTML ([ADR 0100](adr/0100-opengrep-plugin.md)), plus live `ai-endpoint` `ai-unescaped-output` check ([ADR 0118](adr/0118-ai-endpoint-check.md)) |
 | LLM06 Excessive Agency | Manual | Design review of what tools the model can call |
-| LLM07 System Prompt Leakage | Partial | Probes |
+| LLM07 System Prompt Leakage | Partial | `ai-endpoint` baseline-filtered system-instruction disclosure probes (`ai-system-prompt-leak`, [ADR 0118](adr/0118-ai-endpoint-check.md)) |
 | LLM08 Vector and Embedding Weaknesses | Manual | Not in scope |
 | LLM09 Misinformation | Manual | Not in scope |
 | LLM10 Unbounded Consumption | Partial | `rate-limit` on an AI endpoint the user names, if it answers without a login (ADR 0036) |
