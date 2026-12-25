@@ -141,6 +141,15 @@ func TestUserAgent(t *testing.T) {
 			p := pairs[(n-1)%len(pairs)]
 			return 200, "<p>Orgs</p><footer>Page: <strong>" + p[0] + "ms</strong> Template: <strong>" + p[1] + "ms</strong></footer>", nil
 		}, "refuted", 12},
+		// Constant-length JSON base64url challenges whose random adjacent digits
+		// collapse by different byte counts under reDigits must remain refuted.
+		{"webauthn json challenge constant length varying digit runs", func(n int, s sent) (int, string, http.Header) {
+			ch := fmt.Sprintf("a%d1234bb5678cc", n)
+			if isTool(s) {
+				ch = fmt.Sprintf("d%de2f3g4h5i6jj", n)
+			}
+			return 200, `{"publicKey":{"challenge":"` + ch + `","timeout":300000}}`, nil
+		}, "refuted", 6},
 		// A token in a form field: each read shows its own, so it tells
 		// the groups apart no more than it tells reads apart (Gitea's
 		// login page with no cookie).

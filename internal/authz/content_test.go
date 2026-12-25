@@ -230,6 +230,7 @@ func TestCompareGroups(t *testing.T) {
 		{"markup only", a(200, `<p class="a">home</p>`), a(200, `<p class="b">home</p>`), Unclear},
 		{"markup only, lengths apart", a(200, `<p class="a">home</p><i>x</i>`, `<p class="a">home</p><i>y</i>`), a(200, `<p class="bbbbbbbb">home</p><i>x</i>`, `<p class="bbbbbbbb">home</p><i>y</i>`), Unclear},
 		{"json value", a(200, `{"token":"t1"}`, `{"token":"t1"}`), a(200, `{"error":"no"}`, `{"error":"no"}`), Unlike},
+		{"constant-length json base64url challenge with multi-digit runs", a(200, `{"publicKey":{"challenge":"ab1234cd5678ef","timeout":300000}}`, `{"publicKey":{"challenge":"gh9012ij3456kl","timeout":300000}}`, `{"publicKey":{"challenge":"mn7890op1234qr","timeout":300000}}`), a(200, `{"publicKey":{"challenge":"st1u2v3w4x5y6z","timeout":300000}}`, `{"publicKey":{"challenge":"ab7c8d9e0f1g2h","timeout":300000}}`, `{"publicKey":{"challenge":"ij3k4l5m6n7o8p","timeout":300000}}`), Alike},
 	} {
 		if got := CompareGroups(c.xs, c.ys); got != c.want {
 			t.Errorf("%s: %d, want %d", c.name, got, c.want)

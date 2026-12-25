@@ -937,14 +937,21 @@ func CompareGroups(xs, ys []Answer) Likeness {
 
 // sameMarkup checks what the slots do not read, markup: when each group's
 // answers are the same to the byte, the two groups' must be too;
-// otherwise their digit-normalized lengths must overlap, so a 9ms vs 10ms
-// timing width change does not count as markup difference.
+// otherwise their raw byte-length ranges must overlap (preserving constant-length
+// random JSON challenges or tokens with varying digit runs), falling back to
+// digit-normalized length overlap when raw lengths only miss by timing digit widths
+// (such as 9ms vs 10ms).
 func sameMarkup(xs, ys []Answer) bool {
 	if sameBytes(xs) && sameBytes(ys) {
 		return bytes.Equal(xs[0].Body, ys[0].Body)
 	}
-	lx, hx := markupLengthRange(xs)
-	ly, hy := markupLengthRange(ys)
+	lx, hx := lengthRange(xs)
+	ly, hy := lengthRange(ys)
+	if hx >= ly && hy >= lx {
+		return true
+	}
+	lx, hx = markupLengthRange(xs)
+	ly, hy = markupLengthRange(ys)
 	return hx >= ly && hy >= lx
 }
 
@@ -955,6 +962,14 @@ func sameBytes(as []Answer) bool {
 		}
 	}
 	return true
+}
+
+func lengthRange(as []Answer) (lo, hi int) {
+	lo, hi = len(as[0].Body), len(as[0].Body)
+	for _, a := range as[1:] {
+		lo, hi = min(lo, len(a.Body)), max(hi, len(a.Body))
+	}
+	return lo, hi
 }
 
 var zeroByte = []byte("0")
