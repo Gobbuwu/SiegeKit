@@ -474,7 +474,8 @@
             "go-fuzz-text",
             "atheris-text",
             "cargo-fuzz-text",
-            "mobsf-json"
+            "mobsf-json",
+            "hashcat-json"
           ]
         },
         "file": {

@@ -61,6 +61,34 @@ var weakList = func() map[string]bool {
 	return m
 }()
 
+// WeakPasswordWordlist returns the bundled common-password wordlist (SecLists
+// 10k-most-common plus factory defaults) as deduplicated newline-delimited
+// entries for offline hash auditing (ADR 0117).
+func WeakPasswordWordlist() []byte {
+	seen := make(map[string]struct{}, len(weakList))
+	var b bytes.Buffer
+	b.Grow(len(commonPasswords) + 256)
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		if _, ok := seen[s]; ok {
+			return
+		}
+		seen[s] = struct{}{}
+		b.WriteString(s)
+		b.WriteByte('\n')
+	}
+	for _, l := range strings.Split(string(commonPasswords), "\n") {
+		add(l)
+	}
+	for _, v := range vendorDefaults {
+		add(v)
+	}
+	return b.Bytes()
+}
+
 // Why a file or a hit is skipped. Skipped hits are counted, not reported
 // (answer 3a, extended after the 2026-11-20 measurement).
 const (

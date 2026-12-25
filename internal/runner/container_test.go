@@ -479,7 +479,7 @@ func TestPinnedImageVersions(t *testing.T) {
 		"gosec":   {"-fmt", "sarif", "-out", "/out/v.sarif", "-no-fail", "/target/..."}, "grype": {"version"}, "osv-scanner": {"--version"}, "syft": {"version"}, "trivy": {"--version"}, "gitleaks-history": {"version"},
 		"zap": {"zap.sh", "-Xmx512m", "-cmd", "-silent", "-dir", "/tmp/zap", "-version"}, "zap-active": {"zap.sh", "-Xmx512m", "-cmd", "-silent", "-dir", "/tmp/zap", "-version"},
 		"nuclei": {"-version", "-duc"}, "nuclei-intrusive": {"-version", "-duc"}, "nuclei-default-login": {"-version", "-duc"},
-		"ffuf": {"/siegekit/files/ffuf/ffuf", "-V"}, "mobsf": {"python3", "-B", "-c", "import sys, tomllib; sys.stderr.write('mobsf ' + tomllib.load(open('/home/mobsf/Mobile-Security-Framework-MobSF/pyproject.toml', 'rb'))['tool']['poetry']['version'] + '\\n')"}, "opengrep": {"/siegekit/files/opengrep/opengrep", "--version"}, "opengrep-community": {"/siegekit/files/opengrep/opengrep", "--version"}, "schemathesis": {"--version"},
+		"ffuf": {"/siegekit/files/ffuf/ffuf", "-V"}, "hashcat": {"/siegekit/files/hashcat/bin/hashcat", "--version"}, "mobsf": {"python3", "-B", "-c", "import sys, tomllib; sys.stderr.write('mobsf ' + tomllib.load(open('/home/mobsf/Mobile-Security-Framework-MobSF/pyproject.toml', 'rb'))['tool']['poetry']['version'] + '\\n')"}, "opengrep": {"/siegekit/files/opengrep/opengrep", "--version"}, "opengrep-community": {"/siegekit/files/opengrep/opengrep", "--version"}, "schemathesis": {"--version"},
 	}
 	all, err := plugins.Builtin()
 	if err != nil {
@@ -992,4 +992,76 @@ func TestMobileScanFindsPlantedIssuesAndRefusesEncryptedIPA(t *testing.T) {
 			t.Fatalf("got err=%v, want encrypted IPA refusal", err)
 		}
 	})
+}
+
+// TestHashcatScanCracksKnownHashesOffline runs the offline hashcat CPU plugin
+// with pinned python + PoCL bundle against a multi-mode hashfile on Docker/Podman.
+func TestHashcatScanCracksKnownHashesOffline(t *testing.T) {
+	if os.Getenv("SIEGEKIT_CONTAINER_TESTS") != "1" {
+		t.Skip("set SIEGEKIT_CONTAINER_TESTS=1 to run container tests")
+	}
+	ctx := context.Background()
+	e, err := sandbox.Detect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := plugins.Builtin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, _, err := Select(all, nil, "hashfile", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pullAll(t, e, selected)
+	filesRoot := pinnedFiles(t, "hashcat")
+
+	sha256Hash := "5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8"
+	md5Hash := "21232f297a57a5a743894a0e4a801fc3"
+	sha1Hash := "5baa61e4c9b93f3f0682250b6cf8331b7ee68fd8"
+	uncrackedMD5 := strings.Repeat("ff", 16)
+
+	hashPath := filepath.Join(t.TempDir(), "sample.hashes")
+	body := strings.Join([]string{
+		"alice:" + sha256Hash,
+		"bob:" + md5Hash,
+		"carol:" + sha1Hash,
+		"dave:" + uncrackedMD5,
+	}, "\n") + "\n"
+	if err := os.WriteFile(hashPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	run, err := RunHashfile(ctx, e, selected, HashfileOptions{
+		Version:   "container-test",
+		Target:    hashPath,
+		HashPath:  hashPath,
+		FilesRoot: filesRoot,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(run.Plugins) != 1 || run.Plugins[0].Status() != report.Ran {
+		t.Fatalf("plugin status=%+v reason=%q", run.Plugins, run.Plugins[0].Reason())
+	}
+	if run.Plugins[0].Completeness() != report.Complete {
+		t.Errorf("Completeness=%q, want %q (gaps=%+v)", run.Plugins[0].Completeness(), report.Complete, run.Plugins[0].Gaps())
+	}
+	if len(run.Findings) != 3 {
+		t.Fatalf("got %d findings, want 3 (alice, bob, carol): %+v", len(run.Findings), run.Findings)
+	}
+	seenRules := map[string]bool{}
+	for _, f := range run.Findings {
+		seenRules[f.RuleID] = true
+		for _, raw := range []string{sha256Hash, md5Hash, sha1Hash} {
+			if strings.Contains(f.Message+f.Snippet, raw) {
+				t.Errorf("raw hash %q leaked into finding %+v", raw, f)
+			}
+		}
+	}
+	for _, want := range []string{"hashcat-sha256", "hashcat-md5", "hashcat-sha1"} {
+		if !seenRules[want] {
+			t.Errorf("missing expected rule %q in findings: %+v", want, seenRules)
+		}
+	}
 }

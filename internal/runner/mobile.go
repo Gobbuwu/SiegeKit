@@ -66,7 +66,7 @@ func RunMobile(ctx context.Context, ex Executor, selected []*manifest.Manifest, 
 	}
 	defer func() { _ = os.RemoveAll(work) }()
 
-	if !hasRunnableMobile(selected, opt.Unavailable) {
+	if !hasRunnablePlugin(selected, opt.Unavailable) {
 		return runWithoutStaging(ctx, ex, selected, opt)
 	}
 	inputDir, scratchDir, stagedName, err := stageMobileApp(opt.AppPath, work)
@@ -252,7 +252,7 @@ func stageMobileApp(appPath, work string) (inputDir, scratchDir, stagedName stri
 	return inputDir, scratchDir, stagedName, nil
 }
 
-func hasRunnableMobile(selected []*manifest.Manifest, unavailable map[string]report.Unavailable) bool {
+func hasRunnablePlugin(selected []*manifest.Manifest, unavailable map[string]report.Unavailable) bool {
 	for _, m := range selected {
 		if _, ok := unavailable[m.ID]; !ok {
 			return true

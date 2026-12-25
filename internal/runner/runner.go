@@ -26,6 +26,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/fuzz"
 	"github.com/Gobbuwu/SiegeKit/internal/gosec"
 	"github.com/Gobbuwu/SiegeKit/internal/grype"
+	"github.com/Gobbuwu/SiegeKit/internal/hashcat"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 	"github.com/Gobbuwu/SiegeKit/internal/mobsf"
 	"github.com/Gobbuwu/SiegeKit/internal/nuclei"
@@ -821,10 +822,12 @@ func substitute(args []string, cpus int, dataMount string) ([]string, error) {
 
 // reportContext is what a plugin's parser needs to know about the run.
 type reportContext struct {
-	Origin     string // the target's scheme, host and port
-	BasePath   string // the OpenAPI spec's base path, if BaseKnown
-	BaseKnown  bool
-	MobileFile string // base filename of the scanned mobile archive
+	Origin         string // the target's scheme, host and port
+	BasePath       string // the OpenAPI spec's base path, if BaseKnown
+	BaseKnown      bool
+	MobileFile     string // base filename of the scanned mobile archive
+	HashfileTarget string // base filename of the scanned hashfile
+	HashEntries    []hashcat.InputEntry
 }
 
 // readReport reads the tool's report and masks the credentials its
@@ -905,6 +908,10 @@ func parseReport(path string, m *manifest.Manifest, suppressed *int, rc reportCo
 			return nil, reportMeta{}, err
 		}
 		return res.Findings, reportMeta{mobsf: &res}, nil
+	}
+	if m.Output.Parser == "hashcat-json" {
+		fs, err := hashcat.Parse(f, hashcat.ParseOptions{Plugin: m.ID, Family: m.Family, TargetFile: rc.HashfileTarget, Entries: rc.HashEntries})
+		return fs, reportMeta{}, err
 	}
 	if m.Output.Parser == "grype-json" {
 		fs, err := grype.ToFindings(f, grype.Options{Plugin: m.ID, Family: m.Family, MountPath: mount})

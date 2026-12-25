@@ -24,6 +24,25 @@ func TestCommonPasswordsPinned(t *testing.T) {
 	}
 }
 
+func TestWeakPasswordWordlist(t *testing.T) {
+	list := WeakPasswordWordlist()
+	if len(list) <= len(commonPasswords) {
+		t.Fatalf("expected WeakPasswordWordlist (%d) to include SecLists + missing vendor defaults (> %d)", len(list), len(commonPasswords))
+	}
+	s := string(list)
+	for _, want := range []string{"\n123456\n", "\npostgres\n", "\nchangeme\n"} {
+		if !strings.Contains("\n"+s, want) {
+			t.Errorf("wordlist missing %q", strings.TrimSpace(want))
+		}
+	}
+	// Caller mutation must not alter embedded backing data or future calls.
+	orig0 := list[0]
+	list[0] = 'X'
+	if WeakPasswordWordlist()[0] != orig0 {
+		t.Error("mutating returned slice modified backing wordlist")
+	}
+}
+
 type hitWant struct {
 	line int
 	skip string
