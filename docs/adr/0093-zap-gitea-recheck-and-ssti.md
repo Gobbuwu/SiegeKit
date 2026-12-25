@@ -60,6 +60,7 @@ After PR #130 added `zap-gitea` (`zap-active` on Gitea 1.24.6, ADR 0091) and PR 
 - `90035` template-evaluation false positives (including Gitea's `%2522` double-encoding collisions) are refuted locally in 2 requests (`RefutedNoEffect`) while real template evaluations are confirmed in 3 requests against `control(old)`, without exempting any rule or URL. Error-based `90035` polyglots without two-number expressions remain `verdict: tool`.
 - `zap-gitea` keeps strict exact matching on `findings: ["10058 /user/login"]` (`count: 1`, `minRequests: 8221`), blocks any regression of the 8 timing-sensitive heuristics back into `findings`, and enforces `minRefuted: 30` so complete runs continue exercising re-check refutation, while deterministic `refutedFindings` (such as Juice Shop `10104 /assets`) remain strictly required.
 - Temporary Phase A diagnostic hooks and repeat loops are removed from production and workflow files.
+- **Post-M3 hardening (PR `#166`):** Confirmation Run `51829794751` (job `160235724893`) exposed `1` of `244` Gitea `10104` candidates on `/explore/organizations?q` returning `Unclear` (`tool`) while its sibling instances on the same URL were refuted. PR `#166` hardens `CompareGroups` (`dropOnce` preserves repeating-shape numeric jitter, `digitsOverlap` accepts overlapping multi-read numeric ranges per position, and `sameMarkup` normalizes digit widths) and extends `decideMore` escalation (`3 -> 6 -> 12` reads per side, `T37`).
 
 ## Alternatives considered
 

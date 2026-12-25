@@ -217,6 +217,10 @@ func TestCompareGroups(t *testing.T) {
 		// group, "0ms, 0ms" on each of the other. The two equal times are
 		// one value counted twice, still a split only in numbers.
 		{"render times apart", a(200, page("1", "home"), page("1", "home"), page("1", "home")), a(200, page("2", "home"), page("3", "home"), page("3", "home")), DigitsSplit},
+		{"render times one-off values never confirm", a(200, page("1", "home"), page("1", "home"), page("1", "home")), a(200, page("2", "home"), page("3", "home"), page("4", "home")), DigitsSplit},
+		{"gitea two timers one-off values never unclear", a(200, timing("2", "0"), timing("3", "0"), timing("1", "1")), a(200, timing("0", "0"), timing("0", "0"), timing("0", "0")), DigitsSplit},
+		{"gitea two timers overlapping intervals alike", a(200, timing("1", "0"), timing("4", "1"), timing("2", "0")), a(200, timing("3", "1"), timing("2", "1"), timing("3", "0")), Alike},
+		{"render time 1-digit vs 2-digit markup length", a(200, "<p>a: 10</p><p>b: 10</p><p>c: 1</p>", "<p>a: 1</p><p>b: 10</p><p>c: 10</p>", "<p>a: 10</p><p>b: 1</p><p>c: 10</p>"), a(200, "<p>a: 10</p><p>b: 1</p><p>c: 1</p>", "<p>a: 1</p><p>b: 10</p><p>c: 1</p>", "<p>a: 1</p><p>b: 1</p><p>c: 10</p>"), Alike},
 		{"two times, one split", a(200, timing("1", "0")), a(200, timing("0", "0")), DigitsSplit},
 		{"token on every read", a(200, `<input name="t" value="a1">`, `<input name="t" value="b2">`), a(200, `<input name="t" value="c3">`, `<input name="t" value="d4">`), Alike},
 		{"token, one read each", a(200, `<input name="t" value="a1">`), a(200, `<input name="t" value="c3">`), Unlike},

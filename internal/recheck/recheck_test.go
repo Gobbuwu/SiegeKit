@@ -125,7 +125,22 @@ func TestUserAgent(t *testing.T) {
 				return 200, timed("5", "home"), nil
 			}
 			return 200, timed("0", "home"), nil
-		}, "kept", 12},
+		}, "kept", 24},
+		// A render time split across 6+6 sends is resolved by 12+12 sends.
+		{"render time split across 6+6, resolved by 12+12", func(n int, s sent) (int, string, http.Header) {
+			ms := "0"
+			if isTool(s) && n <= 12 || !isTool(s) && n > 12 {
+				ms = "1"
+			}
+			return 200, timed(ms, "home"), nil
+		}, "refuted", 24},
+		// Gitea /explore/organizations two-timer jitter (Page + Template) with
+		// one-off ms values on each side must refute rather than turn Unclear.
+		{"gitea explore organizations two-timer jitter", func(n int, _ sent) (int, string, http.Header) {
+			pairs := [][2]string{{"2", "0"}, {"0", "0"}, {"3", "0"}, {"0", "0"}, {"1", "1"}, {"0", "0"}, {"1", "0"}, {"1", "0"}}
+			p := pairs[(n-1)%len(pairs)]
+			return 200, "<p>Orgs</p><footer>Page: <strong>" + p[0] + "ms</strong> Template: <strong>" + p[1] + "ms</strong></footer>", nil
+		}, "refuted", 12},
 		// A token in a form field: each read shows its own, so it tells
 		// the groups apart no more than it tells reads apart (Gitea's
 		// login page with no cookie).
