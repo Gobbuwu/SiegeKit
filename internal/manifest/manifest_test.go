@@ -143,6 +143,13 @@ func TestRejections(t *testing.T) {
 			m["output"].(map[string]any)["format"] = "json"
 			m["output"].(map[string]any)["parser"] = "mobsf-json"
 		},
+		"hashcat parser on sarif": func(m map[string]any) { m["output"].(map[string]any)["parser"] = "hashcat-json" },
+		"hashcat parser on repo": func(m map[string]any) {
+			m["family"] = "credential-audit"
+			m["mode"] = "offline"
+			m["output"].(map[string]any)["format"] = "json"
+			m["output"].(map[string]any)["parser"] = "hashcat-json"
+		},
 		"wordlist placeholder without wordlist": func(m map[string]any) {
 			m["run"].(map[string]any)["args"] = []string{"-w", "{wordlist}"}
 		},

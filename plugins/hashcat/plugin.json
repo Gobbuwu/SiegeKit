@@ -1,0 +1,69 @@
+{
+  "schemaVersion": 1,
+  "id": "hashcat",
+  "name": "Hashcat",
+  "version": "1.0.0",
+  "description": "Offline CPU dictionary audit of password hash files using hashcat + PoCL inside a networkless container.",
+  "family": "credential-audit",
+  "mode": "offline",
+  "destructive": false,
+  "targets": [
+    "hashfile"
+  ],
+  "tool": {
+    "name": "hashcat",
+    "version": "8.1.0",
+    "license": "MIT",
+    "homepage": "https://hashcat.net/hashcat/",
+    "artifacts": [
+      {
+        "platform": "any",
+        "kind": "oci-image",
+        "ref": "docker.io/library/python@sha256:e32be0e55814a08977501ca863271d9bd02443710db8f2afaf8372e2c4508530",
+        "sha256": "e32be0e55814a08977501ca863271d9bd02443710db8f2afaf8372e2c4508530"
+      },
+      {
+        "platform": "linux/amd64",
+        "kind": "archive",
+        "ref": "https://github.com/Gobbuwu/SiegeKit/releases/download/tools-hashcat-2026-12-25/hashcat-8.1.0-bundle-linux-amd64.tar.gz",
+        "sha256": "299bcccd6a9b576eac1d7b3fa7bdd2ee36087f9fbe3e64c33979fa465c7f58c7",
+        "size": 107708426,
+        "mount": "/siegekit/files/hashcat"
+      },
+      {
+        "platform": "linux/arm64",
+        "kind": "archive",
+        "ref": "https://github.com/Gobbuwu/SiegeKit/releases/download/tools-hashcat-2026-12-25/hashcat-8.1.0-bundle-linux-arm64.tar.gz",
+        "sha256": "555029fadeb5758517aac19096a03a88a751806527b0f393397597cecfe02e7c",
+        "size": 104249254,
+        "mount": "/siegekit/files/hashcat"
+      }
+    ]
+  },
+  "resources": {
+    "cpus": 2,
+    "memoryMiB": 2048,
+    "gpu": "none",
+    "timeoutSeconds": 600,
+    "maxTimeoutSeconds": 3600
+  },
+  "network": "none",
+  "run": {
+    "env": {
+      "OPENCL_VENDOR_PATH": "/siegekit/files/hashcat/etc/OpenCL/vendors",
+      "POCL_CACHE_DIR": "/siegekit/scratch/pocl-cache",
+      "PYTHONDONTWRITEBYTECODE": "1",
+      "PYTHONNOUSERSITE": "1"
+    },
+    "args": [
+      "/siegekit/scratch/drive_hashcat.py",
+      "/siegekit/input",
+      "{outdir}/hashcat.json"
+    ]
+  },
+  "output": {
+    "format": "json",
+    "parser": "hashcat-json",
+    "file": "hashcat.json"
+  }
+}

@@ -18,7 +18,7 @@ func TestBuiltin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"atheris", "bandit", "cargo-fuzz", "checkov", "ffuf", "gitleaks", "gitleaks-history", "go-fuzz", "gosec", "grype", "mobsf", "nuclei", "nuclei-default-login", "nuclei-intrusive", "opengrep", "opengrep-community", "osv-scanner", "schemathesis", "syft", "trivy", "zap", "zap-active"}
+	want := []string{"atheris", "bandit", "cargo-fuzz", "checkov", "ffuf", "gitleaks", "gitleaks-history", "go-fuzz", "gosec", "grype", "hashcat", "mobsf", "nuclei", "nuclei-default-login", "nuclei-intrusive", "opengrep", "opengrep-community", "osv-scanner", "schemathesis", "syft", "trivy", "zap", "zap-active"}
 	if len(ms) != len(want) {
 		t.Fatalf("got %d plugins, want %v", len(ms), want)
 	}
@@ -113,6 +113,13 @@ func TestBuiltin(t *testing.T) {
 				t.Errorf("%s: no rules for active tool %s", m.ID, m.Tool.Name)
 			}
 		case "offline":
+			if m.Family == "credential-audit" {
+				if *m.Destructive || m.Network != "none" || m.OptIn || !slices.Equal(m.Targets, []string{"hashfile"}) {
+					t.Errorf("%s: offline credential-audit built-in must be non-destructive, network none, non-opt-in, hashfile target", m.ID)
+				}
+				checkHashcat(t, m)
+				break
+			}
 			if *m.Destructive || m.Network != "none" || !m.OptIn || m.Family != "fuzz" || !slices.Equal(m.Targets, []string{"repo"}) {
 				t.Errorf("%s: offline fuzz built-ins must be opt-in, non-destructive, network none, repo target", m.ID)
 			}
@@ -645,6 +652,16 @@ func checkMobSF(t *testing.T, m *manifest.Manifest) {
 		t.Errorf("%s: output = %+v, want json/mobsf-json/mobsf.json", m.ID, m.Output)
 	}
 	if m.Resources.MemoryMiB < 2048 || m.Run.Env["PYTHONNOUSERSITE"] != "1" {
+		t.Errorf("%s: resources=%+v env=%+v", m.ID, m.Resources, m.Run.Env)
+	}
+}
+
+func checkHashcat(t *testing.T, m *manifest.Manifest) {
+	t.Helper()
+	if m.Output.Format != "json" || m.Output.Parser != "hashcat-json" || m.Output.File != "hashcat.json" {
+		t.Errorf("%s: output = %+v, want json/hashcat-json/hashcat.json", m.ID, m.Output)
+	}
+	if m.Resources.MemoryMiB < 2048 || m.Run.Env["OPENCL_VENDOR_PATH"] == "" || m.Run.Env["POCL_CACHE_DIR"] == "" || m.Run.Env["PYTHONNOUSERSITE"] != "1" {
 		t.Errorf("%s: resources=%+v env=%+v", m.ID, m.Resources, m.Run.Env)
 	}
 }

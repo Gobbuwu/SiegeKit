@@ -19,6 +19,7 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/checks"
 	"github.com/Gobbuwu/SiegeKit/internal/deps"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/hashcat"
 	"github.com/Gobbuwu/SiegeKit/internal/login"
 	"github.com/Gobbuwu/SiegeKit/internal/manifest"
 	"github.com/Gobbuwu/SiegeKit/internal/ratelimit"
@@ -64,6 +65,7 @@ var scanUsage = strings.Replace(scanUsageText, "{{profile}}", profileHelp(), 1)
 const scanUsageText = `Usage: siegekit scan [flags] DIR
        siegekit scan [flags] image REF_OR_TAR
        siegekit scan [flags] APP.(apk|aab|ipa)
+       siegekit scan [flags] hashfile FILE
        siegekit scan [--deployed] [--authorized-host HOST] URL
 
 Scans a source directory with the passive checks (no network, nothing is
@@ -77,6 +79,12 @@ With "APP.(apk|aab|ipa)", scans an Android .apk/.aab or iOS .ipa archive offline
 with mobsf (manifest, Info.plist, permissions, certificates, mobile code and
 binary hardening checks; nothing from the archive is executed). FairPlay-
 encrypted App Store .ipa files are refused.
+
+With "hashfile FILE", audits a password hash file offline on the CPU with
+hashcat (hashcat + PoCL) against SiegeKit's bundled common-password list
+(--outfile-format=1; no plaintext password leaves the container). Use
+--hash-mode N to select a specific hashcat mode such as 1000 (NTLM) instead of
+auto-detection.
 
 A URL target is checked against the target rules (ADR 0005) first: this
 machine is allowed, a private network address needs you to type its host
@@ -134,6 +142,11 @@ Flags:
   --fuzz-time DURATION
                     how long to fuzz each target (1s to 24h, default 30s;
                     directory scans only)
+  --hash-mode N     explicit hashcat hash mode for "hashfile FILE" scans
+                    (default auto-detect; e.g. 0 MD5, 100 SHA-1, 500 md5crypt,
+                    1000 NTLM, 1400 SHA-256, 1600 apr1, 1700 SHA-512,
+                    1800 sha512crypt, 3200 bcrypt, 7400 sha256crypt,
+                    10900 PBKDF2-HMAC-SHA256)
   --no-install      install nothing; tests that need a missing dependency
                     are skipped. The install question also offers the
                     target's Go modules for gosec, downloaded from
@@ -318,6 +331,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	acceptCommons := fl.Bool("accept-commons-clause", false, "")
 	fuzzFlag := fl.Bool("fuzz", false, "")
 	fuzzTime := fl.Duration("fuzz-time", 30*time.Second, "")
+	hashMode := fl.Int("hash-mode", 0, "")
 	noInstall := fl.Bool("no-install", false, "")
 	requireAll := fl.Bool("require-all", false, "")
 	requireComplete := fl.Bool("require-complete", false, "")
@@ -370,7 +384,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		pos = append(pos, fl.Arg(0))
 		args = fl.Args()[1:]
 	}
-	if len(pos) == 0 || len(pos) > 2 || (len(pos) == 2 && pos[0] != "image") {
+	if len(pos) == 0 || len(pos) > 2 || (len(pos) == 2 && pos[0] != "image" && pos[0] != "hashfile") {
 		fmt.Fprint(stderr, scanUsage)
 		return exitUsage
 	}
@@ -382,12 +396,17 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "siegekit scan: --profile must be one of %s\n", strings.Join(runner.Profiles, ", "))
 		return exitUsage
 	}
-	attemptsSet, requestsSet, fuzzTimeSet := false, false, false
+	attemptsSet, requestsSet, fuzzTimeSet, hashModeSet := false, false, false, false
 	fl.Visit(func(f *flag.Flag) {
 		attemptsSet = attemptsSet || f.Name == "login-attempts"
 		requestsSet = requestsSet || f.Name == "rate-limit-requests"
 		fuzzTimeSet = fuzzTimeSet || f.Name == "fuzz-time"
+		hashModeSet = hashModeSet || f.Name == "hash-mode"
 	})
+	if hashModeSet && !(len(pos) == 2 && pos[0] == "hashfile") {
+		fmt.Fprint(stderr, "siegekit scan: --hash-mode only applies to hashfile scans\n")
+		return exitUsage
+	}
 	if fuzzTimeSet && (*fuzzTime < time.Second || *fuzzTime > 24*time.Hour) {
 		fmt.Fprint(stderr, "siegekit scan: --fuzz-time must be between 1s and 24h\n")
 		return exitUsage
@@ -489,6 +508,52 @@ func scan(args []string, stdout, stderr io.Writer) int {
 			reportDir: *reportDir, noSave: *noSave, doUpdate: *doUpdate,
 			yes: *yes, noInstall: *noInstall, requireAll: *requireAll, requireComplete: *requireComplete,
 			egress: egress,
+		}, stdout, stderr)
+	}
+	if len(pos) == 1 && pos[0] == "hashfile" {
+		st, statErr := os.Stat(pos[0])
+		if statErr != nil || !st.IsDir() {
+			fmt.Fprint(stderr, "siegekit scan: missing hashfile path (usage: siegekit scan [flags] hashfile FILE)\n")
+			return exitUsage
+		}
+	}
+	if len(pos) == 2 && pos[0] == "hashfile" {
+		egress, err := egressFrom(*caFile, *proxy)
+		if err != nil {
+			fmt.Fprintf(stderr, "siegekit scan: %v\n", err)
+			return exitUsage
+		}
+		if *deployed || *authorizedHost != "" || *openAPI != "" || lf.url != "" || lf.page != "" || attemptsSet || *har != "" || *replayWrites || *zapBrowser || rl.url != "" || anyPage || *mailCatcher != "" || *setupPath != "" || *graphQLURL != "" || *wsURL != "" || *backendURL != "" || *storageURL != "" || *source != "" {
+			fmt.Fprint(stderr, "siegekit scan: --deployed, --authorized-host, --openapi, --har, --replay-writes, --zap-browser, --graphql-url, --ws-url, --backend-url, --storage-url, --source, --setup-path, --mail-catcher, the --login flags, the --rate-limit flags and the --reset, --signup and --code flags only apply to URL targets\n")
+			return exitUsage
+		}
+		if *fuzzFlag || fuzzTimeSet {
+			fmt.Fprint(stderr, "siegekit scan: --fuzz and --fuzz-time only apply to directory scans\n")
+			return exitUsage
+		}
+		if *doUpdate {
+			fmt.Fprint(stderr, "siegekit scan: --update only applies to directory and container image scans\n")
+			return exitUsage
+		}
+		if *acceptCommons {
+			fmt.Fprint(stderr, "siegekit scan: --accept-commons-clause only applies to directory scans\n")
+			return exitUsage
+		}
+		if *caFile != "" || *proxy != "" {
+			fmt.Fprint(stderr, "siegekit scan: --ca-file and --proxy only apply to directory scans and siegekit update\n")
+			return exitUsage
+		}
+		if hashModeSet {
+			if _, ok := hashcat.SupportedMode(*hashMode); !ok {
+				fmt.Fprintf(stderr, "siegekit scan: unsupported --hash-mode %d\n", *hashMode)
+				return exitUsage
+			}
+		}
+		return scanHashfile(pos[1], hashfileScan{
+			only: splitList(*only), skip: splitList(*skip), threshold: threshold,
+			reportDir: *reportDir, noSave: *noSave,
+			yes: *yes, noInstall: *noInstall, requireAll: *requireAll, requireComplete: *requireComplete,
+			hashMode: *hashMode, explicitMode: hashModeSet, egress: egress,
 		}, stdout, stderr)
 	}
 	if sc := otherScheme(pos[0]); sc != "" {

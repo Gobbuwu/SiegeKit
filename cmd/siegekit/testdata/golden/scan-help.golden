@@ -3,6 +3,7 @@ exit: 0
 Usage: siegekit scan [flags] DIR
        siegekit scan [flags] image REF_OR_TAR
        siegekit scan [flags] APP.(apk|aab|ipa)
+       siegekit scan [flags] hashfile FILE
        siegekit scan [--deployed] [--authorized-host HOST] URL
 
 Scans a source directory with the passive checks (no network, nothing is
@@ -16,6 +17,12 @@ With "APP.(apk|aab|ipa)", scans an Android .apk/.aab or iOS .ipa archive offline
 with mobsf (manifest, Info.plist, permissions, certificates, mobile code and
 binary hardening checks; nothing from the archive is executed). FairPlay-
 encrypted App Store .ipa files are refused.
+
+With "hashfile FILE", audits a password hash file offline on the CPU with
+hashcat (hashcat + PoCL) against SiegeKit's bundled common-password list
+(--outfile-format=1; no plaintext password leaves the container). Use
+--hash-mode N to select a specific hashcat mode such as 1000 (NTLM) instead of
+auto-detection.
 
 A URL target is checked against the target rules (ADR 0005) first: this
 machine is allowed, a private network address needs you to type its host
@@ -77,6 +84,11 @@ Flags:
   --fuzz-time DURATION
                     how long to fuzz each target (1s to 24h, default 30s;
                     directory scans only)
+  --hash-mode N     explicit hashcat hash mode for "hashfile FILE" scans
+                    (default auto-detect; e.g. 0 MD5, 100 SHA-1, 500 md5crypt,
+                    1000 NTLM, 1400 SHA-256, 1600 apr1, 1700 SHA-512,
+                    1800 sha512crypt, 3200 bcrypt, 7400 sha256crypt,
+                    10900 PBKDF2-HMAC-SHA256)
   --no-install      install nothing; tests that need a missing dependency
                     are skipped. The install question also offers the
                     target's Go modules for gosec, downloaded from
