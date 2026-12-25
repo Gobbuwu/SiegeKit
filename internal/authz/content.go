@@ -2,6 +2,7 @@ package authz
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -915,8 +916,12 @@ func CompareGroups(xs, ys []Answer) Likeness {
 			// A read of each group showed the same: nothing here tells
 			// the groups apart.
 		case overlap(slotValues(sxs, k, noDigits), slotValues(sys, k, noDigits)):
-			// They differ only in numbers, such as render times that
-			// fell apart on these reads, or a count.
+			// When multi-read numeric ranges overlap across all positions
+			// (e.g. Gitea's two HTML render timers), differing numbers are
+			// intra-group noise; otherwise treat as a split to confirm with more reads.
+			if len(xs) > 1 && len(ys) > 1 && digitsOverlap(sxs, sys, k) {
+				break
+			}
 			res = max(res, DigitsSplit)
 		case len(vx) == 1 && len(vy) == 1:
 			return Unlike
@@ -932,14 +937,21 @@ func CompareGroups(xs, ys []Answer) Likeness {
 
 // sameMarkup checks what the slots do not read, markup: when each group's
 // answers are the same to the byte, the two groups' must be too;
-// otherwise their lengths must overlap, as markup that differs mostly
-// changes them.
+// otherwise their raw byte-length ranges must overlap (preserving constant-length
+// random JSON challenges or tokens with varying digit runs), falling back to
+// digit-normalized length overlap when raw lengths only miss by timing digit widths
+// (such as 9ms vs 10ms).
 func sameMarkup(xs, ys []Answer) bool {
 	if sameBytes(xs) && sameBytes(ys) {
 		return bytes.Equal(xs[0].Body, ys[0].Body)
 	}
 	lx, hx := lengthRange(xs)
 	ly, hy := lengthRange(ys)
+	if hx >= ly && hy >= lx {
+		return true
+	}
+	lx, hx = markupLengthRange(xs)
+	ly, hy = markupLengthRange(ys)
 	return hx >= ly && hy >= lx
 }
 
@@ -953,9 +965,21 @@ func sameBytes(as []Answer) bool {
 }
 
 func lengthRange(as []Answer) (lo, hi int) {
-	lo = len(as[0].Body)
-	for _, a := range as {
+	lo, hi = len(as[0].Body), len(as[0].Body)
+	for _, a := range as[1:] {
 		lo, hi = min(lo, len(a.Body)), max(hi, len(a.Body))
+	}
+	return lo, hi
+}
+
+var zeroByte = []byte("0")
+
+func markupLengthRange(as []Answer) (lo, hi int) {
+	n0 := len(reDigits.ReplaceAll(as[0].Body, zeroByte))
+	lo, hi = n0, n0
+	for _, a := range as[1:] {
+		n := len(reDigits.ReplaceAll(a.Body, zeroByte))
+		lo, hi = min(lo, n), max(hi, n)
 	}
 	return lo, hi
 }
@@ -1004,7 +1028,10 @@ func slotValues(reads []map[string]map[string]int, k string, norm func(string) s
 // dropOnce leaves out of reads every value only one read shows, such as a
 // per-request token: it varies within a group as much as between them,
 // as access-control leaves out the values that differ between A's two
-// reads (ADR 0074 item 11). A value every read of one group shows stays.
+// reads (ADR 0074 item 11). Values whose digit-stripped shape has another
+// repeating value in the same slot (such as timing variants like "2ms"
+// alongside repeated "0ms") are kept so numeric jitter is not turned into
+// a missing slot or a bogus stable difference.
 func dropOnce(reads []map[string]map[string]int) {
 	seen := map[[2]string]int{}
 	for _, s := range reads {
@@ -1014,10 +1041,15 @@ func dropOnce(reads []map[string]map[string]int) {
 			}
 		}
 	}
+	maxShape := map[[2]string]int{}
+	for kv, n := range seen {
+		sk := [2]string{kv[0], noDigits(kv[1])}
+		maxShape[sk] = max(maxShape[sk], n)
+	}
 	for _, s := range reads {
 		for k, vs := range s {
 			for v := range vs {
-				if seen[[2]string{k, v}] == 1 {
+				if seen[[2]string{k, v}] == 1 && maxShape[[2]string{k, noDigits(v)}] == 1 {
 					delete(vs, v)
 				}
 			}
@@ -1032,3 +1064,109 @@ func overlap(x, y []string) bool {
 // noDigits writes every number in v as 0, so values that differ only in
 // their numbers, such as two render times, are one (ADR 0091).
 func noDigits(v string) string { return reDigits.ReplaceAllString(v, "0") }
+
+func cmpNum(a, b string) int {
+	a = strings.TrimLeft(a, "0")
+	b = strings.TrimLeft(b, "0")
+	if c := cmp.Compare(len(a), len(b)); c != 0 {
+		return c
+	}
+	return cmp.Compare(a, b)
+}
+
+func cmpNums(a, b []string) int {
+	for i := 0; i < len(a) && i < len(b); i++ {
+		if c := cmpNum(a[i], b[i]); c != 0 {
+			return c
+		}
+	}
+	return cmp.Compare(len(a), len(b))
+}
+
+func readShapeNums(s map[string]map[string]int, k string) (string, map[string][][]string) {
+	n := map[string]int{}
+	byShape := map[string][][]string{}
+	for v, c := range s[k] {
+		sh := noDigits(v)
+		n[sh] += c
+		nums := reDigits.FindAllString(v, -1)
+		for range c {
+			byShape[sh] = append(byShape[sh], nums)
+		}
+	}
+	var vs []string
+	for sh, c := range n {
+		vs = append(vs, fmt.Sprintf("%q*%d", sh, c))
+	}
+	slices.Sort(vs)
+	for sh := range byShape {
+		slices.SortFunc(byShape[sh], cmpNums)
+	}
+	return strings.Join(vs, " "), byShape
+}
+
+func digitsOverlap(sxs, sys []map[string]map[string]int, k string) bool {
+	gx := map[string][]map[string][][]string{}
+	for _, s := range sxs {
+		sig, bm := readShapeNums(s, k)
+		gx[sig] = append(gx[sig], bm)
+	}
+	gy := map[string][]map[string][][]string{}
+	for _, s := range sys {
+		sig, bm := readShapeNums(s, k)
+		gy[sig] = append(gy[sig], bm)
+	}
+	for sig, bx := range gx {
+		by := gy[sig]
+		if len(bx) < 2 || len(by) < 2 {
+			continue
+		}
+		if shapesOverlap(bx, by) {
+			return true
+		}
+	}
+	return false
+}
+
+func shapesOverlap(bx, by []map[string][][]string) bool {
+	for sh, list0 := range bx[0] {
+		for i, nums0 := range list0 {
+			for j, v0 := range nums0 {
+				loX, hiX := v0, v0
+				for _, r := range bx[1:] {
+					if i >= len(r[sh]) || j >= len(r[sh][i]) || len(r[sh][i]) != len(nums0) {
+						return false
+					}
+					v := r[sh][i][j]
+					if cmpNum(v, loX) < 0 {
+						loX = v
+					}
+					if cmpNum(v, hiX) > 0 {
+						hiX = v
+					}
+				}
+				loY, hiY := "", ""
+				for yi, r := range by {
+					if i >= len(r[sh]) || j >= len(r[sh][i]) || len(r[sh][i]) != len(nums0) {
+						return false
+					}
+					v := r[sh][i][j]
+					if yi == 0 {
+						loY, hiY = v, v
+						continue
+					}
+					if cmpNum(v, loY) < 0 {
+						loY = v
+					}
+					if cmpNum(v, hiY) > 0 {
+						hiY = v
+					}
+				}
+				if cmpNum(hiX, loY) < 0 || cmpNum(hiY, loX) < 0 {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}

@@ -41,10 +41,10 @@ jobs:
           - { os: macos-latest }
     runs-on: ${{ matrix.os }}
     # Above the worst case of the steps' own limits (go test -timeout 30m,
-    # 18 minutes of fuzzing, the self-scan), so a hung test is ended by
+    # ~15m per sharded fuzz leg, the self-scan), so a hung test is ended by
     # Go with its goroutine dump, not by GitHub without one (full project
     # check F13).
-    timeout-minutes: 60
+    timeout-minutes: 75
     env:
       # Every step that runs containers uses this engine (ADR 0039).
       SIEGEKIT_ENGINE: ${{ matrix.engine }}
@@ -90,8 +90,8 @@ jobs:
             jq -e --arg g "go$GO_VERSION" '.environment.go == $g' "$f"
             jq -e --arg a "$EXPECT_ARCH" '.environment.os == "linux" and .environment.arch == $a' "$f"
           done
-      - name: Fuzz parsers
-        # Once: the parsers are plain Go, with no code per architecture.
+      - name: Fuzz parsers (1/2)
+        # Sharded evenly across the two amd64 legs: plain Go parsers with no code per arch.
         if: matrix.engine == 'podman' && matrix.arch == 'amd64'
         run: |
           go test -run='^$' -fuzz='^FuzzParse$' -fuzztime=60s ./internal/manifest
@@ -121,6 +121,9 @@ jobs:
           go test -run='^$' -fuzz='^FuzzWeakHits$' -fuzztime=30s ./internal/checks
           go test -run='^$' -fuzz='^FuzzParseIndex$' -fuzztime=30s ./internal/checks
           go test -run='^$' -fuzz='^FuzzParse$' -fuzztime=60s ./internal/target
+      - name: Fuzz parsers (2/2)
+        if: matrix.engine == 'docker' && matrix.arch == 'amd64'
+        run: |
           go test -run='^$' -fuzz='^FuzzOnOrigin$' -fuzztime=30s ./internal/target
           go test -run='^$' -fuzz='^FuzzParseHAR$' -fuzztime=30s ./internal/authz
           go test -run='^$' -fuzz='^FuzzParseWrites$' -fuzztime=30s ./internal/authz

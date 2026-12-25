@@ -191,8 +191,8 @@ func (r *run) send(ctx context.Context, rp *findings.Replay, agent, path string,
 	return answer{a: authz.Answer{Status: a.Status, Body: a.Body}, header: a.Header, o: o}, "", true
 }
 
-// reads is how many times each side of a re-check is sent; a split only
-// in numbers sends as many again (ADR 0091).
+// reads is how many times each side of a re-check is sent initially; a
+// split only in numbers escalates up to 4*reads (ADR 0091).
 const reads = 3
 
 // decide compares two groups of answers (authz.CompareGroups), plus what
@@ -222,23 +222,19 @@ func decide(xs, ys []answer) authz.Likeness {
 
 // decideMore decides with more of each group when the first reads split
 // only in numbers: get(n) returns the first n of each, sending what is
-// missing. A split that holds is not decided.
+// missing. It escalates from reads (3) to 2*reads (6) and finally 4*reads
+// (12); a split that still holds is not decided.
 func decideMore(get func(n int) ([]answer, []answer, string, bool)) (authz.Likeness, string) {
-	xs, ys, why, ok := get(reads)
-	if !ok {
-		return authz.Unclear, why
+	for _, n := range []int{reads, 2 * reads, 4 * reads} {
+		xs, ys, why, ok := get(n)
+		if !ok {
+			return authz.Unclear, why
+		}
+		if l := decide(xs, ys); l != authz.DigitsSplit {
+			return l, ""
+		}
 	}
-	l := decide(xs, ys)
-	if l != authz.DigitsSplit {
-		return l, ""
-	}
-	if xs, ys, why, ok = get(2 * reads); !ok {
-		return authz.Unclear, why
-	}
-	if l = decide(xs, ys); l == authz.DigitsSplit {
-		return authz.Unclear, ""
-	}
-	return l, ""
+	return authz.Unclear, ""
 }
 
 func locations(as []answer) []string {

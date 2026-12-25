@@ -406,6 +406,72 @@ func TestWorkflowSupplyChain(t *testing.T) {
 			t.Errorf("gosec-cosign.pub SPKI SHA-256 hint = %q, want %q", got, wantHint)
 		}
 	})
+
+	t.Run("ci.yml fuzz sharding and timeout contract", func(t *testing.T) {
+		ci := docs["ci.yml"]
+		testJob := mapVal(mapVal(ci, "jobs"), "test")
+		if testJob == nil {
+			t.Fatal("ci.yml: missing jobs.test")
+		}
+		timeoutNode := mapVal(testJob, "timeout-minutes")
+		if timeoutNode == nil || timeoutNode.Kind != yaml.ScalarNode {
+			t.Fatal("ci.yml: jobs.test missing timeout-minutes")
+		}
+		var timeoutMin int
+		if err := timeoutNode.Decode(&timeoutMin); err != nil || timeoutMin < 75 {
+			t.Fatalf("ci.yml: jobs.test.timeout-minutes = %q (err=%v), want integer >= 75", timeoutNode.Value, err)
+		}
+
+		steps := mapVal(testJob, "steps")
+		if steps == nil {
+			t.Fatal("ci.yml: jobs.test missing steps")
+		}
+		wantIf := map[string]string{
+			"Fuzz parsers (1/2)": "matrix.engine == 'podman' && matrix.arch == 'amd64'",
+			"Fuzz parsers (2/2)": "matrix.engine == 'docker' && matrix.arch == 'amd64'",
+		}
+		reFuzzCmd := regexp.MustCompile(`(?m)^\s*go\s+test\s+.*-fuzz=([^\s]+)\s+.*\s+(\./[^\s]+)\s*$`)
+		shardCounts := map[string]int{}
+		seenPairs := map[string]string{}
+		for _, step := range steps.Content {
+			name := scalarVal(mapVal(step, "name"))
+			expectedIf, isShard := wantIf[name]
+			if !isShard {
+				if name == "Fuzz parsers" {
+					t.Errorf("ci.yml: unsharded %q step still present; expected sharded Fuzz parsers (1/2) and (2/2)", name)
+				}
+				continue
+			}
+			if gotIf := scalarVal(mapVal(step, "if")); gotIf != expectedIf {
+				t.Errorf("ci.yml: step %q if = %q, want %q", name, gotIf, expectedIf)
+			}
+			runScript := scalarVal(mapVal(step, "run"))
+			matches := reFuzzCmd.FindAllStringSubmatch(runScript, -1)
+			shardCounts[name] = len(matches)
+			if len(matches) == 0 {
+				t.Errorf("ci.yml: step %q contains zero fuzz commands", name)
+			}
+			for _, m := range matches {
+				key := m[1] + " " + m[2]
+				if prev, dup := seenPairs[key]; dup {
+					t.Errorf("ci.yml: duplicate fuzz target %s in %s and %s", key, prev, name)
+				}
+				seenPairs[key] = name
+			}
+		}
+		for name := range wantIf {
+			if _, ok := shardCounts[name]; !ok {
+				t.Errorf("ci.yml: missing fuzz step %q", name)
+			}
+		}
+		c1, c2 := shardCounts["Fuzz parsers (1/2)"], shardCounts["Fuzz parsers (2/2)"]
+		if diff := c1 - c2; diff < -1 || diff > 1 {
+			t.Errorf("ci.yml: fuzz shard sizes unbalanced (%d vs %d, diff must be <= 1)", c1, c2)
+		}
+		if len(seenPairs) < 55 {
+			t.Errorf("ci.yml: total sharded fuzz targets = %d, want >= 55", len(seenPairs))
+		}
+	})
 }
 
 func checkWorkflowNode(t *testing.T, m *yaml.Node) {
