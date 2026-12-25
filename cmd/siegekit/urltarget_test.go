@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Gobbuwu/SiegeKit/internal/aiendpoint"
 	"github.com/Gobbuwu/SiegeKit/internal/audit"
 	"github.com/Gobbuwu/SiegeKit/internal/authz"
 	"github.com/Gobbuwu/SiegeKit/internal/deps"
@@ -505,7 +506,8 @@ func TestScanURLRunsActivePlugins(t *testing.T) {
 		t.Fatal(err)
 	}
 	var r report.Run
-	if err := json.Unmarshal(b, &r); err != nil || r.Target != "http://localhost:3000/app" || len(r.Findings) != 2 || r.Plugins[15].Requests() != 4758 ||
+	if err := json.Unmarshal(b, &r); err != nil || r.Target != "http://localhost:3000/app" || len(r.Findings) != 2 || r.Plugins[16].Requests() != 4758 ||
+		r.Plugins[15].ID != "ai-endpoint" || r.Plugins[15].Status() != report.Skipped || r.Plugins[15].Cause() != report.CauseNoInput ||
 		r.Plugins[13].ID != "graphql" || r.Plugins[13].Status() != report.Skipped || r.Plugins[13].Cause() != report.CauseNoInput ||
 		r.Plugins[14].ID != "websocket" || r.Plugins[14].Status() != report.Skipped || r.Plugins[14].Cause() != report.CauseNoInput ||
 		r.Plugins[11].ID != "access-control" || r.Plugins[11].Status() != report.Skipped ||
@@ -594,12 +596,12 @@ func TestScanURLDestructiveNeedsConfirmation(t *testing.T) {
 			if tc.runs == 3 { // the four destructive plugins were skipped
 				b, err := os.ReadFile(filepath.Join("siegekit-report", "report.json"))
 				var r report.Run
-				if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 22 {
+				if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 23 {
 					t.Fatalf("report %+v %v", r.Plugins, err)
 				}
 				for _, p := range r.Plugins {
 					destructive := slices.Contains([]string{"nuclei-default-login", "nuclei-intrusive", "schemathesis", "zap-active"}, p.ID)
-					if destructive && (p.Status() != report.Skipped || p.Reason() == "") || !destructive && !slices.Contains([]string{"login-throttle", "login-spray", "rate-limit", "reset-limit", "signup-limit", "code-limit"}, p.ID) && p.ID != "access-control" && p.ID != "access-control-write" && p.ID != "backend-live" && p.ID != "storage-write" && p.ID != "graphql" && p.ID != "websocket" && p.Status() != report.Ran {
+					if destructive && (p.Status() != report.Skipped || p.Reason() == "") || !destructive && !slices.Contains([]string{"login-throttle", "login-spray", "rate-limit", "reset-limit", "signup-limit", "code-limit"}, p.ID) && p.ID != "access-control" && p.ID != "access-control-write" && p.ID != "backend-live" && p.ID != "storage-write" && p.ID != "graphql" && p.ID != "websocket" && p.ID != "ai-endpoint" && p.Status() != report.Ran {
 						t.Errorf("plugin %+v", p)
 					}
 				}
@@ -800,7 +802,7 @@ func TestScanURLProfile(t *testing.T) {
 	}
 	b, err := os.ReadFile(filepath.Join("siegekit-report", "report.json"))
 	var r report.Run
-	if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 22 {
+	if err != nil || json.Unmarshal(b, &r) != nil || len(r.Plugins) != 23 {
 		t.Fatalf("report %+v %v", r.Plugins, err)
 	}
 	for _, p := range r.Plugins {
@@ -1539,5 +1541,81 @@ func TestScanURLWebSocket(t *testing.T) {
 	errb.Reset()
 	if code := run([]string{"scan", "--no-save", "--only", "websocket", "--har", offOriginHAR, "http://localhost:3000/"}, &out, &errb); code != exitInvalid || !strings.Contains(errb.String(), "has no request to http://localhost:3000 other than static files") {
 		t.Errorf("off-origin ws-only HAR: exit %d\n%s%s", code, out.String(), errb.String())
+	}
+}
+
+func TestScanURLAIEndpoint(t *testing.T) {
+	oldRes := resolver
+	resolver = fakeResolver{"localhost": "127.0.0.1"}
+	t.Cleanup(func() { resolver = oldRes })
+
+	var out, errb bytes.Buffer
+	if code := run([]string{"scan", "--ai-url", "/api/ai/chat", t.TempDir()}, &out, &errb); code != exitUsage || !strings.Contains(errb.String(), "--ai-url") || !strings.Contains(errb.String(), "only apply to URL targets") {
+		t.Errorf("dir with --ai-url: exit %d\n%s%s", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"scan", "--ai-url", "/api/ai/chat", "http://localhost:3000/"}, &out, &errb); code != exitInvalid || !strings.Contains(errb.String(), "--ai-body") {
+		t.Errorf("--ai-url without --ai-body: exit %d\n%s%s", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"scan", "--ai-url", "https://evil.example/ai", "--ai-body", `{"message":"{prompt}"}`, "http://localhost:3000/"}, &out, &errb); code != exitInvalid || !strings.Contains(errb.String(), "--ai-url") {
+		t.Errorf("cross-origin --ai-url: exit %d\n%s%s", code, out.String(), errb.String())
+	}
+
+	useActive(t)
+	useData(t)
+	oldAI := aiCheck
+	t.Cleanup(func() { aiCheck = oldAI })
+	called := false
+	aiCheck = func(_ context.Context, sess *egress.Session, ep *aiendpoint.Endpoint, _ aiendpoint.Options) (aiendpoint.Result, error) {
+		called = true
+		if ep.Path != "/api/ai/chat" {
+			t.Errorf("ep.Path = %q, want /api/ai/chat", ep.Path)
+		}
+		_, _, _ = sess.Send(context.Background(), http.MethodPost, ep.Path, nil, nil, 1024)
+		return aiendpoint.Result{
+			Requests: 3,
+			Injection: &aiendpoint.InjectionHit{
+				WitnessA: "SK11111111-SK22222222",
+				WitnessB: "SK33333333-SK44444444",
+			},
+		}, nil
+	}
+
+	// Non-terminal run skips ai-endpoint without calling aiCheck.
+	out.Reset()
+	errb.Reset()
+	stdinIsTerminal = func() bool { return false }
+	t.Cleanup(func() { stdinIsTerminal = func() bool { return false } })
+	if code := run([]string{"scan", "--no-save", "--only", "ai-endpoint", "--ai-url", "/api/ai/chat", "--ai-body", `{"message":"{prompt}"}`, "http://localhost:3000/"}, &out, &errb); code != report.ExitIncomplete || called {
+		t.Fatalf("non-tty ai-endpoint: exit %d called=%v\n%s%s", code, called, out.String(), errb.String())
+	}
+	if !strings.Contains(out.String(), aiendpoint.ConfirmPhrase) {
+		t.Errorf("missing %q reason in output:\n%s", aiendpoint.ConfirmPhrase, out.String())
+	}
+
+	// Wrong confirmation phrase on TTY skips ai-endpoint without calling aiCheck.
+	useActive(t)
+	useData(t)
+	called = false
+	out.Reset()
+	errb.Reset()
+	stdinIsTerminal = func() bool { return true }
+	stdin = strings.NewReader("yes\n")
+	if code := run([]string{"scan", "--no-save", "--only", "ai-endpoint", "--ai-url", "/api/ai/chat", "--ai-body", `{"message":"{prompt}"}`, "http://localhost:3000/"}, &out, &errb); code != report.ExitIncomplete || called {
+		t.Fatalf("wrong phrase ai-endpoint: exit %d called=%v\n%s%s", code, called, out.String(), errb.String())
+	}
+
+	// Terminal run with typed "spend ai credits" runs aiCheck and exits with findings.
+	useActive(t)
+	useData(t)
+	called = false
+	out.Reset()
+	errb.Reset()
+	stdin = strings.NewReader(aiendpoint.ConfirmPhrase + "\n")
+	if code := run([]string{"scan", "--no-save", "--only", "ai-endpoint", "--ai-url", "/api/ai/chat", "--ai-body", `{"message":"{prompt}"}`, "http://localhost:3000/"}, &out, &errb); code != report.ExitFindings || !called {
+		t.Fatalf("tty ai-endpoint: exit %d called=%v\n%s%s", code, called, out.String(), errb.String())
 	}
 }

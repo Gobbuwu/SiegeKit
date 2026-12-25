@@ -267,6 +267,12 @@ Flags:
   --ws-url URL      the WebSocket endpoint URL or path on the target's origin for
                     the websocket check (GET upgrade CSWSH check with --deployed
                     or locally; plus HAR _webSocketMessages replay on local targets)
+  --ai-url URL      the AI chat or generation endpoint URL or path on the target's
+                    origin for the ai-endpoint check (POST canary probes for direct
+                    prompt injection, system-prompt leakage and unescaped HTML output;
+                    local targets only; asks you to type "spend ai credits")
+  --ai-body BODY    the POST request body template for --ai-url containing {prompt}
+                    (JSON if it starts with { or [, otherwise URL-encoded form)
   --mail-catcher URL
                     a local Mailpit (its web address, such as
                     http://127.0.0.1:8025/) that the app sends its mail
@@ -359,6 +365,8 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	setupPath := fl.String("setup-path", "", "")
 	graphQLURL := fl.String("graphql-url", "", "")
 	wsURL := fl.String("ws-url", "", "")
+	aiURL := fl.String("ai-url", "", "")
+	aiBody := fl.String("ai-body", "", "")
 	har := fl.String("har", "", "")
 	harUser := fl.String("har-user", "", "")
 	replayWrites := fl.Bool("replay-writes", false, "")
@@ -491,8 +499,8 @@ func scan(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "siegekit scan: %v\n", err)
 			return exitUsage
 		}
-		if *deployed || *authorizedHost != "" || *openAPI != "" || lf.url != "" || lf.page != "" || attemptsSet || *har != "" || *replayWrites || *zapBrowser || rl.url != "" || anyPage || *mailCatcher != "" || *setupPath != "" || *graphQLURL != "" || *wsURL != "" || *backendURL != "" || *storageURL != "" || *source != "" {
-			fmt.Fprint(stderr, "siegekit scan: --deployed, --authorized-host, --openapi, --har, --replay-writes, --zap-browser, --graphql-url, --ws-url, --backend-url, --storage-url, --source, --setup-path, --mail-catcher, the --login flags, the --rate-limit flags and the --reset, --signup and --code flags only apply to URL targets\n")
+		if *deployed || *authorizedHost != "" || *openAPI != "" || lf.url != "" || lf.page != "" || attemptsSet || *har != "" || *replayWrites || *zapBrowser || rl.url != "" || anyPage || *mailCatcher != "" || *setupPath != "" || *graphQLURL != "" || *wsURL != "" || *aiURL != "" || *aiBody != "" || *backendURL != "" || *storageURL != "" || *source != "" {
+			fmt.Fprint(stderr, "siegekit scan: --deployed, --authorized-host, --openapi, --har, --replay-writes, --zap-browser, --graphql-url, --ws-url, --ai-url, --ai-body, --backend-url, --storage-url, --source, --setup-path, --mail-catcher, the --login flags, the --rate-limit flags and the --reset, --signup and --code flags only apply to URL targets\n")
 			return exitUsage
 		}
 		if *fuzzFlag || fuzzTimeSet {
@@ -523,8 +531,8 @@ func scan(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "siegekit scan: %v\n", err)
 			return exitUsage
 		}
-		if *deployed || *authorizedHost != "" || *openAPI != "" || lf.url != "" || lf.page != "" || attemptsSet || *har != "" || *replayWrites || *zapBrowser || rl.url != "" || anyPage || *mailCatcher != "" || *setupPath != "" || *graphQLURL != "" || *wsURL != "" || *backendURL != "" || *storageURL != "" || *source != "" {
-			fmt.Fprint(stderr, "siegekit scan: --deployed, --authorized-host, --openapi, --har, --replay-writes, --zap-browser, --graphql-url, --ws-url, --backend-url, --storage-url, --source, --setup-path, --mail-catcher, the --login flags, the --rate-limit flags and the --reset, --signup and --code flags only apply to URL targets\n")
+		if *deployed || *authorizedHost != "" || *openAPI != "" || lf.url != "" || lf.page != "" || attemptsSet || *har != "" || *replayWrites || *zapBrowser || rl.url != "" || anyPage || *mailCatcher != "" || *setupPath != "" || *graphQLURL != "" || *wsURL != "" || *aiURL != "" || *aiBody != "" || *backendURL != "" || *storageURL != "" || *source != "" {
+			fmt.Fprint(stderr, "siegekit scan: --deployed, --authorized-host, --openapi, --har, --replay-writes, --zap-browser, --graphql-url, --ws-url, --ai-url, --ai-body, --backend-url, --storage-url, --source, --setup-path, --mail-catcher, the --login flags, the --rate-limit flags and the --reset, --signup and --code flags only apply to URL targets\n")
 			return exitUsage
 		}
 		if *fuzzFlag || fuzzTimeSet {
@@ -585,7 +593,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 			reportDir: *reportDir, noSave: *noSave, consent: consent{yes: *yes, none: *noInstall},
 			requireAll: *requireAll, requireComplete: *requireComplete, openAPI: *openAPI, profile: *profile, login: lf,
 			har: *har, harUser: *harUser, replayWrites: *replayWrites, zapBrowser: *zapBrowser, rateLimit: rl, pageFlags: pages,
-			mailCatcher: *mailCatcher, setupPath: *setupPath, graphQLURL: *graphQLURL, wsURL: *wsURL, backendURL: *backendURL, storageURL: *storageURL, source: *source,
+			mailCatcher: *mailCatcher, setupPath: *setupPath, graphQLURL: *graphQLURL, wsURL: *wsURL, aiURL: *aiURL, aiBody: *aiBody, backendURL: *backendURL, storageURL: *storageURL, source: *source,
 		}, stdout, stderr)
 	}
 	egress, err := egressFrom(*caFile, *proxy)
@@ -593,8 +601,8 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "siegekit scan: %v\n", err)
 		return exitUsage
 	}
-	if *deployed || *authorizedHost != "" || *openAPI != "" || lf.url != "" || lf.page != "" || attemptsSet || *har != "" || *replayWrites || *zapBrowser || rl.url != "" || anyPage || *mailCatcher != "" || *setupPath != "" || *graphQLURL != "" || *wsURL != "" || *backendURL != "" || *storageURL != "" || *source != "" {
-		fmt.Fprint(stderr, "siegekit scan: --deployed, --authorized-host, --openapi, --har, --replay-writes, --zap-browser, --graphql-url, --ws-url, --backend-url, --storage-url, --source, --setup-path, --mail-catcher, the --login flags, the --rate-limit flags and the --reset, --signup and --code flags only apply to URL targets\n")
+	if *deployed || *authorizedHost != "" || *openAPI != "" || lf.url != "" || lf.page != "" || attemptsSet || *har != "" || *replayWrites || *zapBrowser || rl.url != "" || anyPage || *mailCatcher != "" || *setupPath != "" || *graphQLURL != "" || *wsURL != "" || *aiURL != "" || *aiBody != "" || *backendURL != "" || *storageURL != "" || *source != "" {
+		fmt.Fprint(stderr, "siegekit scan: --deployed, --authorized-host, --openapi, --har, --replay-writes, --zap-browser, --graphql-url, --ws-url, --ai-url, --ai-body, --backend-url, --storage-url, --source, --setup-path, --mail-catcher, the --login flags, the --rate-limit flags and the --reset, --signup and --code flags only apply to URL targets\n")
 		return exitUsage
 	}
 	if hasMobileExt(pos[0]) {

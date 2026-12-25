@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Gobbuwu/SiegeKit/internal/aiendpoint"
 	"github.com/Gobbuwu/SiegeKit/internal/audit"
 	"github.com/Gobbuwu/SiegeKit/internal/authz"
 	"github.com/Gobbuwu/SiegeKit/internal/backend"
@@ -120,6 +121,8 @@ type urlScan struct {
 	setupPath       string                       // --setup-path (issue #132, ADR 0105)
 	graphQLURL      string                       // --graphql-url (DoD 1.13, ADR 0112)
 	wsURL           string                       // --ws-url (DoD 1.14, ADR 0113)
+	aiURL           string                       // --ai-url (DoD 3, ADR 0118)
+	aiBody          string                       // --ai-body (DoD 3, ADR 0118)
 	backendURL      string                       // --backend-url (ADR 0037)
 	storageURL      string                       // --storage-url (ADR 0058)
 	source          string                       // --source: the app's repository (ADR 0037)
@@ -131,6 +134,7 @@ type urlScan struct {
 	graphQLPath string
 	wsHAR       *authz.WebSocketHAR
 	wsPath      string
+	aiEndpoint  *aiendpoint.Endpoint
 	sessionB    http.Header
 	sessionC    http.Header   // an account outside A's shared spaces (ADR 0051)
 	codeSession http.Header   // signed-in session for code-limit (issue #125, ADR 0105)
@@ -322,6 +326,12 @@ func scanURL(raw string, o urlScan, stdout, stderr io.Writer) int {
 	// So is the WebSocket endpoint URL (DoD 1.14, ADR 0113).
 	if o.wsURL != "" {
 		if o.wsPath, err = websocket.ParseURL(o.wsURL, u); err != nil {
+			return refuse("%v", err)
+		}
+	}
+	// So is the AI endpoint URL and body template (DoD 3, ADR 0118).
+	if o.aiURL != "" || o.aiBody != "" {
+		if o.aiEndpoint, err = aiendpoint.Parse(o.aiURL, o.aiBody, u); err != nil {
 			return refuse("%v", err)
 		}
 	}
@@ -758,11 +768,12 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 		HAR: o.har, HARUser: o.harUser, HARRequests: o.harRequests, SessionB: o.sessionB, SessionC: o.sessionC, ReplayWrites: o.replayWrites, PendingOpenAPI: pendingOpenAPI, Writes: o.writes,
 		GraphQLURL: o.graphQLPath, GraphQLHAR: o.graphQLHAR,
 		WebSocketURL: o.wsPath, WebSocketHAR: o.wsHAR,
-		Gitleaks: gitleaks,
+		AIEndpoint: o.aiEndpoint,
+		Gitleaks:   gitleaks,
 	}, urlcheck.Deps{
 		Resolver: resolver, LoginCheck: loginCheck, SprayCheck: sprayCheck, RateLimitCheck: rateLimitCheck, OpenCatcher: openCatcher,
 		Collect: servedCollect, SpecSend: specSend, Send: checkSend, BackendCheck: backendCheck, KeyCheck: keyCheck, StorageWrite: storageWrite,
-		AuthzCheck: authzCheck, IDGuessCheck: idGuessCheck, WriteCheck: writeCheck, POSTReadCheck: postReadCheck, FlowCheck: flowCheck, SetupCheck: setupCheck, GraphQLCheck: graphqlCheck, WebSocketCheck: websocketCheck, ConfirmStorage: o.confirmStorage,
+		AuthzCheck: authzCheck, IDGuessCheck: idGuessCheck, WriteCheck: writeCheck, POSTReadCheck: postReadCheck, FlowCheck: flowCheck, SetupCheck: setupCheck, GraphQLCheck: graphqlCheck, WebSocketCheck: websocketCheck, AICheck: aiCheck, ConfirmStorage: o.confirmStorage,
 	}, ownSelected)
 	if id := urls.QuickSkipped(o.only); id != "" {
 		return fail(fmt.Errorf("--only names %s, which --profile %s does not run", id, o.profile))
@@ -1235,6 +1246,9 @@ var graphqlCheck = graphql.Check
 
 // websocketCheck is websocket.Check; tests replace it.
 var websocketCheck = websocket.Check
+
+// aiCheck is aiendpoint.Check; tests replace it.
+var aiCheck = aiendpoint.Check
 
 // readHAR reads the HAR file, refusing anything but a regular file of at
 // most authz.MaxHARSize bytes.

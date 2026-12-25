@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/Gobbuwu/SiegeKit/internal/aiendpoint"
 	"github.com/Gobbuwu/SiegeKit/internal/authz"
 	"github.com/Gobbuwu/SiegeKit/internal/backend"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
@@ -182,6 +183,12 @@ func newScan(t *testing.T, in Inputs, d Deps, ids ...string) *Scan {
 		d.WebSocketCheck = func(context.Context, *egress.Session, websocket.Options) (websocket.Result, error) {
 			unexpected("WebSocketCheck")
 			return websocket.Result{}, nil
+		}
+	}
+	if d.AICheck == nil {
+		d.AICheck = func(context.Context, *egress.Session, *aiendpoint.Endpoint, aiendpoint.Options) (aiendpoint.Result, error) {
+			unexpected("AICheck")
+			return aiendpoint.Result{}, nil
 		}
 	}
 	return New(in, d, func(id string) bool { return slices.Contains(ids, id) })

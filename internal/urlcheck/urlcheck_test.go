@@ -20,12 +20,12 @@ func TestOrders(t *testing.T) {
 		run = append(run, c.ID)
 	}
 	want := []string{"login-throttle", "login-spray", "rate-limit", "reset-limit", "signup-limit", "code-limit",
-		"served-secrets", "backend-live", "storage-write", "public-maps", "setup-page", "access-control", "access-control-write", "graphql", "websocket"}
+		"served-secrets", "backend-live", "storage-write", "public-maps", "setup-page", "access-control", "access-control-write", "graphql", "websocket", "ai-endpoint"}
 	if !slices.Equal(run, want) {
 		t.Errorf("run order %v, want %v", run, want)
 	}
 	wantPlan := []string{"login-throttle", "rate-limit", "login-spray", "reset-limit", "signup-limit", "code-limit",
-		"served-secrets", "public-maps", "setup-page", "backend-live", "storage-write", "access-control", "access-control-write", "graphql", "websocket"}
+		"served-secrets", "public-maps", "setup-page", "backend-live", "storage-write", "access-control", "access-control-write", "graphql", "websocket", "ai-endpoint"}
 	if !slices.Equal(planOrder, wantPlan) {
 		t.Errorf("plan order %v, want %v", planOrder, wantPlan)
 	}
@@ -59,13 +59,13 @@ func TestDeclarations(t *testing.T) {
 		"login-throttle": BeforeOnly, "login-spray": BeforeOnly, "rate-limit": BeforeOnly,
 		"reset-limit": BeforeOnly, "signup-limit": BeforeOnly, "code-limit": BeforeOnly,
 		"served-secrets": StartPage, "backend-live": StartPage, "storage-write": StartPage, "public-maps": StartPage,
-		"setup-page": WholeRun, "access-control": WholeRun, "access-control-write": WholeRun, "graphql": WholeRun, "websocket": WholeRun,
+		"setup-page": WholeRun, "access-control": WholeRun, "access-control-write": WholeRun, "graphql": WholeRun, "websocket": WholeRun, "ai-endpoint": WholeRun,
 	} {
 		if watch[id] != w {
 			t.Errorf("%s watch variant %d, want %d", id, watch[id], w)
 		}
 	}
-	want := []string{"login-throttle", "login-spray", "rate-limit", "reset-limit", "signup-limit", "code-limit", "storage-write", "access-control-write"}
+	want := []string{"login-throttle", "login-spray", "rate-limit", "reset-limit", "signup-limit", "code-limit", "storage-write", "access-control-write", "ai-endpoint"}
 	if got := QuickLeavesOut(); !slices.Equal(got, want) {
 		t.Errorf("quick leaves out %v, want %v", got, want)
 	}

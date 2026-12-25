@@ -62,7 +62,8 @@ Flags:
                     attack tests of URL scans (zap-active, nuclei-intrusive,
                     nuclei-default-login, schemathesis, login-throttle,
                     login-spray, rate-limit, reset-limit, signup-limit,
-                    code-limit, storage-write, access-control-write);
+                    code-limit, storage-write, access-control-write,
+                    ai-endpoint);
                     ZAP's attack scan alone can take 30 minutes
   --fail-on LEVEL   exit 3 if a finding is at or above LEVEL
                     (critical, high, medium, low, info; default high)
@@ -209,6 +210,12 @@ Flags:
   --ws-url URL      the WebSocket endpoint URL or path on the target's origin for
                     the websocket check (GET upgrade CSWSH check with --deployed
                     or locally; plus HAR _webSocketMessages replay on local targets)
+  --ai-url URL      the AI chat or generation endpoint URL or path on the target's
+                    origin for the ai-endpoint check (POST canary probes for direct
+                    prompt injection, system-prompt leakage and unescaped HTML output;
+                    local targets only; asks you to type "spend ai credits")
+  --ai-body BODY    the POST request body template for --ai-url containing {prompt}
+                    (JSON if it starts with { or [, otherwise URL-encoded form)
   --mail-catcher URL
                     a local Mailpit (its web address, such as
                     http://127.0.0.1:8025/) that the app sends its mail
