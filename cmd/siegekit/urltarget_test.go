@@ -1662,8 +1662,8 @@ func TestScanURLHidesSessionSecrets(t *testing.T) {
 
 	oldRun := runPlugins
 	t.Cleanup(func() { runPlugins = oldRun })
-	runPlugins = func(_ context.Context, _ runner.ActiveRunner, _ []*manifest.Manifest, _ runner.URLOptions) (*report.Run, error) {
-		return &report.Run{
+	runPlugins = func(_ context.Context, _ runner.ActiveRunner, selected []*manifest.Manifest, _ runner.URLOptions) (*report.Run, error) {
+		r := &report.Run{
 			SiegeKitVersion: "test",
 			Target:          "http://localhost:3000/",
 			Mode:            "local",
@@ -1676,15 +1676,23 @@ func TestScanURLHidesSessionSecrets(t *testing.T) {
 				Location: findings.Location{URI: "http://localhost:3000/"},
 				Sources:  []findings.Source{{Plugin: "zap", RuleID: "echo-headers"}},
 			}},
-		}, nil
+		}
+		for _, m := range selected {
+			f := report.NewFinish(m.ID, m.Family, m.Tool.Name, m.Tool.Version)
+			f.AddRequests(1)
+			f.Ran(1)
+			r.Plugins = append(r.Plugins, f.Done())
+		}
+		return r, nil
 	}
 
+	rdir := t.TempDir()
 	var out, errb bytes.Buffer
-	code := run([]string{"scan", "--only", "zap", "--har", harPath, "http://localhost:3000/"}, &out, &errb)
+	code := run([]string{"scan", "--no-save", "--fail-on", "low", "--report-dir", rdir, "--only", "zap", "--har", harPath, "http://localhost:3000/"}, &out, &errb)
 	if code != report.ExitFindings {
 		t.Fatalf("scan exit %d\n%s%s", code, out.String(), errb.String())
 	}
-	b, err := os.ReadFile(filepath.Join("siegekit-report", "report.json"))
+	b, err := os.ReadFile(filepath.Join(rdir, "report.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
