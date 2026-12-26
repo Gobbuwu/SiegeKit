@@ -96,7 +96,7 @@ ZAP's attack scan, which can change data. On this machine the attack scan
 asks you to type yes first (or pass --authorized-host with the target's
 host); --yes does not count. Every request goes through SiegeKit's egress
 proxy, which reaches only the target's own address. Web tests run on Linux
-only for now.
+and macOS.
 
 With --deployed, SiegeKit gives you a token for the host the first time and
 checks it at the start of every run: publish it at
@@ -924,6 +924,9 @@ func prepare(ctx context.Context, selected []*manifest.Manifest, roots deps.Root
 		return broken(err)
 	}
 	opened = append(opened, eng)
+	if c.data {
+		roots.Update = true
+	}
 	all, err := deps.Plan(ctx, eng, selected, roots)
 	if err == nil {
 		all, err = deps.PlanGo(ctx, eng, all, selected, roots)

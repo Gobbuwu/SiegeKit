@@ -1,6 +1,9 @@
 package waiter
 
 import (
+	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +17,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/Gobbuwu/SiegeKit/internal/relay"
 )
 
 func TestMain(m *testing.M) {
@@ -512,5 +517,172 @@ func TestCgroupSampleFinalAndHelpers(t *testing.T) {
 		if got := unix(sig); got != want {
 			t.Errorf("unix(%v) = %q, want %q", sig, got, want)
 		}
+	}
+}
+
+func TestRelayBridge(t *testing.T) {
+	const tok = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	tmp := t.TempDir()
+	tokPath := filepath.Join(tmp, "relay.token")
+	if err := os.WriteFile(tokPath, []byte(tok+"\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	badTokPath := filepath.Join(tmp, "bad.token")
+	if err := os.WriteFile(badTokPath, []byte("not-hex\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	sockDir, err := os.MkdirTemp("", "sk-bridge-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "egress.sock")
+
+	// Reject malformed CLI flags and invalid bridge arguments.
+	for _, args := range [][]string{
+		{"--relay-bridge="},
+		{"--relay-bridge=" + sock + ",8080"},
+		{"--relay-bridge=" + sock + ",8080," + tokPath, "extra"},
+	} {
+		if code := Main(args); code != 127 {
+			t.Errorf("Main(%q) = %d, want 127", args, code)
+		}
+	}
+	for _, spec := range []string{
+		sock + ",0," + tokPath,
+		sock + ",65536," + tokPath,
+		sock + ",abc," + tokPath,
+		"," + "8080," + tokPath,
+		sock + ",8080," + filepath.Join(tmp, "missing.token"),
+		sock + ",8080," + badTokPath,
+	} {
+		var out, errb bytes.Buffer
+		if code := runRelayBridge(context.Background(), spec, &out, &errb, bridgeAddrs); code == 0 {
+			t.Errorf("runRelayBridge(%q) = 0, want non-zero", spec)
+		}
+	}
+
+	// Existing regular file at sock must be refused, not unlinked.
+	regular := filepath.Join(sockDir, "not-a-sock")
+	if err := os.WriteFile(regular, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var regOut, regErr bytes.Buffer
+	if code := runRelayBridge(context.Background(), regular+",8080,"+tokPath, &regOut, &regErr, bridgeAddrs); code == 0 {
+		t.Fatal("expected refusal when non-socket file exists at socket path")
+	}
+
+	// Verify candidate host address list.
+	wantAddrs := []string{"host.docker.internal:4242", "host.lima.internal:4242", "host.containers.internal:4242"}
+	if got := bridgeAddrs("4242"); strings.Join(got, ",") != strings.Join(wantAddrs, ",") {
+		t.Errorf("bridgeAddrs = %v, want %v", got, wantAddrs)
+	}
+
+	// Create a stale socket on disk to verify stale-socket cleanup.
+	staleLn, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Closing a Go unix listener removes the file on Linux unless unlinked is disabled;
+	// simulate a leftover socket via SetUnlinkOnClose(false).
+	if ul, ok := staleLn.(*net.UnixListener); ok {
+		ul.SetUnlinkOnClose(false)
+	}
+	_ = staleLn.Close()
+
+	// Start upstream token-authenticated TCP echo server.
+	rawTCP, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl, err := relay.NewTokenListener(rawTCP, tok, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tl.Close()
+	go func() {
+		for {
+			c, err := tl.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_, _ = io.Copy(c, c)
+			}()
+		}
+	}()
+	_, portStr, err := net.SplitHostPort(rawTCP.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pr, pw := io.Pipe()
+	var errb bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int, 1)
+	go func() {
+		done <- runRelayBridge(ctx, sock+","+portStr+","+tokPath, pw, &errb, func(p string) []string {
+			return []string{"127.0.0.1:" + p}
+		})
+		_ = pw.Close()
+	}()
+
+	line, err := bufio.NewReader(pr).ReadString('\n')
+	go io.Copy(io.Discard, pr)
+	if err != nil || line != "listening on "+sock+"\n" {
+		cancel()
+		t.Fatalf("readiness line = %q (%v), stderr=%q", line, err, errb.String())
+	}
+
+	if st, err := os.Stat(sock); err != nil || st.Mode().Perm() != 0o666 {
+		t.Errorf("socket mode = %v (%v), want 0666", st, err)
+	}
+
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.WriteString(c, "bridge-ok"); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	if cw, ok := c.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+	}
+	got, err := io.ReadAll(c)
+	_ = c.Close()
+	if err != nil || string(got) != "bridge-ok" {
+		cancel()
+		t.Fatalf("echo = %q (%v), want bridge-ok", got, err)
+	}
+
+	cancel()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("runRelayBridge exit = %d, want 0 (stderr=%q)", code, errb.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("runRelayBridge did not stop on cancel")
+	}
+	if _, err := os.Lstat(sock); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("socket not removed after exit: %v", err)
+	}
+
+	// Missing cert file in 4-argument form must fail cleanly.
+	var certErrOut, certErrBuf bytes.Buffer
+	if code := runRelayBridge(context.Background(), sock+","+portStr+","+tokPath+","+filepath.Join(tmp, "missing.crt"), &certErrOut, &certErrBuf, bridgeAddrs); code == 0 {
+		t.Error("runRelayBridge accepted missing cert file")
+	}
+
+	// Status file replaced by untrusted child must be detected and removed.
+	replaced := filepath.Join(tmp, "replaced.json")
+	_ = Main([]string{replaced, "/bin/sh", "-c", `rm -f "$1" && echo '{"version":1,"exit":0,"memoryKills":0,"processesRefused":0,"memoryPeak":999,"processesPeak":1,"samples":1}' > "$1"`, "sh", replaced})
+	if _, err := os.Lstat(replaced); err == nil {
+		t.Errorf("waiter left forged status file %q on disk after replacement", replaced)
 	}
 }

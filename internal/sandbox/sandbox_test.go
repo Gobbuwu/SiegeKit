@@ -2,6 +2,8 @@ package sandbox
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -23,6 +25,8 @@ import (
 	"time"
 
 	"github.com/Gobbuwu/SiegeKit/internal/errkind"
+	"github.com/Gobbuwu/SiegeKit/internal/relay"
+	"github.com/Gobbuwu/SiegeKit/internal/waiterbin"
 )
 
 // testImage is Alpine 3.20 pinned by digest (multi-architecture index).
@@ -590,7 +594,7 @@ func TestTargetOnlySpec(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, mutate := range map[string]func(s *Spec){
-		"not linux":          func(*Spec) { goos = "darwin" },
+		"unsupported OS":     func(*Spec) { goos = "windows" },
 		"no relay":           func(s *Spec) { s.Relay = "" },
 		"foreign container":  func(s *Spec) { s.Relay = "my-database" },
 		"relay injection":    func(s *Spec) { s.Relay = relay + " --privileged" },
@@ -617,6 +621,30 @@ func TestTargetOnlySpec(t *testing.T) {
 	if args, err := s.EngineArgs("n", 1000, 1000); err != nil || strings.Contains(strings.Join(args, " "), "ca.pem") {
 		t.Errorf("http target: %v %v", args, err)
 	}
+
+	// On darwin, target-only uses --network none (not container:<relay>) and
+	// preserves proxy environment variables and CA mount (ADR 0119).
+	goos = "darwin"
+	ds := good(t)
+	dargs, err := ds.EngineArgs("n", 1000, 1000)
+	if err != nil {
+		t.Fatalf("darwin target-only EngineArgs: %v", err)
+	}
+	djoined := strings.Join(dargs, "|")
+	for _, want := range []string{
+		"--network|none",
+		"--env|HTTP_PROXY=http://127.0.0.1:8080", "--env|HTTPS_PROXY=http://127.0.0.1:8080",
+		"--env|http_proxy=http://127.0.0.1:8080", "--env|https_proxy=http://127.0.0.1:8080",
+		"--env|NO_PROXY=", "--env|no_proxy=",
+		"type=bind,source=" + ds.CAFile + ",target=/siegekit/ca.pem,readonly",
+	} {
+		if !strings.Contains(djoined, want) {
+			t.Errorf("darwin missing %q in %v", want, dargs)
+		}
+	}
+	if strings.Contains(djoined, "--network|container:") || strings.Count(djoined, "--network|") != 1 {
+		t.Errorf("darwin target-only must use --network none only: %v", dargs)
+	}
 }
 
 func TestStartRelayRefusals(t *testing.T) {
@@ -624,9 +652,27 @@ func TestStartRelayRefusals(t *testing.T) {
 	t.Cleanup(func() { goos = old })
 	e := &Engine{Bin: "/nonexistent/docker"}
 	bin, _ := os.Executable()
+	goos = "windows"
+	if _, err := e.StartRelay(context.Background(), t.TempDir(), bin); err == nil || !strings.Contains(err.Error(), "only on Linux and macOS (ADR 0119)") {
+		t.Errorf("windows: %v", err)
+	}
 	goos = "darwin"
-	if _, err := e.StartRelay(context.Background(), t.TempDir(), bin); err == nil || !strings.Contains(err.Error(), "only on Linux") {
-		t.Errorf("macOS: %v", err)
+	if _, err := e.StartRelay(context.Background(), t.TempDir()+",readonly=false", ""); err == nil {
+		t.Error("darwin accepted an injected mount path")
+	}
+	if _, err := e.StartRelay(context.Background(), t.TempDir(), ""); err == nil {
+		t.Error("darwin accepted missing relay.port")
+	}
+	badPortDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(badPortDir, darwinPortFile), []byte("0\n"), 0o444)
+	_ = os.WriteFile(filepath.Join(badPortDir, darwinTokenFile), []byte(strings.Repeat("a", 64)+"\n"), 0o444)
+	if _, err := e.StartRelay(context.Background(), badPortDir, ""); err == nil {
+		t.Error("darwin accepted port 0")
+	}
+	missingTokDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(missingTokDir, darwinPortFile), []byte("12345\n"), 0o444)
+	if _, err := e.StartRelay(context.Background(), missingTokDir, ""); err == nil {
+		t.Error("darwin accepted missing relay.token")
 	}
 	goos = "linux"
 	if _, err := e.StartRelay(context.Background(), t.TempDir()+",readonly=false", bin); err == nil {
@@ -639,6 +685,196 @@ func TestStartRelayRefusals(t *testing.T) {
 	}
 	if _, err := e.StartRelay(context.Background(), t.TempDir(), notExe); err == nil || !strings.Contains(err.Error(), "not a Linux executable") {
 		t.Errorf("script accepted as relay: %v", err)
+	}
+}
+
+func TestDarwinListenEgressAndRelayLifecycle(t *testing.T) {
+	old := goos
+	t.Cleanup(func() { goos = old })
+	goos = "darwin"
+
+	// ListenEgress refuses relative or non-existent dirs.
+	if _, err := ListenEgress("relative"); err == nil {
+		t.Error("ListenEgress accepted relative path")
+	}
+	if _, err := ListenEgress(filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Error("ListenEgress accepted missing dir")
+	}
+
+	dir := t.TempDir()
+	ln, err := ListenEgress(dir)
+	if err != nil {
+		t.Fatalf("ListenEgress: %v", err)
+	}
+	defer ln.Close()
+
+	tokBytes, err := os.ReadFile(filepath.Join(dir, darwinTokenFile))
+	if err != nil {
+		t.Fatalf("read relay.token: %v", err)
+	}
+	tok := strings.TrimSpace(string(tokBytes))
+	if err := relay.ValidateTokenHex(tok); err != nil {
+		t.Fatalf("invalid relay.token: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(filepath.Join(dir, darwinTokenFile)); err != nil || st.Mode().Perm() != 0o444 {
+			t.Errorf("relay.token mode = %v (%v), want 0444", st, err)
+		}
+	}
+	portBytes, err := os.ReadFile(filepath.Join(dir, darwinPortFile))
+	if err != nil {
+		t.Fatalf("read relay.port: %v", err)
+	}
+	_, wantPort, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil || strings.TrimSpace(string(portBytes)) != wantPort {
+		t.Fatalf("relay.port = %q, want %q (%v)", portBytes, wantPort, err)
+	}
+	certBytes, err := os.ReadFile(filepath.Join(dir, darwinCertFile))
+	if err != nil {
+		t.Fatalf("read relay.crt: %v", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(certBytes) {
+		t.Fatalf("invalid relay.crt PEM")
+	}
+
+	// Token listener accepts valid pinned TLS + token and rejects wrong token / plaintext.
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_, _ = io.Copy(c, c)
+			}()
+		}
+	}()
+	tlsCfg := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13}
+	bad, err := tls.Dial("tcp", ln.Addr().String(), tlsCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(bad, strings.Repeat("0", 64)+"\n")
+	_ = bad.SetReadDeadline(time.Now().Add(time.Second))
+	if n, err := bad.Read(make([]byte, 1)); n != 0 || err == nil {
+		t.Errorf("bad token not closed: n=%d err=%v", n, err)
+	}
+	_ = bad.Close()
+
+	good, err := tls.Dial("tcp", ln.Addr().String(), tlsCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = good.SetDeadline(time.Now().Add(2 * time.Second))
+	_, _ = io.WriteString(good, tok+"\nhello")
+	_ = good.CloseWrite()
+	got, err := io.ReadAll(good)
+	_ = good.Close()
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("good token echo = %q (%v), want hello", got, err)
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	// Fake engine verifies volume creation, container run flags, waiterbin copy,
+	// logs wait, and StopRelay container+volume cleanup.
+	scriptDir := t.TempDir()
+	logFile := filepath.Join(scriptDir, "calls.log")
+	volRmMode := filepath.Join(scriptDir, "vol_mode")
+	bin := filepath.Join(scriptDir, "engine")
+	script := `#!/bin/sh
+echo "$*" >> "` + logFile + `"
+case "$1" in
+  volume)
+    if [ "$2" = "rm" ] && [ -f "` + volRmMode + `" ]; then
+      mode=$(cat "` + volRmMode + `")
+      if [ "$mode" = "missing" ]; then
+        echo "Error response from daemon: get $3: no such volume" >&2
+        exit 1
+      elif [ "$mode" = "fail" ]; then
+        echo "Error: volume permission error" >&2
+        exit 1
+      fi
+    fi
+    exit 0
+    ;;
+  run)
+    exit 0
+    ;;
+  logs)
+    echo "listening on /var/tmp/egress.sock"
+    exit 0
+    ;;
+  rm)
+    exit 0
+    ;;
+  ps)
+    exit 0
+    ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{Bin: bin, Podman: true}
+	name, err := e.StartRelay(context.Background(), dir, "")
+	if err != nil {
+		t.Fatalf("darwin StartRelay: %v", err)
+	}
+	if !reRelay.MatchString(name) {
+		t.Fatalf("unexpected relay name %q", name)
+	}
+	wantWaiter, err := waiterbin.Binary(runtime.GOARCH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotWaiter, err := os.ReadFile(filepath.Join(dir, darwinWaiterFile))
+	if err != nil || !slices.Equal(gotWaiter, wantWaiter) {
+		t.Errorf("written waiter binary mismatch (%d vs %d, err=%v)", len(gotWaiter), len(wantWaiter), err)
+	}
+	if err := e.StopRelay(name); err != nil {
+		t.Fatalf("darwin StopRelay: %v", err)
+	}
+	// Missing volume on StopRelay is ignored cleanly.
+	_ = os.WriteFile(volRmMode, []byte("missing"), 0o600)
+	if err := e.StopRelay(name); err != nil {
+		t.Fatalf("darwin StopRelay with no such volume: %v", err)
+	}
+	// Real volume removal failure is surfaced.
+	_ = os.WriteFile(volRmMode, []byte("fail"), 0o600)
+	if err := e.StopRelay(name); err == nil || !strings.Contains(err.Error(), "volume") {
+		t.Fatalf("darwin StopRelay volume error = %v, want error", err)
+	}
+
+	callsBytes, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := string(callsBytes)
+	vol := name + "-vol"
+	for _, want := range []string{
+		"volume create " + vol,
+		"run -d --rm --name " + name + " --pull never",
+		"--read-only --read-only-tmpfs=false",
+		"type=bind,source=" + dir + ",target=" + darwinTokenMount + ",readonly",
+		"type=volume,source=" + vol + ",target=/var/tmp",
+		"--entrypoint " + darwinTokenMount + "/" + darwinWaiterFile,
+		RelayImage + " --relay-bridge=" + darwinBridgeSocket + "," + wantPort + "," + darwinTokenMount + "/" + darwinTokenFile + "," + darwinTokenMount + "/" + darwinCertFile,
+		"logs " + name,
+		"rm --force " + name,
+		"volume rm " + vol,
+	} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("engine calls missing %q:\n%s", want, calls)
+		}
+	}
+	if strings.Contains(calls, "--network none") {
+		t.Errorf("darwin relay container itself must reach VM host bridge (no --network none):\n%s", calls)
 	}
 }
 
@@ -1183,15 +1419,26 @@ func TestAllowedHostsSpec(t *testing.T) {
 		t.Errorf("container env must not expose upstream proxy directly: %s", joined)
 	}
 
-	// On darwin, until M4 adds the VM relay, AllowedHosts keeps default egress.
+	// On darwin, AllowedHosts also uses --network none behind the VM relay (ADR 0119).
 	goos = "darwin"
 	dargs, err := s.EngineArgs("n", 1000, 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
 	djoined := strings.Join(dargs, " ")
-	if strings.Contains(djoined, "--network none") || !strings.Contains(djoined, "HTTPS_PROXY=http://corp.example:3128") {
-		t.Errorf("darwin AllowedHosts fallback unexpected: %s", djoined)
+	for _, want := range []string{
+		"--network none",
+		"--env HTTP_PROXY=http://127.0.0.1:8080",
+		"--env HTTPS_PROXY=http://127.0.0.1:8080",
+		"--env NO_PROXY=",
+		"--env SSL_CERT_FILE=" + CAMount,
+	} {
+		if !strings.Contains(djoined, want) {
+			t.Errorf("darwin AllowedHosts missing %q in %s", want, djoined)
+		}
+	}
+	if strings.Contains(djoined, "corp.example:3128") {
+		t.Errorf("darwin AllowedHosts must not expose upstream proxy directly: %s", djoined)
 	}
 	goos = "linux"
 
@@ -1225,10 +1472,19 @@ func TestAllowedHostsSpec(t *testing.T) {
 }
 
 func TestContainerUpdateAllowlist(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("update allowlist proxy runs on Linux only until M4 (ADR 0107)")
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("update allowlist proxy runs on Linux and macOS only (ADR 0107, ADR 0119)")
 	}
 	e := engine(t)
+	if runtime.GOOS == "darwin" {
+		if ok, err := e.HasImage(context.Background(), RelayImage); err != nil {
+			t.Fatal(err)
+		} else if !ok {
+			if err := e.Pull(context.Background(), RelayImage); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	srv, _, caFile := makeTestTLSServer(t, "allowed.example", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "db-ok")
 	}))
@@ -1244,8 +1500,20 @@ func TestContainerUpdateAllowlist(t *testing.T) {
 	}
 	t.Cleanup(func() { allowlistLookup, allowlistDial = prevLookup, prevDial })
 
-	parent := t.TempDir()
+	parent, err := MkdirTemp("", "sk-allowlist-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(parent) })
 	if err := os.Chmod(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	caBytes, err := os.ReadFile(caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caFile = filepath.Join(parent, "ca.pem")
+	if err := os.WriteFile(caFile, caBytes, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	outDir := filepath.Join(parent, "out")

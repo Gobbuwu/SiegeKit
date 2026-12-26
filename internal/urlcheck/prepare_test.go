@@ -150,8 +150,12 @@ func TestCatalog(t *testing.T) {
 	if tools := s.Tools(); len(tools) != 1 || tools[served.ID] != s.Gitleaks {
 		t.Errorf("tools %v", tools)
 	}
-	s.HostOS = "darwin" // the tools run only on Linux
-	if tools := s.Tools(); len(tools) != 0 {
+	s.HostOS = "darwin" // active URL checks run on Linux and macOS (ADR 0119)
+	if tools := s.Tools(); len(tools) != 1 || tools[served.ID] != s.Gitleaks {
 		t.Errorf("tools on macOS %v", tools)
+	}
+	s.HostOS = "windows"
+	if tools := s.Tools(); len(tools) != 0 {
+		t.Errorf("tools on windows %v", tools)
 	}
 }

@@ -360,8 +360,8 @@ func (s *Spec) validate() error {
 			return errors.New("network \"egress\" is only allowed for data updates, with no target mounted")
 		}
 	case "target-only":
-		if goos != "linux" {
-			return errors.New("active tests run only on Linux for now (ADR 0018)")
+		if goos != "linux" && goos != "darwin" {
+			return errors.New("active tests run only on Linux and macOS (ADR 0119)")
 		}
 		if !reRelay.MatchString(s.Relay) {
 			return fmt.Errorf("relay %q is not a SiegeKit relay container", s.Relay)
@@ -543,11 +543,12 @@ func (s *Spec) EngineArgs(name string, uid, gid int) ([]string, error) {
 		"--pull", "never",
 	}
 	// "egress" uses the engine's default network unless restricted by
-	// AllowedHosts on Linux, which runs --network none behind the waiter's
-	// loopback relay and SiegeKit's host allowlist proxy (ADR 0107).
+	// AllowedHosts on Linux or macOS, which runs --network none behind the
+	// waiter's loopback relay and SiegeKit's host allowlist proxy (ADR 0107,
+	// ADR 0119).
 	switch s.Network {
 	case "egress":
-		if len(s.AllowedHosts) > 0 && goos == "linux" {
+		if len(s.AllowedHosts) > 0 && (goos == "linux" || goos == "darwin") {
 			proxy := "http://127.0.0.1:" + strconv.Itoa(RelayPort)
 			args = append(args, "--network", "none")
 			for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
@@ -562,8 +563,6 @@ func (s *Spec) EngineArgs(name string, uid, gid int) ([]string, error) {
 			}
 			break
 		}
-		// shortcut: darwin containers run in a Linux VM that cannot connect to
-		// host AF_UNIX sockets; upgrade with the M4 darwin VM relay (Step 4.1).
 		if p := s.Egress.Proxy; p != "" {
 			for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
 				args = append(args, "--env", k+"="+p)
@@ -577,7 +576,11 @@ func (s *Spec) EngineArgs(name string, uid, gid int) ([]string, error) {
 		args = append(args, "--network", "none")
 	case "target-only":
 		proxy := "http://127.0.0.1:" + strconv.Itoa(RelayPort)
-		args = append(args, "--network", "container:"+s.Relay)
+		if goos == "darwin" {
+			args = append(args, "--network", "none")
+		} else {
+			args = append(args, "--network", "container:"+s.Relay)
+		}
 		for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
 			args = append(args, "--env", k+"="+proxy)
 		}
@@ -660,7 +663,7 @@ func (s *Spec) EngineArgs(name string, uid, gid int) ([]string, error) {
 // Run executes the spec and waits for it, killing the container on timeout.
 // The tool runs under the waiter (ADR 0067), whose counters decide whether
 // the run was cut short.
-func (e *Engine) Run(ctx context.Context, s Spec) (*Result, error) {
+func (e *Engine) Run(ctx context.Context, s Spec) (res *Result, err error) {
 	name, err := containerName()
 	if err != nil {
 		return nil, err
@@ -691,11 +694,14 @@ func (e *Engine) Run(ctx context.Context, s Spec) (*Result, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(wdir)
-	var relayDir string
+	var relayDir, relayVol string
+	if goos == "darwin" && s.Network == "target-only" {
+		relayVol = s.Relay + "-vol"
+	}
 	var ap *allowlistProxy
 	var apServed chan struct{}
 	var apServeErr error
-	if len(s.AllowedHosts) > 0 && goos == "linux" {
+	if len(s.AllowedHosts) > 0 && (goos == "linux" || goos == "darwin") {
 		var err error
 		ap, err = newAllowlistProxy(allowlistConfig{
 			hosts:       s.AllowedHosts,
@@ -712,26 +718,35 @@ func (e *Engine) Run(ctx context.Context, s Spec) (*Result, error) {
 		}
 		defer os.RemoveAll(outer)
 		// Keep outer 0700 so other local users on a shared host cannot reach
-		// the 0666 Unix socket; mount only the 0711 child directory into the
-		// container (matching installWaiter).
-		relayDir = filepath.Join(outer, "r")
-		if err := os.Mkdir(relayDir, 0o711); err != nil { // #nosec G301 -- traverse only, for the container user; outer is 0700
+		// the 0666 Unix socket or relay token; mount only the 0711 child
+		// directory into the container (matching installWaiter).
+		rdir := filepath.Join(outer, "r")
+		if err := os.Mkdir(rdir, 0o711); err != nil { // #nosec G301 -- traverse only, for the container user; outer is 0700
 			return nil, err
 		}
-		if err := os.Chmod(relayDir, 0o711); err != nil { // #nosec G302 -- traverse only, for the container user; outer is 0700
+		if err := os.Chmod(rdir, 0o711); err != nil { // #nosec G302 -- traverse only, for the container user; outer is 0700
 			return nil, err
 		}
-		sock := filepath.Join(relayDir, RelaySocket)
-		if len(sock) > 100 {
-			return nil, fmt.Errorf("update proxy socket path %s is too long", sock)
-		}
-		ln, err := net.Listen("unix", sock)
-		if err != nil {
-			return nil, err
-		}
-		if err := os.Chmod(sock, 0o666); err != nil { // #nosec G302 -- container user connects; parent dir is 0711
-			_ = ln.Close()
-			return nil, err
+		var ln net.Listener
+		if goos == "darwin" {
+			ln, err = ListenEgress(rdir)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			relayDir = rdir
+			sock := filepath.Join(relayDir, RelaySocket)
+			if len(sock) > 100 {
+				return nil, fmt.Errorf("update proxy socket path %s is too long", sock)
+			}
+			ln, err = net.Listen("unix", sock)
+			if err != nil {
+				return nil, err
+			}
+			if err := os.Chmod(sock, 0o666); err != nil { // #nosec G302 -- container user connects; parent dir is 0711
+				_ = ln.Close()
+				return nil, err
+			}
 		}
 		apServed = make(chan struct{})
 		go func() {
@@ -744,8 +759,20 @@ func (e *Engine) Run(ctx context.Context, s Spec) (*Result, error) {
 			_ = ap.Close()
 			<-apServed
 		}()
+		if goos == "darwin" {
+			relayName, rerr := e.StartRelay(ctx, rdir, "")
+			if rerr != nil {
+				return nil, rerr
+			}
+			relayVol = relayName + "-vol"
+			defer func() {
+				if stopErr := e.StopRelay(relayName); stopErr != nil {
+					err = errors.Join(err, stopErr)
+				}
+			}()
+		}
 	}
-	if args, err = withWaiter(args, s, entry, wdir, relayDir); err != nil {
+	if args, err = withWaiter(args, s, entry, wdir, relayDir, relayVol); err != nil {
 		return nil, err
 	}
 	args = e.sameOnEveryEngine(args)
@@ -807,7 +834,7 @@ func (e *Engine) Run(ctx context.Context, s Spec) (*Result, error) {
 			_, _ = fmt.Fprintf(&stderr, "\nSiegeKit update egress proxy refused: %s\n", strings.Join(refused, ", "))
 		}
 	}
-	res := &Result{Duration: time.Since(start), Stderr: stderr.String()}
+	res = &Result{Duration: time.Since(start), Stderr: stderr.String()}
 
 	if runCtx.Err() == context.DeadlineExceeded {
 		// Killing the CLI process does not stop the container; remove it explicitly.
@@ -937,9 +964,11 @@ func installWaiter(parent string) (string, error) {
 // withWaiter changes engine arguments made by EngineArgs so the waiter in
 // dir runs first and starts entry (the image's entrypoint, or the spec's)
 // with the spec's arguments, as the engine itself would have. When relayDir is
-// non-empty, it also bind-mounts relayDir read-only at relayMount and passes
-// --relay to the waiter so it forwards 127.0.0.1:RelayPort to RelaySocket.
-func withWaiter(args []string, s Spec, entry []string, dir, relayDir string) ([]string, error) {
+// non-empty, it bind-mounts relayDir read-only at relayMount and passes --relay
+// to the waiter so it forwards 127.0.0.1:RelayPort to RelaySocket. When
+// relayVol is non-empty (macOS VM bridge), it mounts the named volume
+// read-only at /siegekit/relay and forwards 127.0.0.1:RelayPort to egress.sock.
+func withWaiter(args []string, s Spec, entry []string, dir, relayDir, relayVol string) ([]string, error) {
 	if err := checkMountPath(dir); err != nil {
 		return nil, fmt.Errorf("waiter directory: %w", err)
 	}
@@ -947,6 +976,9 @@ func withWaiter(args []string, s Spec, entry []string, dir, relayDir string) ([]
 		if err := checkMountPath(relayDir); err != nil {
 			return nil, fmt.Errorf("relay directory: %w", err)
 		}
+	}
+	if relayVol != "" && !reRelayVol.MatchString(relayVol) {
+		return nil, fmt.Errorf("relay volume %q is not a SiegeKit relay volume", relayVol)
 	}
 	img := len(args) - len(s.Args) - 1
 	if img < 0 || args[img] != s.Image {
@@ -962,6 +994,8 @@ func withWaiter(args []string, s Spec, entry []string, dir, relayDir string) ([]
 	}
 	if relayDir != "" {
 		out = append(out, "--mount", "type=bind,source="+relayDir+",target="+relayMount+",readonly")
+	} else if relayVol != "" {
+		out = append(out, "--mount", "type=volume,source="+relayVol+",target="+darwinRelayVolMount+",readonly")
 	}
 	out = append(out,
 		"--mount", "type=bind,source="+dir+",target="+WaiterMount+",readonly",
@@ -972,6 +1006,8 @@ func withWaiter(args []string, s Spec, entry []string, dir, relayDir string) ([]
 	}
 	if relayDir != "" {
 		out = append(out, fmt.Sprintf("--relay=127.0.0.1:%d,%s/%s", RelayPort, relayMount, RelaySocket))
+	} else if relayVol != "" {
+		out = append(out, fmt.Sprintf("--relay=127.0.0.1:%d,%s/%s", RelayPort, darwinRelayVolMount, darwinRelaySock))
 	}
 	if s.DataWritable && s.DataMount != "" && s.Entrypoint == "" {
 		// Plugin data updates may create subdirectories (e.g. osv-scalibr 0750,
@@ -1037,12 +1073,17 @@ func readStatus(dir string) (*waiter.Status, error) {
 	return &st, nil
 }
 
-// requirePrivateParent fails unless dir's parent grants no access to group or
-// others, so nobody else can reach the output directory while it is open.
+// requirePrivateParent fails unless dir's parent is a non-symlink directory
+// granting no access to group or others, so nobody else can reach the output
+// directory while it is open.
 func requirePrivateParent(dir string) error {
-	st, err := os.Stat(filepath.Dir(dir))
+	parent := filepath.Dir(dir)
+	st, err := os.Lstat(parent)
 	if err != nil {
 		return err
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return fmt.Errorf("parent of output directory %q must be a real directory, not %v", dir, st.Mode())
 	}
 	if st.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf("parent of output directory %q must be accessible only by its owner (mode 0700), has %v", dir, st.Mode().Perm())
@@ -1623,17 +1664,25 @@ var (
 	goos         = runtime.GOOS
 )
 
-// StartRelay starts the relay container for one active run: no network,
-// forwarding 127.0.0.1:RelayPort in its namespace to the Unix socket
-// RelaySocket in dir. The relay is bin, a statically linked SiegeKit binary
-// for this machine (normally the running one), copied into dir and run with
-// its hidden relay command (ADR 0021). It returns once the relay listens.
+// StartRelay starts the relay container for one active run. On Linux it runs
+// with --network none and forwards 127.0.0.1:RelayPort to the host Unix
+// socket RelaySocket in dir (ADR 0021). On macOS it bridges through a shared
+// volume and a 256-bit token-authenticated host TCP port using the embedded
+// static Linux waiter (ADR 0119). It returns once the relay listens.
 func (e *Engine) StartRelay(ctx context.Context, dir, bin string) (string, error) {
-	if goos != "linux" {
-		return "", errors.New("active tests run only on Linux for now (ADR 0018)")
+	if goos != "linux" && goos != "darwin" {
+		return "", errors.New("active tests run only on Linux and macOS (ADR 0119)")
 	}
 	if err := checkMountPath(dir); err != nil {
 		return "", fmt.Errorf("relay directory: %w", err)
+	}
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	name := "siegekit-relay-" + hex.EncodeToString(b)
+	if goos == "darwin" {
+		return e.startDarwinRelay(ctx, dir, name)
 	}
 	if err := CheckStatic(bin); err != nil {
 		return "", err
@@ -1641,15 +1690,7 @@ func (e *Engine) StartRelay(ctx context.Context, dir, bin string) (string, error
 	if err := copyExecutable(bin, filepath.Join(dir, relayBinary)); err != nil {
 		return "", fmt.Errorf("copy relay binary: %w", err)
 	}
-	b := make([]byte, 8)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	name := "siegekit-relay-" + hex.EncodeToString(b)
-	uid, gid := os.Getuid(), os.Getgid()
-	if uid == 0 {
-		uid, gid = nonRootUID, nonRootGID
-	}
+	uid, gid := ToolIdentity(os.Getuid(), os.Getgid())
 	args := []string{
 		"run", "-d", "--rm", "--name", name, "--pull", "never",
 		"--network", "none",
@@ -1671,6 +1712,13 @@ func (e *Engine) StartRelay(ctx context.Context, dir, bin string) (string, error
 		// stopped answering: remove it, or say it may still run.
 		return "", errors.Join(err, e.forceRemove(name))
 	}
+	if err := e.waitForRelayLogs(ctx, name); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+func (e *Engine) waitForRelayLogs(ctx context.Context, name string) error {
 	// The wait for the relay ends after 15 s, its "logs" calls included.
 	waitCtx, cancelWait := context.WithTimeout(ctx, 15*time.Second)
 	defer cancelWait()
@@ -1680,10 +1728,13 @@ func (e *Engine) StartRelay(ctx context.Context, dir, bin string) (string, error
 		out, err := logs.CombinedOutput()
 		logs.cancel()
 		if err == nil && strings.Contains(string(out), "listening on") {
-			return name, nil
+			return nil
 		}
 		if err != nil && waitCtx.Err() == nil {
 			logsErr = logs.failure(string(out), err)
+			if listed, lerr := e.listed(waitCtx, name); lerr == nil && !listed {
+				break
+			}
 		}
 		if ctx.Err() != nil {
 			break
@@ -1691,15 +1742,15 @@ func (e *Engine) StartRelay(ctx context.Context, dir, bin string) (string, error
 		time.Sleep(100 * time.Millisecond)
 	}
 	if err := e.forceRemove(name); err != nil {
-		return "", err
+		return err
 	}
 	if ctx.Err() != nil {
-		return "", ctx.Err()
+		return ctx.Err()
 	}
 	if logsErr != nil {
-		return "", fmt.Errorf("the relay container did not start listening within 15s; reading its log failed: %w", logsErr)
+		return fmt.Errorf("the relay container did not start listening within 15s; reading its log failed: %w", logsErr)
 	}
-	return "", errors.New("the relay container did not start listening within 15s")
+	return errors.New("the relay container did not start listening within 15s")
 }
 
 // checkMountFile checks a file that is bind-mounted into the container: an
@@ -1715,12 +1766,17 @@ func checkMountFile(what, p string) error {
 	return nil
 }
 
-// StopRelay removes the relay container. An error means it may still run.
+// StopRelay removes the relay container (and its named volume on macOS). An
+// error means it may still run.
 func (e *Engine) StopRelay(name string) error {
 	if !reRelay.MatchString(name) {
 		return fmt.Errorf("%q is not a relay container", name)
 	}
-	return e.forceRemove(name)
+	err := e.forceRemove(name)
+	if goos == "darwin" {
+		err = errors.Join(err, e.removeRelayVolume(name+"-vol"))
+	}
+	return err
 }
 
 var reEnvKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)

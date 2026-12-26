@@ -29,6 +29,10 @@ import (
 	"github.com/Gobbuwu/SiegeKit/internal/sandbox"
 )
 
+// usesVMRelay is overridable in unit tests to exercise macOS relay planning
+// on Linux and Windows hosts.
+var usesVMRelay = sandbox.UsesVMRelay
+
 // Engine checks for and downloads pinned images. *sandbox.Engine implements it.
 type Engine interface {
 	HasImage(ctx context.Context, image string) (bool, error)
@@ -61,6 +65,9 @@ type Roots struct {
 	// Egress is the person's proxy and extra CA certificate for the
 	// containers that use the network (ADR 0066).
 	Egress sandbox.Egress
+	// Update is true during `siegekit update`, when tool data will be
+	// re-downloaded even if an existing stamp is present (ADR 0119).
+	Update bool
 }
 
 // FetchFile downloads one pinned file; a variable so tests can replace it.
@@ -120,7 +127,12 @@ const RelayID = "siegekit-relay"
 // Name is how the dependency is shown to the user.
 func (d Dep) Name() string {
 	if d.Plugin.ID == RelayID {
-		return fmt.Sprintf("%s %s container image (runs SiegeKit's relay for web tests)", d.Plugin.Tool.Name, d.Plugin.Tool.Version)
+		for _, m := range d.users() {
+			if m.Network == "target-only" {
+				return fmt.Sprintf("%s %s container image (runs SiegeKit's relay for web tests)", d.Plugin.Tool.Name, d.Plugin.Tool.Version)
+			}
+		}
+		return fmt.Sprintf("%s %s container image (runs SiegeKit's relay for tool data updates)", d.Plugin.Tool.Name, d.Plugin.Tool.Version)
 	}
 	if d.Kind == Data {
 		return d.Plugin.Tool.Name + " data"
@@ -184,11 +196,16 @@ func Plan(ctx context.Context, eng Engine, ms []*manifest.Manifest, roots Roots)
 			out = append(out, Dep{Kind: Data, Plugin: m, Image: image, Installed: dataInstalled(roots.Data, m.ID), Size: -1})
 		}
 	}
-	// Active plugins reach the target through the relay container, which
-	// runs in a pinned image of its own.
+	// Active plugins and macOS AllowedHosts data-update containers reach the
+	// host through the pinned relay image (ADR 0019, ADR 0119).
 	var active []*manifest.Manifest
 	for _, m := range ms {
-		if _, ok := runner.ImageFor(m); ok && m.Network == "target-only" {
+		_, hasImg := runner.ImageFor(m)
+		if !hasImg {
+			continue
+		}
+		dataUpdate := usesVMRelay() && m.Data != nil && len(m.Data.AllowedHosts) > 0 && (roots.Update || !dataInstalled(roots.Data, m.ID))
+		if m.Network == "target-only" || dataUpdate {
 			active = append(active, m)
 		}
 	}
@@ -404,12 +421,16 @@ func Install(ctx context.Context, eng Engine, ex runner.Executor, deps, chosen [
 			}
 		case !pick(d):
 			for _, m := range d.users() {
-				un[m.ID] = notChosen(d)
+				if _, done := un[m.ID]; !done {
+					un[m.ID] = notChosen(d)
+				}
 			}
 		default:
 			fail := func(why string) {
 				for _, m := range d.users() {
-					un[m.ID] = report.Fail(report.CauseMissingDependency, fmt.Sprintf("could not install %s: %s", d.Name(), why))
+					if _, done := un[m.ID]; !done {
+						un[m.ID] = report.Fail(report.CauseMissingDependency, fmt.Sprintf("could not install %s: %s", d.Name(), why))
+					}
 				}
 			}
 			host, _, _ := strings.Cut(d.Image, "/")

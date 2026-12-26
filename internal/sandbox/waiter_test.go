@@ -109,7 +109,7 @@ func TestWithWaiter(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	got, err := withWaiter(args, s, []string{"/bin/tool", "sub"}, dir, "")
+	got, err := withWaiter(args, s, []string{"/bin/tool", "sub"}, dir, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestWithWaiter(t *testing.T) {
 	if !slices.Equal(got[:len(before)], before) {
 		t.Fatalf("options changed:\n%q\n%q", got[:len(before)], before)
 	}
-	if _, err := withWaiter(args, s, nil, "relative", ""); err == nil {
+	if _, err := withWaiter(args, s, nil, "relative", "", ""); err == nil {
 		t.Error("want a refusal of a relative waiter directory")
 	}
 	// A writable plugin data update (no custom entrypoint) passes --open-data
@@ -148,7 +148,7 @@ func TestWithWaiter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ugot, err := withWaiter(uargs, u, []string{"/osv-scanner"}, dir, "")
+	ugot, err := withWaiter(uargs, u, []string{"/osv-scanner"}, dir, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestWithWaiter(t *testing.T) {
 	// With relayDir set (restricted data update on Linux), withWaiter mounts
 	// relayDir read-only at /run/siegekit and passes --relay before --open-data.
 	rdir := t.TempDir()
-	rgot, err := withWaiter(uargs, u, []string{"/osv-scanner"}, dir, rdir)
+	rgot, err := withWaiter(uargs, u, []string{"/osv-scanner"}, dir, rdir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,8 +172,26 @@ func TestWithWaiter(t *testing.T) {
 	if !slices.Contains(rgot[:ri], "type=bind,source="+rdir+",target="+relayMount+",readonly") {
 		t.Fatalf("relay mount missing: %q", rgot[:ri])
 	}
-	if _, err := withWaiter(uargs, u, []string{"/osv-scanner"}, dir, "relative"); err == nil {
+	if _, err := withWaiter(uargs, u, []string{"/osv-scanner"}, dir, "relative", ""); err == nil {
 		t.Error("want a refusal of a relative relay directory")
+	}
+	// With relayVol set (darwin target-only or AllowedHosts), withWaiter mounts
+	// the named volume read-only at /siegekit/relay and passes --relay to egress.sock.
+	const testVol = "siegekit-relay-0123456789abcdef-vol"
+	vgot, err := withWaiter(uargs, u, []string{"/osv-scanner"}, dir, "", testVol)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vi := slices.Index(vgot, u.Image)
+	vwant := []string{u.Image, "--relay=127.0.0.1:8080," + darwinRelayVolMount + "/" + darwinRelaySock, "--open-data=/data/osv", OutMount + "/" + StatusFile, "/osv-scanner", "update"}
+	if vi < 0 || !slices.Equal(vgot[vi:], vwant) {
+		t.Fatalf("darwin relay volume after image: %q, want %q", vgot[vi:], vwant)
+	}
+	if !slices.Contains(vgot[:vi], "type=volume,source="+testVol+",target="+darwinRelayVolMount+",readonly") {
+		t.Fatalf("darwin relay volume mount missing: %q", vgot[:vi])
+	}
+	if _, err := withWaiter(uargs, u, []string{"/osv-scanner"}, dir, "", "bad-vol,readonly=false"); err == nil {
+		t.Error("want a refusal of a malformed relay volume name")
 	}
 	// Custom entrypoint (e.g. go mod download) does not pass --open-data.
 	u.Entrypoint = "go"
@@ -181,7 +199,7 @@ func TestWithWaiter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ugot2, err := withWaiter(uargs2, u, []string{"go"}, dir, "")
+	ugot2, err := withWaiter(uargs2, u, []string{"go"}, dir, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +214,7 @@ func TestWithWaiter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ogot, err := withWaiter(oargs, o, nil, dir, "")
+	ogot, err := withWaiter(oargs, o, nil, dir, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

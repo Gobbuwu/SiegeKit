@@ -447,6 +447,7 @@ func (p *Proxy) Serve(l net.Listener) error {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
+		_ = l.Close()
 		return http.ErrServerClosed
 	}
 	p.listener = &filterListener{Listener: l, p: p}

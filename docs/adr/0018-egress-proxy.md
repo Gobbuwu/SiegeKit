@@ -3,7 +3,7 @@
 - Status: Accepted
 - Date: 2026-11-19
 - Amends: [0006](0006-sandbox.md)
-- Amended by: [0019](0019-egress-relay.md) (relay container instead of an internal network; items 2 and 7), [0026](0026-nuclei.md) (the connection limit counts connections to the target; item 5), [0108](0108-m2-10-rates-deployed-and-dropped-scanners.md) (finalizes local and deployed default request rates, burst, connection, and consecutive-error limits from measurements)
+- Amended by: [0019](0019-egress-relay.md) (relay container instead of an internal network; items 2 and 7), [0026](0026-nuclei.md) (the connection limit counts connections to the target; item 5), [0108](0108-m2-10-rates-deployed-and-dropped-scanners.md) (finalizes local and deployed default request rates, burst, connection, and consecutive-error limits from measurements), [0119](0119-macos-active-relay.md) (adds macOS VM relay transport for active scans; item 7)
 
 ## Context
 

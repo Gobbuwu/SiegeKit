@@ -641,13 +641,24 @@ func TestScanURLNotRun(t *testing.T) {
 	f := useActive(t)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 
-	// Not on Linux: nothing runs and the run is incomplete.
-	hostOS = "darwin"
+	// Unsupported OS: nothing runs and the run is incomplete.
+	hostOS = "windows"
 	var out, errb bytes.Buffer
 	code := run([]string{"scan", "--no-save", "http://localhost"}, &out, &errb)
 	hostOS = "linux"
-	if code != report.ExitIncomplete || len(f.specs) != 0 || !strings.Contains(out.String(), "only on Linux") {
-		t.Errorf("macOS: exit %d, %d runs\n%s", code, len(f.specs), out.String())
+	if code != report.ExitIncomplete || len(f.specs) != 0 || !strings.Contains(out.String(), "only on Linux and macOS (ADR 0119)") {
+		t.Errorf("windows: exit %d, %d runs\n%s", code, len(f.specs), out.String())
+	}
+
+	// macOS (darwin): active plugins and URL checks run (ADR 0119).
+	useData(t)
+	hostOS = "darwin"
+	out.Reset()
+	errb.Reset()
+	code = run([]string{"scan", "--no-save", "--authorized-host", "localhost", "http://localhost:3000/app"}, &out, &errb)
+	hostOS = "linux"
+	if code != report.ExitFindings || len(f.specs) != 7 {
+		t.Errorf("darwin: exit %d, %d runs\n%s%s", code, len(f.specs), out.String(), errb.String())
 	}
 
 	// The relay image missing and no terminal: nothing is installed and

@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -650,5 +652,91 @@ func TestPlanDistinguishesBinaryFileNames(t *testing.T) {
 	}
 	if fileDeps[0].key() == fileDeps[1].key() {
 		t.Fatalf("distinct File names collided on key %q", fileDeps[0].key())
+	}
+}
+
+func TestPlanIncludesRelayImageForAllowedHostsOnDarwin(t *testing.T) {
+	oldLook := LookPath
+	LookPath = func(string) (string, error) { return "", errors.New("none") }
+	t.Cleanup(func() { LookPath = oldLook })
+
+	oldVMRelay := usesVMRelay
+	t.Cleanup(func() { usesVMRelay = oldVMRelay })
+
+	sha := strings.TrimPrefix(sandbox.RelayImage[strings.Index(sandbox.RelayImage, "@sha256:"):], "@sha256:")
+	f := false
+	upd := &manifest.Manifest{
+		ID: "trivy", Family: "sca", Mode: "passive", Destructive: &f, Targets: []string{"repo"}, Network: "none",
+		Data: &manifest.Data{Mount: "/var/db", AllowedHosts: []string{"example.com"}},
+		Tool: &manifest.Tool{
+			Name: "trivy", Version: "1.0.0", License: "Apache-2.0", Homepage: "https://example.com",
+			Artifacts: []manifest.Artifact{
+				{Platform: "any", Kind: "oci-image", Ref: sandbox.RelayImage, SHA256: sha},
+			},
+		},
+	}
+	e := &eng{have: map[string]bool{sandbox.RelayImage: false}}
+
+	usesVMRelay = func() bool { return false }
+	linuxDeps, err := Plan(context.Background(), e, []*manifest.Manifest{upd}, Roots{Data: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(linuxDeps, func(d Dep) bool { return d.Plugin.ID == RelayID }) {
+		t.Fatalf("linux Plan unexpectedly included RelayID for AllowedHosts-only plugin")
+	}
+
+	usesVMRelay = func() bool { return true }
+	emptyDataDir := t.TempDir()
+	darwinDeps, err := Plan(context.Background(), e, []*manifest.Manifest{upd}, Roots{Data: emptyDataDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := slices.IndexFunc(darwinDeps, func(d Dep) bool { return d.Kind == Image && d.Plugin.ID == RelayID })
+	if idx < 0 {
+		t.Fatalf("darwin Plan missing RelayID dep for missing data: %+v", darwinDeps)
+	}
+	if darwinDeps[idx].Image != sandbox.RelayImage || !slices.Contains(darwinDeps[idx].Users, upd) {
+		t.Fatalf("darwin RelayID dep = %+v, want RelayImage with user %q", darwinDeps[idx], upd.ID)
+	}
+	if name := darwinDeps[idx].Name(); !strings.Contains(name, "data updates") {
+		t.Errorf("data-only RelayID Name() = %q, want data updates wording", name)
+	}
+
+	// When data is already installed and Update is false (normal offline scan),
+	// darwin does NOT pull or require RelayImage.
+	installedData := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(installedData, "trivy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(installedData, "trivy.updated"), []byte("2026-12-26T00:00:00Z"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	offlineDeps, err := Plan(context.Background(), e, []*manifest.Manifest{upd}, Roots{Data: installedData})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(offlineDeps, func(d Dep) bool { return d.Plugin.ID == RelayID }) {
+		t.Fatalf("darwin offline scan with installed data unexpectedly included RelayID: %+v", offlineDeps)
+	}
+
+	// Explicit update (Roots.Update == true) re-includes RelayImage on darwin.
+	updateDeps, err := Plan(context.Background(), e, []*manifest.Manifest{upd}, Roots{Data: installedData, Update: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(updateDeps, func(d Dep) bool { return d.Plugin.ID == RelayID }) {
+		t.Fatalf("darwin explicit update missing RelayID dep: %+v", updateDeps)
+	}
+
+	// Declining all missing images preserves the plugin's own image reason in un[upd.ID].
+	un, _, err := Install(context.Background(), e, noRun{t}, darwinDeps, nil, Roots{Data: emptyDataDir}, func(d Dep) report.Unavailable {
+		return report.Skip(report.CauseDeclined, "declined "+d.Name())
+	}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := un["trivy"].Reason(); !strings.Contains(got, "trivy 1.0.0 container image") {
+		t.Fatalf("un[trivy].Reason() = %q, want trivy image reason preserved ahead of RelayImage", got)
 	}
 }

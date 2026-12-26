@@ -1,0 +1,131 @@
+name: macOS Colima container tests
+
+on:
+  pull_request:
+    paths:
+      - internal/**
+      - cmd/**
+      - .github/workflows/macos-colima.yml
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-colima-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.27.5"
+
+jobs:
+  colima:
+    name: macOS Colima (amd64)
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    env:
+      SIEGEKIT_ENGINE: docker
+      SIEGEKIT_EXPECT_ENGINE: docker rootful
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Install and start Colima
+        run: |
+          brew install colima docker jq
+          colima start --cpu 2 --memory 4 --disk 20
+          docker info
+      - name: Build SiegeKit
+        run: go build -o "$RUNNER_TEMP/siegekit" ./cmd/siegekit
+      - name: Run macOS container sandbox tests
+        env:
+          SIEGEKIT_CONTAINER_TESTS: "1"
+        run: |
+          mkdir -p "$HOME/.local/share/siegekit/test-tmp"
+          chmod 700 "$HOME/.local/share/siegekit/test-tmp"
+          export TMPDIR="$HOME/.local/share/siegekit/test-tmp"
+          go test -v -count=1 -timeout 15m -run '^(TestDescribe|TestContainerUpdateAllowlist)$' ./internal/sandbox
+      - name: Run live active URL scan against local HTTP fixture
+        run: |
+          set -euo pipefail
+          FIXTURE_DIR="$RUNNER_TEMP/fixture"
+          mkdir -p "$FIXTURE_DIR"
+          cat <<'EOF' > "$FIXTURE_DIR/server.py"
+          import http.server, json, sys
+
+          OPENAPI = json.dumps({
+              "openapi": "3.0.3",
+              "info": {"title": "fixture", "version": "1"},
+              "paths": {"/health": {"get": {"responses": {"200": {"description": "ok"}}}}}
+          }).encode()
+
+          class Handler(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  if self.path == "/":
+                      body = b"<html><body><h1>Fixture</h1><script src='/app.js'></script></body></html>"
+                      self.send_response(200)
+                      self.send_header("Content-Type", "text/html")
+                      self.send_header("Content-Length", str(len(body)))
+                      self.end_headers()
+                      self.wfile.write(body)
+                  elif self.path == "/app.js":
+                      body = b"console.log('ok');\n"
+                      self.send_response(200)
+                      self.send_header("Content-Type", "application/javascript")
+                      self.send_header("Content-Length", str(len(body)))
+                      self.end_headers()
+                      self.wfile.write(body)
+                  elif self.path == "/openapi.json":
+                      self.send_response(200)
+                      self.send_header("Content-Type", "application/json")
+                      self.send_header("Content-Length", str(len(OPENAPI)))
+                      self.end_headers()
+                      self.wfile.write(OPENAPI)
+                  elif self.path == "/.env":
+                      body = b"APP_ENV=local\n"
+                      self.send_response(200)
+                      self.send_header("Content-Type", "text/plain")
+                      self.send_header("Content-Length", str(len(body)))
+                      self.end_headers()
+                      self.wfile.write(body)
+                  else:
+                      self.send_response(404)
+                      self.send_header("Content-Length", "0")
+                      self.end_headers()
+              def log_message(self, *args):
+                  pass
+
+          with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as httpd:
+              port = httpd.server_address[1]
+              with open(sys.argv[1], "w") as f:
+                  f.write(str(port))
+              httpd.serve_forever()
+          EOF
+          PORT_FILE="$RUNNER_TEMP/fixture.port"
+          python3 "$FIXTURE_DIR/server.py" "$PORT_FILE" &
+          SRV_PID=$!
+          trap 'kill "$SRV_PID" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 50); do
+            [ -s "$PORT_FILE" ] && break
+            sleep 0.1
+          done
+          PORT=$(cat "$PORT_FILE")
+          REPORT_DIR="$RUNNER_TEMP/url-report"
+          set +e
+          "$RUNNER_TEMP/siegekit" scan --yes --no-save --only ffuf,served-secrets,public-maps --report-dir "$REPORT_DIR" "http://127.0.0.1:$PORT/"
+          STATUS=$?
+          set -e
+          # Exit 3 (findings reported); public-maps and ffuf both find planted routes.
+          test "$STATUS" -eq 3
+          jq -e '.environment.os == "darwin"' "$REPORT_DIR/report.json"
+          for id in ffuf served-secrets public-maps; do
+            jq -e --arg id "$id" '(.plugins[] | select(.id == $id) | .status) == "ran"' "$REPORT_DIR/report.json"
+          done
+          jq -e '([.findings[].sources[].plugin] | index("public-maps")) != null' "$REPORT_DIR/report.json"
+          jq -e '([.findings[].sources[].plugin] | index("ffuf")) != null' "$REPORT_DIR/report.json"
