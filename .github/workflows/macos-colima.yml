@@ -130,7 +130,7 @@ jobs:
           PORT=$(cat "$PORT_FILE")
           REPORT_DIR="$RUNNER_TEMP/url-report"
           set +e
-          "$RUNNER_TEMP/siegekit" scan --yes --no-save --only ffuf,served-secrets,public-maps --report-dir "$REPORT_DIR" "http://127.0.0.1:$PORT/"
+          "$RUNNER_TEMP/siegekit" scan --yes --no-save --fail-on low --only ffuf,served-secrets,public-maps --report-dir "$REPORT_DIR" "http://127.0.0.1:$PORT/"
           STATUS=$?
           set -e
           # Exit 3 (findings reported); public-maps and ffuf both find planted routes.

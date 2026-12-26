@@ -139,7 +139,10 @@ type pullFail struct {
 	err error
 }
 
-func (e *pullFail) Pull(context.Context, string) error { return e.err }
+func (e *pullFail) Pull(context.Context, string) error {
+	e.pulled++
+	return e.err
+}
 
 type hasErr struct{ eng }
 
