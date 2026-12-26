@@ -67,17 +67,55 @@ func TestRejects(t *testing.T) {
 	}
 }
 
+func TestCanonicalizesURLAndSanitizesHeaders(t *testing.T) {
+	opt := Options{Plugin: "ffuf", Family: "dast"}
+
+	// Mixed-case scheme and status 100 from FuzzFFUF must canonicalize cleanly.
+	fs, err := ToFindings(strings.NewReader(`{"results":[{"status":100,"length":0,"url":"httP://0"}]}`), opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs) != 1 || fs[0].Location.URI != "http://0" || fs[0].Message != "http://0 answered 100 (0 bytes)" {
+		t.Fatalf("canonical URL: %+v", fs)
+	}
+
+	// Mixed-case scheme duplicate deduplicates after canonicalization.
+	dup := `{"results":[{"status":200,"length":1,"url":"HTTP://h/a"},{"status":200,"length":1,"url":"http://h/a"}]}`
+	fs, err = ToFindings(strings.NewReader(dup), opt)
+	if err != nil || len(fs) != 1 || fs[0].Location.URI != "http://h/a" {
+		t.Fatalf("canonical duplicate: %v %+v", err, fs)
+	}
+
+	// Embedded userinfo must be stripped from Location.URI and Message.
+	creds := `{"results":[{"status":200,"length":1,"url":"https://user:secret@example.com/a"}]}`
+	fs, err = ToFindings(strings.NewReader(creds), opt)
+	if err != nil || len(fs) != 1 || fs[0].Location.URI != "https://example.com/a" || strings.Contains(fs[0].Message, "secret") {
+		t.Fatalf("userinfo leaked: %v %+v", err, fs)
+	}
+
+	// Control and ANSI characters in ContentType and Redirect must be stripped.
+	ctrl := `{"results":[{"status":302,"length":0,"content-type":"text/html\u001b[31m\r\n","redirectlocation":"/login\u0000\u001b[2J","url":"http://example.com/b"}]}`
+	fs, err = ToFindings(strings.NewReader(ctrl), opt)
+	if err != nil || len(fs) != 1 {
+		t.Fatalf("control headers: %v %+v", err, fs)
+	}
+	if strings.ContainsAny(fs[0].Message, "\x00\x1b\r\n") {
+		t.Fatalf("control characters survived in message: %q", fs[0].Message)
+	}
+}
+
 func FuzzFFUF(f *testing.F) {
 	b, _ := os.ReadFile("testdata/local-2.3.0.json")
 	f.Add(b)
 	f.Add([]byte(`{"results":[]}`))
+	f.Add([]byte(`{"results":[{"status":100,"length":0,"url":"httP://0"}]}`))
 	f.Fuzz(func(t *testing.T, in []byte) {
 		fs, err := ToFindings(bytes.NewReader(in), Options{Plugin: "ffuf", Family: "dast"})
 		if err != nil {
 			return
 		}
 		for _, x := range fs {
-			if x.Severity != findings.Info || !strings.HasPrefix(x.Location.URI, "http") {
+			if x.Severity != findings.Info || (!strings.HasPrefix(x.Location.URI, "http://") && !strings.HasPrefix(x.Location.URI, "https://")) {
 				t.Fatalf("bad finding %+v", x)
 			}
 		}

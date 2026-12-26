@@ -16,6 +16,7 @@ import (
 
 	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/logparse"
 	"github.com/Gobbuwu/SiegeKit/internal/sarif"
 )
 
@@ -71,17 +72,21 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || res.Status < 100 || res.Status > 599 || res.Length < 0 {
 			return nil, fmt.Errorf("decode ffuf report: result %d has no valid URL or status", i+1)
 		}
-		if seen[res.URL] {
+		u.User = nil
+		canonURL := u.String()
+		if seen[canonURL] {
 			continue
 		}
-		seen[res.URL] = true
-		msg := fmt.Sprintf("%s answered %d (%d bytes", res.URL, res.Status, res.Length)
-		if res.ContentType != "" {
-			msg += ", " + res.ContentType
+		seen[canonURL] = true
+		ct := logparse.CleanText(res.ContentType, "", 256)
+		redir := logparse.CleanText(res.Redirect, "", 1024)
+		msg := fmt.Sprintf("%s answered %d (%d bytes", canonURL, res.Status, res.Length)
+		if ct != "" {
+			msg += ", " + ct
 		}
 		msg += ")"
-		if res.Redirect != "" {
-			msg += ", redirecting to " + res.Redirect
+		if redir != "" {
+			msg += ", redirecting to " + redir
 		}
 		f := findings.Finding{
 			Verdict:  findings.Tool,
@@ -89,7 +94,7 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 			Title:    "Path found by guessing",
 			Message:  msg,
 			Severity: findings.Info,
-			Location: findings.Location{URI: res.URL},
+			Location: findings.Location{URI: canonURL},
 			Family:   opt.Family,
 			Sources:  []findings.Source{{Plugin: opt.Plugin, RuleID: RuleID}},
 			Answers:  []findings.Answer{{Status: res.Status, Length: res.Length}},
