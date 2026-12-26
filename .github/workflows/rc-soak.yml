@@ -1,0 +1,131 @@
+name: RC soak
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref or RC tag to run Real-repo gate against (defaults to latest -rc. tag or main)"
+        required: false
+        default: ""
+  schedule:
+    - cron: "23 5 * * *" # Daily 05:23 UTC
+
+# Read-only by default (ADR 0008). Elevated permissions are scoped per job.
+permissions:
+  contents: read
+
+concurrency:
+  group: rc-soak-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  COSIGN_IMAGE: "ghcr.io/sigstore/cosign/cosign@sha256:7d08ec40d6f6fd9ced81a498c367ee6d4dd90d73218f58a791f78661bdbef769" # v3.1.6
+
+jobs:
+  trigger-gate:
+    name: Trigger and monitor Real-repo gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Dispatch and watch Real-repo gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          target_ref="${INPUT_REF}"
+          if [ -z "$target_ref" ]; then
+            latest_rc="$(gh release list --limit 20 --json tagName --jq '[.[] | select(.tagName | contains("-rc."))][0].tagName // empty')"
+            if [ -n "$latest_rc" ]; then
+              target_ref="$latest_rc"
+            else
+              target_ref="${GITHUB_REF_NAME:-main}"
+            fi
+          fi
+          echo "Dispatching Real-repo gate on ref: ${target_ref}"
+          before_ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          gh workflow run gate.yml --ref "${target_ref}"
+
+          run_id=""
+          for _ in $(seq 1 18); do
+            sleep 5
+            run_id="$(gh run list --workflow gate.yml --event workflow_dispatch --limit 10 --json databaseId,createdAt,headBranch --jq --arg ts "$before_ts" '[.[] | select(.createdAt >= $ts)][0].databaseId // empty')"
+            if [ -n "$run_id" ]; then
+              break
+            fi
+          done
+          if [ -z "$run_id" ]; then
+            echo "Timed out waiting for dispatched gate.yml run to appear" >&2
+            exit 1
+          fi
+          echo "Watching Real-repo gate run ${run_id}"
+          gh run watch "${run_id}" --exit-status --interval 30
+
+  verify-rc-release:
+    name: Verify latest RC release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify latest -rc. release if present
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rc_tag="$(gh release list --limit 20 --json tagName --jq '[.[] | select(.tagName | contains("-rc."))][0].tagName // empty')"
+          if [ -z "$rc_tag" ]; then
+            echo "No -rc. release published yet; skipping RC verification cleanly."
+            exit 0
+          fi
+
+          echo "Verifying RC release ${rc_tag}"
+          dl="$RUNNER_TEMP/rc-release"
+          mkdir -p "$dl"
+          archive="siegekit_${rc_tag}_linux_amd64.tar.gz"
+          gh release download "${rc_tag}" --dir "$dl" \
+            --pattern "${archive}" \
+            --pattern "${archive}.sigstore.json" \
+            --pattern "SHA256SUMS" \
+            --pattern "SHA256SUMS.sigstore.json" \
+            --pattern "siegekit-sbom.cdx.json" \
+            --pattern "siegekit-sbom.cdx.json.sigstore.json"
+
+          (cd "$dl" && sha256sum -c --ignore-missing SHA256SUMS)
+          docker pull -q "${COSIGN_IMAGE}"
+          for item in "${archive}" "SHA256SUMS" "siegekit-sbom.cdx.json"; do
+            docker run --rm --pull=never \
+              --user "$(id -u):$(id -g)" \
+              --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777,size=64m \
+              -e HOME=/tmp \
+              -v "${dl}:/work:ro" \
+              -w /work \
+              "${COSIGN_IMAGE}" verify-blob \
+                --bundle "/work/${item}.sigstore.json" \
+                --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/release\.yml@" \
+                --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+                "/work/${item}"
+          done
+          gh attestation verify "${dl}/${archive}" --repo "${GITHUB_REPOSITORY}"
+
+          unpack="$RUNNER_TEMP/rc-unpacked"
+          mkdir -p "$unpack"
+          tar -xzf "${dl}/${archive}" -C "$unpack"
+          got_ver="$("$unpack/siegekit" version)"
+          test "$got_ver" = "siegekit ${rc_tag}"
+
+          sample="$RUNNER_TEMP/rc-sample"
+          mkdir -p "$sample"
+          printf 'package main\nfunc main() {}\n' > "$sample/main.go"
+          "$unpack/siegekit" scan --profile quick --no-install --no-save --report-dir "$RUNNER_TEMP/rc-report" "$sample"
+          test -s "$RUNNER_TEMP/rc-report/report.json"

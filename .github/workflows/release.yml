@@ -1,0 +1,413 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Dry-run version string (for example v0.99.0-dryrun)"
+        required: false
+        default: ""
+
+# Read-only by default (ADR 0008). Elevated permissions are scoped per job.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GO_VERSION: "1.27.5"
+  GOVULNCHECK_VERSION: "v1.9.0"
+  COSIGN_IMAGE: "ghcr.io/sigstore/cosign/cosign@sha256:7d08ec40d6f6fd9ced81a498c367ee6d4dd90d73218f58a791f78661bdbef769" # v3.1.6
+  SYFT_IMAGE: "docker.io/anchore/syft@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a" # v1.57.2
+
+jobs:
+  build-a:
+    name: Reproducible build A
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build deterministic release archives (A)
+        id: build
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          elif [ -n "${INPUT_VERSION}" ]; then
+            VERSION="${INPUT_VERSION}"
+          else
+            VERSION="v0.0.0-dryrun+${GITHUB_SHA:0:7}"
+          fi
+          if [[ ! "${VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "invalid version format: ${VERSION}" >&2
+            exit 2
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+          SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          export TZ=UTC LC_ALL=C SOURCE_DATE_EPOCH
+          mkdir -p dist
+          : > dist/SHA256SUMS.bins
+
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            goos="${target%/*}"
+            goarch="${target#*/}"
+            stage="$RUNNER_TEMP/stage-a-${goos}-${goarch}"
+            rm -rf "$stage"
+            mkdir -p "$stage"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" GOTOOLCHAIN="go${GO_VERSION}" \
+              go build -trimpath -buildvcs=false -mod=vendor \
+              -ldflags="-s -w -buildid= -X main.version=${VERSION}" \
+              -o "$stage/siegekit" ./cmd/siegekit
+            chmod 0755 "$stage/siegekit"
+            bin_hash="$(sha256sum "$stage/siegekit" | awk '{print $1}')"
+            printf '%s  siegekit_%s_%s_%s\n' "$bin_hash" "$VERSION" "$goos" "$goarch" >> dist/SHA256SUMS.bins
+            for doc in LICENSE DISCLAIMER.md ACCEPTABLE_USE.md THIRD_PARTY.md README.md; do
+              cp "$doc" "$stage/$doc"
+              chmod 0644 "$stage/$doc"
+            done
+            archive="siegekit_${VERSION}_${goos}_${goarch}.tar.gz"
+            tar \
+              --sort=name \
+              --mtime=@"${SOURCE_DATE_EPOCH}" \
+              --owner=0 --group=0 --numeric-owner \
+              --mode='u+rwX,go+rX,go-w' \
+              -cf - -C "$stage" . \
+              | gzip -n -9 > "dist/${archive}"
+          done
+          (cd dist && LC_ALL=C sha256sum ./*.tar.gz | sed 's|\./||' | LC_ALL=C sort -k2 > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-a-dist
+          path: dist/
+          if-no-files-found: error
+
+  build-b:
+    name: Reproducible build B
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Build deterministic release archives (B)
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          elif [ -n "${INPUT_VERSION}" ]; then
+            VERSION="${INPUT_VERSION}"
+          else
+            VERSION="v0.0.0-dryrun+${GITHUB_SHA:0:7}"
+          fi
+          if [[ ! "${VERSION}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "invalid version format: ${VERSION}" >&2
+            exit 2
+          fi
+
+          SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          export TZ=UTC LC_ALL=C SOURCE_DATE_EPOCH
+          mkdir -p dist
+          : > dist/SHA256SUMS.bins
+
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            goos="${target%/*}"
+            goarch="${target#*/}"
+            stage="$RUNNER_TEMP/stage-b-${goos}-${goarch}"
+            rm -rf "$stage"
+            mkdir -p "$stage"
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" GOTOOLCHAIN="go${GO_VERSION}" \
+              go build -trimpath -buildvcs=false -mod=vendor \
+              -ldflags="-s -w -buildid= -X main.version=${VERSION}" \
+              -o "$stage/siegekit" ./cmd/siegekit
+            chmod 0755 "$stage/siegekit"
+            bin_hash="$(sha256sum "$stage/siegekit" | awk '{print $1}')"
+            printf '%s  siegekit_%s_%s_%s\n' "$bin_hash" "$VERSION" "$goos" "$goarch" >> dist/SHA256SUMS.bins
+            for doc in LICENSE DISCLAIMER.md ACCEPTABLE_USE.md THIRD_PARTY.md README.md; do
+              cp "$doc" "$stage/$doc"
+              chmod 0644 "$stage/$doc"
+            done
+            archive="siegekit_${VERSION}_${goos}_${goarch}.tar.gz"
+            tar \
+              --sort=name \
+              --mtime=@"${SOURCE_DATE_EPOCH}" \
+              --owner=0 --group=0 --numeric-owner \
+              --mode='u+rwX,go+rX,go-w' \
+              -cf - -C "$stage" . \
+              | gzip -n -9 > "dist/${archive}"
+          done
+          (cd dist && LC_ALL=C sha256sum ./*.tar.gz | sed 's|\./||' | LC_ALL=C sort -k2 > SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-b-dist
+          path: dist/
+          if-no-files-found: error
+
+  vulncheck:
+    name: Vulnerability check (toolchain and dependencies)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Run govulncheck on toolchain and repository
+        run: |
+          set -euo pipefail
+          go version | grep -Fq "go${GO_VERSION}"
+          GOTOOLCHAIN="go${GO_VERSION}" go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" ./...
+
+  sign:
+    name: Compare builds, generate SBOM, and sign
+    needs: [build-a, build-b, vulncheck]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build-a-dist
+          path: build-a
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build-b-dist
+          path: build-b
+      - name: Verify byte-for-byte reproducibility
+        run: |
+          set -euo pipefail
+          cmp -s build-a/SHA256SUMS build-b/SHA256SUMS || { diff -u build-a/SHA256SUMS build-b/SHA256SUMS; exit 1; }
+          cmp -s build-a/SHA256SUMS.bins build-b/SHA256SUMS.bins || { diff -u build-a/SHA256SUMS.bins build-b/SHA256SUMS.bins; exit 1; }
+          for f in build-a/*.tar.gz; do
+            base="$(basename "$f")"
+            cmp -s "build-a/$base" "build-b/$base" || { echo "Reproducibility mismatch: $base" >&2; exit 1; }
+          done
+          mkdir -p release
+          cp build-a/*.tar.gz build-a/SHA256SUMS release/
+      - name: Generate CycloneDX SBOM
+        run: |
+          set -euo pipefail
+          docker pull -q "${SYFT_IMAGE}"
+          docker run --rm --pull=never --network=none \
+            --user "$(id -u):$(id -g)" \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777,size=64m \
+            -e HOME=/tmp \
+            -e SYFT_CHECK_FOR_APP_UPDATE=false \
+            -v "$PWD:/src:ro" \
+            "${SYFT_IMAGE}" dir:/src -o cyclonedx-json > release/siegekit-sbom.cdx.json
+          jq -e '.bomFormat == "CycloneDX"' release/siegekit-sbom.cdx.json > /dev/null
+      - name: Sign release artifacts with Cosign OIDC
+        run: |
+          set -euo pipefail
+          docker pull -q "${COSIGN_IMAGE}"
+          for f in release/*.tar.gz release/SHA256SUMS release/siegekit-sbom.cdx.json; do
+            base="$(basename "$f")"
+            docker run --rm --pull=never \
+              --user "$(id -u):$(id -g)" \
+              --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777,size=64m \
+              -e HOME=/tmp \
+              -e COSIGN_EXPERIMENTAL=1 \
+              -e ACTIONS_ID_TOKEN_REQUEST_URL \
+              -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+              -v "$PWD/release:/work" \
+              -w /work \
+              "${COSIGN_IMAGE}" sign-blob --yes --bundle "/work/${base}.sigstore.json" "/work/${base}"
+            test -s "release/${base}.sigstore.json"
+          done
+      - name: Attest SLSA build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release/*.tar.gz
+            release/SHA256SUMS
+            release/siegekit-sbom.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-release
+          path: release/
+          if-no-files-found: error
+
+  verify-linux:
+    name: Verify release on clean Linux runner
+    needs: [build-a, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-release
+          path: release
+      - name: Verify checksums, Cosign bundles, SLSA provenance, and quick scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build-a.outputs.version }}
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum -c SHA256SUMS)
+          docker pull -q "${COSIGN_IMAGE}"
+          for f in release/*.tar.gz release/SHA256SUMS release/siegekit-sbom.cdx.json; do
+            base="$(basename "$f")"
+            docker run --rm --pull=never \
+              --user "$(id -u):$(id -g)" \
+              --tmpfs /tmp:rw,nosuid,nodev,noexec,mode=1777,size=64m \
+              -e HOME=/tmp \
+              -v "$PWD/release:/work:ro" \
+              -w /work \
+              "${COSIGN_IMAGE}" verify-blob \
+                --bundle "/work/${base}.sigstore.json" \
+                --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/release\.yml@" \
+                --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+                "/work/${base}"
+          done
+          gh attestation verify "release/siegekit_${VERSION}_linux_amd64.tar.gz" --repo "${GITHUB_REPOSITORY}"
+          gh attestation verify "release/SHA256SUMS" --repo "${GITHUB_REPOSITORY}"
+          gh attestation verify "release/siegekit-sbom.cdx.json" --repo "${GITHUB_REPOSITORY}"
+
+          unpack="$RUNNER_TEMP/unpacked"
+          mkdir -p "$unpack"
+          tar -xzf "release/siegekit_${VERSION}_linux_amd64.tar.gz" -C "$unpack"
+          got_ver="$(cd "$unpack" && ./siegekit version)"
+          test "$got_ver" = "siegekit ${VERSION}"
+
+          sample="$RUNNER_TEMP/sample"
+          mkdir -p "$sample"
+          printf 'package main\nfunc main() {}\n' > "$sample/main.go"
+          (cd "$unpack" && ./siegekit scan --profile quick --no-install --no-save --report-dir "$RUNNER_TEMP/report" "$sample")
+          test -s "$RUNNER_TEMP/report/report.json"
+
+  verify-macos:
+    name: Verify release on clean macOS runner
+    needs: [build-a, sign]
+    runs-on: macos-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-release
+          path: release
+      - name: Verify checksums, SLSA provenance, version, and quick scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build-a.outputs.version }}
+        run: |
+          set -euo pipefail
+          (cd release && shasum -a 256 -c SHA256SUMS)
+          for f in release/*.tar.gz release/SHA256SUMS release/siegekit-sbom.cdx.json; do
+            jq -e '.verificationMaterial and .messageSignature' "${f}.sigstore.json" > /dev/null
+          done
+
+          case "$(uname -m)" in
+            arm64|aarch64) goarch="arm64" ;;
+            x86_64)        goarch="amd64" ;;
+            *) echo "unsupported macOS architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+
+          gh attestation verify "release/siegekit_${VERSION}_darwin_${goarch}.tar.gz" --repo "${GITHUB_REPOSITORY}"
+          gh attestation verify "release/SHA256SUMS" --repo "${GITHUB_REPOSITORY}"
+          gh attestation verify "release/siegekit-sbom.cdx.json" --repo "${GITHUB_REPOSITORY}"
+
+          unpack="$RUNNER_TEMP/unpacked"
+          mkdir -p "$unpack"
+          tar -xzf "release/siegekit_${VERSION}_darwin_${goarch}.tar.gz" -C "$unpack"
+          got_ver="$(cd "$unpack" && ./siegekit version)"
+          test "$got_ver" = "siegekit ${VERSION}"
+
+          sample="$RUNNER_TEMP/sample"
+          mkdir -p "$sample"
+          printf 'package main\nfunc main() {}\n' > "$sample/main.go"
+          (cd "$unpack" && ./siegekit scan --profile quick --no-install --no-save --report-dir "$RUNNER_TEMP/report" "$sample")
+          test -s "$RUNNER_TEMP/report/report.json"
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-a, sign, verify-linux, verify-macos]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-release
+          path: release
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build-a.outputs.version }}
+        run: |
+          set -euo pipefail
+          prerelease_flag=""
+          if [[ "${VERSION}" == *-rc.* || "${VERSION}" == *-dryrun* || "${VERSION}" == *-* ]]; then
+            prerelease_flag="--prerelease"
+          fi
+
+          notes="$RUNNER_TEMP/release-notes.md"
+          cat > "$notes" <<EOF
+          ## SiegeKit ${VERSION}
+
+          Reproducible builds verified across independent runners, signed with Sigstore Cosign OIDC bundles and SLSA build provenance, and checked with \`govulncheck\`.
+
+          ### Verification
+
+          \`\`\`sh
+          sha256sum -c SHA256SUMS
+          cosign verify-blob --bundle SHA256SUMS.sigstore.json \\
+            --certificate-identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/release\\.yml@" \\
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \\
+            SHA256SUMS
+          gh attestation verify "siegekit_${VERSION}_linux_amd64.tar.gz" --repo "${GITHUB_REPOSITORY}"
+          \`\`\`
+
+          ### Coverage and Limits
+
+          A clean SiegeKit run means the automated checks that ran found nothing; it is never a guarantee that an application has no vulnerabilities. See [docs/coverage.md](https://github.com/${GITHUB_REPOSITORY}/blob/${VERSION}/docs/coverage.md) for what each built-in check and plugin tests, what it leaves out, and [docs/pre-deploy-checklist.md](https://github.com/${GITHUB_REPOSITORY}/blob/${VERSION}/docs/pre-deploy-checklist.md) for manual review items.
+          EOF
+
+          gh release create "${VERSION}" \
+            release/*.tar.gz \
+            release/SHA256SUMS \
+            release/siegekit-sbom.cdx.json \
+            release/*.sigstore.json \
+            --title "SiegeKit ${VERSION}" \
+            --notes-file "$notes" \
+            ${prerelease_flag}
