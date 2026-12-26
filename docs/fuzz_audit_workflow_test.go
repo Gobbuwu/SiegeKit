@@ -65,6 +65,9 @@ func TestFuzzAuditWorkflow(t *testing.T) {
 		t.Fatal("fuzz-audit.yml: missing jobs")
 	}
 	job := jobs.Content[1]
+	if jobIf := scalarVal(mapVal(job, "if")); strings.Contains(jobIf, "matrix.") {
+		t.Errorf("fuzz-audit.yml: job-level if (%q) must not reference matrix (unavailable before strategy expansion)", jobIf)
+	}
 	if got := scalarVal(mapVal(job, "runs-on")); got != "ubuntu-latest" {
 		t.Errorf("fuzz-audit.yml: runs-on = %q, want ubuntu-latest", got)
 	}
