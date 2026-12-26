@@ -657,7 +657,7 @@ func TestScanURLNotRun(t *testing.T) {
 	errb.Reset()
 	code = run([]string{"scan", "--no-save", "--authorized-host", "localhost", "http://localhost:3000/app"}, &out, &errb)
 	hostOS = "linux"
-	if code != report.ExitFindings || len(f.specs) != 7 {
+	if code != exitOK || len(f.specs) != 7 {
 		t.Errorf("darwin: exit %d, %d runs\n%s%s", code, len(f.specs), out.String(), errb.String())
 	}
 

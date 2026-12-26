@@ -2086,6 +2086,17 @@ func TestLeftKeepsEveryFailedRemoval(t *testing.T) {
 		t.Errorf("tool %v, relay %v, left %v", errTool, errRelay, left)
 	}
 
+	// On darwin, StopRelay must not wrap a failing forceRemove with nil volume error.
+	oldGOOS := goos
+	goos = "darwin"
+	defer func() { goos = oldGOOS }()
+	eDarwin := &Engine{Bin: bin}
+	relayDarwin := "siegekit-relay-" + strings.Repeat("d", 16)
+	errRelayDarwin := eDarwin.StopRelay(relayDarwin)
+	if !errors.Is(eDarwin.Left(), errRelayDarwin) {
+		t.Errorf("darwin StopRelay left %v does not wrap %v", eDarwin.Left(), errRelayDarwin)
+	}
+
 	// forceRemove is the only place that removes a container, so Left
 	// sees every failed removal.
 	src, err := os.ReadFile("sandbox.go")

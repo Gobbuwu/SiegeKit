@@ -1774,7 +1774,9 @@ func (e *Engine) StopRelay(name string) error {
 	}
 	err := e.forceRemove(name)
 	if goos == "darwin" {
-		err = errors.Join(err, e.removeRelayVolume(name+"-vol"))
+		if verr := e.removeRelayVolume(name + "-vol"); verr != nil {
+			err = errors.Join(err, verr)
+		}
 	}
 	return err
 }
