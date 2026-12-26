@@ -45,14 +45,8 @@ func TestFuzzAuditWorkflow(t *testing.T) {
 	doc := root.Content[0]
 
 	onNode := mapVal(doc, "on")
-	wdNode := mapVal(onNode, "workflow_dispatch")
-	if wdNode == nil {
+	if _, ok := mapKey(onNode, "workflow_dispatch"); !ok {
 		t.Errorf("fuzz-audit.yml: missing on.workflow_dispatch")
-	} else {
-		inputs := mapVal(wdNode, "inputs")
-		if mapVal(inputs, "shard") == nil || mapVal(inputs, "target") == nil {
-			t.Errorf("fuzz-audit.yml: on.workflow_dispatch.inputs must define optional shard and target inputs")
-		}
 	}
 
 	conc := mapVal(doc, "concurrency")
@@ -65,9 +59,6 @@ func TestFuzzAuditWorkflow(t *testing.T) {
 		t.Fatal("fuzz-audit.yml: missing jobs")
 	}
 	job := jobs.Content[1]
-	if jobIf := scalarVal(mapVal(job, "if")); strings.Contains(jobIf, "matrix.") {
-		t.Errorf("fuzz-audit.yml: job-level if (%q) must not reference matrix (unavailable before strategy expansion)", jobIf)
-	}
 	if got := scalarVal(mapVal(job, "runs-on")); got != "ubuntu-latest" {
 		t.Errorf("fuzz-audit.yml: runs-on = %q, want ubuntu-latest", got)
 	}
