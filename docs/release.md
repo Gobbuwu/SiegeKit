@@ -30,9 +30,9 @@ The `sign` job blocks on `govulncheck ./...` (`vulncheck` job) and runs `cmp -s`
 
 ## Dry-run procedure
 
-1. Run `.github/workflows/release.yml` via `workflow_dispatch` (optionally setting `version` to `v0.99.0-dryrun`) to verify dual builds, `govulncheck`, SBOM, signing, SLSA attestation, and clean `ubuntu-latest` / `macos-latest` verification without creating a GitHub Release.
+1. Run `.github/workflows/release.yml` via `workflow_dispatch` (optionally setting `version` to `v0.99.0-dryrun`) to verify dual builds, `govulncheck`, SBOM, signing, SLSA attestation, and clean `ubuntu-latest` (including the unpacked 4-platform release-binaries self-scan) / `macos-latest` verification without creating a GitHub Release.
 2. Push an annotated test tag such as `v0.99.0-dryrun` on a release candidate commit to exercise the full end-to-end pipeline including GitHub Release creation (automatically marked `--prerelease` for `-dryrun` and `-rc.` tags).
-3. Verify the published pre-release from a clean machine using the user verification commands below, then delete the temporary `v0.99.0-dryrun` tag and GitHub pre-release once confirmed.
+3. Verify the published pre-release from a clean machine using the user verification commands below, then delete the temporary `v0.99.0-dryrun` tag and GitHub pre-release once confirmed. (Completed end-to-end on `v0.99.0-dryrun` in workflow run `51957897020`, `7/7` jobs green; temporary tag and prerelease deleted afterward.)
 
 ## Release-candidate soak (`rc-soak.yml`)
 

@@ -2,11 +2,11 @@
 
 SiegeKit is a free, local, open-source tool that runs security tests against software you own: static code analysis, dependency and secret scanning, infrastructure-as-code checks, dynamic web/API testing, fuzzing and password-hash audits. You choose which tests to run. Everything runs on your machine.
 
-**Status:** milestone M1 (alpha) is complete; M2 (active web and API testing) is in progress. The alpha can scan a source directory for committed secrets, including in git history and committed `.env` files (gitleaks), `.env` files that `.gitignore` does not exclude, weak or default passwords written into config files and code (ADR 0034), insecure Dockerfile, Kubernetes, Terraform and CI settings (checkov), dependencies with known vulnerabilities (trivy) and common mistakes in Python and Go code (bandit, gosec). On Linux and macOS it can also test a running web app by URL: ZAP's crawl and passive checks, Nuclei's checks for known issues and exposed files, ffuf's guesses of common paths, and a Gitleaks scan of the scripts and other files the start page links on every target, and the attack tests (ZAP's attack scan, Nuclei's intrusive and default-login templates, and Schemathesis's API tests from your OpenAPI spec) only on your own local copy, as is the check of whether failed logins on a test account you give it are limited (ADR 0023, ADR 0026, ADR 0027, ADR 0028, ADR 0030, ADR 0032). It can also check whether the app's Supabase tables or Realtime Database paths can be read with the public key in its scripts (ADR 0037). Do not rely on it yet.
+**Status:** milestones M1 ([alpha](docs/milestones/M1.md)), M2 ([active web and API testing](docs/milestones/M2.md)), and M3 ([fuzzing and extra targets](docs/milestones/M3.md)) are signed off; milestone M4 ([1.0 release](docs/milestones/M4.md)) is in release-candidate soak (`v1.0.0-rc.1`). SiegeKit scans source directories and git history (gitleaks, `gitleaks-history`, `dotenv-gitignore`, `weak-passwords`, checkov, trivy, osv-scanner, syft, grype, bandit, gosec, opengrep, opt-in opengrep-community), running web apps/APIs on Linux and Intel macOS with Colima (ZAP crawl/passive/attack + opt-in `--zap-browser` DOM XSS, Nuclei, ffuf, Schemathesis, `access-control`, `access-control-write`, `login-throttle`, `rate-limit`, `setup-page`, `graphql`, `websocket`, `ai-endpoint`, `served-secrets`, `public-maps`, `backend-rules`, `storage-write`), container images (`siegekit scan image`), mobile archives (`siegekit scan APP.(apk|aab|ipa)` via offline MobSF), offline CPU `hashfile` audits (`hashcat`), and opt-in sandboxed fuzzing (`--fuzz`: `go-fuzz`, `atheris`, `cargo-fuzz`). See [What SiegeKit checks](docs/coverage.md) for boundaries, exclusions, and pre-release legal/soak gates.
 
-## Try the preview
+## Quick start
 
-You need Go 1.26 or later and Docker or Podman. When both are installed SiegeKit uses Podman; set `SIEGEKIT_ENGINE=docker` (or `podman`) to choose. Both get the same sandbox (ADR 0039).
+You need Go 1.27 or later (or a signed release archive) and Docker or Podman. When both are installed SiegeKit uses Podman; set `SIEGEKIT_ENGINE=docker` (or `podman`) to choose. Both get the same sandbox (ADR 0039).
 
 ```sh
 CGO_ENABLED=0 go build -o siegekit ./cmd/siegekit   # a static binary (needed for active tests)
@@ -40,6 +40,22 @@ A SiegeKit run with no findings means the automated checks that ran found nothin
 
 Only test systems you own or have written permission to test. Testing systems without permission may be illegal where you live. SiegeKit checks ownership before active tests against deployed hosts, labels its traffic, and leaves out mass-scanning, denial-of-service and evasion features on purpose. Read the [disclaimer](DISCLAIMER.md) and [acceptable use policy](ACCEPTABLE_USE.md) before running active tests.
 
+## Verifying a release
+
+Every release publishes static archives (`linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`), `SHA256SUMS`, CycloneDX SBOM `siegekit-sbom.cdx.json`, Sigstore Cosign OIDC bundles (`*.sigstore.json`), and GitHub SLSA build provenance attestations. Verify checksums, Cosign signatures, and SLSA provenance before running downloaded archives:
+
+```sh
+sha256sum -c --ignore-missing SHA256SUMS # macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
+cosign verify-blob \
+  --bundle siegekit_v1.0.0_linux_amd64.tar.gz.sigstore.json \
+  --certificate-identity-regexp "^https://github\\.com/Gobbuwu/SiegeKit/\\.github/workflows/release\\.yml@" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  siegekit_v1.0.0_linux_amd64.tar.gz
+gh attestation verify siegekit_v1.0.0_linux_amd64.tar.gz --repo Gobbuwu/SiegeKit
+```
+
+See [Release process and verification](docs/release.md) for the full procedure and reproducible-build contract.
+
 ## Documentation
 
 - [Roadmap](docs/roadmap.md)
@@ -48,6 +64,8 @@ Only test systems you own or have written permission to test. Testing systems wi
 - [What SiegeKit checks](docs/coverage.md)
 - [Standards mapping (OWASP, CWE)](docs/standards-mapping.md)
 - [Pre-deploy checklist](docs/pre-deploy-checklist.md)
+- [Release process and verification](docs/release.md)
+- [1.0 self-audit report](docs/self-audit.md)
 - [Network: proxies, TLS inspection, registry limits, Go modules](docs/network.md)
 - [Scanning a preview behind its host's login (such as Vercel)](docs/protected-previews.md)
 - [Third-party tools and licenses](THIRD_PARTY.md)

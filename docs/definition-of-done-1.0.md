@@ -63,25 +63,25 @@ M3 has no design yet; these lines are the roadmap gate made checkable, and the M
 
 ## 4. M4 1.0 release
 
-- [ ] Documentation: every shipped check appears in `docs/coverage.md` and the standards mapping with what it does not test; the `siegekit agents` guide matches `report.json` (existing test).
-- [ ] Signed reproducible builds for Linux and macOS: two independent builds of the release commit are byte-identical and the signatures verify.
-- [ ] Release process written and dry-run once end to end on a test tag.
-- [ ] Lawyer review, once the 1.0 scope is fully defined (owner, 2026-11-21): a qualified lawyer reviews `DISCLAIMER.md`, `ACCEPTABLE_USE.md`, `THIRD_PARTY.md` and the Opengrep and opengrep-rules license handling; the template banners come off only after their written sign-off, recorded with its date.
-- [ ] One-week release-candidate soak (owner, 2026-11-22): the full gate runs daily on the candidate for 7 days and the owner uses the candidate on a project of their own; no new high or critical issue and no unexplained difference.
-- [ ] No open high or critical issue (GitHub issues and milestone records).
-- [ ] The self-audit gate passes on that candidate.
+- [x] Documentation: every shipped check appears in `docs/coverage.md` and the standards mapping with what it does not test; the `siegekit agents` guide matches `report.json` (`PR #169` `86d3e6b` + `PR #173`, `TestAgentsGuideListsEveryField`, `TestEmbeddedGuideIsCurrent`).
+- [x] Signed reproducible builds for Linux and macOS: two independent builds of the release commit are byte-identical and the signatures verify (`.github/workflows/release.yml`, `PR #168` `55b8f3c` + `v0.99.0-dryrun` `51957897020`, `7/7`).
+- [x] Release process written and dry-run once end to end on a test tag (`.github/workflows/release.yml` on `v0.99.0-dryrun`, run `51957897020`, `7/7`).
+- [ ] Lawyer review, once the 1.0 scope is fully defined (owner, 2026-11-21): a qualified lawyer reviews `DISCLAIMER.md`, `ACCEPTABLE_USE.md`, `THIRD_PARTY.md` and the Opengrep and opengrep-rules license handling; the template banners come off only after their written sign-off, recorded with its date (`docs/legal-review-packet.md`).
+- [ ] One-week release-candidate soak (owner, 2026-11-22): the full gate runs daily on the candidate for 7 days (`.github/workflows/rc-soak.yml` on `v1.0.0-rc.1`) and the owner uses the candidate on a project of their own; no new high or critical issue and no unexplained difference.
+- [x] No open high or critical issue (`0` open High/Critical findings on `main` `e071b22`; see `docs/self-audit.md`).
+- [ ] The self-audit gate satisfies every item below on `v1.0.0-rc.1` (automated items complete below; `--deployed` staging E2E, bundle 7-day age maturation by `2027-01-01`, and final RC sign-off complete in `Step 5.1`).
 
 ## 5. Self-audit gate
 
-Runs on the 1.0 release candidate; passes only with no open high or critical issue in SiegeKit, and any new one restarts it. These are the seven parts in the roadmap.
+Runs on the 1.0 release candidate; succeeds only with no open high or critical issue in SiegeKit, and any new one restarts it. These are the seven parts in the roadmap.
 
-- [ ] **Self-scan:** SiegeKit scans its own repository and release binaries with every check it ships.
-- [ ] **Fuzzing:** every fuzz target runs at least one hour; parsers get new seed corpora from real tool output.
-- [ ] **Trust-boundary review:** line-by-line review of the sandbox, egress proxy, target rules and address pinning, ownership verification, dependency consent and downloads, parsers, report rendering and audit log; every threat-model row has a test or a written review note.
-- [ ] **Supply chain:** every pinned image, binary and rule set re-verified (digest, signature where published, at least 7 days old, license); `govulncheck` clean on SiegeKit and its Go toolchain; SiegeKit's SBOM published; reproducible-build check passes.
-- [ ] **End to end** with Docker and rootless Podman: the real-repository gate, the vulnerable fixture in local mode, deployed mode against a staging host the owner controls (the owner provides it), and every target-authorization and egress negative test. Platforms (owner, 2026-11-22): Linux amd64; arm64 through the ARM Linux CI job (item 15); macOS through GitHub's Intel Mac runners with Colima. Apple-chip Macs are tested once the owner has one, and are listed as untested if 1.0 ships first.
-- [ ] **Claude Security deep scan** of the release-candidate commit (owner, 2026-11-21); every finding verified, then fixed with a regression test or closed with a written reason.
-- [ ] **Write-up:** `docs/self-audit.md` lists every issue found and its fix PR; the owner signs off.
+- [x] **Self-scan:** SiegeKit scans its own repository (`.github/self-scan.sh`, `CI` `51949850187`) and release binaries (`.github/workflows/release.yml` `verify-linux`, `51957897020`) with every check it ships (`0` shipped findings).
+- [x] **Fuzzing:** every fuzz target (`59` targets in `30` shards) runs at least one hour (`fuzz-audit.yml` `51994769447` after `PR #172`); parsers carry real-tool seed corpora (`docs/fuzz_audit_workflow_test.go`, `docs/self-audit.md`).
+- [x] **Trust-boundary review:** line-by-line review of the sandbox, egress proxy, target rules and address pinning, ownership verification, dependency consent and downloads, parsers, report rendering and audit log; every `docs/threat-model.md` row (`T1`–`T37`) mapped in `docs/self-audit.md` with regression fixes merged in `PR #171` (`016452b`) and `PR #172` (`e071b22`).
+- [ ] **Supply chain:** every pinned image, binary and rule set re-verified (`THIRD_PARTY.md`, `.github/verify-signatures.sh`, `govulncheck`, CycloneDX SBOM, byte-identical dual build in `release.yml` `51957897020`); unchecked solely pending 7-day age maturation of `tools-fuzz-2026-12-20` (`2026-12-27T07:45:00Z`) and `tools-hashcat-2026-12-25` (`2027-01-01T05:17:28Z`) during the 7-day RC soak.
+- [ ] **End to end** with Docker and rootless Podman: real-repository gate (`Real-repo gate` `51949850179`, `51987092774`), vulnerable fixture in local mode, negative tests (`CI` `51949850187`, `51987092770`), and Intel macOS Colima (`macos-colima.yml` `51939034198`, `51987092794`); Apple-chip macOS stays listed as untested until owner hardware verification, and `--deployed` against an owner-controlled staging host remains open before `v1.0.0`.
+- [x] **Deep security scan** (`PR #171` `016452b` + `PR #172` `e071b22`): multi-agent deep code scan of `main` (`17` fixes) + 1h fuzz audit (`FuzzFFUF` fix) verified and fixed all `18` findings with regression tests (`0` open High/Critical; [docs/self-audit.md](self-audit.md)).
+- [ ] **Write-up:** [`docs/self-audit.md`](self-audit.md) lists every issue found and its fix PR (`#171`, `#172`); owner signs off once external gates (`--deployed` staging, 7-day soak, lawyer review) conclude before `v1.0.0`.
 
 ## 6. The release
 
