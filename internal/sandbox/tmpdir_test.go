@@ -147,14 +147,69 @@ func TestMkdirTemp(t *testing.T) {
 		}
 	})
 
-	t.Run("darwin respects TMPDIR already inside home even with trailing slash", func(t *testing.T) {
+	t.Run("darwin rejects TMPDIR equal to home", func(t *testing.T) {
+		restore()
+		root := resolveClean(t.TempDir())
+		home := filepath.Join(root, "Users", "alice")
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		goos = "darwin"
+		userHomeDir = func() (string, error) { return home, nil }
+		osTempDir = func() string { return home }
+		t.Setenv("XDG_DATA_HOME", "")
+
+		dir, err := MkdirTemp("", "siegekit-run-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(dir)
+
+		wantParent := filepath.Join(home, ".local", "share", "siegekit", "tmp")
+		if filepath.Dir(dir) != wantParent {
+			t.Fatalf("dir = %q, want relocated parent %q instead of home", dir, wantParent)
+		}
+	})
+
+	t.Run("darwin rejects group-writable TMPDIR inside home on unix", func(t *testing.T) {
+		restore()
+		root := resolveClean(t.TempDir())
+		home := filepath.Join(root, "Users", "alice")
+		shared := filepath.Join(home, "shared-tmp")
+		if err := os.MkdirAll(shared, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Chmod(shared, 0o755)
+		st, err := os.Lstat(shared)
+		if err != nil || st.Mode().Perm()&0o077 == 0 {
+			t.Skip("host filesystem does not enforce POSIX permission bits")
+		}
+		goos = "darwin"
+		userHomeDir = func() (string, error) { return home, nil }
+		osTempDir = func() string { return shared }
+		t.Setenv("XDG_DATA_HOME", "")
+
+		dir, err := MkdirTemp("", "siegekit-run-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(dir)
+
+		wantParent := filepath.Join(home, ".local", "share", "siegekit", "tmp")
+		if filepath.Dir(dir) != wantParent {
+			t.Fatalf("dir = %q, want relocated parent %q when TMPDIR has 0755", dir, wantParent)
+		}
+	})
+
+	t.Run("darwin respects private 0700 TMPDIR already inside home even with trailing slash", func(t *testing.T) {
 		restore()
 		root := resolveClean(t.TempDir())
 		home := filepath.Join(root, "Users", "alice")
 		inside := filepath.Join(home, "sk-tmp")
-		if err := os.MkdirAll(inside, 0o755); err != nil {
+		if err := os.MkdirAll(inside, 0o700); err != nil {
 			t.Fatal(err)
 		}
+		_ = os.Chmod(inside, 0o700)
 		goos = "darwin"
 		userHomeDir = func() (string, error) { return home, nil }
 		osTempDir = func() string { return inside + string(filepath.Separator) }

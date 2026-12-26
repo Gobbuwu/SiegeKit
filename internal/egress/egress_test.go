@@ -562,6 +562,16 @@ func TestCloseEndsTunnels(t *testing.T) {
 	if _, _, err := get(t, c, origin+"/", nil); err == nil {
 		t.Error("request succeeded after Close")
 	}
+	lateLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Serve(lateLn); !errors.Is(err, http.ErrServerClosed) {
+		t.Errorf("Serve after Close = %v, want ErrServerClosed", err)
+	}
+	if _, err := net.Dial("tcp", lateLn.Addr().String()); err == nil {
+		t.Error("lateLn remained open after Serve on closed Proxy")
+	}
 }
 
 func TestReadOnly(t *testing.T) {

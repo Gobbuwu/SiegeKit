@@ -801,8 +801,8 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 			unavailable[m.ID] = report.Skip(runner.SkipCause(m), r)
 		case runner.ProfileReason(m, o.profile) != "":
 			unavailable[m.ID] = report.Skip(report.CauseProfile, runner.ProfileReason(m, o.profile))
-		case hostOS != "linux":
-			unavailable[m.ID] = report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)")
+		case hostOS != "linux" && hostOS != "darwin":
+			unavailable[m.ID] = report.Fail(report.CausePlatform, "active tests run only on Linux and macOS (ADR 0119)")
 		default:
 			runnable = append(runnable, m)
 		}

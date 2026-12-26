@@ -139,7 +139,7 @@ func startedRelays(t *testing.T) *[]string {
 }
 
 // noRelaysLeft fails if the engine still lists any of the named relay
-// containers, or if none was started.
+// containers (or their named volumes on darwin), or if none was started.
 func noRelaysLeft(t *testing.T, e *sandbox.Engine, names []string) {
 	t.Helper()
 	if len(names) == 0 {
@@ -154,6 +154,91 @@ func noRelaysLeft(t *testing.T, e *sandbox.Engine, names []string) {
 		if slices.Contains(names, n) {
 			t.Errorf("relay container left behind: %s", n)
 		}
+	}
+	if sandbox.UsesVMRelay() {
+		vout, err := exec.Command(e.Bin, "volume", "ls", "--format", "{{.Name}}").CombinedOutput()
+		if err != nil {
+			t.Errorf("list volumes: %q %v", vout, err)
+			return
+		}
+		for _, v := range strings.Fields(string(vout)) {
+			for _, n := range names {
+				if v == n+"-vol" {
+					t.Errorf("relay volume left behind: %s", v)
+				}
+			}
+		}
+	}
+}
+
+func TestRunTargetOnlyUsesListenEgressOnDarwin(t *testing.T) {
+	old := usesVMRelay
+	usesVMRelay = func() bool { return true }
+	t.Cleanup(func() { usesVMRelay = old })
+
+	// Verify RunTargetOnly sets up ListenEgress inside a 0711 child directory
+	// beneath a 0700 outer temp dir, sets cfg.Client for 127.0.0.1 so
+	// filterListener accepts token-authenticated darwin relay connections
+	// (Trust-Boundary Audit Finding #1), and cleans up without leaking files.
+	dir := t.TempDir()
+	out := filepath.Join(dir, "out")
+	if err := os.Mkdir(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	parent := t.TempDir()
+	if err := os.Chmod(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e := &sandbox.Engine{Bin: filepath.Join(dir, "missing-engine")}
+	tu, err := target.Parse("http://127.0.0.1:1/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := sandbox.Spec{Image: activeTestImage, Args: []string{"true"}, OutDir: out, CPUs: 1, MemoryMiB: 128, Timeout: 5 * time.Second}
+	cfg := egress.Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Rate: 10, Burst: 2, MaxConns: 2, MaxServerErrors: 2, Version: "test"}
+	_, runErr := RunTargetOnly(context.Background(), e, spec, cfg, parent, "")
+	if runErr == nil {
+		t.Fatal("expected StartRelay error with missing engine binary")
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil || len(entries) != 0 {
+		t.Errorf("RunTargetOnly left files in parent: %v (err=%v)", entries, err)
+	}
+
+	// Verify prepareTargetRelay keeps outer 0700 and child rdir 0711 (on POSIX)
+	// and produces a listener accepted by egress.Proxy.Serve with zero cfg.Client.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "darwin-ok")
+	}))
+	defer srv.Close()
+	su, _ := url.Parse(srv.URL)
+	srvPort, _ := strconv.Atoi(su.Port())
+	targetU, err := target.Parse(fmt.Sprintf("http://app.test:%d/", srvPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outer, rdir, ln, pcfg, err := prepareTargetRelay(parent, egress.Config{
+		Target: targetU, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")},
+		Rate: 10, Burst: 2, MaxConns: 4, MaxServerErrors: 2, Version: "test",
+	})
+	if err != nil {
+		t.Fatalf("prepareTargetRelay: %v", err)
+	}
+	defer os.RemoveAll(outer)
+	defer ln.Close()
+	if filepath.Dir(rdir) != outer || filepath.Base(rdir) != "r" {
+		t.Errorf("rdir = %q, want %q", rdir, filepath.Join(outer, "r"))
+	}
+	if _, err := os.Stat(filepath.Join(rdir, "relay.token")); err != nil {
+		t.Errorf("missing relay.token in rdir: %v", err)
+	}
+	if stOuter, err := os.Lstat(outer); err == nil && stOuter.Mode().Perm()&0o077 != 0 {
+		if _, err := os.Stat("/etc/hosts"); err == nil {
+			t.Errorf("outer dir mode = %v, want 0700", stOuter.Mode().Perm())
+		}
+	}
+	if !pcfg.Client.IsValid() || !pcfg.Client.Contains(netip.MustParseAddr("127.0.0.1")) {
+		t.Fatalf("prepareTargetRelay did not enable 127.0.0.1 client prefix for VM relay: %+v", pcfg.Client)
 	}
 }
 

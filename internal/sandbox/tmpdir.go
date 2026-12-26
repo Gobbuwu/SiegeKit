@@ -39,8 +39,10 @@ func darwinTempRoot() (string, error) {
 	home := resolveClean(homeRaw)
 	if tmpRaw := osTempDir(); tmpRaw != "" {
 		tmp := resolveClean(tmpRaw)
-		if isWithin(home, tmp) {
-			return tmp, nil
+		if tmp != home && isWithin(home, tmp) {
+			if st, err := os.Lstat(tmp); err == nil && st.IsDir() && st.Mode()&os.ModeSymlink == 0 && st.Mode().Perm()&0o077 == 0 {
+				return tmp, nil
+			}
 		}
 	}
 	target := filepath.Join(home, ".local", "share", "siegekit", "tmp")

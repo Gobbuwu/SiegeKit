@@ -130,7 +130,7 @@ func TestOneOutcomeRule(t *testing.T) {
 		"egress/egress.go:Read: errors.Is(err, http.ErrBodyReadAfterClose)":                   "a read after the transport closed the tool's body is not the tool giving up: a fact (ADR 0076 item 11)",
 		"egress/egress.go:Read: err != io.EOF #2":                                             "the target's body ended, which is no failed read: a fact OutcomeOf decides on (ADR 0076 item 11)",
 		"egress/egress.go:Read: errors.Is(err, http.ErrBodyReadAfterClose) #2":                "a read after the proxy closed the target's body is not the target's failure: a fact (ADR 0076 item 11)",
-		"relay/relay.go:Serve: errors.Is(err, net.ErrClosed)":                                 "the relay's own listener closing, not a request",
+		"relay/relay.go:serveConns: errors.Is(err, net.ErrClosed)":                            "the relay's own listener closing, not a request",
 		"runner/active.go:RunTargetOnly: errors.Is(err, http.ErrServerClosed)":                "the proxy's own server closing, not a request",
 		"runner/active.go:withoutCanceled: err.(interface{ Unwrap() []error })":               "splits a joined error to drop the run's own cancel, not a request",
 		"runner/runner.go:Run: errors.As(err, &na)":                                           "a check that does not apply to the source, not a request",

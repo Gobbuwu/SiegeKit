@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 
@@ -33,6 +34,54 @@ type ActiveResult struct {
 // tests start relays on the same engine at the same time).
 var relayStarted = func(string) {}
 
+var usesVMRelay = sandbox.UsesVMRelay
+
+func prepareTargetRelay(parent string, cfg egress.Config) (outer, rdir string, l net.Listener, outCfg egress.Config, err error) {
+	outer, err = sandbox.MkdirTemp(parent, "egress-")
+	if err != nil {
+		return "", "", nil, cfg, err
+	}
+	// Keep outer 0700 so other local users cannot discover or traverse to the
+	// 0666 Unix socket or 0444 relay token/cert; expose only the 0711 child
+	// directory r/ to the relay container (matching sandbox.Engine.Run).
+	rdir = filepath.Join(outer, "r")
+	if err := os.Mkdir(rdir, 0o711); err != nil { // #nosec G301 -- traverse only, for the relay's user; outer is 0700
+		_ = os.RemoveAll(outer)
+		return "", "", nil, cfg, err
+	}
+	if err := os.Chmod(rdir, 0o711); err != nil { // #nosec G302 -- traverse only, for the relay's user; outer is 0700
+		_ = os.RemoveAll(outer)
+		return "", "", nil, cfg, err
+	}
+	if usesVMRelay() {
+		l, err = sandbox.ListenEgress(rdir)
+		if err != nil {
+			_ = os.RemoveAll(outer)
+			return "", "", nil, cfg, err
+		}
+		if !cfg.Client.IsValid() {
+			cfg.Client = netip.MustParsePrefix("127.0.0.1/32")
+		}
+		return outer, rdir, l, cfg, nil
+	}
+	sock := filepath.Join(rdir, sandbox.RelaySocket)
+	if len(sock) > 100 {
+		_ = os.RemoveAll(outer)
+		return "", "", nil, cfg, fmt.Errorf("socket path %s is too long", sock)
+	}
+	l, err = net.Listen("unix", sock)
+	if err != nil {
+		_ = os.RemoveAll(outer)
+		return "", "", nil, cfg, err
+	}
+	if err := os.Chmod(sock, 0o666); err != nil { // #nosec G302 -- the relay runs as another user; outer directory is 0700
+		_ = l.Close()
+		_ = os.RemoveAll(outer)
+		return "", "", nil, cfg, err
+	}
+	return outer, rdir, l, cfg, nil
+}
+
 // RunTargetOnly runs s with no network except the egress proxy for cfg's
 // target (ADR 0018, ADR 0019). On an error after the proxy started, the
 // result still holds what the proxy counted. parent is a private directory for the
@@ -40,28 +89,11 @@ var relayStarted = func(string) {}
 // is a static SiegeKit binary that runs the relay (ADR 0021), normally the
 // running one (os.Executable).
 func RunTargetOnly(ctx context.Context, e *sandbox.Engine, s sandbox.Spec, cfg egress.Config, parent, relayBin string) (out *ActiveResult, err error) {
-	dir, err := sandbox.MkdirTemp(parent, "egress-")
+	outer, dir, l, cfg, err := prepareTargetRelay(parent, cfg)
 	if err != nil {
 		return nil, err
 	}
-	defer os.RemoveAll(dir)
-	// The relay container's user must reach the socket; nothing else in dir
-	// is secret (the CA key never leaves this process).
-	if err := os.Chmod(dir, 0o711); err != nil { // #nosec G302 -- traverse only, for the relay's user
-		return nil, err
-	}
-	sock := filepath.Join(dir, sandbox.RelaySocket)
-	if len(sock) > 100 {
-		return nil, fmt.Errorf("socket path %s is too long", sock)
-	}
-	l, err := net.Listen("unix", sock)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(sock, 0o666); err != nil { // #nosec G302 -- the relay runs as another user; the directory admits no listing
-		_ = l.Close()
-		return nil, err
-	}
+	defer os.RemoveAll(outer)
 	p, err := egress.New(cfg)
 	if err != nil {
 		_ = l.Close()
@@ -82,7 +114,7 @@ func RunTargetOnly(ctx context.Context, e *sandbox.Engine, s sandbox.Spec, cfg e
 	}()
 	s.Network, s.CAFile = "target-only", ""
 	if pem := p.CACertPEM(); pem != nil {
-		s.CAFile = filepath.Join(dir, "ca.pem")
+		s.CAFile = filepath.Join(outer, "ca.pem")
 		if err := os.WriteFile(s.CAFile, pem, 0o644); err != nil { // #nosec G306 -- a public certificate the tool must read
 			return nil, err
 		}

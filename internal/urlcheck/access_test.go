@@ -139,8 +139,8 @@ func TestAccessControl(t *testing.T) {
 		t.Errorf("C: %+v", p)
 	}
 
-	// A failed check fails; --profile quick runs it; macOS fails it with
-	// nothing sent.
+	// A failed check fails; --profile quick runs it; unsupported OS fails it with
+	// nothing sent; macOS (darwin) runs it.
 	if p := scan(harInputs(t, mustURL(t, site), har), authz.Result{}, 0, errors.New("boom"), false).get(t, authz.ID); p.Status() != report.Failed {
 		t.Errorf("failed check: %+v", p)
 	}
@@ -151,8 +151,13 @@ func TestAccessControl(t *testing.T) {
 	}
 	in = harInputs(t, mustURL(t, site), har)
 	in.HostOS = "darwin"
-	if p := scan(in, leak, 7, nil, false).get(t, authz.ID); len(calls) != 0 || p.Status() != report.Failed {
-		t.Errorf("darwin: %+v", p)
+	if p := scan(in, leak, 7, nil, false).get(t, authz.ID); len(calls) != 1 || p.Status() != report.Ran {
+		t.Errorf("darwin: calls=%d %+v", len(calls), p)
+	}
+	in = harInputs(t, mustURL(t, site), har)
+	in.HostOS = "windows"
+	if p := scan(in, leak, 7, nil, false).get(t, authz.ID); len(calls) != 0 || p.Status() != report.Failed || p.Cause() != report.CausePlatform {
+		t.Errorf("windows: %+v", p)
 	}
 
 	// Deployed targets run it too (answer 3a), with TLS checked, at the

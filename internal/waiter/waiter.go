@@ -108,6 +108,16 @@ func Main(args []string) int {
 		}
 		return runOpenDataOnly(dir, args[1])
 	}
+	if len(args) >= 1 && strings.HasPrefix(args[0], "--relay-bridge=") {
+		spec := strings.TrimPrefix(args[0], "--relay-bridge=")
+		if spec == "" || len(args) != 1 {
+			fmt.Fprintln(os.Stderr, "siegekit-waiter: usage: siegekit-waiter --relay-bridge=SOCKET,PORT,TOKEN-FILE")
+			return 127
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+		defer stop()
+		return runRelayBridge(ctx, spec, os.Stdout, os.Stderr, bridgeAddrs)
+	}
 	var relaySpec string
 	if len(args) >= 1 && strings.HasPrefix(args[0], "--relay=") {
 		relaySpec = strings.TrimPrefix(args[0], "--relay=")
@@ -182,6 +192,17 @@ func Main(args []string) int {
 		}()
 	}
 	st.Exit, st.Signal = reap(proc.Pid)
+	if os.Getpid() == 1 {
+		// Inside the container PID namespace, terminate any orphan tool
+		// process before finalizing the status file (PID 1 is exempt).
+		_ = syscall.Kill(-1, syscall.SIGKILL)
+		for {
+			var ws syscall.WaitStatus
+			if _, err := syscall.Wait4(-1, &ws, syscall.WNOHANG, nil); err != nil {
+				break
+			}
+		}
+	}
 	if stopRelay != nil {
 		stopRelay()
 	}
@@ -194,6 +215,15 @@ func Main(args []string) int {
 		if err := openDataTree(openData); err != nil {
 			st.OpenDataError = clipOpenDataError(err)
 		}
+	}
+	// Guard against statusPath unlink+replace by an untrusted child process:
+	// verify the open inode still matches statusPath before finalizing.
+	stOpen, errOpen := out.Stat()
+	stPath, errPath := os.Lstat(statusPath)
+	if errOpen != nil || errPath != nil || !os.SameFile(stOpen, stPath) {
+		_ = os.Remove(statusPath)
+		fmt.Fprintln(os.Stderr, "siegekit-waiter: status file was replaced")
+		return 127
 	}
 	if err := writeStatus(out, st); err != nil {
 		// SiegeKit treats a missing status as counters not read.
@@ -239,6 +269,88 @@ func startRelay(spec string) (string, func(), error) {
 		})
 	}
 	return ln.Addr().String(), stop, nil
+}
+
+func bridgeAddrs(port string) []string {
+	return []string{
+		"host.docker.internal:" + port,
+		"host.lima.internal:" + port,
+		"host.containers.internal:" + port,
+	}
+}
+
+func readNoFollowBounded(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0) // #nosec G304 -- SiegeKit's own mounted relay file; links refused
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxBytes))
+}
+
+func runRelayBridge(ctx context.Context, spec string, stdout, stderr io.Writer, addrsFn func(string) []string) int {
+	parts := strings.Split(spec, ",")
+	if (len(parts) != 3 && len(parts) != 4) || parts[0] == "" || parts[1] == "" || parts[2] == "" || (len(parts) == 4 && parts[3] == "") {
+		fmt.Fprintf(stderr, "siegekit-waiter: relay-bridge %q must be SOCKET,PORT,TOKEN-FILE[,CERT-FILE]\n", spec)
+		return 127
+	}
+	sockPath, portStr, tokenPath := parts[0], parts[1], parts[2]
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		fmt.Fprintf(stderr, "siegekit-waiter: relay-bridge port %q is invalid\n", portStr)
+		return 127
+	}
+	tokenBytes, rerr := readNoFollowBounded(tokenPath, 1024)
+	if rerr != nil {
+		fmt.Fprintf(stderr, "siegekit-waiter: read relay token: %v\n", rerr)
+		return 127
+	}
+	tokenHex := strings.TrimSpace(string(tokenBytes))
+	if err := relay.ValidateTokenHex(tokenHex); err != nil {
+		fmt.Fprintf(stderr, "siegekit-waiter: %v\n", err)
+		return 127
+	}
+	var caPEM []byte
+	if len(parts) == 4 {
+		var cerr error
+		caPEM, cerr = readNoFollowBounded(parts[3], 64<<10)
+		if cerr != nil {
+			fmt.Fprintf(stderr, "siegekit-waiter: read relay cert: %v\n", cerr)
+			return 127
+		}
+	}
+	if st, err := os.Lstat(sockPath); err == nil {
+		if st.Mode()&os.ModeSocket == 0 {
+			fmt.Fprintf(stderr, "siegekit-waiter: %s exists and is not a socket\n", sockPath)
+			return 127
+		}
+		if err := os.Remove(sockPath); err != nil {
+			fmt.Fprintf(stderr, "siegekit-waiter: remove stale socket %s: %v\n", sockPath, err)
+			return 127
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(stderr, "siegekit-waiter: stat %s: %v\n", sockPath, err)
+		return 127
+	}
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "siegekit-waiter: listen %s: %v\n", sockPath, err)
+		return 1
+	}
+	defer func() {
+		_ = ln.Close()
+		_ = os.Remove(sockPath)
+	}()
+	if err := os.Chmod(sockPath, 0o666); err != nil { // #nosec G302 -- tool container user connects; volume is per-run
+		fmt.Fprintf(stderr, "siegekit-waiter: chmod %s: %v\n", sockPath, err)
+		return 1
+	}
+	fmt.Fprintln(stdout, "listening on", sockPath)
+	if err := relay.ServeUnixToTCP(ctx, ln, addrsFn(portStr), tokenHex, caPEM); err != nil {
+		fmt.Fprintf(stderr, "siegekit-waiter: relay bridge: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 func clipOpenDataError(err error) string {

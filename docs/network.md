@@ -6,7 +6,7 @@ Scans of a directory run with no network. These steps do use it (ADR 0014, 0016,
 |---|---|---|
 | Tool images (`docker pull` / `podman pull`) | your container engine | the engine's own proxy, mirror and sign-in settings |
 | Pinned files (Nuclei, ffuf, wordlists) | SiegeKit, on your machine | `HTTPS_PROXY` and your system's certificates |
-| Tool data (`siegekit update`, Trivy, OSV-Scanner and Grype databases) | on Linux, SiegeKit's host allowlist proxy (HTTPS port 443 to each plugin's declared `data.allowedHosts` only; container runs with `--network none` and none of your files, ADR 0107); on macOS, an update container with none of your files (until M4) | `--ca-file`, `--proxy` |
+| Tool data (`siegekit update`, Trivy, OSV-Scanner and Grype databases) | on Linux and macOS, SiegeKit's host allowlist proxy (HTTPS port 443 to each plugin's declared `data.allowedHosts` only; container runs with `--network none` and none of your files, ADR 0107, ADR 0119) | `--ca-file`, `--proxy` |
 | Go modules for gosec (asked in the install question) | a container with network and only copies of your `go.mod`, `go.sum`, `go.work` and `go.work.sum` files | `--ca-file`, `--proxy` |
 
 ## A proxy or TLS inspection (`--ca-file`, `--proxy`)
@@ -26,7 +26,7 @@ export SIEGEKIT_PROXY=http://proxy.example.com:3128
 
 - The CA file is a PEM file of one or more certificates. It is mounted read-only and named by `SSL_CERT_FILE`; the images' own certificates still count, so public sites keep working (measured with both pinned images).
 - The proxy is `http://` or `https://` with a host and port. A proxy URL with a user name or password is refused: it would be visible in the container's environment.
-- The proxy must be reachable from the connecting process. On Linux, `siegekit update` dials `--proxy` from SiegeKit's host allowlist proxy (so a host `127.0.0.1` proxy works for data updates, while still enforcing each plugin's `data.allowedHosts` and TLS SNI); `go mod download` connects from a bridge container where a `127.0.0.1` proxy is unreachable and needs an address on another interface. Under Colima on macOS, `host.docker.internal` reaches the Mac's own 127.0.0.1 (measured).
+- The proxy must be reachable from the connecting process. On Linux and macOS, `siegekit update` dials `--proxy` from SiegeKit's host allowlist proxy (so a host `127.0.0.1` proxy works for data updates, while still enforcing each plugin's `data.allowedHosts` and TLS SNI); `go mod download` connects from a bridge container where a `127.0.0.1` proxy is unreachable and needs an address on another interface. Under Colima on macOS, `host.docker.internal` reaches the Mac's own 127.0.0.1 (measured).
 - On macOS, a CA installed in the Keychain is in no file a container can read. Export it to a file first, for example `security find-certificate -a -p -c "Company CA" /Library/Keychains/System.keychain > company-ca.pem`.
 - Scan containers never get these settings: they have no network.
 - SiegeKit does not read `HTTPS_PROXY` or `SSL_CERT_FILE` from your environment for containers: settings meant for other programs would reach them without you choosing it (ADR 0066).
