@@ -45,8 +45,14 @@ func TestFuzzAuditWorkflow(t *testing.T) {
 	doc := root.Content[0]
 
 	onNode := mapVal(doc, "on")
-	if _, ok := mapKey(onNode, "workflow_dispatch"); !ok {
+	wdNode := mapVal(onNode, "workflow_dispatch")
+	if wdNode == nil {
 		t.Errorf("fuzz-audit.yml: missing on.workflow_dispatch")
+	} else {
+		inputs := mapVal(wdNode, "inputs")
+		if mapVal(inputs, "shard") == nil || mapVal(inputs, "target") == nil {
+			t.Errorf("fuzz-audit.yml: on.workflow_dispatch.inputs must define optional shard and target inputs")
+		}
 	}
 
 	conc := mapVal(doc, "concurrency")

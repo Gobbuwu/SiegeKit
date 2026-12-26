@@ -2,17 +2,27 @@ name: Fuzz Audit (1h per target)
 
 on:
   workflow_dispatch:
+    inputs:
+      shard:
+        description: "Optional single shard number (1..30); empty runs all 30 shards"
+        required: false
+        default: ""
+      target:
+        description: "Optional single pkg:FuzzTarget (for example ./internal/ffuf:FuzzFFUF); empty runs all targets in shard"
+        required: false
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: fuzz-audit-${{ github.ref }}
+  group: fuzz-audit-${{ github.ref }}-${{ inputs.shard || 'all' }}-${{ inputs.target || 'all' }}
   cancel-in-progress: false
 
 jobs:
   fuzz:
     name: Fuzz audit (shard ${{ matrix.shard }}/30)
+    if: inputs.shard == '' || inputs.shard == format('{0}', matrix.shard)
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
@@ -88,6 +98,8 @@ jobs:
           go-version: "1.27.5"
           cache: false
       - name: Run 1h fuzz targets
+        env:
+          INPUT_TARGET: ${{ inputs.target }}
         run: |
           set -u
           status=0
@@ -98,6 +110,9 @@ jobs:
             echo "| --- | --- | --- | --- |"
           } >> "$GITHUB_STEP_SUMMARY"
           for spec in ${{ matrix.targets }}; do
+            if [ -n "${INPUT_TARGET}" ] && [ "${spec}" != "${INPUT_TARGET}" ]; then
+              continue
+            fi
             pkg="${spec%%:*}"
             target="${spec#*:}"
             start_ts=$(date +%s)
