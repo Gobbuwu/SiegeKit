@@ -62,6 +62,9 @@ func trivy(t *testing.T) []*manifest.Manifest {
 }
 
 func TestPlanAndInstall(t *testing.T) {
+	oldVMRelay := usesVMRelay
+	usesVMRelay = func() bool { return false }
+	t.Cleanup(func() { usesVMRelay = oldVMRelay })
 	LookPath = func(string) (string, error) { return "", errors.New("none") }
 	t.Cleanup(func() { LookPath = defaultLookPath })
 	ms := trivy(t)
@@ -225,6 +228,9 @@ func TestPlanSharedImageAndHostTool(t *testing.T) {
 }
 
 func TestInstallPullsAndUpdates(t *testing.T) {
+	oldVMRelay := usesVMRelay
+	usesVMRelay = func() bool { return false }
+	t.Cleanup(func() { usesVMRelay = oldVMRelay })
 	LookPath = func(string) (string, error) { return "", errors.New("none") }
 	t.Cleanup(func() { LookPath = defaultLookPath })
 	ms := builtins(t, "trivy", "gitleaks")
@@ -262,6 +268,9 @@ func TestInstallPullsAndUpdates(t *testing.T) {
 }
 
 func TestInstallPullFailure(t *testing.T) {
+	oldVMRelay := usesVMRelay
+	usesVMRelay = func() bool { return false }
+	t.Cleanup(func() { usesVMRelay = oldVMRelay })
 	LookPath = func(string) (string, error) { return "", errors.New("none") }
 	t.Cleanup(func() { LookPath = defaultLookPath })
 	ms := builtins(t, "trivy", "gitleaks", "gitleaks-history")
@@ -310,6 +319,9 @@ func (e *stallFirst) Pull(_ context.Context, image string) error {
 // registry stalled, that registry's other images are not tried and say why;
 // another failure does not stop the rest (ADR 0086).
 func TestInstallStopsAfterStall(t *testing.T) {
+	oldVMRelay := usesVMRelay
+	usesVMRelay = func() bool { return false }
+	t.Cleanup(func() { usesVMRelay = oldVMRelay })
 	LookPath = func(string) (string, error) { return "", errors.New("none") }
 	t.Cleanup(func() { LookPath = defaultLookPath })
 	ms := builtins(t, "trivy", "gitleaks", "gosec", "bandit")
@@ -699,8 +711,8 @@ func TestPlanIncludesRelayImageForAllowedHostsOnDarwin(t *testing.T) {
 	if darwinDeps[idx].Image != sandbox.RelayImage || !slices.Contains(darwinDeps[idx].Users, upd) {
 		t.Fatalf("darwin RelayID dep = %+v, want RelayImage with user %q", darwinDeps[idx], upd.ID)
 	}
-	if name := darwinDeps[idx].Name(); !strings.Contains(name, "data updates") {
-		t.Errorf("data-only RelayID Name() = %q, want data updates wording", name)
+	if name := darwinDeps[idx].Name(); !strings.Contains(name, "database updates") {
+		t.Errorf("data-only RelayID Name() = %q, want database updates wording", name)
 	}
 
 	// When data is already installed and Update is false (normal offline scan),
@@ -738,5 +750,16 @@ func TestPlanIncludesRelayImageForAllowedHostsOnDarwin(t *testing.T) {
 	}
 	if got := un["trivy"].Reason(); !strings.Contains(got, "trivy 1.0.0 container image") {
 		t.Fatalf("un[trivy].Reason() = %q, want trivy image reason preserved ahead of RelayImage", got)
+	}
+
+	// If upd's own image pull already failed, Install skips pulling RelayImage.
+	pf := &pullFail{eng: eng{have: map[string]bool{}}, err: errors.New("registry unreachable")}
+	if _, _, err := Install(context.Background(), pf, noRun{t}, darwinDeps, darwinDeps, Roots{Data: emptyDataDir}, func(Dep) report.Unavailable {
+		return report.Unavailable{}
+	}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if pf.pulled != 1 {
+		t.Fatalf("pulled %d images after upd pull failure, want 1 (RelayImage skipped)", pf.pulled)
 	}
 }

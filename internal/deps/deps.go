@@ -132,7 +132,7 @@ func (d Dep) Name() string {
 				return fmt.Sprintf("%s %s container image (runs SiegeKit's relay for web tests)", d.Plugin.Tool.Name, d.Plugin.Tool.Version)
 			}
 		}
-		return fmt.Sprintf("%s %s container image (runs SiegeKit's relay for tool data updates)", d.Plugin.Tool.Name, d.Plugin.Tool.Version)
+		return fmt.Sprintf("%s %s container image (runs SiegeKit's relay for database updates)", d.Plugin.Tool.Name, d.Plugin.Tool.Version)
 	}
 	if d.Kind == Data {
 		return d.Plugin.Tool.Name + " data"
@@ -426,6 +426,9 @@ func Install(ctx context.Context, eng Engine, ex runner.Executor, deps, chosen [
 				}
 			}
 		default:
+			if d.Plugin.ID == RelayID && !slices.ContainsFunc(d.users(), func(m *manifest.Manifest) bool { return un[m.ID].Status() == "" }) {
+				continue
+			}
 			fail := func(why string) {
 				for _, m := range d.users() {
 					if _, done := un[m.ID]; !done {

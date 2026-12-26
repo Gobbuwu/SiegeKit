@@ -664,6 +664,8 @@ func TestScanURLNotRun(t *testing.T) {
 	// The relay image missing and no terminal: nothing is installed and
 	// every plugin is skipped. Only public-maps, which needs no image,
 	// sends its GET requests (ADR 0046).
+	f.specs = nil
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	e := &fakeEngine{have: map[string]bool{}}
 	for _, id := range []string{"zap", "zap-active"} {
 		img, _ := runner.ImageFor(builtinManifest(t, id))
