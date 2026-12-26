@@ -261,7 +261,7 @@ jobs:
     name: Verify release on clean Linux runner
     needs: [build-a, sign]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
       attestations: read
@@ -270,7 +270,7 @@ jobs:
         with:
           name: signed-release
           path: release
-      - name: Verify checksums, Cosign bundles, SLSA provenance, and quick scan
+      - name: Verify checksums, Cosign bundles, SLSA provenance, quick scan, and release-binaries self-scan
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build-a.outputs.version }}
@@ -307,6 +307,20 @@ jobs:
           printf 'package main\nfunc main() {}\n' > "$sample/main.go"
           (cd "$unpack" && ./siegekit scan --profile quick --no-install --no-save --report-dir "$RUNNER_TEMP/report" "$sample")
           test -s "$RUNNER_TEMP/report/report.json"
+
+          bins="$RUNNER_TEMP/release-bins"
+          mkdir -p "$bins"
+          for tarf in release/siegekit_*.tar.gz; do
+            sub="$(basename "$tarf" .tar.gz)"
+            mkdir -p "$bins/$sub"
+            tar -xzf "$tarf" -C "$bins/$sub"
+          done
+          (cd "$unpack" && ./siegekit scan --yes --update --fail-on info --no-save --report-dir "$RUNNER_TEMP/release-bins-report" "$bins")
+          jq -e '(.findings | length) == 0' "$RUNNER_TEMP/release-bins-report/report.json" > /dev/null
+          jq -e '[.plugins[] | select(.status != "ran" and (.status != "skipped" or .cause != "no-files"))] | length == 0' "$RUNNER_TEMP/release-bins-report/report.json" > /dev/null
+          for id in trivy osv-scanner syft grype gitleaks; do
+            jq -e --arg id "$id" '[.plugins[] | select(.id == $id and .status == "ran")] | length == 1' "$RUNNER_TEMP/release-bins-report/report.json" > /dev/null
+          done
 
   verify-macos:
     name: Verify release on clean macOS runner
