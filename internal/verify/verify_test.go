@@ -168,3 +168,33 @@ func TestInstructions(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckNilAndTokenLstatGuards(t *testing.T) {
+	c := &Checker{TXT: txt{}, Timeout: time.Second}
+	if _, err := c.Check(context.Background(), nil, nil, tok, nil); err == nil {
+		t.Fatal("Check(nil) succeeded")
+	}
+	if _, err := c.Check(context.Background(), &target.URL{Scheme: "https"}, nil, tok, nil); err == nil {
+		t.Fatal("Check(empty host) succeeded")
+	}
+
+	dir := t.TempDir()
+	bigPath := filepath.Join(dir, tokenFile("big.example"))
+	if err := os.WriteFile(bigPath, []byte(strings.Repeat("a", MaxBody+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Token(dir, "big.example"); err == nil {
+		t.Fatal("Token accepted oversized token file")
+	}
+
+	realFile := filepath.Join(dir, "real.txt")
+	if err := os.WriteFile(realFile, []byte(tok+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(dir, tokenFile("link.example"))
+	if err := os.Symlink(realFile, linkPath); err == nil {
+		if _, err := Token(dir, "link.example"); err == nil {
+			t.Fatal("Token accepted symlink token file")
+		}
+	}
+}

@@ -89,19 +89,39 @@ type imagePlan struct {
 	layers     []string
 }
 
+func openRegularArchive(tarPath string) (*os.File, error) {
+	st, err := os.Lstat(tarPath)
+	if err != nil {
+		return nil, fmt.Errorf("stat image archive: %w", err)
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("image archive %q must not be a symbolic link", tarPath)
+	}
+	if !st.Mode().IsRegular() {
+		return nil, errors.New("image archive must be a regular file")
+	}
+	f, err := openArchiveNoFollow(tarPath)
+	if err != nil {
+		return nil, err
+	}
+	fst, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !fst.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, errors.New("image archive must be a regular file")
+	}
+	return f, nil
+}
+
 // Extract unpacks a Docker save or OCI layout tar archive at tarPath into
 // dstDir, preserving whiteout-deleted and overwritten files while enforcing
 // symlink, entry-count, per-file, and total byte caps.
 func Extract(ctx context.Context, tarPath, dstDir string) (Result, error) {
 	if ctx == nil {
 		ctx = context.Background()
-	}
-	st, err := os.Stat(tarPath)
-	if err != nil {
-		return Result{}, fmt.Errorf("stat image archive: %w", err)
-	}
-	if !st.Mode().IsRegular() {
-		return Result{}, errors.New("image archive must be a regular file")
 	}
 
 	plan, err := inspectPlan(ctx, tarPath)
@@ -123,7 +143,7 @@ func Extract(ctx context.Context, tarPath, dstDir string) (Result, error) {
 		layerSet[lp] = true
 	}
 
-	f, err := os.Open(tarPath) // #nosec G304 -- verified regular archive file staged by caller
+	f, err := openRegularArchive(tarPath)
 	if err != nil {
 		return Result{}, err
 	}
@@ -214,7 +234,7 @@ func Extract(ctx context.Context, tarPath, dstDir string) (Result, error) {
 }
 
 func inspectPlan(ctx context.Context, tarPath string) (imagePlan, error) {
-	f, err := os.Open(tarPath) // #nosec G304 -- verified regular archive file
+	f, err := openRegularArchive(tarPath)
 	if err != nil {
 		return imagePlan{}, err
 	}

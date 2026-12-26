@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Gobbuwu/SiegeKit/internal/authz"
 	"github.com/Gobbuwu/SiegeKit/internal/egress"
 	"github.com/Gobbuwu/SiegeKit/internal/errkind"
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
@@ -918,4 +919,47 @@ func TestTemplateEval(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestDecideEmptyAndTinyRate(t *testing.T) {
+	if got := decide(nil, nil); got != authz.Unclear {
+		t.Fatalf("decide(nil, nil) = %v, want Unclear", got)
+	}
+	if got := decide([]answer{{}}, nil); got != authz.Unclear {
+		t.Fatalf("decide(non-empty, nil) = %v, want Unclear", got)
+	}
+
+	var slept []time.Duration
+	a := &app{serve: func(_ int, _ sent) (int, string, http.Header) {
+		return 200, "plain", nil
+	}}
+	u, err := target.Parse("http://app.test:8000/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := egress.Config{Target: u, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, Version: "1.0"}
+	sess := egress.NewSession(cfg, egress.Hooks{
+		Send: a.send,
+		Now:  func() time.Time { return time.Unix(1000, 0) },
+		Sleep: func(_ context.Context, d time.Duration) error {
+			slept = append(slept, d)
+			return nil
+		},
+	})
+	rp := &findings.Replay{
+		Technique: findings.UserAgent,
+		Method:    "GET",
+		URL:       "http://app.test:8000/assets",
+		Header:    http.Header{},
+		Attack:    "ua",
+	}
+	Run(context.Background(), sess, 1e-20, []findings.Finding{finding("10104", rp.URL, rp)})
+	if len(slept) == 0 {
+		t.Fatal("expected Sleep to be called")
+	}
+	for i, d := range slept {
+		if d != time.Hour {
+			t.Fatalf("sleep[%d] = %v, want %v", i, d, time.Hour)
+		}
+	}
 }

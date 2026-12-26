@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/logparse"
 	"github.com/Gobbuwu/SiegeKit/internal/sarif"
 )
 
@@ -139,8 +140,8 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 		}
 		help := helpURI(m)
 		fixed := fixedVersions(m.Vulnerability.Fix.Versions)
-		pkgName := clipUTF8(m.Artifact.Name, maxFieldBytes)
-		pkgVer := clipUTF8(m.Artifact.Version, maxFieldBytes)
+		pkgName := clipUTF8(logparse.CleanText(clipUTF8(m.Artifact.Name, maxFieldBytes*4), "", 0), maxFieldBytes)
+		pkgVer := clipUTF8(logparse.CleanText(clipUTF8(m.Artifact.Version, maxFieldBytes*4), "", 0), maxFieldBytes)
 
 		f := findings.Finding{
 			Verdict:  findings.Tool,
@@ -268,11 +269,12 @@ func firstTitle(m *match) string {
 
 func firstLine(s string) string {
 	// Clip first so scanning for newlines on multi-MiB prose is O(maxFieldBytes).
-	s = clipUTF8(strings.TrimLeft(s, " \t\r\n"), maxFieldBytes)
+	s = clipUTF8(strings.TrimLeft(s, " \t\r\n"), maxFieldBytes*4)
+	s = logparse.StripANSI(s)
 	if idx := strings.IndexAny(s, "\r\n"); idx >= 0 {
 		s = s[:idx]
 	}
-	return strings.TrimSpace(s)
+	return clipUTF8(logparse.CleanText(s, "", 0), maxFieldBytes)
 }
 
 func cwes(m *match) []string {
@@ -327,16 +329,9 @@ func helpURI(m *match) string {
 }
 
 func relURI(raw, mount string) string {
-	p := strings.TrimSpace(raw)
+	p := logparse.CleanPath(raw, mount)
 	if p == "" {
 		return "."
-	}
-	if m := strings.Trim(mount, "/"); m != "" {
-		trimmed := strings.TrimRight(p, "/")
-		if trimmed == "/"+m || trimmed == "file:///"+m || trimmed == m {
-			return "."
-		}
-		p = sarif.RelURI(p, mount)
 	}
 	p = strings.TrimLeft(p, "/")
 	p = strings.TrimPrefix(p, "./")
@@ -353,7 +348,7 @@ func fixedVersions(versions []string) string {
 	seen := make(map[string]struct{}, len(versions))
 	var out []string
 	for _, raw := range versions {
-		v := clipUTF8(strings.TrimSpace(raw), maxFieldBytes)
+		v := clipUTF8(logparse.CleanText(clipUTF8(raw, maxFieldBytes*4), "", 0), maxFieldBytes)
 		if v == "" {
 			continue
 		}

@@ -549,6 +549,117 @@ func hideableValues(h http.Header) []string {
 	return v
 }
 
+// hideableSessionValues returns session header values (>= egress.MinExtraValue)
+// from hs, splitting Cookie headers into individual values and stripping
+// Authorization scheme prefixes without clobbering short names or values.
+func hideableSessionValues(hs ...http.Header) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(s string) {
+		if len(s) >= egress.MinExtraValue && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, h := range hs {
+		for k, vs := range h {
+			for _, s := range vs {
+				switch {
+				case strings.EqualFold(k, "Cookie"):
+					hasLong := false
+					for _, part := range strings.Split(s, ";") {
+						part = strings.TrimSpace(part)
+						if _, val, ok := strings.Cut(part, "="); ok {
+							val = strings.TrimSpace(val)
+							if len(val) >= egress.MinExtraValue {
+								hasLong = true
+								add(part)
+								add(val)
+							}
+						} else if len(part) >= egress.MinExtraValue {
+							hasLong = true
+							add(part)
+						}
+					}
+					if hasLong {
+						add(s)
+					}
+				case strings.EqualFold(k, "Authorization"):
+					add(s)
+					if _, tok, ok := strings.Cut(strings.TrimSpace(s), " "); ok {
+						add(strings.TrimSpace(tok))
+					}
+				default:
+					add(s)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func hideableHARSessionValues(o urlScan) []string {
+	var hs []http.Header
+	collect := func(h http.Header) {
+		if len(h) == 0 {
+			return
+		}
+		filtered := http.Header{}
+		for k, vs := range h {
+			if authz.IsSessionHeader(k, o.sessionB, o.sessionC) {
+				filtered[k] = vs
+			}
+		}
+		if len(filtered) > 0 {
+			hs = append(hs, filtered)
+		}
+	}
+	if o.harRequests != nil {
+		for _, r := range o.harRequests.Requests {
+			collect(r.Header)
+		}
+		for _, r := range o.harRequests.Recorded {
+			collect(r.Header)
+		}
+	}
+	if o.graphQLHAR != nil {
+		for _, q := range o.graphQLHAR.Queries {
+			collect(q.Header)
+		}
+	}
+	if o.wsHAR != nil {
+		collect(o.wsHAR.Cookies)
+		for _, r := range o.wsHAR.Reads {
+			collect(r.Header)
+		}
+	}
+	if o.writes != nil {
+		for _, w := range o.writes.Writes {
+			collect(w.Header)
+			collect(w.PageReadHeader)
+			collect(w.ParentHeader)
+			if w.Create != nil {
+				collect(w.Create.Header)
+			}
+			for _, st := range w.Steps {
+				collect(st.Header)
+			}
+		}
+		for _, pr := range o.writes.POSTReads {
+			collect(pr.Header)
+		}
+		for _, fl := range o.writes.Flows {
+			for _, st := range fl.Prereqs {
+				collect(st.Header)
+			}
+			collect(fl.Skipped.Header)
+			collect(fl.Final.Header)
+			collect(fl.ReadHeader)
+		}
+	}
+	return hideableSessionValues(hs...)
+}
+
 // headerNames lists h's names, sorted, for the plan and the audit log;
 // the values are never printed.
 func headerNames(h http.Header) []string { return slices.Sorted(maps.Keys(h)) }
@@ -1206,7 +1317,10 @@ func runURL(ctx context.Context, u *target.URL, addrs []netip.Addr, mode target.
 	run.Ledger = report.BuildLedger(run, u.Origin(), urls.LedgerEvents())
 	// An app that echoes request headers puts the value in tool output.
 	run.Hide(hideableValues(o.extraHeaders), "[hidden: "+egress.ExtraHeadersEnv+" value]")
-	run.Hide(hideableValues(o.codeSession), "[hidden: "+ratelimit.CodeSessionEnv+" value]")
+	run.Hide(hideableSessionValues(o.codeSession), "[hidden: "+ratelimit.CodeSessionEnv+" value]")
+	run.Hide(hideableSessionValues(o.sessionB), "[hidden: "+authz.SessionEnv+" value]")
+	run.Hide(hideableSessionValues(o.sessionC), "[hidden: "+authz.SessionEnvC+" value]")
+	run.Hide(hideableHARSessionValues(o), "[hidden: HAR session value]")
 	return finish(run, o.reportDir, o.noSave, u.Host, o.threshold, o.requireAll, o.requireComplete, stdout, stderr)
 }
 

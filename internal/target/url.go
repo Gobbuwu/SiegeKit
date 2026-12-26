@@ -118,7 +118,7 @@ type Resolver interface {
 // pinning). An IP literal resolves to itself.
 func Resolve(ctx context.Context, r Resolver, t *URL) ([]netip.Addr, error) {
 	if t.IP.IsValid() {
-		return []netip.Addr{t.IP}, nil
+		return []netip.Addr{t.IP.Unmap()}, nil
 	}
 	if r == nil {
 		r = net.DefaultResolver

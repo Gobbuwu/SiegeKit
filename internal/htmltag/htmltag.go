@@ -19,6 +19,9 @@ import (
 // holds its first maxValue bytes, decoded, by its attribute's name, so a
 // caller can tell what it did not read.
 func Read(page, lower []byte, i, maxValue int) (name string, attrs, long map[string]string, end int) {
+	if maxValue < 0 {
+		maxValue = 0
+	}
 	n := i + 1
 	for n < len(page) && isNameByte(page[n]) {
 		n++

@@ -684,6 +684,19 @@ func TestGraphQLOp(t *testing.T) {
 		{`{"query":"query A { a } mutation B { b }","operationName":"A"}`, "query", "", true},
 		// A comment naming a mutation is not one.
 		{`{"query":"# mutation X\nquery Y { y }"}`, "query", "", true},
+		// Fragment named query must not be classified as a query operation.
+		{`{"query":"fragment query on User { id } mutation { deleteUser(id: 1) { ok } }"}`, "mutation", "deleteUser", true},
+		{`{"query":"fragment query on User { id }"}`, "", "", false},
+		// String literals containing mutation must not classify as mutation.
+		{`{"query":"{ search(q: \"mutation { deleteUser }\") { id } }"}`, "query", "", true},
+		{`{"query":"query Search { search(q: \"mutation { deleteUser }\") { id } }"}`, "query", "", true},
+		{`{"query":"{ search(q: \"\"\"mutation { deleteUser }\"\"\") { id } }"}`, "query", "", true},
+		{`{"query":"{ search(q: \"escaped \\\"mutation { deleteUser }\\\" \\\\\") { id } }"}`, "query", "", true},
+		// Comma behaves as whitespace before operations.
+		{`{"query":"query A { a },mutation m { m }","operationName":"m"}`, "mutation", "m", true},
+		{`{"query":",mutation m { m }"}`, "mutation", "m", true},
+		// Escaped triple quote inside block string must not end block string early.
+		{`{"query":"query A { f(x: \"\"\"\\\"\"\"\" \"\"\") } mutation B { deleteUser }","operationName":"B"}`, "mutation", "B", true},
 		{`[{"query":"query a { a }"},{"query":"mutation m { m }"}]`, "mutation", "m", true},
 		{`[{"query":"query a { a }"},{"query":"{ b }"}]`, "query", "", true},
 		// A persisted query sent by its hash, plain JSON, a form: not recognised.
@@ -2672,5 +2685,62 @@ func TestTriedDeleteOnExtensionlessAvatarAndUnchangedRead(t *testing.T) {
 	fin.Ran(0)
 	if got := fin.Done().RefutedCount(); got != 1 {
 		t.Errorf("RefutedCount = %d, want 1 (only AsB 200 unchanged read, not 401/405)", got)
+	}
+}
+
+func TestLockoutReasonAndHelpersFailClosed(t *testing.T) {
+	// Invalid percent-escape in path and ';' query separator must still trigger lockout.
+	for p, want := range map[string]string{
+		"POST /api/password%ZZ":            "its path names password",
+		"POST /api/keys?x=1;action=logout": "its query names logout",
+		"POST /api/keys?bad=%ZZ&token=1":   "its query names token",
+	} {
+		m, path, _ := strings.Cut(p, " ")
+		if got := lockoutReason(m, path); got != want {
+			t.Errorf("lockoutReason(%q): got %q, want %q", p, got, want)
+		}
+	}
+
+	// writeIDs keeps raw invalid escapes and parses ';' query pairs.
+	ids := writeIDs(Write{Path: "/api/items/42%ZZ?other=99;itemId=77&bad=%ZZ"})
+	for _, want := range []string{"42%ZZ", "99", "77"} {
+		if !ids[want] {
+			t.Errorf("writeIDs missing %q in %v", want, ids)
+		}
+	}
+
+	// shownIDs ignores body IDs already present in query even with invalid escapes or ';'.
+	har := make([]harWriteEntry, 1)
+	har[0].Request.URL = "http://127.0.0.1:3000/page"
+	har[0].Response.Status = 200
+	har[0].Response.Content.Text = `{"itemId":"77","extraId":"88"}`
+	shown := shownIDs(Write{
+		Path:     "/page?id=77;bad=%ZZ",
+		PageRead: "/page",
+		Header:   http.Header{"Content-Type": {"application/json"}},
+		Body:     []byte(`{"itemId":"77","extraId":"88"}`),
+	}, mustTarget(t, "http://127.0.0.1:3000/"), har)
+	if !slices.Equal(shown, []string{"88"}) {
+		t.Errorf("shownIDs = %v, want [88]", shown)
+	}
+
+	// echoed handles invalid escapes and ';' in query/form.
+	if !echoed("/alice/pub/issues/1", "/-/fetch-redirect?x=%ZZ;redirect=%2Falice%2Fpub%2Fissues%2F1", nil) {
+		t.Error("echoed missed redirect after ';' and invalid escape")
+	}
+
+	// csrfValue handles invalid escapes in form-urlencoded body.
+	if got := csrfValue(Write{Body: []byte("bad=%ZZ&csrf_token=tok123456")}); got != "tok123456" {
+		t.Errorf("csrfValue = %q, want tok123456", got)
+	}
+
+	// plainCreate recognizes IDs in form-urlencoded body even when another pair has invalid escapes.
+	if plainCreate(Write{
+		Method: http.MethodPost,
+		Path:   "/api/notes",
+		Header: http.Header{"Content-Type": {"application/x-www-form-urlencoded"}},
+		Body:   []byte("bad=%ZZ&user_id=5"),
+	}, "") {
+		t.Error("plainCreate returned true despite user_id=5 alongside invalid escape")
 	}
 }

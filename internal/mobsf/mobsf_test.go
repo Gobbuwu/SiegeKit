@@ -171,6 +171,133 @@ func TestCheckUnencryptedIPA(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("dot-slash, leading-slash, and backslash Payload paths inspected", func(t *testing.T) {
+		for _, entryName := range []string{
+			"./Payload/App.app/App",
+			"/Payload/App.app/App",
+			`\Payload\App.app\App`,
+			`Payload\App.app\App`,
+		} {
+			ipa := buildTestIPA(t, map[string][]byte{
+				entryName: buildTestMachO(binary.LittleEndian, true, false, true, 0x2c, 1),
+			})
+			err := CheckUnencryptedIPAReader(bytes.NewReader(ipa), int64(len(ipa)))
+			if err == nil || !strings.Contains(err.Error(), "FairPlay-encrypted") {
+				t.Fatalf("entry %q: expected FairPlay refusal, got %v", entryName, err)
+			}
+		}
+	})
+
+	t.Run("tiny non-Mach-O Payload entry accepted", func(t *testing.T) {
+		ipa := buildTestIPA(t, map[string][]byte{
+			"Payload/App.app/empty": {},
+			"Payload/App.app/tiny":  []byte("hi"),
+			"Payload/App.app/App":   buildTestMachO(binary.LittleEndian, true, false, true, 0x2c, 0),
+		})
+		if err := CheckUnencryptedIPAReader(bytes.NewReader(ipa), int64(len(ipa))); err != nil {
+			t.Fatalf("unexpected error for tiny non-Mach-O files: %v", err)
+		}
+	})
+
+	t.Run("forged UncompressedSize64=0 and clamped UncompressedSize64 fail closed", func(t *testing.T) {
+		encMachO := buildTestMachO(binary.LittleEndian, true, false, true, 0x2c, 1)
+		for _, forgedSize := range []uint32{0, 36} {
+			ipa := buildDeflatedIPAWithForgedSize(t, "Payload/App.app/App", encMachO, forgedSize)
+			if err := CheckUnencryptedIPAReader(bytes.NewReader(ipa), int64(len(ipa))); err == nil {
+				t.Fatalf("forgedSize=%d: expected fail-closed error or FairPlay refusal, got nil", forgedSize)
+			}
+		}
+		// Clamped UncompressedSize64 on a fat binary must also fail closed instead of returning nil.
+		fatEnc := buildTestMachO(binary.LittleEndian, true, true, true, 0x2c, 1)
+		ipaFat := buildDeflatedIPAWithForgedSize(t, "Payload/App.app/App", fatEnc, 36)
+		if err := CheckUnencryptedIPAReader(bytes.NewReader(ipaFat), int64(len(ipaFat))); err == nil {
+			t.Fatalf("fat forgedSize=36: expected fail-closed error, got nil")
+		}
+	})
+
+	t.Run("corrupted fat slice 0 cannot mask encrypted slice 1", func(t *testing.T) {
+		encSlice := buildTestMachO(binary.LittleEndian, true, false, true, 0x2c, 1)
+		var fat bytes.Buffer
+		var hdr [8 + 2*20]byte
+		binary.BigEndian.PutUint32(hdr[0:4], fatMagic32)
+		binary.BigEndian.PutUint32(hdr[4:8], 2)
+		// Slice 0 points to garbage magic (not a valid Mach-O).
+		slice0Off := uint32(len(hdr))
+		slice0Len := uint32(32)
+		binary.BigEndian.PutUint32(hdr[8:12], 0x01000007)
+		binary.BigEndian.PutUint32(hdr[16:20], slice0Off)
+		binary.BigEndian.PutUint32(hdr[20:24], slice0Len)
+		// Slice 1 is encrypted.
+		slice1Off := slice0Off + slice0Len
+		binary.BigEndian.PutUint32(hdr[28:32], 0x0100000c)
+		binary.BigEndian.PutUint32(hdr[36:40], slice1Off)
+		binary.BigEndian.PutUint32(hdr[40:44], uint32(len(encSlice)))
+		fat.Write(hdr[:])
+		fat.Write(bytes.Repeat([]byte("X"), int(slice0Len)))
+		fat.Write(encSlice)
+
+		ipa := buildTestIPA(t, map[string][]byte{
+			"Payload/App.app/App": fat.Bytes(),
+		})
+		if err := CheckUnencryptedIPAReader(bytes.NewReader(ipa), int64(len(ipa))); err == nil {
+			t.Fatalf("expected error or refusal when fat slice 0 is corrupt and slice 1 is encrypted, got nil")
+		}
+
+		// Truncated nBuf, truncated arch table, and overlapping slices must also fail closed.
+		if _, err := inspectFatCryptID(bytes.NewReader([]byte{0, 0}), false, "trunc-n", 1024); err == nil {
+			t.Fatal("expected error for truncated fat nBuf")
+		}
+		if _, err := inspectFatCryptID(bytes.NewReader([]byte{0, 0, 0, 1, 0, 0}), false, "trunc-table", 1024); err == nil {
+			t.Fatal("expected error for truncated fat arch table")
+		}
+		var overlap [4 + 2*20]byte
+		binary.BigEndian.PutUint32(overlap[0:4], 2)
+		binary.BigEndian.PutUint32(overlap[12:16], 64)
+		binary.BigEndian.PutUint32(overlap[16:20], 64)
+		binary.BigEndian.PutUint32(overlap[32:36], 80)
+		binary.BigEndian.PutUint32(overlap[36:40], 64)
+		if _, err := inspectFatCryptID(bytes.NewReader(overlap[:]), false, "overlap", 1024); err == nil {
+			t.Fatal("expected error for overlapping fat slices")
+		}
+	})
+}
+
+// buildDeflatedIPAWithForgedSize writes a deflated ZIP entry and patches its
+// 32-bit uncompressed size in the local file header and central directory to
+// forgedSize while keeping the valid deflate payload intact.
+func buildDeflatedIPAWithForgedSize(t *testing.T, name string, payload []byte, forgedSize uint32) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	fh := &zip.FileHeader{
+		Name:   name,
+		Method: zip.Deflate,
+	}
+	w, err := zw.CreateHeader(fh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	raw := buf.Bytes()
+	// Patch local file header (PK\x03\x04) uncompressed size at +22.
+	if idx := bytes.Index(raw, []byte{0x50, 0x4b, 0x03, 0x04}); idx >= 0 && idx+26 <= len(raw) {
+		binary.LittleEndian.PutUint32(raw[idx+22:idx+26], forgedSize)
+	} else {
+		t.Fatal("missing local file header")
+	}
+	// Patch central directory header (PK\x01\x02) uncompressed size at +24.
+	if idx := bytes.Index(raw, []byte{0x50, 0x4b, 0x01, 0x02}); idx >= 0 && idx+28 <= len(raw) {
+		binary.LittleEndian.PutUint32(raw[idx+24:idx+28], forgedSize)
+	} else {
+		t.Fatal("missing central directory header")
+	}
+	return raw
 }
 
 func TestSkippedPackagePrefix(t *testing.T) {
@@ -479,7 +606,7 @@ func TestParseHardeningAndDedupe(t *testing.T) {
 
 func TestCheckUnencryptedIPAZipBombAndBounds(t *testing.T) {
 	// Fat Mach-O header claiming large slice offset inside a tiny zip entry must
-	// not scan gigabytes of decompressed bytes or error out slowly.
+	// fail closed promptly without scanning gigabytes of decompressed bytes.
 	fatHeader := make([]byte, 48)
 	binary.BigEndian.PutUint32(fatHeader[0:], fatMagic32)
 	binary.BigEndian.PutUint32(fatHeader[4:], 1)
@@ -498,8 +625,8 @@ func TestCheckUnencryptedIPAZipBombAndBounds(t *testing.T) {
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckUnencryptedIPAReader(bytes.NewReader(z.Bytes()), int64(z.Len())); err != nil {
-		t.Fatalf("unexpected error on truncated fat entry: %v", err)
+	if err := CheckUnencryptedIPAReader(bytes.NewReader(z.Bytes()), int64(z.Len())); err == nil {
+		t.Fatalf("expected error on truncated fat entry, got nil")
 	}
 
 	// Thin Mach-O claiming sizeofcmds = 16 MiB in a tiny zip entry must fail

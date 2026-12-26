@@ -136,6 +136,28 @@ func TestRunURL(t *testing.T) {
 	}
 }
 
+func TestRunURLRedactsCredentials(t *testing.T) {
+	zap := builtin(t, "zap")
+	const secret = "super-secret-password-value"
+	credReport := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"ZAP","rules":[{"id":"10099","name":"Credential Disclosure","relationships":[{"target":{"id":"798","toolComponent":{"name":"CWE"}}}]}]}},"results":[{"ruleId":"10099","level":"warning","message":{"text":"leaked password: '` + secret + `'"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"http://app.test:8000/"},"region":{"startLine":1,"snippet":{"text":"password = '` + secret + `'"}}}}]}]}]}`
+	runner := func(_ context.Context, sp sandbox.Spec, _ egress.Config) (*ActiveResult, error) {
+		os.WriteFile(filepath.Join(sp.OutDir, "zap.json"), []byte(credReport), 0o600)
+		os.WriteFile(filepath.Join(sp.OutDir, "zap-stats.json"), []byte(`{"statistics":{},"afPlanErrors":[]}`), 0o600)
+		os.WriteFile(filepath.Join(sp.OutDir, "zap-out.txt"), nil, 0o600)
+		return &ActiveResult{Result: &sandbox.Result{Status: sandbox.Completed}, Stats: egress.Stats{Requests: 1}}, nil
+	}
+	r, err := RunURL(context.Background(), runner, []*manifest.Manifest{zap}, urlOpts(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Findings) != 1 {
+		t.Fatalf("findings = %d, want 1", len(r.Findings))
+	}
+	if strings.Contains(r.Findings[0].Message, secret) || strings.Contains(r.Findings[0].Snippet, secret) {
+		t.Fatalf("credential not redacted: message=%q snippet=%q", r.Findings[0].Message, r.Findings[0].Snippet)
+	}
+}
+
 func TestConfigForKeepsTargetAString(t *testing.T) {
 	in := map[string]any{"a": []any{"{target}", map[string]any{"b": "x{target-regex}y"}}, "n": 3.0, "t": true}
 	b, err := json.Marshal(configFor(in, `http://h/"}],"x":{"`))

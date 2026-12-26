@@ -755,15 +755,17 @@ func writeIDs(w Write) map[string]bool {
 	m := map[string]bool{}
 	p, q, _ := strings.Cut(w.Path, "?")
 	for _, seg := range strings.Split(p, "/") {
-		if s, err := url.PathUnescape(seg); err == nil && s != "" {
+		s, err := url.PathUnescape(seg)
+		if err != nil {
+			s = seg
+		}
+		if s != "" {
 			m[s] = true
 		}
 	}
-	if vals, err := url.ParseQuery(q); err == nil {
-		for _, vs := range vals {
-			for _, v := range vs {
-				m[v] = true
-			}
+	for _, kv := range queryPairs(q) {
+		if kv[1] != "" {
+			m[kv[1]] = true
 		}
 	}
 	if scope, _, ok := idScope(w.Body); ok {
@@ -912,7 +914,10 @@ func lockoutReason(method, p string) string {
 	var last string
 	for _, seg := range strings.Split(pathPart, "/") {
 		s, err := url.PathUnescape(seg)
-		if err != nil || s == "" {
+		if err != nil {
+			s = seg
+		}
+		if s == "" {
 			continue
 		}
 		if w := lockoutWord(s); w != "" {
@@ -922,12 +927,10 @@ func lockoutReason(method, p string) string {
 			last = strings.ToLower(s)
 		}
 	}
-	if vals, err := url.ParseQuery(query); err == nil {
-		for _, k := range slices.Sorted(maps.Keys(vals)) { // a map's order changes each run
-			for _, s := range append([]string{k}, vals[k]...) {
-				if w := lockoutWord(s); w != "" {
-					return "its query names " + w
-				}
+	for _, kv := range queryPairs(query) {
+		for _, s := range kv {
+			if w := lockoutWord(s); w != "" {
+				return "its query names " + w
 			}
 		}
 	}
@@ -1076,7 +1079,11 @@ func plainCreate(w Write, loginName string) bool {
 	}
 	if loginName != "" {
 		for _, seg := range strings.Split(pathOf(w.Path), "/") {
-			if s, err := url.PathUnescape(seg); err == nil && strings.EqualFold(s, loginName) {
+			s, err := url.PathUnescape(seg)
+			if err != nil {
+				s = seg
+			}
+			if strings.EqualFold(s, loginName) {
 				return false
 			}
 		}
@@ -1090,12 +1097,10 @@ func plainCreate(w Write, loginName string) bool {
 				found = true
 			}
 		})
-	} else if vals, err := url.ParseQuery(string(w.Body)); err == nil && strings.HasPrefix(strings.ToLower(w.Header.Get("Content-Type")), "application/x-www-form-urlencoded") {
-		for k, vs := range vals {
-			for _, x := range vs {
-				if _, ok := idValue(x); ok && idKey(k) {
-					found = true
-				}
+	} else if strings.HasPrefix(strings.ToLower(w.Header.Get("Content-Type")), "application/x-www-form-urlencoded") {
+		for _, kv := range queryPairs(string(w.Body)) {
+			if _, ok := idValue(kv[1]); ok && idKey(kv[0]) {
+				found = true
 			}
 		}
 	}
@@ -1718,16 +1723,14 @@ func shownIDs(w Write, t *target.URL, entries []harWriteEntry) []string {
 	inURL := map[string]bool{}
 	p, q, _ := strings.Cut(w.Path, "?")
 	for _, seg := range strings.Split(p, "/") {
-		if v, err := url.PathUnescape(seg); err == nil {
-			inURL[v] = true
+		v, err := url.PathUnescape(seg)
+		if err != nil {
+			v = seg
 		}
+		inURL[v] = true
 	}
-	if vals, err := url.ParseQuery(q); err == nil {
-		for _, vs := range vals {
-			for _, v := range vs {
-				inURL[v] = true
-			}
-		}
+	for _, kv := range queryPairs(q) {
+		inURL[kv[1]] = true
 	}
 	var answers [][]byte // each answer at the page's path, decoded once
 	for _, e := range entries {
@@ -1880,15 +1883,10 @@ func echoed(loc, sent string, body []byte) bool {
 	}
 	_, q, _ := strings.Cut(sent, "?")
 	for _, raw := range []string{q, string(body)} {
-		vals, err := url.ParseQuery(raw)
-		if err != nil {
-			continue
-		}
-		for _, vs := range vals {
-			for _, v := range vs {
-				if v != "" && (v == loc || strings.HasSuffix(loc, v) && strings.HasPrefix(v, "/")) {
-					return true
-				}
+		for _, kv := range queryPairs(raw) {
+			v := kv[1]
+			if v != "" && (v == loc || strings.HasSuffix(loc, v) && strings.HasPrefix(v, "/")) {
+				return true
 			}
 		}
 	}
@@ -2526,19 +2524,18 @@ func csrfValue(w Write) string {
 	if m := reMultipartCSRF.FindSubmatch(w.Body); m != nil {
 		return string(m[1])
 	}
-	if vals, err := url.ParseQuery(string(w.Body)); err == nil {
-		for _, k := range slices.Sorted(maps.Keys(vals)) {
-			if vs := vals[k]; csrfName(k) && len(vs) > 0 && vs[0] != "" {
-				return vs[0]
-			}
-		}
-	}
 	var v map[string]any
 	if json.Unmarshal(w.Body, &v) == nil {
 		for _, k := range slices.Sorted(maps.Keys(v)) {
 			if s, ok := v[k].(string); ok && csrfName(k) && s != "" {
 				return s
 			}
+		}
+		return ""
+	}
+	for _, kv := range queryPairs(string(w.Body)) {
+		if csrfName(kv[0]) && kv[1] != "" {
+			return kv[1]
 		}
 	}
 	return ""
@@ -2629,17 +2626,83 @@ func graphQLOp(body []byte) (kind, name string, fields []string, ok bool) {
 }
 
 var (
-	reGraphQLComment = regexp.MustCompile(`#[^\n]*`)
-	reGraphQLOp      = regexp.MustCompile(`(?:^|[\s}])(query|mutation|subscription)\b\s*([_A-Za-z][_0-9A-Za-z]*)?`)
-	reGraphQLName    = regexp.MustCompile(`^\s*([_A-Za-z][_0-9A-Za-z]*)(?:\s*:\s*([_A-Za-z][_0-9A-Za-z]*))?`)
+	reGraphQLFragment = regexp.MustCompile(`\bfragment[\s,]+[_A-Za-z][_0-9A-Za-z]*[\s,]+on\b`)
+	reGraphQLOp       = regexp.MustCompile(`(?:^|[\s,}])(query|mutation|subscription)\b\s*([_A-Za-z][_0-9A-Za-z]*)?`)
+	reGraphQLName     = regexp.MustCompile(`^\s*([_A-Za-z][_0-9A-Za-z]*)(?:\s*:\s*([_A-Za-z][_0-9A-Za-z]*))?`)
 )
+
+// sanitizeGraphQLDoc blanks GraphQL string literals ("..." and """..."""),
+// strips #... comments, and masks "fragment <name> on" declarations so
+// operations inside strings, comments, or fragment names do not misclassify.
+func sanitizeGraphQLDoc(q string) string {
+	b := []byte(q)
+	for i := 0; i < len(b); {
+		switch {
+		case i+2 < len(b) && b[i] == '"' && b[i+1] == '"' && b[i+2] == '"':
+			b[i], b[i+1], b[i+2] = ' ', ' ', ' '
+			i += 3
+			for i < len(b) {
+				if i+3 < len(b) && b[i] == '\\' && b[i+1] == '"' && b[i+2] == '"' && b[i+3] == '"' {
+					b[i], b[i+1], b[i+2], b[i+3] = ' ', ' ', ' ', ' '
+					i += 4
+					continue
+				}
+				if i+2 < len(b) && b[i] == '"' && b[i+1] == '"' && b[i+2] == '"' {
+					b[i], b[i+1], b[i+2] = ' ', ' ', ' '
+					i += 3
+					break
+				}
+				if b[i] != '\n' && b[i] != '\r' {
+					b[i] = ' '
+				}
+				i++
+			}
+		case b[i] == '"':
+			b[i] = ' '
+			i++
+			for i < len(b) {
+				if b[i] == '\n' || b[i] == '\r' {
+					break
+				}
+				if b[i] == '\\' {
+					b[i] = ' '
+					i++
+					if i < len(b) && b[i] != '\n' && b[i] != '\r' {
+						b[i] = ' '
+						i++
+					}
+					continue
+				}
+				ch := b[i]
+				b[i] = ' '
+				i++
+				if ch == '"' {
+					break
+				}
+			}
+		case b[i] == '#':
+			for i < len(b) && b[i] != '\n' {
+				b[i] = ' '
+				i++
+			}
+		default:
+			i++
+		}
+	}
+	return reGraphQLFragment.ReplaceAllStringFunc(string(b), func(m string) string {
+		return strings.Repeat(" ", len(m))
+	})
+}
 
 func graphQLNamedDoc(m map[string]any) (kind, opName string, fields []string, ok bool) {
 	q, isString := m["query"].(string)
 	if !isString || strings.TrimSpace(q) == "" {
 		return "", "", nil, false
 	}
-	q = reGraphQLComment.ReplaceAllString(q, "")
+	q = sanitizeGraphQLDoc(q)
+	if strings.TrimSpace(q) == "" {
+		return "", "", nil, false
+	}
 	want, _ := m["operationName"].(string)
 	ops := reGraphQLOp.FindAllStringSubmatchIndex(q, -1)
 	if len(ops) == 0 {

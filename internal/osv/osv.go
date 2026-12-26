@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/logparse"
 	"github.com/Gobbuwu/SiegeKit/internal/sarif"
 	"github.com/Gobbuwu/SiegeKit/internal/trivy"
 )
@@ -142,15 +143,18 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 		if len(res.Source.Path) > maxSourcePath {
 			return nil, errors.New("decode OSV-Scanner report: source path too long")
 		}
-		uri := sarif.RelURI(res.Source.Path, opt.MountPath)
+		uri := logparse.CleanPath(res.Source.Path, opt.MountPath)
+		if uri == "" {
+			uri = "."
+		}
 		for _, p := range res.Packages {
 			dev := isDevOnly(p.DependencyGroups)
 			ver := p.Package.Version
 			if ver == "" {
 				ver = p.Package.Commit
 			}
-			pkgName := clipUTF8(p.Package.Name, maxFieldBytes)
-			pkgVer := clipUTF8(ver, maxFieldBytes)
+			pkgName := clipUTF8(logparse.CleanText(clipUTF8(p.Package.Name, maxFieldBytes*4), "", 0), maxFieldBytes)
+			pkgVer := clipUTF8(logparse.CleanText(clipUTF8(ver, maxFieldBytes*4), "", 0), maxFieldBytes)
 			if len(p.Groups) > 0 {
 				vulnIdx := indexVulns(p.Vulnerabilities)
 				used := make([]bool, len(p.Vulnerabilities))
@@ -380,7 +384,7 @@ func severity(maxSev string, vs []*vuln) findings.Severity {
 
 func firstSummary(vs []*vuln) string {
 	for _, v := range vs {
-		if s := strings.TrimSpace(v.Summary); s != "" {
+		if s := logparse.CleanText(v.Summary, "", 0); s != "" {
 			return s
 		}
 	}
@@ -434,7 +438,7 @@ func fixedVersions(pkgName string, vs []*vuln) string {
 			pkgMatch := pkgName != "" && strings.EqualFold(aff.Package.Name, pkgName)
 			for _, r := range aff.Ranges {
 				for _, ev := range r.Events {
-					fix := strings.TrimSpace(ev.Fixed)
+					fix := logparse.CleanText(ev.Fixed, "", 0)
 					if fix == "" {
 						continue
 					}

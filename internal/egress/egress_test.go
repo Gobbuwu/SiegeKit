@@ -1107,3 +1107,97 @@ func TestToolClientDoesNotResend(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectURLHostMismatchRefused(t *testing.T) {
+	u := newUpstream(t, true, nil)
+	p, _, _ := start(t, u, "https", "example.com", nil)
+	rr := httptest.NewRecorder()
+	req := &http.Request{
+		Method: http.MethodConnect,
+		Host:   fmt.Sprintf("example.com:%d", u.port()),
+		URL:    &url.URL{Host: "evil.test:443"},
+	}
+	p.serveClient(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("CONNECT mismatched URL.Host status = %d, want 403", rr.Code)
+	}
+	if s := p.Stats(); s.Refused != 1 {
+		t.Errorf("Refused = %d, want 1", s.Refused)
+	}
+}
+
+func TestDirectCallsValidateConfig(t *testing.T) {
+	tu, _ := target.Parse("http://app.test/")
+	bad := map[string]Config{
+		"nil target":    {Target: nil, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}},
+		"empty addrs":   {Target: tu, Addrs: nil},
+		"blocked v4":    {Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("169.254.169.254")}},
+		"blocked v4in6": {Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("::ffff:169.254.169.254")}},
+	}
+	for name, cfg := range bad {
+		if err := Reachable(context.Background(), cfg); err == nil {
+			t.Errorf("Reachable(%s) succeeded", name)
+		}
+		if _, err := SendHeader(context.Background(), cfg, http.MethodGet, "/", nil, nil, 1024); !errors.Is(err, errkind.ErrNotSent) {
+			t.Errorf("SendHeader(%s) = %v, want ErrNotSent", name, err)
+		}
+		if _, err := Upgrade(context.Background(), cfg, "/", nil, 1024); !errors.Is(err, errkind.ErrNotSent) {
+			t.Errorf("Upgrade(%s) = %v, want ErrNotSent", name, err)
+		}
+	}
+}
+
+func TestUpgradeVerifyTLSAndWatchBlock(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, "<html><body>app home</body></html>")
+			return
+		}
+		if r.URL.Path == "/blocked" {
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, "<html><body>blocked by host waf</body></html>")
+			return
+		}
+		nonce := r.Header.Get("Sec-WebSocket-Key")
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+testAccept(nonce)+"\r\n\r\n")
+	}))
+	defer srv.Close()
+
+	tu, err := target.Parse(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	ctx := context.Background()
+
+	// VerifyTLS: true fails without trusted RootCAs and succeeds with them.
+	untrusted := Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, VerifyTLS: true, Version: "test"}
+	if _, err := Upgrade(ctx, untrusted, "/ws", nil, 1024); err == nil {
+		t.Fatal("Upgrade with VerifyTLS=true and empty roots succeeded")
+	}
+	trusted := Config{Target: tu, Addrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, VerifyTLS: true, RootCAs: roots, Version: "test"}
+	up, err := Upgrade(ctx, trusted, "/ws", nil, 1024)
+	if err != nil || up == nil || up.Conn == nil {
+		t.Fatalf("Upgrade with VerifyTLS=true and trusted roots = (%+v, %v)", up, err)
+	}
+	_ = up.Conn.Close()
+
+	// Watch block enforcement stops Upgrade before sending when already blocked.
+	w := NewWatch(trusted)
+	unit := w.Begin(ctx)
+	unit.mu.Lock()
+	unit.block = &Block{Reason: "host stopped serving"}
+	unit.mu.Unlock()
+	blockedCfg := trusted
+	blockedCfg.Watch = unit
+	if _, err := Upgrade(ctx, blockedCfg, "/ws", nil, 1024); !errors.Is(err, errkind.ErrNotSent) || !IsBlocked(err) {
+		t.Fatalf("Upgrade on blocked watch = %v, want NotSent + BlockedError", err)
+	}
+}

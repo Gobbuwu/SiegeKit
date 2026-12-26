@@ -155,6 +155,17 @@ func TestAuthorize(t *testing.T) {
 	if _, err := Resolve(context.Background(), r, u); err == nil {
 		t.Error("unresolvable host accepted")
 	}
+	mappedURL, err := Parse("https://[::ffff:7f00:1]/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mappedAddrs, err := Resolve(context.Background(), r, mappedURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(mappedAddrs) != 1 || mappedAddrs[0].Is4In6() || mappedAddrs[0] != netip.MustParseAddr("127.0.0.1") {
+		t.Errorf("Resolve([::ffff:7f00:1]) = %v, want [127.0.0.1]", mappedAddrs)
+	}
 }
 
 func TestConfirmed(t *testing.T) {

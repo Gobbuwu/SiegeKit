@@ -98,6 +98,59 @@ func TestToFindings(t *testing.T) {
 	}
 }
 
+func TestToFindingsSanitizesANSIAndControlChars(t *testing.T) {
+	doc := `{
+		"SchemaVersion": 2,
+		"ArtifactName": "/target",
+		"Results": [{
+			"Target": "/target/\u001b[31mpkg\r\n\u0000.lock",
+			"Vulnerabilities": [{
+				"VulnerabilityID": "\u001b[31mCVE-2024-0001\r\n\u0000",
+				"PkgName": "bad\u001b[31mpkg\r\n\u0000",
+				"InstalledVersion": "1.0.\u001b[31m0\r\n\u0000",
+				"FixedVersion": "1.0.\u001b[31m1\r\n\u0000",
+				"Title": "\u001b[31mVuln title\r\n\u0000",
+				"Severity": "HIGH\u001b[31m",
+				"PrimaryURL": "https://example.invalid/\u001b[31ma\r\n\u0000"
+			}],
+			"Secrets": [{
+				"RuleID": "\u001b[31mgeneric-key\r\n\u0000",
+				"Severity": "HIGH",
+				"Title": "\u001b[31mSecret title\r\n\u0000",
+				"StartLine": 1,
+				"Match": "KEY=123456"
+			}]
+		}]
+	}`
+	fs, err := ToFindings(strings.NewReader(doc), Options{Plugin: "trivy", Family: "sca", MountPath: "/target"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs) != 2 {
+		t.Fatalf("got %d findings, want 2", len(fs))
+	}
+	for i, f := range fs {
+		for _, field := range []struct {
+			name, val string
+		}{
+			{"Location.URI", f.Location.URI},
+			{"RuleID", f.RuleID},
+			{"Title", f.Title},
+			{"Message", f.Message},
+		} {
+			if strings.ContainsAny(field.val, "\x1b\r\x00") || strings.Contains(field.val, "[31m") {
+				t.Errorf("[%d] %s contains unsanitized ANSI/control bytes: %q", i, field.name, field.val)
+			}
+		}
+	}
+	if fs[0].Location.URI != "pkg.lock" || fs[0].RuleID != "CVE-2024-0001" {
+		t.Errorf("vuln uri=%q ruleID=%q", fs[0].Location.URI, fs[0].RuleID)
+	}
+	if fs[1].RuleID != "generic-key" || fs[1].Title != "Secret title" {
+		t.Errorf("secret ruleID=%q title=%q", fs[1].RuleID, fs[1].Title)
+	}
+}
+
 // Without a UID, the first package with the same name and version decides.
 func TestDevWithoutUID(t *testing.T) {
 	doc := `{"SchemaVersion":2,"ArtifactName":"/target","Results":[{"Target":"yarn.lock","Packages":[{"Name":"a","Version":"1","Dev":true}],

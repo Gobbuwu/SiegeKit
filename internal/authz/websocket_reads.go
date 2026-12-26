@@ -103,6 +103,48 @@ const (
 )
 
 func classifyWSMessage(frame []byte) (cls wsMsgClass, rpcKind, methodName string, fields []string) {
+	if arr, ok := sockJSArray(frame); ok && len(arr) != 1 {
+		if len(arr) == 0 {
+			return wsIgnore, "", "", nil
+		}
+		var readNames, readFields []string
+		readKind := ""
+		readCount, controlCount := 0, 0
+		var writeKind, writeName string
+		var writeFields []string
+		hasWrite := false
+		for _, elem := range arr {
+			eCls, eKind, eName, eFields := classifyWSMessage([]byte(elem))
+			switch eCls {
+			case wsWriteCall:
+				if !hasWrite || (lockoutReason(http.MethodPost, "/"+strings.Join(eFields, "/")+"/"+eName) != "" && lockoutReason(http.MethodPost, "/"+strings.Join(writeFields, "/")+"/"+writeName) == "") {
+					hasWrite = true
+					writeKind, writeName, writeFields = eKind, eName, eFields
+				}
+			case wsReadCall:
+				readCount++
+				if readKind == "" {
+					readKind = eKind
+				}
+				if eName != "" {
+					readNames = append(readNames, eName)
+				}
+				readFields = append(readFields, eFields...)
+			case wsControlOnly:
+				controlCount++
+			}
+		}
+		switch {
+		case hasWrite:
+			return wsWriteCall, writeKind, writeName, writeFields
+		case readCount == len(arr):
+			return wsReadCall, readKind, strings.Join(readNames, ", "), readFields
+		case controlCount == len(arr):
+			return wsControlOnly, "", "", nil
+		default:
+			return wsIgnore, "", "", nil
+		}
+	}
 	if inner, _, ok := wsDDPInner(frame); ok {
 		msg, _ := inner["msg"].(string)
 		switch msg {
@@ -268,6 +310,10 @@ func ParseWebSocketHAR(data []byte, t *target.URL) (*WebSocketHAR, error) {
 			cls, rpcKind, methodName, fields := classifyWSMessage(frame)
 			switch cls {
 			case wsSetupControl:
+				if wsSetupIsLockout(frame) {
+					out.Lockout++
+					continue
+				}
 				if len(connSetup) < maxWebSocketSetup {
 					connSetup = append(connSetup, slices.Clone(frame))
 				}
@@ -327,6 +373,65 @@ func ParseWebSocketHAR(data []byte, t *target.URL) (*WebSocketHAR, error) {
 		}
 	}
 	return out, nil
+}
+
+func wsSetupIsLockout(frame []byte) bool {
+	isAuthKey := func(k string) bool {
+		if lockoutWord(k) != "" || csrfName(k) || reSecretParam.MatchString(k) {
+			return true
+		}
+		switch strings.ToLower(k) {
+		case "auth", "authenticate", "authorization", "credential", "credentials", "jwt", "bearer", "cookie":
+			return true
+		}
+		return false
+	}
+	var walk func(v any, depth int) bool
+	walk = func(v any, depth int) bool {
+		if depth > 8 {
+			return false
+		}
+		switch x := v.(type) {
+		case map[string]any:
+			for k, val := range x {
+				if isAuthKey(k) {
+					return true
+				}
+				if k == "msg" {
+					if s, ok := val.(string); ok && s == "connect" {
+						continue
+					}
+				}
+				if walk(val, depth+1) {
+					return true
+				}
+			}
+		case []any:
+			for _, e := range x {
+				if walk(e, depth+1) {
+					return true
+				}
+			}
+		case string:
+			if lockoutWord(x) != "" {
+				return true
+			}
+		}
+		return false
+	}
+	if inner, _, ok := wsDDPInner(frame); ok {
+		return walk(inner, 0)
+	}
+	if _, prefix, _, payload, ok := parseSocketIOPacket(frame); ok {
+		nsp, _, _ := strings.Cut(prefix[2:], ",")
+		if strings.HasPrefix(nsp, "/") && lockoutReason(http.MethodPost, nsp) != "" {
+			return true
+		}
+		if len(payload) > 0 && walk(payload, 0) {
+			return true
+		}
+	}
+	return false
 }
 
 func wsRequestCallID(kind string, body []byte) string {

@@ -1,0 +1,112 @@
+name: Fuzz Audit (1h per target)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-audit-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    name: Fuzz audit (shard ${{ matrix.shard }}/30)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            targets: "./internal/aiendpoint:FuzzParse ./internal/aiendpoint:FuzzExtractReply"
+          - shard: 2
+            targets: "./internal/authz:FuzzParseHAR ./internal/authz:FuzzContent"
+          - shard: 3
+            targets: "./internal/authz:FuzzSweepRoutes ./internal/authz:FuzzParseWrites"
+          - shard: 4
+            targets: "./internal/backend:FuzzReadScripts ./internal/backend:FuzzParse"
+          - shard: 5
+            targets: "./internal/backend:FuzzParseKey ./internal/backend:FuzzReadStorageScripts"
+          - shard: 6
+            targets: "./internal/backend:FuzzParseStorage ./internal/bandit:FuzzBandit"
+          - shard: 7
+            targets: "./internal/checkov:FuzzCheckovJSON ./internal/checks:FuzzBackendRules"
+          - shard: 8
+            targets: "./internal/checks:FuzzDotenv ./internal/checks:FuzzParseIndex"
+          - shard: 9
+            targets: "./internal/checks:FuzzStorageRuleFolders ./internal/checks:FuzzWeakHits"
+          - shard: 10
+            targets: "./internal/coderoutes:FuzzTokenizeJS ./internal/coderoutes:FuzzGoRoutes"
+          - shard: 11
+            targets: "./internal/ffuf:FuzzFFUF ./internal/fuzz:FuzzParseGoFuzz"
+          - shard: 12
+            targets: "./internal/fuzz:FuzzParseAtheris ./internal/fuzz:FuzzParseCargoFuzz"
+          - shard: 13
+            targets: "./internal/fuzz:FuzzDiscoverGo ./internal/gitleaks:FuzzGitleaksLog"
+          - shard: 14
+            targets: "./internal/gosec:FuzzGosecLog ./internal/gosec:FuzzGosecErrors"
+          - shard: 15
+            targets: "./internal/graphql:FuzzGraphQLParsers ./internal/grype:FuzzGrype"
+          - shard: 16
+            targets: "./internal/hashcat:FuzzParse ./internal/hashcat:FuzzParseInput"
+          - shard: 17
+            targets: "./internal/imagetar:FuzzExtractImageTar ./internal/login:FuzzLogin"
+          - shard: 18
+            targets: "./internal/mailcatcher:FuzzAddresses ./internal/manifest:FuzzParse"
+          - shard: 19
+            targets: "./internal/mobsf:FuzzParse ./internal/mobsf:FuzzCheckUnencryptedIPA"
+          - shard: 20
+            targets: "./internal/nuclei:FuzzNuclei ./internal/nuclei:FuzzNucleiStats"
+          - shard: 21
+            targets: "./internal/openapi:FuzzCheck ./internal/openapi:FuzzBasePath"
+          - shard: 22
+            targets: "./internal/osv:FuzzOSV ./internal/ratelimit:FuzzPagesFromHAR"
+          - shard: 23
+            targets: "./internal/ratelimit:FuzzParse ./internal/sarif:FuzzSARIF"
+          - shard: 24
+            targets: "./internal/schemathesis:FuzzSchemathesis ./internal/schemathesis:FuzzSchemathesisJUnit"
+          - shard: 25
+            targets: "./internal/served:FuzzLinks ./internal/syft:FuzzSyft"
+          - shard: 26
+            targets: "./internal/target:FuzzParse ./internal/target:FuzzOnOrigin"
+          - shard: 27
+            targets: "./internal/trivy:FuzzToFindings ./internal/trivy:FuzzTrivy"
+          - shard: 28
+            targets: "./internal/trivy:FuzzTrivyLog ./internal/waiter:FuzzStatus"
+          - shard: 29
+            targets: "./internal/webform:FuzzReadPage ./internal/websocket:FuzzWebSocketParsers"
+          - shard: 30
+            targets: "./internal/zap:FuzzZAPStats"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: Run 1h fuzz targets
+        run: |
+          set -u
+          status=0
+          {
+            echo "### Fuzz audit shard ${{ matrix.shard }}"
+            echo ""
+            echo "| Package | Target | Duration (s) | Exit |"
+            echo "| --- | --- | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for spec in ${{ matrix.targets }}; do
+            pkg="${spec%%:*}"
+            target="${spec#*:}"
+            start_ts=$(date +%s)
+            rc=0
+            go test -run='^$' -fuzz="^${target}$" -fuzztime=1h "$pkg" || rc=$?
+            dur=$(( $(date +%s) - start_ts ))
+            echo "| \`$pkg\` | \`$target\` | $dur | $rc |" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$rc" -ne 0 ]; then
+              status=1
+            fi
+          done
+          exit "$status"

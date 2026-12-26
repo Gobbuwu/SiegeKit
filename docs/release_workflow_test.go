@@ -235,7 +235,7 @@ func TestReleaseWorkflowContract(t *testing.T) {
 		t.Error("release.yml verify-linux must depend on sign")
 	}
 	vlRun := jobRunText(vLinux)
-	for _, req := range []string{"SHA256SUMS", "verify-blob", ".sigstore.json", "gh attestation verify", "siegekit version", "scan --profile quick"} {
+	for _, req := range []string{"SHA256SUMS", "verify-blob", ".sigstore.json", "gh attestation verify", "siegekit version", "scan --profile quick", "release-bins", "scan --yes --update --fail-on info --no-save"} {
 		if !strings.Contains(vlRun, req) {
 			t.Errorf("release.yml verify-linux: missing %q", req)
 		}

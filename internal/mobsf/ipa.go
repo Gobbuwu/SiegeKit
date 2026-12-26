@@ -3,9 +3,11 @@ package mobsf
 import (
 	"archive/zip"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"sort"
 	"strings"
 )
@@ -89,10 +91,8 @@ func checkUnencryptedIPAReaderWithBudget(r io.ReaderAt, size int64, totalBudget 
 	}
 	var totalDecompressed int64
 	for _, e := range zr.File {
-		if !e.FileInfo().Mode().IsRegular() || !strings.HasPrefix(e.Name, "Payload/") {
-			continue
-		}
-		if e.UncompressedSize64 < machoHeader32 {
+		norm := strings.TrimLeft(path.Clean(strings.ReplaceAll(e.Name, "\\", "/")), "/")
+		if !e.FileInfo().Mode().IsRegular() || !strings.HasPrefix(norm, "Payload/") {
 			continue
 		}
 		remBudget := totalBudget - totalDecompressed
@@ -100,11 +100,6 @@ func checkUnencryptedIPAReaderWithBudget(r io.ReaderAt, size int64, totalBudget 
 			return fmt.Errorf("iOS archive %q exceeds total %d MiB decompressed inspection limit", e.Name, maxIPABytes>>20)
 		}
 		entryLimit := min(int64(maxMachOSliceBytes), remBudget)
-		if usz := e.UncompressedSize64; usz <= maxMachOSliceBytes {
-			if sz := int64(usz); sz < entryLimit {
-				entryLimit = sz
-			}
-		}
 		cryptID, readBytes, err := inspectZipEntryCryptID(e, entryLimit)
 		totalDecompressed += readBytes
 		if err != nil {
@@ -140,6 +135,9 @@ func inspectZipEntryCryptID(e *zip.File, entryLimit int64) (uint32, int64, error
 	}
 	var magicBuf [4]byte
 	if _, err := io.ReadFull(lr, magicBuf[:]); err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return 0, consumed(), nil
+		}
 		return 0, consumed(), fmt.Errorf("read iOS binary header %q: %w", e.Name, err)
 	}
 	beMagic := binary.BigEndian.Uint32(magicBuf[:])
@@ -181,7 +179,7 @@ type fatSlice struct {
 func inspectFatCryptID(rc io.Reader, isFat64 bool, name string, entryLimit uint64) (uint32, error) {
 	var nBuf [4]byte
 	if _, err := io.ReadFull(rc, nBuf[:]); err != nil {
-		return 0, nil
+		return 0, fmt.Errorf("read fat Mach-O arch count %q: %w", name, err)
 	}
 	nfat := binary.BigEndian.Uint32(nBuf[:])
 	if nfat == 0 || nfat > maxFatArches {
@@ -194,7 +192,7 @@ func inspectFatCryptID(rc io.Reader, isFat64 bool, name string, entryLimit uint6
 	}
 	table := make([]byte, int(nfat)*archSize)
 	if _, err := io.ReadFull(rc, table); err != nil {
-		return 0, nil
+		return 0, fmt.Errorf("read fat Mach-O arch table %q: %w", name, err)
 	}
 	pos := uint64(fatHeaderSize + len(table))
 	slices := make([]fatSlice, 0, nfat)
@@ -209,28 +207,28 @@ func inspectFatCryptID(rc io.Reader, isFat64 bool, name string, entryLimit uint6
 			sz = uint64(binary.BigEndian.Uint32(row[12:16]))
 		}
 		if off < pos || off >= entryLimit || sz < machoHeader32 || sz > maxMachOSliceBytes || off+sz > entryLimit {
-			return 0, nil
+			return 0, fmt.Errorf("fat Mach-O slice %d in %q out of bounds (off=%d, size=%d, limit=%d)", i, name, off, sz, entryLimit)
 		}
 		slices = append(slices, fatSlice{offset: off, size: sz})
 	}
 	sort.Slice(slices, func(i, j int) bool { return slices[i].offset < slices[j].offset })
 	for i := 1; i < len(slices); i++ {
 		if slices[i].offset < slices[i-1].offset+slices[i-1].size {
-			return 0, nil
+			return 0, fmt.Errorf("fat Mach-O slices in %q overlap", name)
 		}
 	}
 	for _, s := range slices {
 		if s.offset > pos {
 			delta := s.offset - pos
 			if delta > maxMachOSliceBytes {
-				return 0, nil
+				return 0, fmt.Errorf("fat Mach-O slice gap in %q exceeds limit", name)
 			}
 			n, err := io.CopyN(io.Discard, rc, int64(delta)) // #nosec G115 -- delta bounded <= maxMachOSliceBytes (512 MiB)
 			if n > 0 {
 				pos += uint64(n)
 			}
 			if err != nil {
-				return 0, nil
+				return 0, fmt.Errorf("seek fat Mach-O slice in %q: %w", name, err)
 			}
 		}
 		var mbuf [4]byte
@@ -239,11 +237,11 @@ func inspectFatCryptID(rc io.Reader, isFat64 bool, name string, entryLimit uint6
 			pos += uint64(n)
 		}
 		if err != nil {
-			return 0, nil
+			return 0, fmt.Errorf("read fat Mach-O slice magic in %q: %w", name, err)
 		}
 		endian, is64, ok := thinMagic(mbuf[:])
 		if !ok {
-			return 0, nil
+			return 0, fmt.Errorf("invalid Mach-O slice magic in %q", name)
 		}
 		sliceRem := entryLimit - pos
 		if s.size > 4 && s.size-4 < sliceRem {
@@ -283,11 +281,14 @@ func inspectThinCryptIDCounted(rc io.Reader, endian binary.ByteOrder, is64 bool,
 	if ncmds > maxMachOCmds || sizeofcmds > maxMachOSizeofCmds || uint64(sizeofcmds) > remBytes-read {
 		return 0, read, fmt.Errorf("Mach-O load commands in %q exceed bounds (ncmds=%d, size=%d)", name, ncmds, sizeofcmds)
 	}
-	cmds := make([]byte, sizeofcmds)
-	if _, err := io.ReadFull(rc, cmds); err != nil {
+	cmds, err := io.ReadAll(io.LimitReader(rc, int64(sizeofcmds)))
+	read += uint64(len(cmds))
+	if err != nil {
 		return 0, read, fmt.Errorf("read Mach-O load commands %q: %w", name, err)
 	}
-	read += uint64(len(cmds))
+	if uint64(len(cmds)) < uint64(sizeofcmds) {
+		return 0, read, fmt.Errorf("Mach-O load commands in %q exceed entry bounds (%d > %d)", name, sizeofcmds, len(cmds))
+	}
 
 	off := 0
 	for range int(ncmds) {

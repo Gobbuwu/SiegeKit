@@ -83,6 +83,15 @@ func TestRead(t *testing.T) {
 			wantAttrs: map[string]string{"id": "top"},
 			wantEnd:   len(`<div id=top   `),
 		},
+		{
+			name:      "negative maxVal clamps to zero",
+			page:      `<a href="abc">`,
+			maxVal:    -1,
+			wantName:  "a",
+			wantAttrs: map[string]string{},
+			wantLong:  map[string]string{"href": ""},
+			wantEnd:   len(`<a href="abc">`),
+		},
 	}
 
 	for _, tc := range cases {

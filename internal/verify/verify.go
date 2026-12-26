@@ -8,6 +8,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"crypto/tls"
 	"encoding/hex"
 	"errors"
@@ -44,12 +45,28 @@ var reToken = regexp.MustCompile(`^[0-9a-f]{32}$`)
 // checks it again. A token for one host never matches another, including a
 // subdomain, because each host has its own random token.
 func Token(dir, host string) (string, error) {
+	if host == "" {
+		return "", errors.New("empty host")
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
 	p := filepath.Join(dir, tokenFile(host))
-	b, err := os.ReadFile(p) // #nosec G304 -- file name derived from a validated host name
+	info, err := os.Lstat(p)
 	if err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("token file %s must not be a symlink", p)
+		}
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("token file %s is not a regular file", p)
+		}
+		if info.Size() > MaxBody {
+			return "", fmt.Errorf("token file %s is larger than %d bytes", p, MaxBody)
+		}
+		b, err := os.ReadFile(p) // #nosec G304 -- file name derived from a validated host name
+		if err != nil {
+			return "", err
+		}
 		t := strings.TrimSpace(string(b))
 		if reToken.MatchString(t) {
 			return t, nil
@@ -124,6 +141,9 @@ type Checker struct {
 // using any proxy, with header added (SIEGEKIT_EXTRA_HEADERS, ADR 0070), so
 // a preview behind its host's login can serve it.
 func (c *Checker) Check(ctx context.Context, u *target.URL, addrs []netip.Addr, token string, header http.Header) (string, error) {
+	if u == nil || u.Host == "" {
+		return "", errors.New("target URL and host are required")
+	}
 	want := Value(token)
 	webErr := c.checkWellKnown(ctx, u, addrs, want, header)
 	if webErr == nil {
@@ -195,7 +215,7 @@ func (c *Checker) checkWellKnown(ctx context.Context, u *target.URL, addrs []net
 	}
 	sc := bufio.NewScanner(io.LimitReader(resp.Body, MaxBody))
 	for sc.Scan() {
-		if strings.TrimSpace(sc.Text()) == want {
+		if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(sc.Text())), []byte(want)) == 1 {
 			return nil
 		}
 	}
@@ -226,7 +246,7 @@ func (c *Checker) checkTXT(ctx context.Context, u *target.URL, want string) erro
 		return err
 	}
 	for _, rec := range recs {
-		if strings.TrimSpace(rec) == want {
+		if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(rec)), []byte(want)) == 1 {
 			return nil
 		}
 	}

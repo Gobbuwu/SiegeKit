@@ -107,24 +107,30 @@ func Parse(r io.Reader, opt Options) ([]findings.Finding, []ParseError, error) {
 	}
 	var out []findings.Finding
 	for _, res := range *rep.Results {
-		if res.TestID == "" {
+		ruleID := logparse.CleanText(res.TestID, "", 0)
+		if ruleID == "" {
 			return nil, nil, errors.New("decode Bandit report: result without test_id")
+		}
+		uri := logparse.CleanPath(res.Filename, opt.MountPath)
+		if uri == "" {
+			uri = "."
+		}
+		title := logparse.CleanText(res.TestName, opt.MountPath, 0)
+		if title == "" {
+			title = ruleID
 		}
 		f := findings.Finding{
 			Verdict:    findings.Tool,
-			RuleID:     res.TestID,
-			Title:      res.TestName,
-			Message:    res.IssueText,
+			RuleID:     ruleID,
+			Title:      title,
+			Message:    logparse.CleanText(res.IssueText, opt.MountPath, 0),
 			Severity:   severity(res.Severity),
-			Confidence: strings.ToLower(res.Confidence),
-			Location:   findings.Location{URI: sarif.RelURI(res.Filename, opt.MountPath), StartLine: res.LineNumber},
+			Confidence: logparse.CleanText(strings.ToLower(res.Confidence), "", 64),
+			Location:   findings.Location{URI: uri, StartLine: res.LineNumber},
 			Snippet:    res.Code,
 			HelpURI:    findings.SafeHelpURI(res.MoreInfo),
 			Family:     opt.Family,
-			Sources:    []findings.Source{{Plugin: opt.Plugin, RuleID: res.TestID}},
-		}
-		if f.Title == "" {
-			f.Title = res.TestID
+			Sources:    []findings.Source{{Plugin: opt.Plugin, RuleID: ruleID}},
 		}
 		if res.CWE != nil && res.CWE.ID > 0 {
 			f.CWEs = []string{"CWE-" + strconv.Itoa(res.CWE.ID)}

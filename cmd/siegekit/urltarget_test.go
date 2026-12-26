@@ -1633,3 +1633,85 @@ func TestScanURLAIEndpoint(t *testing.T) {
 		t.Fatalf("tty ai-endpoint: exit %d called=%v\n%s%s", code, called, out.String(), errb.String())
 	}
 }
+
+func TestScanURLHidesSessionSecrets(t *testing.T) {
+	oldRes := resolver
+	resolver = fakeResolver{"localhost": "127.0.0.1"}
+	t.Cleanup(func() { resolver = oldRes })
+	useActive(t)
+	useData(t)
+
+	const (
+		sessBSecret   = "secretBValue1234"
+		sessCSecret   = "secretCValue1234"
+		codeSecret    = "secretCodeVal123"
+		harCookieSec  = "secretHARCookie1"
+		harBearerSec  = "secretHARBearer1"
+		shortKeepText = "short"
+	)
+
+	harPath := filepath.Join(t.TempDir(), "sess.har")
+	harJSON := `{"log":{"entries":[{"request":{"method":"GET","url":"http://localhost:3000/profile","headers":[{"name":"Cookie","value":"k=1; sid=` + harCookieSec + `"},{"name":"Authorization","value":"Bearer ` + harBearerSec + `"}]},"response":{"status":200}}]}}`
+	if err := os.WriteFile(harPath, []byte(harJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(authz.SessionEnv, "Cookie: x=1; sessB="+sessBSecret)
+	t.Setenv(authz.SessionEnvC, "Authorization: Bearer "+sessCSecret)
+	t.Setenv("SIEGEKIT_SESSION_CODE", "Cookie: k=1; code="+codeSecret)
+
+	oldRun := runPlugins
+	t.Cleanup(func() { runPlugins = oldRun })
+	runPlugins = func(_ context.Context, _ runner.ActiveRunner, selected []*manifest.Manifest, _ runner.URLOptions) (*report.Run, error) {
+		r := &report.Run{
+			SiegeKitVersion: "test",
+			Target:          "http://localhost:3000/",
+			Mode:            "local",
+			Findings: []findings.Finding{{
+				RuleID:   "echo-headers",
+				Title:    "Echoed headers",
+				Severity: findings.Low,
+				Family:   "dast",
+				Message:  "B=" + sessBSecret + " C=" + sessCSecret + " CODE=" + codeSecret + " HC=" + harCookieSec + " HB=" + harBearerSec + " keep=" + shortKeepText + " x=1",
+				Location: findings.Location{URI: "http://localhost:3000/"},
+				Sources:  []findings.Source{{Plugin: "zap", RuleID: "echo-headers"}},
+			}},
+		}
+		for _, m := range selected {
+			f := report.NewFinish(m.ID, m.Family, m.Tool.Name, m.Tool.Version)
+			f.AddRequests(1)
+			f.Ran(1)
+			r.Plugins = append(r.Plugins, f.Done())
+		}
+		return r, nil
+	}
+
+	rdir := t.TempDir()
+	var out, errb bytes.Buffer
+	code := run([]string{"scan", "--no-save", "--fail-on", "low", "--report-dir", rdir, "--only", "zap", "--har", harPath, "http://localhost:3000/"}, &out, &errb)
+	if code != report.ExitFindings {
+		t.Fatalf("scan exit %d\n%s%s", code, out.String(), errb.String())
+	}
+	b, err := os.ReadFile(filepath.Join(rdir, "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	for _, secret := range []string{sessBSecret, sessCSecret, codeSecret, harCookieSec, harBearerSec} {
+		if strings.Contains(got, secret) {
+			t.Errorf("report.json leaked %q:\n%s", secret, got)
+		}
+	}
+	for _, want := range []string{
+		"[hidden: SIEGEKIT_SESSION_B value]",
+		"[hidden: SIEGEKIT_SESSION_C value]",
+		"[hidden: SIEGEKIT_SESSION_CODE value]",
+		"[hidden: HAR session value]",
+		"keep=" + shortKeepText,
+		"x=1",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("report.json missing %q:\n%s", want, got)
+		}
+	}
+}

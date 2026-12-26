@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Gobbuwu/SiegeKit/internal/logparse"
 	"github.com/Gobbuwu/SiegeKit/internal/sarif"
 )
 
@@ -305,15 +306,25 @@ var logStamp = regexp.MustCompile(`^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} `)
 // MaxLogLine is the longest log line read; a longer one is an error.
 const MaxLogLine = 1 << 20
 
+// MaxLogBytes is the largest gosec log accepted, in bytes.
+const MaxLogBytes = 64 << 20
+
+const maxSSASkipped = 1024
+
 // ReadLog reads gosec's log, run with -concurrency 1, with the scanned
 // directory mounted at mount. The log is untrusted input (threat model
 // T7): it is only matched against fixed text.
 func ReadLog(r io.Reader, mount string) (Log, error) {
 	var lg Log
-	sc := bufio.NewScanner(r)
+	lr := &io.LimitedReader{R: r, N: MaxLogBytes + 1}
+	sc := bufio.NewScanner(lr)
 	sc.Buffer(make([]byte, 0, 64<<10), MaxLogLine)
+	seen := make(map[string]struct{})
 	cur := ""
 	for sc.Scan() {
+		if lr.N == 0 {
+			return Log{}, fmt.Errorf("gosec's log is larger than %d bytes", MaxLogBytes)
+		}
 		line := sc.Bytes()
 		if bytes.Contains(line, noSpace) {
 			lg.NoSpace = true
@@ -335,15 +346,23 @@ func ReadLog(r io.Reader, mount string) (Log, error) {
 				// No directory imported yet: not what gosec 2.30.0
 				// writes. Name the package rather than drop it.
 				name, _, _ := bytes.Cut(after, []byte(":"))
-				d = "package " + strings.ToValidUTF8(string(name), "?")
+				pkg := logparse.CleanText(string(name), mount, 128)
+				if pkg == "" {
+					pkg = "unknown"
+				}
+				d = "package " + pkg
 			}
-			if !slices.Contains(lg.SSASkipped, d) {
+			if _, ok := seen[d]; !ok && len(lg.SSASkipped) < maxSSASkipped {
+				seen[d] = struct{}{}
 				lg.SSASkipped = append(lg.SSASkipped, d)
 			}
 		}
 	}
 	if err := sc.Err(); err != nil {
 		return Log{}, fmt.Errorf("read gosec's log: %w", err)
+	}
+	if lr.N == 0 {
+		return Log{}, fmt.Errorf("gosec's log is larger than %d bytes", MaxLogBytes)
 	}
 	slices.Sort(lg.SSASkipped)
 	return lg, nil
@@ -368,6 +387,12 @@ func SSAReason(dirs []string) string {
 // dir turns a file or directory path from the report into a package
 // directory relative to mount ("." for the top level).
 func dir(p, mount string) string {
+	p = strings.Map(func(r rune) rune {
+		if r < 0x20 || (r >= 0x7f && r < 0xa0) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(logparse.StripANSI(p), ""))
 	p = path.Clean(strings.ReplaceAll(p, "\\", "/"))
 	if path.Ext(p) == ".go" {
 		p = path.Dir(p)
