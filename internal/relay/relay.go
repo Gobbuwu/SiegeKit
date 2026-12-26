@@ -27,6 +27,12 @@ const MaxConns = 1024
 // Serve accepts connections on l and forwards each to the Unix socket at
 // socket until ctx ends or l is closed.
 func Serve(ctx context.Context, l net.Listener, socket string) error {
+	return serveConns(ctx, l, func(c net.Conn) {
+		forward(ctx, c, socket)
+	})
+}
+
+func serveConns(ctx context.Context, l net.Listener, handle func(net.Conn)) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	slots := make(chan struct{}, MaxConns)
@@ -50,7 +56,7 @@ func Serve(ctx context.Context, l net.Listener, socket string) error {
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			forward(ctx, c, socket)
+			handle(c)
 		}()
 	}
 }
@@ -63,6 +69,10 @@ func forward(ctx context.Context, c net.Conn, socket string) {
 		return
 	}
 	defer up.Close()
+	bridge(ctx, c, up)
+}
+
+func bridge(ctx context.Context, a, b net.Conn) {
 	done := make(chan struct{}, 2)
 	pipe := func(dst, src net.Conn) {
 		_, _ = io.Copy(dst, src)
@@ -72,8 +82,8 @@ func forward(ctx context.Context, c net.Conn, socket string) {
 		}
 		done <- struct{}{}
 	}
-	go pipe(up, c)
-	go pipe(c, up)
+	go pipe(b, a)
+	go pipe(a, b)
 	select {
 	case <-done:
 		select {

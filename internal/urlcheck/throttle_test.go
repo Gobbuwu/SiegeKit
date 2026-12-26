@@ -87,7 +87,16 @@ func TestRateLimit(t *testing.T) {
 		t.Errorf("deployed GET plugin %+v", p)
 	}
 
-	// Nothing is sent: --profile quick leaves it out, macOS fails it, and a
+	// macOS (darwin) runs rate-limit (ADR 0119).
+	calls = nil
+	din := rateInputs(t)
+	din.HostOS = "darwin"
+	o = run(t, newScan(t, din, Deps{RateLimitCheck: rateLimit(ratelimit.Result{Requests: 20, Baseline: 200}, nil, &calls)}, ratelimit.ID))
+	if len(calls) != 1 || o.get(t, ratelimit.ID).Status() != report.Ran {
+		t.Errorf("darwin rate-limit: calls=%d %+v", len(calls), o.get(t, ratelimit.ID))
+	}
+
+	// Nothing is sent: --profile quick leaves it out, unsupported OS fails it, and a
 	// deployed target skips POST or >20 requests (ADR 0108).
 	for _, c := range []struct {
 		name   string
@@ -96,7 +105,7 @@ func TestRateLimit(t *testing.T) {
 		want   string
 	}{
 		{"quick", func(in *Inputs) { in.Profile = "quick" }, report.Skipped, "rate-limit           not run - not run with --profile quick"},
-		{"darwin", func(in *Inputs) { in.HostOS = "darwin" }, report.Failed, "rate-limit           not run - "},
+		{"windows", func(in *Inputs) { in.HostOS = "windows" }, report.Failed, "rate-limit           not run - active tests run only on Linux and macOS (ADR 0119)"},
 		{"deployed POST", func(in *Inputs) {
 			in.Mode, in.Target = target.Deployed, depURL
 			in.RateEndpoint, _ = ratelimit.Parse("https://shop.example/search", `{"q":"a"}`, depURL)

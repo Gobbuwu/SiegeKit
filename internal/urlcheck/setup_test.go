@@ -70,7 +70,7 @@ func TestSetupPage(t *testing.T) {
 		t.Errorf("LedgerEvents without SetupPaths = %+v, want empty", evs)
 	}
 
-	// Deployed mode runs with ReadOnly + VerifyTLS; macOS fails with CausePlatform.
+	// Deployed mode runs with ReadOnly + VerifyTLS; macOS (darwin) also runs; unsupported OS fails with CausePlatform.
 	calls = nil
 	dep := mustURL(t, "https://shop.example/")
 	o = run(t, newScan(t, Inputs{Target: dep, Mode: target.Deployed}, Deps{SetupCheck: fakeSetup(setuppage.Result{Tried: 10}, 11, nil, &calls)}, setuppage.ID))
@@ -78,9 +78,14 @@ func TestSetupPage(t *testing.T) {
 		t.Errorf("deployed: calls=%+v, p=%+v", calls, o.get(t, setuppage.ID))
 	}
 	calls = nil
-	o = run(t, newScan(t, Inputs{HostOS: "darwin"}, Deps{SetupCheck: fakeSetup(setuppage.Result{}, 0, nil, &calls)}, setuppage.ID))
-	if len(calls) != 0 || o.get(t, setuppage.ID).Cause() != report.CausePlatform {
+	o = run(t, newScan(t, Inputs{HostOS: "darwin"}, Deps{SetupCheck: fakeSetup(setuppage.Result{Tried: 10}, 11, nil, &calls)}, setuppage.ID))
+	if len(calls) != 1 || o.get(t, setuppage.ID).Status() != report.Ran {
 		t.Errorf("darwin: calls=%d, p=%+v", len(calls), o.get(t, setuppage.ID))
+	}
+	calls = nil
+	o = run(t, newScan(t, Inputs{HostOS: "windows"}, Deps{SetupCheck: fakeSetup(setuppage.Result{}, 0, nil, &calls)}, setuppage.ID))
+	if len(calls) != 0 || o.get(t, setuppage.ID).Cause() != report.CausePlatform {
+		t.Errorf("windows: calls=%d, p=%+v", len(calls), o.get(t, setuppage.ID))
 	}
 
 	// Custom --setup-path + SIEGEKIT_SESSION_C: emits TestAccounts need, hides value,

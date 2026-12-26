@@ -348,7 +348,7 @@ func (s *Scan) QuickSkipped(only []string) string {
 // where the checks can run.
 func (s *Scan) Tools() map[string]*manifest.Manifest {
 	out := map[string]*manifest.Manifest{}
-	if s.HostOS != "linux" {
+	if s.HostOS != "linux" && s.HostOS != "darwin" {
 		return out
 	}
 	for _, c := range checkList {
@@ -559,10 +559,10 @@ func (s *Scan) end(ctx context.Context, u *egress.Unit, f *report.Finish, fs []f
 }
 
 // platform is the reason every active check gives on a host other than
-// Linux.
+// Linux or macOS.
 func (s *Scan) platform() (report.Unavailable, bool) {
-	if s.HostOS != "linux" {
-		return report.Fail(report.CausePlatform, "active tests run only on Linux for now (ADR 0018)"), true
+	if s.HostOS != "linux" && s.HostOS != "darwin" {
+		return report.Fail(report.CausePlatform, "active tests run only on Linux and macOS (ADR 0119)"), true
 	}
 	return report.Unavailable{}, false
 }
