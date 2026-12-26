@@ -289,11 +289,29 @@ func newTransport(cfg Config) *http.Transport {
 	}
 }
 
+func validateDirectConfig(cfg Config) error {
+	if cfg.Target == nil {
+		return errors.New("no target")
+	}
+	if len(cfg.Addrs) == 0 {
+		return errors.New("no pinned addresses")
+	}
+	for _, a := range cfg.Addrs {
+		if target.Classify(a.Unmap()) == target.Blocked {
+			return fmt.Errorf("%s is in a range SiegeKit never tests", a)
+		}
+	}
+	return nil
+}
+
 // Reachable sends one GET for the target URL from the host, through the
 // same pinned transport as the proxy, and returns nil if the target
 // answered with any HTTP status. It is the check before the first plugin
 // of a run, so that a target that is down is not sent a full scan.
 func Reachable(ctx context.Context, cfg Config) error {
+	if err := validateDirectConfig(cfg); err != nil {
+		return err
+	}
 	tr := newTransport(cfg)
 	defer tr.CloseIdleConnections()
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -335,6 +353,9 @@ type Answer struct {
 // and proxy headers cannot be set.
 // cfg.Header is added last.
 func SendHeader(ctx context.Context, cfg Config, method, path string, header http.Header, body []byte, max int64) (*Answer, error) {
+	if err := validateDirectConfig(cfg); err != nil {
+		return nil, notSent{err}
+	}
 	// A backstop: the flags' URLs are checked by target.OnOrigin (ADR 0042).
 	if !target.SendablePath(path) {
 		return nil, notSent{fmt.Errorf("path %q must start with a single /", path)}
@@ -533,7 +554,7 @@ func named(method, host string) string {
 func (p *Proxy) serveClient(w http.ResponseWriter, r *http.Request) {
 	t := p.cfg.Target
 	if r.Method == http.MethodConnect {
-		if t.Scheme != "https" || !p.sameOrigin(r.Host) {
+		if t.Scheme != "https" || !p.sameOrigin(r.Host) || (r.URL.Host != "" && !p.sameOrigin(r.URL.Host)) {
 			p.refuse(w, destination(r), "only %s is allowed", t)
 			return
 		}

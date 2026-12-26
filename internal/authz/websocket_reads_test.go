@@ -402,3 +402,73 @@ func TestCheckWebSocketReads(t *testing.T) {
 		t.Errorf("false positive on owner-enforced getStrictVault: %v", got)
 	}
 }
+
+func TestSockJSMultiElementActionJSONAndSetupLockout(t *testing.T) {
+	// wsDDPInner must reject multi-element SockJS arrays.
+	multi := []byte(`a["{\"msg\":\"method\",\"method\":\"getProfile\"}","{\"msg\":\"method\",\"method\":\"deleteUser\"}"]`)
+	if _, _, ok := wsDDPInner(multi); ok {
+		t.Fatal("wsDDPInner accepted multi-element SockJS array")
+	}
+	if cls, _, name, _ := classifyWSMessage(multi); cls != wsWriteCall || name != "deleteUser" {
+		t.Fatalf("classifyWSMessage(multi) = (%v, %q), want (wsWriteCall, deleteUser)", cls, name)
+	}
+
+	// actionJSONMethod must not let an earlier read key shadow a write or non-read key.
+	shadowed := map[string]any{"method": "getUser", "action": "deleteUser"}
+	if name, ok := actionJSONMethod(shadowed); !ok || name != "deleteUser" {
+		t.Fatalf("actionJSONMethod(shadowed) = (%q, %v), want (deleteUser, true)", name, ok)
+	}
+	rawShadowed := []byte(`{"method":"getUser","action":"deleteUser"}`)
+	if cls, _, name, _ := classifyWSMessage(rawShadowed); cls != wsWriteCall || name != "deleteUser" {
+		t.Fatalf("classifyWSMessage(shadowed) = (%v, %q), want (wsWriteCall, deleteUser)", cls, name)
+	}
+
+	// ParseWebSocketHAR must skip multi-element SockJS array containing a write,
+	// and must never copy Account A's login/token setup frames into WSRead.Setup
+	// while keeping harmless DDP connect (and allowing sub).
+	tu := mustTarget(t, "https://app.example.test/")
+	harMap := map[string]any{
+		"log": map[string]any{
+			"entries": []any{
+				map[string]any{
+					"request":  map[string]any{"method": "GET", "url": "wss://app.example.test/websocket"},
+					"response": map[string]any{"status": 101},
+					"_webSocketMessages": []map[string]any{
+						{"type": "send", "opcode": 1, "data": `{"msg":"connect","version":"1","support":["1"]}`},
+						{"type": "send", "opcode": 1, "data": `{"msg":"connect","version":"1","token":"alice-secret-tok"}`},
+						{"type": "send", "opcode": 1, "data": `{"msg":"login","token":"alice-secret-tok"}`},
+						{"type": "send", "opcode": 1, "data": `{"msg":"method","id":"1","method":"login","params":[{"resume":"alice-secret-tok"}]}`},
+						{"type": "send", "opcode": 1, "data": `{"msg":"sub","id":"s1","name":"notes"}`},
+						{"type": "send", "opcode": 1, "data": string(multi)},
+						{"type": "send", "opcode": 1, "data": `{"msg":"method","id":"2","method":"getProfile","params":[1]}`},
+					},
+				},
+				map[string]any{
+					"request":  map[string]any{"method": "GET", "url": "wss://app.example.test/socket.io/?EIO=4&transport=websocket"},
+					"response": map[string]any{"status": 101},
+					"_webSocketMessages": []map[string]any{
+						{"type": "send", "opcode": 1, "data": `40/chat,{"token":"alice-jwt"}`},
+						{"type": "send", "opcode": 1, "data": `40/login`},
+						{"type": "send", "opcode": 1, "data": `40/login,`},
+						{"type": "send", "opcode": 1, "data": `40/chat,`},
+						{"type": "send", "opcode": 1, "data": `42/chat,1["getNotes",{"id":1}]`},
+					},
+				},
+			},
+		},
+	}
+	raw, _ := json.Marshal(harMap)
+	parsed, err := ParseWebSocketHAR(raw, tu)
+	if err != nil {
+		t.Fatalf("ParseWebSocketHAR: %v", err)
+	}
+	if parsed.SkippedWrites != 1 || len(parsed.Reads) != 2 {
+		t.Fatalf("SkippedWrites=%d len(Reads)=%d, want 1 and 2", parsed.SkippedWrites, len(parsed.Reads))
+	}
+	if len(parsed.Reads[0].Setup) != 1 || string(parsed.Reads[0].Setup[0]) != `{"msg":"connect","version":"1","support":["1"]}` {
+		t.Errorf("DDP Setup = %q, want only harmless connect frame", parsed.Reads[0].Setup)
+	}
+	if len(parsed.Reads[1].Setup) != 1 || string(parsed.Reads[1].Setup[0]) != `40/chat,` {
+		t.Errorf("Socket.IO Setup = %q, want only harmless 40/chat, frame", parsed.Reads[1].Setup)
+	}
+}

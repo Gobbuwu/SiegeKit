@@ -260,6 +260,46 @@ func TestToFindings(t *testing.T) {
 	}
 }
 
+func TestToFindingsSanitizesANSIAndControlChars(t *testing.T) {
+	doc := `{
+		"results": [{
+			"source": {"path": "/target/\u001b[31mgo\r\n\u0000.mod", "type": "lockfile"},
+			"packages": [{
+				"package": {"name": "mod\u001b[31mpkg\r\n\u0000", "version": "1.0.\u001b[31m0\r\n\u0000", "ecosystem": "Go"},
+				"groups": [{"ids": ["CVE-2024-0001"], "max_severity": "7.5"}],
+				"vulnerabilities": [{
+					"id": "CVE-2024-0001",
+					"summary": "\u001b[31mEvil summary\r\n\u0000",
+					"affected": [{"package": {"name": "mod\u001b[31mpkg\r\n\u0000"}, "ranges": [{"type": "SEMVER", "events": [{"fixed": "1.0.\u001b[31m1\r\n\u0000"}]}]}]
+				}]
+			}]
+		}]
+	}`
+	fs, err := ToFindings(strings.NewReader(doc), Options{Plugin: "osv-scanner", Family: "sca", MountPath: "/target"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs) != 1 {
+		t.Fatalf("got %d findings, want 1", len(fs))
+	}
+	f := fs[0]
+	for _, field := range []struct {
+		name, val string
+	}{
+		{"Location.URI", f.Location.URI},
+		{"RuleID", f.RuleID},
+		{"Title", f.Title},
+		{"Message", f.Message},
+	} {
+		if strings.ContainsAny(field.val, "\x1b\r\x00") || strings.Contains(field.val, "[31m") {
+			t.Errorf("%s contains unsanitized ANSI/control bytes: %q", field.name, field.val)
+		}
+	}
+	if f.Location.URI != "go.mod" || f.Title != "Evil summary" {
+		t.Errorf("uri=%q title=%q", f.Location.URI, f.Title)
+	}
+}
+
 func TestNothingFound(t *testing.T) {
 	for _, doc := range []string{`{"results":[]}`, `{"results":null}`} {
 		fs, err := ToFindings(strings.NewReader(doc), Options{Plugin: "osv-scanner", Family: "sca"})

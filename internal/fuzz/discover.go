@@ -286,12 +286,21 @@ var (
 	rePyFuzzCall      = regexp.MustCompile(`\batheris\.Fuzz\(`)
 )
 
+func hasLeadingDashComponent(rel string) bool {
+	for _, part := range strings.Split(rel, "/") {
+		if strings.HasPrefix(part, "-") {
+			return true
+		}
+	}
+	return false
+}
+
 // DiscoverAtheris finds Python Atheris fuzz harnesses under root.
 func DiscoverAtheris(ctx context.Context, root string) ([]Target, []report.Gap, error) {
 	var targets []Target
-	skipTestdata := func(_, name string) bool { return name == "testdata" }
-	gaps, err := walkSourceFiles(ctx, root, skipTestdata, func(rel string) bool {
-		return strings.HasSuffix(rel, ".py")
+	skipDirs := func(_, name string) bool { return name == "testdata" || strings.HasPrefix(name, "-") }
+	gaps, err := walkSourceFiles(ctx, root, skipDirs, func(rel string) bool {
+		return strings.HasSuffix(rel, ".py") && !hasLeadingDashComponent(rel)
 	}, func(rel string, data []byte) error {
 		stripped := stripHashComments(string(data))
 		if rePyImportAtheris.MatchString(stripped) && rePySetupCall.MatchString(stripped) && rePyFuzzCall.MatchString(stripped) {
@@ -320,22 +329,30 @@ func DiscoverCargoFuzz(ctx context.Context, root string) ([]Target, []report.Gap
 	defer srcRoot.Close()
 
 	var targets []Target
-	skipRustDirs := func(_, name string) bool { return name == "target" || name == "testdata" }
+	skipRustDirs := func(_, name string) bool {
+		return name == "target" || name == "testdata" || strings.HasPrefix(name, "-")
+	}
 	gaps, err := walkSourceFiles(ctx, root, skipRustDirs, func(rel string) bool {
-		return path.Base(rel) == "Cargo.toml"
+		return path.Base(rel) == "Cargo.toml" && !hasLeadingDashComponent(path.Dir(rel))
 	}, func(rel string, data []byte) error {
 		isFuzz, bins := parseCargoFuzzTOML(string(data))
 		if !isFuzz {
 			return nil
 		}
 		dir := path.Dir(rel)
+		if hasLeadingDashComponent(dir) {
+			return nil
+		}
 		if len(bins) == 0 {
 			ftRel := filepath.FromSlash(path.Join(dir, "fuzz_targets"))
 			if f, oerr := srcRoot.Open(ftRel); oerr == nil {
 				if entries, rerr := f.ReadDir(-1); rerr == nil {
 					for _, e := range entries {
 						if e.Type().IsRegular() && strings.HasSuffix(e.Name(), ".rs") {
-							bins = append(bins, strings.TrimSuffix(e.Name(), ".rs"))
+							name := strings.TrimSuffix(e.Name(), ".rs")
+							if !strings.HasPrefix(name, "-") {
+								bins = append(bins, name)
+							}
 						}
 					}
 				}
@@ -345,6 +362,9 @@ func DiscoverCargoFuzz(ctx context.Context, root string) ([]Target, []report.Gap
 		slices.Sort(bins)
 		bins = slices.Compact(bins)
 		for _, b := range bins {
+			if b == "" || strings.HasPrefix(b, "-") {
+				continue
+			}
 			disp := path.Join(dir, b)
 			if dir == "." {
 				disp = b
@@ -369,7 +389,7 @@ var (
 	reCargoInlineMeta = regexp.MustCompile(`package\.metadata\s*=\s*\{[^}]*cargo-fuzz\s*=\s*true`)
 	reTOMLSection     = regexp.MustCompile(`^\[([^\[\]]+)\]$`)
 	reTOMLArrayTable  = regexp.MustCompile(`^\[\[([^\[\]]+)\]\]$`)
-	reTOMLName        = regexp.MustCompile(`^name\s*=\s*["']([A-Za-z0-9._-]+)["']`)
+	reTOMLName        = regexp.MustCompile(`^name\s*=\s*["']([A-Za-z0-9_][A-Za-z0-9._-]*)["']`)
 )
 
 func parseCargoFuzzTOML(raw string) (bool, []string) {

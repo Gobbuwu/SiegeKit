@@ -1,7 +1,6 @@
 package report
 
 import (
-	"bytes"
 	"cmp"
 	"reflect"
 	"slices"
@@ -29,34 +28,34 @@ func (r *Run) Hide(values []string, label string) {
 	if len(pairs) == 0 {
 		return
 	}
-	hide(reflect.ValueOf(r).Elem(), strings.NewReplacer(pairs...), pairs)
+	hide(reflect.ValueOf(r).Elem(), strings.NewReplacer(pairs...))
 }
 
 // hider is a type whose unexported fields hold report text, which
 // reflection cannot set from outside it.
 type hider interface {
-	hideUnexported(r *strings.Replacer, pairs []string)
+	hideUnexported(r *strings.Replacer)
 }
 
 // hideUnexported hides p's report line and the facts it was made from.
-func (p *PluginResult) hideUnexported(r *strings.Replacer, pairs []string) {
-	hide(reflect.ValueOf(&p.s).Elem(), r, pairs)
+func (p *PluginResult) hideUnexported(r *strings.Replacer) {
+	hide(reflect.ValueOf(&p.s).Elem(), r)
 	if p.f != nil {
-		hide(reflect.ValueOf(p.f).Elem(), r, pairs)
+		hide(reflect.ValueOf(p.f).Elem(), r)
 	}
 }
 
-func hide(v reflect.Value, r *strings.Replacer, pairs []string) {
+func hide(v reflect.Value, r *strings.Replacer) {
 	switch v.Kind() {
 	case reflect.Pointer:
 		if !v.IsNil() {
-			hide(v.Elem(), r, pairs)
+			hide(v.Elem(), r)
 		}
 	case reflect.Interface:
 		if !v.IsNil() && v.CanSet() {
 			e := reflect.New(v.Elem().Type()).Elem()
 			e.Set(v.Elem())
-			hide(e, r, pairs)
+			hide(e, r)
 			v.Set(e)
 		}
 	case reflect.Struct:
@@ -64,31 +63,30 @@ func hide(v reflect.Value, r *strings.Replacer, pairs []string) {
 		// are walked as usual.
 		if v.CanAddr() && v.Addr().CanInterface() {
 			if h, ok := v.Addr().Interface().(hider); ok {
-				h.hideUnexported(r, pairs)
+				h.hideUnexported(r)
 			}
 		}
 		for i := range v.NumField() {
 			if f := v.Field(i); f.CanSet() {
-				hide(f, r, pairs)
+				hide(f, r)
 			}
 		}
 	case reflect.Slice:
 		if v.Type().Elem().Kind() == reflect.Uint8 {
 			if v.CanSet() && !v.IsNil() {
-				b := v.Bytes()
-				for i := 0; i < len(pairs); i += 2 {
-					b = bytes.ReplaceAll(b, []byte(pairs[i]), []byte(pairs[i+1]))
+				s := string(v.Bytes())
+				if out := r.Replace(s); out != s {
+					v.SetBytes([]byte(out))
 				}
-				v.SetBytes(b)
 			}
 			return
 		}
 		for i := range v.Len() {
-			hide(v.Index(i), r, pairs)
+			hide(v.Index(i), r)
 		}
 	case reflect.Array:
 		for i := range v.Len() {
-			hide(v.Index(i), r, pairs)
+			hide(v.Index(i), r)
 		}
 	case reflect.Map:
 		if v.IsNil() {
@@ -98,10 +96,10 @@ func hide(v reflect.Value, r *strings.Replacer, pairs []string) {
 		for _, k := range keys {
 			val := reflect.New(v.Type().Elem()).Elem()
 			val.Set(v.MapIndex(k))
-			hide(val, r, pairs)
+			hide(val, r)
 			nk := reflect.New(k.Type()).Elem()
 			nk.Set(k)
-			hide(nk, r, pairs)
+			hide(nk, r)
 			v.SetMapIndex(k, reflect.Value{})
 			v.SetMapIndex(nk, val)
 		}

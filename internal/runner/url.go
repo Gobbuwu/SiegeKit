@@ -177,6 +177,7 @@ func RunURL(ctx context.Context, run ActiveRunner, selected []*manifest.Manifest
 	if out.Findings == nil {
 		out.Findings = []findings.Finding{}
 	}
+	findings.RedactCredentialsSlice(out.Findings)
 	out.Finished = time.Now().UTC()
 	return out, nil
 }

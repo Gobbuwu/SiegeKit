@@ -312,10 +312,11 @@ func wsDDPInner(frame []byte) (inner map[string]any, sockJS bool, ok bool) {
 	}
 	if len(b) > 0 && b[0] == '[' {
 		var arr []string
-		if decodeJSONUseNumber(b, &arr) == nil && len(arr) > 0 {
-			sockJS = true
-			b = []byte(arr[0])
+		if decodeJSONUseNumber(b, &arr) != nil || len(arr) != 1 {
+			return nil, true, false
 		}
+		sockJS = true
+		b = []byte(arr[0])
 	}
 	if decodeJSONUseNumber(b, &inner) != nil {
 		return nil, sockJS, false
@@ -325,6 +326,24 @@ func wsDDPInner(frame []byte) (inner map[string]any, sockJS bool, ok bool) {
 		return nil, sockJS, false
 	}
 	return inner, sockJS, true
+}
+
+func sockJSArray(frame []byte) ([]string, bool) {
+	b := bytes.TrimSpace(frame)
+	if len(b) == 0 {
+		return nil, false
+	}
+	if b[0] == 'a' {
+		b = bytes.TrimSpace(b[1:])
+	}
+	if len(b) == 0 || b[0] != '[' {
+		return nil, false
+	}
+	var arr []string
+	if decodeJSONUseNumber(b, &arr) != nil {
+		return nil, false
+	}
+	return arr, true
 }
 
 func encodeWSDDP(inner map[string]any, sockJS bool) ([]byte, bool) {
@@ -423,12 +442,35 @@ func actionJSONMethod(m map[string]any) (string, bool) {
 	if _, hasQ := m["query"]; hasQ {
 		return "", false
 	}
+	var firstRead, firstWrite, lockoutWrite string
 	for _, k := range []string{"method", "action", "type", "event", "op", "command"} {
-		if name, ok := m[k].(string); ok && name != "" {
-			return name, true
+		name, ok := m[k].(string)
+		if !ok || name == "" {
+			continue
+		}
+		if !readName(name) {
+			if lockoutWrite == "" && lockoutWord(name) != "" {
+				lockoutWrite = name
+			}
+			if firstWrite == "" {
+				firstWrite = name
+			}
+			continue
+		}
+		if firstRead == "" {
+			firstRead = name
 		}
 	}
-	return "", false
+	switch {
+	case lockoutWrite != "":
+		return lockoutWrite, true
+	case firstWrite != "":
+		return firstWrite, true
+	case firstRead != "":
+		return firstRead, true
+	default:
+		return "", false
+	}
 }
 
 func wsJSONRefused(body []byte) bool {

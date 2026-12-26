@@ -38,6 +38,46 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestParseSanitizesANSIAndControlChars(t *testing.T) {
+	doc := `{
+		"errors": [],
+		"metrics": {},
+		"results": [{
+			"filename": "/target/\u001b[31mapp\r\n\u0000.py\u001b[0m",
+			"line_number": 7,
+			"test_id": "\u001b[31mB602\r\n\u0000",
+			"test_name": "\u001b[31mevil_name\r\n\u0000",
+			"issue_text": "bad\u001b[31m call\r\n\u0000here",
+			"issue_severity": "HIGH",
+			"issue_confidence": "\u001b[31mHIGH\r\n\u0000"
+		}]
+	}`
+	fs, _, err := Parse(strings.NewReader(doc), Options{Plugin: "bandit", Family: "sast", MountPath: "/target"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs) != 1 {
+		t.Fatalf("got %d findings, want 1", len(fs))
+	}
+	f := fs[0]
+	for _, field := range []struct {
+		name, val string
+	}{
+		{"Location.URI", f.Location.URI},
+		{"RuleID", f.RuleID},
+		{"Title", f.Title},
+		{"Message", f.Message},
+		{"Confidence", f.Confidence},
+	} {
+		if strings.ContainsAny(field.val, "\x1b\r\n\x00") {
+			t.Errorf("%s contains unsanitized ANSI/control bytes: %q", field.name, field.val)
+		}
+	}
+	if f.Location.URI != "app.py" || f.RuleID != "B602" {
+		t.Errorf("unexpected cleaned values: uri=%q ruleID=%q", f.Location.URI, f.RuleID)
+	}
+}
+
 func TestRejects(t *testing.T) {
 	for name, doc := range map[string]string{
 		"not json":     "nope",

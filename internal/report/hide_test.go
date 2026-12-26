@@ -56,3 +56,20 @@ func TestHide(t *testing.T) {
 		t.Error("time changed")
 	}
 }
+
+func TestHideBytesSinglePass(t *testing.T) {
+	r := &Run{
+		SBOM: []byte("sbom tok and sub"),
+	}
+	r.Hide([]string{"tok", "alt"}, "hidden(alt)")
+	if got := string(r.SBOM); got != "sbom hidden(alt) and sub" {
+		t.Errorf("SBOM = %q, want %q", got, "sbom hidden(alt) and sub")
+	}
+	r2 := &Run{
+		SBOM: []byte("sbom tok"),
+	}
+	r2.Hide([]string{"tok", "other"}, "hidden(other)")
+	if got := string(r2.SBOM); got != "sbom hidden(other)" {
+		t.Errorf("SBOM multi-pass leak = %q, want %q", got, "sbom hidden(other)")
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -398,6 +399,32 @@ func TestExtractHostileDefenses(t *testing.T) {
 		}
 		if _, err := Extract(context.Background(), tarPath, dst); err == nil {
 			t.Fatal("Extract succeeded despite parent preserve error, want error")
+		}
+	})
+
+	t.Run("symlink archive refused", func(t *testing.T) {
+		dir := t.TempDir()
+		realTar := filepath.Join(dir, "real.tar")
+		if err := BuildFixtureTar(realTar, FixtureSpec{
+			RepoTag: "fixture:local",
+			Arch:    "amd64",
+			OS:      "linux",
+			Layers:  []FixtureLayer{{Files: map[string]string{"a.txt": "ok\n"}}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		linkTar := filepath.Join(dir, "link.tar")
+		if err := os.Symlink(realTar, linkTar); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlink creation unavailable on Windows without privileges: %v", err)
+			}
+			t.Fatal(err)
+		}
+		if _, err := Extract(context.Background(), linkTar, filepath.Join(dir, "dst")); err == nil {
+			t.Fatal("expected symlink archive to be refused by Extract")
+		}
+		if _, err := inspectPlan(context.Background(), linkTar); err == nil {
+			t.Fatal("expected symlink archive to be refused by inspectPlan")
 		}
 	})
 }

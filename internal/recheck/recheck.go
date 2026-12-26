@@ -90,7 +90,12 @@ func (res Result) Apply(f *report.Finish) {
 func Run(ctx context.Context, sess *egress.Session, rate float64, fs []findings.Finding) Result {
 	r := &run{sess: sess}
 	if rate > 0 {
-		r.interval = time.Duration(float64(time.Second) / rate)
+		sec := float64(time.Second) / rate
+		if sec >= float64(time.Hour) {
+			r.interval = time.Hour
+		} else {
+			r.interval = time.Duration(sec)
+		}
 	}
 	// What is not re-checked, and the gaps, are known before any request
 	// is sent.
@@ -203,6 +208,8 @@ const reads = 3
 func decide(xs, ys []answer) authz.Likeness {
 	lx, ly := locations(xs), locations(ys)
 	switch {
+	case len(lx) == 0 || len(ly) == 0:
+		return authz.Unclear
 	case len(lx) > 1 || len(ly) > 1:
 		return authz.Unclear
 	case lx[0] != ly[0]:

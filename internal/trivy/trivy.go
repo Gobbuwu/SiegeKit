@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/logparse"
 	"github.com/Gobbuwu/SiegeKit/internal/sarif"
 )
 
@@ -122,29 +123,37 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 	var out []findings.Finding
 	for _, res := range rep.Results {
 		for _, v := range res.Vulnerabilities {
-			if v.VulnerabilityID == "" {
+			ruleID := logparse.CleanText(v.VulnerabilityID, "", 0)
+			if ruleID == "" {
 				return nil, errors.New("decode Trivy report: vulnerability without an ID")
 			}
-			path := res.Target
+			v.VulnerabilityID = ruleID
+			v.Severity = logparse.CleanText(v.Severity, "", 0)
+			rawPath := res.Target
 			if v.PkgPath != "" {
-				path = v.PkgPath
+				rawPath = v.PkgPath
+			}
+			uri := logparse.CleanPath(rawPath, opt.MountPath)
+			if uri == "" {
+				uri = "."
+			}
+			title := logparse.CleanText(v.Title, "", 0)
+			if title == "" {
+				title = ruleID
 			}
 			loc, dev := place(v, res.Packages)
 			f := findings.Finding{
 				Verdict:  findings.Tool,
-				RuleID:   v.VulnerabilityID,
-				Title:    v.Title,
+				RuleID:   ruleID,
+				Title:    title,
 				Message:  message(v),
 				Severity: severity(v),
 				CWEs:     cwes(v.CweIDs),
 				Aliases:  aliases(v),
-				Location: findings.Location{URI: sarif.RelURI(path, opt.MountPath), StartLine: loc},
+				Location: findings.Location{URI: uri, StartLine: loc},
 				HelpURI:  findings.SafeHelpURI(v.PrimaryURL),
 				Family:   opt.Family,
-				Sources:  []findings.Source{{Plugin: opt.Plugin, RuleID: v.VulnerabilityID}},
-			}
-			if f.Title == "" {
-				f.Title = v.VulnerabilityID
+				Sources:  []findings.Source{{Plugin: opt.Plugin, RuleID: ruleID}},
 			}
 			if dev {
 				f.Message += DevNote
@@ -165,7 +174,7 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 			if s.Deleted {
 				msg += " (present in an earlier image layer)"
 			}
-			uri := sarif.RelURI(res.Target, opt.MountPath)
+			uri := logparse.CleanPath(res.Target, opt.MountPath)
 			uri = strings.TrimLeft(uri, "/")
 			if uri == "" || uri == "." {
 				uri = "image"
@@ -193,7 +202,13 @@ func ToFindings(r io.Reader, opt Options) ([]findings.Finding, error) {
 // 0.76.2, pkg/report/sarif.go).
 func message(v vuln) string {
 	return fmt.Sprintf("Package: %v\nInstalled Version: %v\nVulnerability %v\nSeverity: %v\nFixed Version: %v\nLink: [%v](%v)",
-		v.PkgName, v.InstalledVersion, v.VulnerabilityID, v.Severity, v.FixedVersion, v.VulnerabilityID, v.PrimaryURL)
+		logparse.CleanText(v.PkgName, "", 0),
+		logparse.CleanText(v.InstalledVersion, "", 0),
+		v.VulnerabilityID,
+		v.Severity,
+		logparse.CleanText(v.FixedVersion, "", 0),
+		v.VulnerabilityID,
+		logparse.CleanText(v.PrimaryURL, "", 0))
 }
 
 // place returns the line Trivy's SARIF output gives the vulnerability (the
@@ -261,17 +276,7 @@ func secretSeverity(s string) findings.Severity {
 }
 
 func cleanTrivyText(s string, maxRunes int) string {
-	s = strings.Map(func(r rune) rune {
-		if r < 0x20 || (r >= 0x7f && r < 0xa0) {
-			return -1
-		}
-		return r
-	}, strings.ToValidUTF8(s, ""))
-	s = strings.TrimSpace(s)
-	if r := []rune(s); len(r) > maxRunes {
-		return strings.TrimSpace(string(r[:maxRunes]))
-	}
-	return s
+	return logparse.CleanText(s, "", maxRunes)
 }
 
 func cwes(ids []string) []string {

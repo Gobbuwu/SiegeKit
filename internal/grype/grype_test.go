@@ -158,6 +158,47 @@ func TestToFindings(t *testing.T) {
 	}
 }
 
+func TestToFindingsSanitizesANSIAndControlChars(t *testing.T) {
+	doc := `{
+		"matches": [{
+			"vulnerability": {
+				"id": "CVE-2024-0001",
+				"severity": "High",
+				"description": "\u001b[31mEvil title\r\n\u0000ignored",
+				"fix": {"versions": ["1.2.\u001b[31m3\r\n\u0000"], "state": "fixed"}
+			},
+			"artifact": {
+				"name": "pkg\u001b[31mname\r\n\u0000",
+				"version": "1.0.\u001b[31m0\r\n\u0000",
+				"locations": [{"path": "/target/\u001b[31mpackage\r\n\u0000.json"}]
+			}
+		}]
+	}`
+	fs, err := ToFindings(strings.NewReader(doc), Options{Plugin: "grype", Family: "sca", MountPath: "/target"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fs) != 1 {
+		t.Fatalf("got %d findings, want 1", len(fs))
+	}
+	f := fs[0]
+	for _, field := range []struct {
+		name, val string
+	}{
+		{"Location.URI", f.Location.URI},
+		{"RuleID", f.RuleID},
+		{"Title", f.Title},
+		{"Message", f.Message},
+	} {
+		if strings.ContainsAny(field.val, "\x1b\r\x00") {
+			t.Errorf("%s contains unsanitized ANSI/control bytes: %q", field.name, field.val)
+		}
+	}
+	if f.Location.URI != "package.json" || f.Title != "Evil title" {
+		t.Errorf("uri=%q title=%q", f.Location.URI, f.Title)
+	}
+}
+
 func TestNothingFound(t *testing.T) {
 	for _, doc := range []string{`{"matches":[]}`, `{"matches":null}`} {
 		fs, err := ToFindings(strings.NewReader(doc), Options{Plugin: "grype", Family: "sca"})

@@ -82,6 +82,24 @@ func TestParseInputOverLimit(t *testing.T) {
 	}
 }
 
+func TestParseInputCapsGaps(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("5f4dcc3b5aa765d61d8327deb882cf99\n")
+	for i := 0; i < report.MaxGaps+50; i++ {
+		b.WriteString("not-a-valid-hash\n")
+	}
+	res, err := ParseInput(strings.NewReader(b.String()), ParseInputOptions{})
+	if err != nil {
+		t.Fatalf("ParseInput: %v", err)
+	}
+	if len(res.Gaps) != report.MaxGaps+1 {
+		t.Fatalf("len(res.Gaps) = %d, want %d", len(res.Gaps), report.MaxGaps+1)
+	}
+	if last := res.Gaps[len(res.Gaps)-1]; last.Cause != report.GapOverLimit {
+		t.Errorf("last gap cause = %q, want %q", last.Cause, report.GapOverLimit)
+	}
+}
+
 func TestParseInputExactSizeLimitNoTrailingNewline(t *testing.T) {
 	md5Hash := "5f4dcc3b5aa765d61d8327deb882cf99" // 32 bytes
 	exact := make([]byte, 0, MaxInputBytes)

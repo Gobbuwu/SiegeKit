@@ -265,6 +265,9 @@ func (c *WSConn) Close() error {
 // Upgrade opens an HTTP/1.1 GET WebSocket connection on path (starting with "/")
 // through cfg's pinned addresses and egress controls.
 func Upgrade(ctx context.Context, cfg Config, path string, header http.Header, maxBody int64) (*Upgraded, error) {
+	if err := validateDirectConfig(cfg); err != nil {
+		return nil, notSent{err}
+	}
 	if !target.SendablePath(path) {
 		return nil, notSent{fmt.Errorf("path %q must start with a single /", path)}
 	}

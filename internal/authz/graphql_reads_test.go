@@ -34,6 +34,12 @@ func TestParseGraphQLHAR(t *testing.T) {
 		{method: "POST", url: orig + "/graphql", mime: "application/json", body: `{"query":"subscription OnMsg { messageAdded { id } }"}`},
 		// Lockout-named query -> never replayed.
 		{method: "POST", url: orig + "/graphql", mime: "application/json", body: `{"query":"query verifyToken { verifyToken(code: \"123\") { ok } }"}`},
+		// Fragment named query before mutation -> classified as mutation, not query.
+		{method: "POST", url: orig + "/graphql", mime: "application/json", body: `{"query":"fragment query on User { id } mutation { deleteUser(id: 1) { ok } }"}`},
+		// Comma-separated mutation -> classified as mutation, not query.
+		{method: "POST", url: orig + "/graphql", mime: "application/json", body: `{"query":",mutation m { deleteItem { ok } }"}`},
+		// String literal containing "mutation" inside a shorthand query -> kept as query.
+		{method: "POST", url: orig + "/graphql", mime: "application/json", body: `{"query":"{ searchNotes(term: \"mutation { deleteUser }\") { id } }"}`},
 		// Non-GraphQL REST GET & different origin -> ignored.
 		{method: "GET", url: orig + "/api/items/1"},
 		{method: "POST", url: "https://other.example/graphql", mime: "application/json", body: `{"query":"{ me { id } }"}`},
@@ -46,8 +52,8 @@ func TestParseGraphQLHAR(t *testing.T) {
 	if !slices.Equal(g.Endpoints, wantEndpoints) {
 		t.Fatalf("Endpoints = %v, want %v", g.Endpoints, wantEndpoints)
 	}
-	if len(g.Queries) != 2 {
-		t.Fatalf("len(Queries) = %d, want 2: %+v", len(g.Queries), g.Queries)
+	if len(g.Queries) != 3 {
+		t.Fatalf("len(Queries) = %d, want 3: %+v", len(g.Queries), g.Queries)
 	}
 	if g.Queries[0].Method != http.MethodPost || g.Queries[0].MethodName != "GetInvoice" {
 		t.Errorf("Query[0] = %+v", g.Queries[0])
@@ -55,7 +61,10 @@ func TestParseGraphQLHAR(t *testing.T) {
 	if g.Queries[1].Method != http.MethodGet || g.Queries[1].MethodName != "GetProfile" {
 		t.Errorf("Query[1] = %+v", g.Queries[1])
 	}
-	if g.Duplicate != 1 || g.SkippedMutations != 1 || g.SkippedSubscriptions != 1 || g.Lockout != 1 {
+	if g.Queries[2].Method != http.MethodPost || g.Queries[2].MethodName != "searchNotes" {
+		t.Errorf("Query[2] = %+v", g.Queries[2])
+	}
+	if g.Duplicate != 1 || g.SkippedMutations != 3 || g.SkippedSubscriptions != 1 || g.Lockout != 1 {
 		t.Errorf("counts dup=%d mut=%d sub=%d lock=%d", g.Duplicate, g.SkippedMutations, g.SkippedSubscriptions, g.Lockout)
 	}
 

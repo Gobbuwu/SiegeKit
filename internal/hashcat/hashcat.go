@@ -185,6 +185,7 @@ func ParseInput(r io.Reader, opt ParseInputOptions) (InputResult, error) {
 	var out InputResult
 	modeSet := make(map[int]struct{})
 	overLimitRecorded := false
+	gapLimitRecorded := false
 
 	for lineNum := 1; sc.Scan(); lineNum++ {
 		if cr.n > MaxInputBytes {
@@ -197,22 +198,33 @@ func ParseInput(r io.Reader, opt ParseInputOptions) (InputResult, error) {
 		if len(out.Entries) >= MaxHashes {
 			if !overLimitRecorded {
 				overLimitRecorded = true
-				out.Gaps = append(out.Gaps, InputGap{
-					Line:   lineNum,
-					Cause:  report.GapOverLimit,
-					Reason: fmt.Sprintf("more than %d hashes in file; entries from line %d onward were skipped", MaxHashes, lineNum),
-				})
+				if len(out.Gaps) <= report.MaxGaps {
+					out.Gaps = append(out.Gaps, InputGap{
+						Line:   lineNum,
+						Cause:  report.GapOverLimit,
+						Reason: fmt.Sprintf("more than %d hashes in file; entries from line %d onward were skipped", MaxHashes, lineNum),
+					})
+				}
 			}
 			continue
 		}
 
 		account, hash, info, ok := parseLine(line, opt.ExplicitMode, wantInfo)
 		if !ok {
-			out.Gaps = append(out.Gaps, InputGap{
-				Line:   lineNum,
-				Cause:  report.GapNotParsed,
-				Reason: fmt.Sprintf("line %d did not match a supported hash format", lineNum),
-			})
+			if len(out.Gaps) < report.MaxGaps {
+				out.Gaps = append(out.Gaps, InputGap{
+					Line:   lineNum,
+					Cause:  report.GapNotParsed,
+					Reason: fmt.Sprintf("line %d did not match a supported hash format", lineNum),
+				})
+			} else if !gapLimitRecorded {
+				gapLimitRecorded = true
+				out.Gaps = append(out.Gaps, InputGap{
+					Line:   lineNum,
+					Cause:  report.GapOverLimit,
+					Reason: fmt.Sprintf("more than %d unparsed lines in file; further unparsed lines from line %d onward were omitted", report.MaxGaps, lineNum),
+				})
+			}
 			continue
 		}
 		if info.HexNormalized {

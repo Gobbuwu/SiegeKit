@@ -220,6 +220,63 @@ func TestReadLog(t *testing.T) {
 	}
 }
 
+func TestReadLogHardening(t *testing.T) {
+	// Both Import directory paths and fallback package names are sanitized.
+	raw := "[gosec] 2026/11/24 06:09:09 Error building the SSA representation of the package \x1b[31mevil\r\n\x00pkg\x1b[0m: fail\n" +
+		"[gosec] 2026/11/24 06:09:09 Import directory: /target/\x1b[31mevilpkg\x1b[0m\n" +
+		"[gosec] 2026/11/24 06:09:09 Error building the SSA representation of the package p: fail\n"
+	lg, err := ReadLog(strings.NewReader(raw), "/target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lg.SSASkipped) != 2 {
+		t.Fatalf("got %d SSASkipped entries: %+v", len(lg.SSASkipped), lg.SSASkipped)
+	}
+	for _, entry := range lg.SSASkipped {
+		if strings.ContainsAny(entry, "\x1b\r\n\x00") {
+			t.Fatalf("unsanitized SSASkipped entry: %q", entry)
+		}
+	}
+
+	// SSASkipped is capped at maxSSASkipped (1024).
+	var many strings.Builder
+	for i := 0; i < maxSSASkipped+25; i++ {
+		many.WriteString("[gosec] 2026/11/24 06:09:09 Import directory: /target/pkg")
+		many.WriteString(strings.Repeat("a", i%10))
+		many.WriteByte(byte('0' + (i/1000)%10))
+		many.WriteByte(byte('0' + (i/100)%10))
+		many.WriteByte(byte('0' + (i/10)%10))
+		many.WriteByte(byte('0' + i%10))
+		many.WriteString("\n[gosec] 2026/11/24 06:09:09 Error building the SSA representation of the package p: err\n")
+	}
+	lgMany, err := ReadLog(strings.NewReader(many.String()), "/target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lgMany.SSASkipped) != maxSSASkipped {
+		t.Fatalf("len(SSASkipped) = %d, want %d", len(lgMany.SSASkipped), maxSSASkipped)
+	}
+
+	// Logs exceeding MaxLogBytes fail cleanly.
+	over := io.LimitReader(&zeroReader{}, MaxLogBytes+1)
+	if _, err := ReadLog(over, "/target"); err == nil {
+		t.Fatal("expected error for log exceeding MaxLogBytes")
+	}
+}
+
+type zeroReader struct{}
+
+func (*zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	for i := range p {
+		p[i] = 'a'
+	}
+	if len(p) > 0 {
+		p[len(p)-1] = '\n'
+	}
+	return len(p), nil
+}
+
 func FuzzGosecLog(f *testing.F) {
 	f.Add(ssaLog)
 	f.Add("[gosec] 2026/11/24 06:09:09 Import directory: \n[gosec] 2026/11/24 06:09:09 Error building the SSA representation of the package \xff")
