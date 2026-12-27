@@ -318,6 +318,12 @@ func TestRCSoakWorkflowContract(t *testing.T) {
 	if !strings.Contains(tgRun, "gate.yml") || !strings.Contains(tgRun, "gh workflow run") {
 		t.Error("rc-soak.yml trigger-gate must invoke gate.yml via gh workflow run")
 	}
+	if strings.Contains(tgRun, "--jq --arg") {
+		t.Error("rc-soak.yml trigger-gate must not pass --arg to gh --jq (use jq instead)")
+	}
+	if !strings.Contains(tgRun, "gh run view") {
+		t.Error("rc-soak.yml trigger-gate must poll run status via gh run view")
+	}
 
 	vr := mapVal(jobs, "verify-rc-release")
 	if vr == nil {

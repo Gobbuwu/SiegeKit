@@ -25,7 +25,7 @@ jobs:
   trigger-gate:
     name: Trigger and monitor Real-repo gate
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
       contents: read
       actions: write
@@ -50,22 +50,50 @@ jobs:
           fi
           echo "Dispatching Real-repo gate on ref: ${target_ref}"
           before_ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          gh workflow run gate.yml --ref "${target_ref}"
+          if ! dispatch_out="$(gh workflow run gate.yml --ref "${target_ref}" 2>&1)"; then
+            printf '%s\n' "$dispatch_out" >&2
+            exit 1
+          fi
+          printf '%s\n' "$dispatch_out"
+          run_id="$(printf '%s\n' "$dispatch_out" | sed -n 's|.*/actions/runs/\([0-9][0-9]*\).*|\1|p; T; q')"
 
-          run_id=""
-          for _ in $(seq 1 18); do
-            sleep 5
-            run_id="$(gh run list --workflow gate.yml --event workflow_dispatch --limit 10 --json databaseId,createdAt,headBranch --jq --arg ts "$before_ts" '[.[] | select(.createdAt >= $ts)][0].databaseId // empty')"
-            if [ -n "$run_id" ]; then
-              break
-            fi
-          done
+          if [ -z "$run_id" ]; then
+            for _ in $(seq 1 18); do
+              sleep 5
+              run_id="$(gh run list --workflow gate.yml --event workflow_dispatch --limit 10 --json databaseId,createdAt | jq -r --arg ts "$before_ts" '[.[] | select(.createdAt >= $ts)][0].databaseId // empty')"
+              if [ -n "$run_id" ]; then
+                break
+              fi
+            done
+          fi
           if [ -z "$run_id" ]; then
             echo "Timed out waiting for dispatched gate.yml run to appear" >&2
             exit 1
           fi
           echo "Watching Real-repo gate run ${run_id}"
-          gh run watch "${run_id}" --exit-status --interval 30
+          errs=0
+          while true; do
+            if ! state="$(gh run view "${run_id}" --json status,conclusion)"; then
+              errs=$((errs + 1))
+              if [ "$errs" -ge 10 ]; then
+                echo "Failed to query Real-repo gate run ${run_id} after 10 consecutive attempts" >&2
+                exit 1
+              fi
+              sleep 30
+              continue
+            fi
+            errs=0
+            st="$(printf '%s\n' "$state" | jq -r '.status')"
+            if [ "$st" = "completed" ]; then
+              conc="$(printf '%s\n' "$state" | jq -r '.conclusion')"
+              echo "Real-repo gate run ${run_id} completed with conclusion: ${conc}"
+              if [ "$conc" != "success" ]; then
+                exit 1
+              fi
+              break
+            fi
+            sleep 30
+          done
 
   verify-rc-release:
     name: Verify latest RC release
