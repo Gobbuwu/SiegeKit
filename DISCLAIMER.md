@@ -1,6 +1,6 @@
 # Disclaimer and authorized use
 
-> This document is a template prepared without legal review. It is not legal advice. Have a qualified lawyer review it before the 1.0 release.
+> This document is provided for informational purposes only and is not legal advice.
 
 ## Authorized use only
 

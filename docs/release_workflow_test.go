@@ -394,3 +394,32 @@ func TestReleaseDocsAndADR0120(t *testing.T) {
 		}
 	}
 }
+
+func TestShippedLegalDocsBannerContract(t *testing.T) {
+	for _, relPath := range []string{
+		filepath.Join("..", "DISCLAIMER.md"),
+		filepath.Join("..", "ACCEPTABLE_USE.md"),
+	} {
+		b, err := os.ReadFile(relPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", relPath, err)
+		}
+		text := string(b)
+		for _, forbidden := range []string{
+			"template prepared without legal review",
+			"Have a qualified lawyer review",
+		} {
+			if strings.Contains(text, forbidden) {
+				t.Errorf("%s still contains pre-waiver draft phrase %q", relPath, forbidden)
+			}
+		}
+		for _, required := range []string{
+			"not legal advice",
+			"Apache License 2.0",
+		} {
+			if !strings.Contains(text, required) {
+				t.Errorf("%s missing required notice %q", relPath, required)
+			}
+		}
+	}
+}

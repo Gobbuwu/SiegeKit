@@ -3,7 +3,7 @@
 - Date: 2026-12-26
 - Candidate baseline commit: `e071b22705f4a4a86007f40fbf5eb977662c5344` (`PR #172` merged to `main`; followed by this docs/sign-off PR)
 - Gate criteria: [DoD 4](definition-of-done-1.0.md#4-m4-10-release) and [DoD 5 (Self-audit gate)](definition-of-done-1.0.md#5-self-audit-gate)
-- Status: Automated code, supply-chain, fuzzing, release-dry-run, multi-platform E2E, trust-boundary review, and deep security scan gates complete (`0` open High or Critical issues). Three external human gates stay open for `v1.0.0-rc.1` before tagging `v1.0.0`: 7-day RC soak (and 7-day age maturation of `tools-fuzz-2026-12-20` on `2026-12-27T07:45:00Z` and `tools-hashcat-2026-12-25` on `2027-01-01T05:17:28Z`), owner `--deployed` staging-host E2E, and written lawyer sign-off on [legal-review-packet.md](legal-review-packet.md).
+- Status: Automated code, supply-chain, fuzzing, release-dry-run, multi-platform E2E, trust-boundary review, and deep security scan gates complete (`0` open High or Critical issues). External lawyer sign-off was waived for the non-commercial open-source `1.0` release by owner decision on `2026-12-26` ([legal-review-packet.md](legal-review-packet.md); deferred until any commercial offering). Two external human gates stay open for the release candidate (`v1.0.0-rc.1` Day-1 `Real-repo gate` `52038320871` green `140/140`, superseded on `v1.0.0-rc.2` after `PR #174` / legal-notice update) before tagging `v1.0.0`: 7-day RC soak (and 7-day age maturation of `tools-fuzz-2026-12-20` on `2026-12-27T07:45:00Z` and `tools-hashcat-2026-12-25` on `2027-01-01T05:17:28Z`) and owner `--deployed` staging-host E2E.
 
 ## Summary of the 7 DoD 5 Gate Items
 
@@ -15,7 +15,7 @@
 | 4 | Supply chain (`govulncheck`, SBOM, reproducible build, digests, signatures, 7-day rule) | Dual independent build comparison + `govulncheck` + CycloneDX SBOM + Cosign OIDC + SLSA provenance in [`release.yml`](../.github/workflows/release.yml) (`51957897020`); `.github/verify-signatures.sh`; see age exceptions below | Code/CI complete; bundle 7-day age matures by `2027-01-01` |
 | 5 | End-to-end matrix (Docker & rootless Podman) | Linux `amd64`/`arm64` (`Real-repo gate` `51949850179`, `51987092774`, `140/140`); Intel macOS Colima (`macos-colima.yml` `51939034198`, `51987092794`); negative egress/target tests (`CI` `51949850187`, `51987092770`) | Local Linux/macOS Intel complete; `--deployed` staging E2E & Apple-chip Mac open |
 | 6 | Deep security scan | Multi-agent code audit of `main` (`PR #171`, `17` findings) + 1h fuzz audit finding (`PR #172`, `1` `ffuf` finding); all `18` verified findings fixed with regression tests | Complete (`0` open High/Critical) |
-| 7 | Write-up & owner sign-off | This document + [milestones/M4.md](milestones/M4.md) + [definition-of-done-1.0.md](definition-of-done-1.0.md) | Automated items signed; external gates open on `v1.0.0-rc.1` |
+| 7 | Write-up & owner sign-off | This document + [milestones/M4.md](milestones/M4.md) + [definition-of-done-1.0.md](definition-of-done-1.0.md) | Automated items signed; 2 external gates open on RC |
 
 ---
 
@@ -110,12 +110,11 @@ Multi-agent security inspection of `main` (`PR #171`, `17` findings) plus the 1h
 
 ---
 
-## 7. Remaining External Human Gates (Post-`v1.0.0-rc.1`)
+## 7. Remaining External Human Gates (Post-RC, Pre-`v1.0.0`)
 
-The following three external gates run after `v1.0.0-rc.1` is published and before tagging `v1.0.0`:
+External lawyer sign-off (`DoD 4`) was waived for the free, non-commercial open-source `1.0` release by owner decision on `2026-12-26` ([legal-review-packet.md](legal-review-packet.md); deferred until any commercial offering). The following **two** external gates stay open before tagging `v1.0.0`:
 
-1. **7-day release-candidate soak + bundle 7-day age maturation:** Automated daily `rc-soak.yml` (`Real-repo gate` + clean-runner RC signature/provenance verification) paired with owner usage on a real project through `2027-01-02`, completing `tools-fuzz-2026-12-20` (`2026-12-27T07:45:00Z`) and `tools-hashcat-2026-12-25` (`2027-01-01T05:17:28Z`) 7-day maturation.
+1. **7-day release-candidate soak + bundle 7-day age maturation:** Automated daily `rc-soak.yml` (`Real-repo gate` + clean-runner RC signature/provenance verification; `v1.0.0-rc.1` Day-1 `Real-repo gate` `52038320871` green `140/140`, continuing on `v1.0.0-rc.2` after `PR #174` `de70e5c` and the `2026-12-26` legal-notice update) paired with owner usage on a real project through `2027-01-02`, completing `tools-fuzz-2026-12-20` (`2026-12-27T07:45:00Z`) and `tools-hashcat-2026-12-25` (`2027-01-01T05:17:28Z`) 7-day maturation.
 2. **Owner `--deployed` staging E2E:** End-to-end scan of an owner-controlled staging host using Docker and rootless Podman.
-3. **Written lawyer sign-off:** Review of `LICENSE`, `DISCLAIMER.md`, `ACCEPTABLE_USE.md`, `THIRD_PARTY.md`, and `opengrep` / `opengrep-community` / `mobsf` handling per [legal-review-packet.md](legal-review-packet.md), removing pre-review banners only after written approval.
 
-Once the three external gates above complete (`PR #171`, `PR #172`, `PR #173`), owner write-up sign-off closes DoD 5 before tagging `v1.0.0`.
+Once both external gates above complete (`PR #171`–`#175`), owner write-up sign-off closes DoD 5 before tagging `v1.0.0`.
