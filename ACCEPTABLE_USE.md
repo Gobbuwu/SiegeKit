@@ -1,6 +1,6 @@
 # Acceptable use policy
 
-> This document is a template prepared without legal review. It is not legal advice.
+> This document is provided for informational purposes only and is not legal advice.
 
 This policy states how the SiegeKit project expects its software, documentation and community spaces to be used. It is a statement of project policy. It does not add restrictions to the [Apache License 2.0](LICENSE), which alone governs your rights to use, modify and distribute the code.
 
