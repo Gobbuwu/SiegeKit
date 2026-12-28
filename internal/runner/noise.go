@@ -44,23 +44,24 @@ var (
 // filterRepoStaticNoise applies transparent post-parse noise reduction on
 // directory ("repo") scans per ADR 0121. Empty targetDir (used by container
 // image scans) performs zero filtering.
-func filterRepoStaticNoise(m *manifest.Manifest, targetDir string, fs []findings.Finding, suppressed *int) ([]findings.Finding, string) {
+func filterRepoStaticNoise(m *manifest.Manifest, targetDir string, fs []findings.Finding, suppressed *int) ([]findings.Finding, string, error) {
 	if targetDir == "" || len(fs) == 0 {
-		return fs, ""
+		return fs, "", nil
 	}
 	isSAST := m.ID == "bandit" || m.ID == "gosec" || m.ID == "opengrep" || m.ID == "opengrep-community"
 	isGitleaks := m.ID == "gitleaks" || m.ID == "gitleaks-history"
 	if !isSAST && !isGitleaks {
-		return fs, ""
+		return fs, "", nil
 	}
 
 	var reader *repoLineReader
 	if m.ID == "gosec" || isGitleaks {
 		r, err := openRepoLineReader(targetDir)
-		if err == nil {
-			defer r.close()
-			reader = r
+		if err != nil {
+			return nil, "", fmt.Errorf("open target root: %w", err)
 		}
+		defer r.close()
+		reader = r
 	}
 
 	counts := map[string]int{}
@@ -88,7 +89,7 @@ func filterRepoStaticNoise(m *manifest.Manifest, targetDir string, fs []findings
 			kept = append(kept, f)
 		}
 	}
-	return kept, formatNoiseSummary(counts)
+	return kept, formatNoiseSummary(counts), nil
 }
 
 func formatNoiseSummary(counts map[string]int) string {

@@ -22,7 +22,10 @@ func TestFilterRepoStaticNoise_SAST(t *testing.T) {
 				{RuleID: "R4", Location: findings.Location{URI: "_examples/rest/main.go", StartLine: 12}},
 			}
 			var suppressed int
-			got, note := filterRepoStaticNoise(m, t.TempDir(), in, &suppressed)
+			got, note, err := filterRepoStaticNoise(m, t.TempDir(), in, &suppressed)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			if suppressed != 0 {
 				t.Fatalf("suppressed = %d, want 0", suppressed)
 			}
@@ -81,7 +84,10 @@ func TestFilterRepoStaticNoise_GosecNolint(t *testing.T) {
 		{RuleID: "G401", Location: findings.Location{URI: "pkg/hash_test.go", StartLine: 3}}, // test + nolint:gosec -> suppressed only, not double-counted
 	}
 	var suppressed int
-	got, note := filterRepoStaticNoise(m, dir, in, &suppressed)
+	got, note, err := filterRepoStaticNoise(m, dir, in, &suppressed)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	if suppressed != 6 {
 		t.Fatalf("suppressed = %d, want 6", suppressed)
 	}
@@ -153,7 +159,10 @@ func TestFilterRepoStaticNoise_GitleaksAndUUIDs(t *testing.T) {
 				{RuleID: "generic-api-key", Location: findings.Location{URI: "deleted/secret.ts", StartLine: 4}},
 			}
 			var suppressed int
-			got, note := filterRepoStaticNoise(m, dir, in, &suppressed)
+			got, note, err := filterRepoStaticNoise(m, dir, in, &suppressed)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			if suppressed != 0 {
 				t.Fatalf("suppressed = %d, want 0", suppressed)
 			}
@@ -188,7 +197,10 @@ func TestFilterRepoStaticNoise_GitleaksAndUUIDs(t *testing.T) {
 
 			// OCI image scan mode passes empty targetDir -> zero filtering!
 			var imgSuppressed int
-			imgGot, imgNote := filterRepoStaticNoise(m, "", in, &imgSuppressed)
+			imgGot, imgNote, err := filterRepoStaticNoise(m, "", in, &imgSuppressed)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			if len(imgGot) != len(in) || imgNote != "" {
 				t.Fatalf("empty targetDir must not filter image scans: len=%d note=%q", len(imgGot), imgNote)
 			}
@@ -208,8 +220,23 @@ func TestFilterRepoStaticNoise_GitleaksSymlinkEscape(t *testing.T) {
 	m := &manifest.Manifest{ID: "gitleaks", Family: "secrets"}
 	in := []findings.Finding{{RuleID: "generic-api-key", Location: findings.Location{URI: "escape_link.ts", StartLine: 1}}}
 	var suppressed int
-	got, note := filterRepoStaticNoise(m, dir, in, &suppressed)
+	got, note, err := filterRepoStaticNoise(m, dir, in, &suppressed)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
 	if len(got) != 1 || note != "" || suppressed != 0 {
 		t.Fatalf("symlink escaping targetDir must stay kept conservatively: len=%d note=%q suppressed=%d", len(got), note, suppressed)
+	}
+}
+
+func TestFilterRepoStaticNoise_OpenRootError(t *testing.T) {
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+	for _, pluginID := range []string{"gosec", "gitleaks"} {
+		m := &manifest.Manifest{ID: pluginID}
+		in := []findings.Finding{{RuleID: "R1", Location: findings.Location{URI: "a.go", StartLine: 1}}}
+		var suppressed int
+		if _, _, err := filterRepoStaticNoise(m, missingDir, in, &suppressed); err == nil {
+			t.Fatalf("%s: expected error when targetDir does not exist", pluginID)
+		}
 	}
 }
