@@ -6,6 +6,8 @@ SiegeKit sends the headers on every request to the target's origin: the proof-of
 
 ## Vercel, step by step (Linux or WSL)
 
+Per [Vercel's Penetration Testing guide](https://vercel.com/kb/guide/penetration-testing-on-vercel), Vercel authorizes penetration testing and automated vulnerability scans **only on Pro and Enterprise plans** (scoped strictly to your own application, never Vercel's underlying platform or infrastructure) and **does not allow security testing on the Hobby plan** (where automated scanning violates Fair Use Guidelines). Use a Pro or Enterprise deployment for `--deployed` runs against Vercel.
+
 1. In Vercel: the project, **Settings**, **Deployment Protection**, **Protection Bypass for Automation**: create a secret. Leave Vercel Authentication on. Vercel documents the header as `x-vercel-protection-bypass` and says this feature "is available on all plans" ([Vercel docs](https://vercel.com/docs/deployment-protection/methods-to-bypass-deployment-protection/protection-bypass-automation)).
 2. Get the proof-of-control token for the preview's host. A deployed scan needs one, and the first run prints it and stops:
 
@@ -36,7 +38,7 @@ Without the header, the proof check is refused with `answered 302 Found (redirec
 
 ## Other providers
 
-A provider whose bypass is a request header is given the same way, one `Name: value` per line. SiegeKit has been tested only with Vercel's (Porchlet's protected Hobby preview, 2026-11-25).
+A provider whose bypass is a request header is given the same way, one `Name: value` per line. SiegeKit has been tested only with Vercel's (Porchlet's protected preview: header verification 2026-11-25, and full `--deployed` end-to-end runs on Vercel Pro 2026-12-28).
 
 ## What SiegeKit refuses, before any request
 
@@ -49,6 +51,6 @@ A header the person gives replaces a header of the same name that a tool or chec
 
 ## Limits
 
-- Vercel's **Security Checkpoint** (a 403 bot-challenge page of about 25 KB) is not a login, and the bypass header does not get past it: on Porchlet's preview it started after one run of 246 requests at 10 requests a second or less. When a scan hits it, SiegeKit stops the checks it affects (`stop: host-blocked`, ADR 0071), drops findings read from the checkpoint page, and does not start later checks while it lasts (verified on Vercel's Attack Challenge Mode page, 2026-11-25); scan in smaller runs (`--only`), or a local copy, to stay under it.
+- Vercel's **Security Checkpoint** (a 403 bot-challenge page of about 25 KB) is not a login, and the bypass header does not get past it: on Porchlet's Hobby preview (2026-11-25) it started after one run of 246 requests at 10 requests a second or less; on a Vercel Pro deployment (`2026-12-28`, `v1.0.0-rc.2`), two full `--deployed` scans of about `10,750` requests each (`<= 10 req/s`) both finished end to end, after which the next run received HTTP `403` at the proof-of-control fetch and worked again about four hours later. When a scan hits it, SiegeKit stops the checks it affects (`stop: host-blocked`, ADR 0071), drops findings read from the checkpoint page, and does not start later checks while it lasts (verified on Vercel's Attack Challenge Mode page, 2026-11-25); scan in smaller runs (`--only`), allow a cooldown between full scans, or scan a local copy, to stay under it.
 - A value is hidden in the reports as typed. A tool that quoted it encoded (URL- or HTML-escaped) would not be caught; a value of letters, digits and `-._~` reads the same in every encoding.
 - Like every environment variable, other processes of the same user can read it while SiegeKit runs.
