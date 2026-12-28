@@ -1,0 +1,215 @@
+package runner
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/Gobbuwu/SiegeKit/internal/findings"
+	"github.com/Gobbuwu/SiegeKit/internal/manifest"
+)
+
+func TestFilterRepoStaticNoise_SAST(t *testing.T) {
+	for _, pluginID := range []string{"bandit", "gosec", "opengrep", "opengrep-community"} {
+		t.Run(pluginID, func(t *testing.T) {
+			m := &manifest.Manifest{ID: pluginID, Family: "sast"}
+			in := []findings.Finding{
+				{RuleID: "R1", Location: findings.Location{URI: "src/app.py", StartLine: 10}},
+				{RuleID: "R2", Location: findings.Location{URI: "tests/test_app.py", StartLine: 20}},
+				{RuleID: "R3", Location: findings.Location{URI: "src/__tests__/helper.js", StartLine: 5}},
+				{RuleID: "R4", Location: findings.Location{URI: "_examples/rest/main.go", StartLine: 12}},
+			}
+			var suppressed int
+			got, note := filterRepoStaticNoise(m, t.TempDir(), in, &suppressed)
+			if suppressed != 0 {
+				t.Fatalf("suppressed = %d, want 0", suppressed)
+			}
+			if len(got) != 1 || got[0].RuleID != "R1" {
+				t.Fatalf("got %+v, want only R1", got)
+			}
+			wantNote := "3 finding(s) not reported: 2 in tests, 1 in examples"
+			if note != wantNote {
+				t.Fatalf("note = %q, want %q", note, wantNote)
+			}
+		})
+	}
+}
+
+func TestFilterRepoStaticNoise_GosecNolint(t *testing.T) {
+	dir := t.TempDir()
+	goFile := filepath.Join(dir, "pkg", "hash.go")
+	if err := os.MkdirAll(filepath.Dir(goFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := strings.Join([]string{
+		"package pkg",
+		"func a() {",
+		"\tuseMD5() //nolint:gosec",
+		"\tuseMD5() // nolint:govet,gosec // legacy",
+		"\tuseMD5() //nolint:G401",
+		"\tuseMD5() //nolint",
+		"\t// nolint -- intentional compatibility hash",
+		"\tuseMD5()",
+		"\tuseMD5() //nolint:errcheck",
+		"\t//nolint:govet",
+		"\tuseMD5()",
+		"\t//nolint:gosec",
+		"\totherCall()",
+		"\tuseMD5()",
+		"}",
+	}, "\n") + "\n"
+	if err := os.WriteFile(goFile, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	testGoFile := filepath.Join(dir, "pkg", "hash_test.go")
+	if err := os.WriteFile(testGoFile, []byte("package pkg\nfunc b() {\n\tuseMD5() //nolint:gosec\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := &manifest.Manifest{ID: "gosec", Family: "sast"}
+	in := []findings.Finding{
+		{RuleID: "G401", Location: findings.Location{URI: "pkg/hash.go", StartLine: 3}},      // nolint:gosec -> suppressed
+		{RuleID: "G401", Location: findings.Location{URI: "pkg/hash.go", StartLine: 4}},      // nolint:govet,gosec -> suppressed
+		{RuleID: "G401", Location: findings.Location{URI: "pkg/hash.go", StartLine: 5}},      // nolint:G401 -> suppressed
+		{RuleID: "G401", Location: findings.Location{URI: "pkg/hash.go", StartLine: 6}},      // bare nolint -> suppressed
+		{RuleID: "G401", Location: findings.Location{URI: "pkg/hash.go", StartLine: 8}},      // preceding nolint -> suppressed
+		{RuleID: "G401", Location: findings.Location{URI: "pkg/hash.go", StartLine: 9}},      // errcheck only -> kept
+		{RuleID: "G401", Location: findings.Location{URI: "pkg/hash.go", StartLine: 11}},     // govet only -> kept
+		{RuleID: "G401", Location: findings.Location{URI: "pkg/hash.go", StartLine: 14}},     // non-contiguous nolint -> kept
+		{RuleID: "G401", Location: findings.Location{URI: "pkg/hash_test.go", StartLine: 3}}, // test + nolint:gosec -> suppressed only, not double-counted
+	}
+	var suppressed int
+	got, note := filterRepoStaticNoise(m, dir, in, &suppressed)
+	if suppressed != 6 {
+		t.Fatalf("suppressed = %d, want 6", suppressed)
+	}
+	if note != "" {
+		t.Fatalf("note = %q, want empty (nolint uses Suppressed counter)", note)
+	}
+	var lines []int
+	for _, f := range got {
+		lines = append(lines, f.Location.StartLine)
+	}
+	if !slices.Equal(lines, []int{9, 11, 14}) {
+		t.Fatalf("kept lines = %v, want [9 11 14]", lines)
+	}
+}
+
+func TestFilterRepoStaticNoise_GitleaksAndUUIDs(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"dataconnect/seed.gql": `posterUrl: "https://firebasestorage.googleapis.com/v0/b/app/o/img.png?alt=media&token=123e4567-e89b-12d3-a456-426614174000"` + "\n",
+		"config/fido.ts":       `  aaguid: "08987058-cadc-4b81-b6e1-30de50dcbe96",` + "\n",
+		"config/mixed.ts":      `  apiKey: "123e4567-e89b-12d3-a456-426614174000", secret: "xK9mP2vL8nQ4rT7wY1zC5bN3mJ6hG0fD"` + "\n",
+		"config/prod.ts":       `  tokenUrl: "https://api.example.test/v1?token=xK9mP2vL8nQ4rT7wY1zC5bN3mJ6hG0fD"` + "\n",
+		"config/bearer.ts":     `  headers: { id: "123e4567-e89b-12d3-a456-426614174000", Authorization: "Bearer xK9mP2vL8nQ4rT7wY1zC5bN3mJ6hG0fD" }` + "\n",
+		"config/access_tok.ts": `  callback: "https://api.example.test/cb?state=123e4567-e89b-12d3-a456-426614174000&access_token=xK9mP2vL8nQ4rT7wY1zC5bN3mJ6hG0fD"` + "\n",
+		"config/userinfo.ts":   `  endpoint: "https://svc:xK9mP2vL8nQ4rT7wY1zC5bN3mJ6hG0fD@api.example.test/items/123e4567-e89b-12d3-a456-426614174000"` + "\n",
+		"config/binary.bin":    "aaguid=\"08987058-cadc-4b81-b6e1-30de50dcbe96\"\x00extra\n",
+		"config/oversized.ts":  strings.Repeat(" ", (1<<20)+64) + "\naaguid=\"08987058-cadc-4b81-b6e1-30de50dcbe96\"\n",
+	}
+	for rel, content := range files {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, pluginID := range []string{"gitleaks", "gitleaks-history"} {
+		t.Run(pluginID, func(t *testing.T) {
+			m := &manifest.Manifest{ID: pluginID, Family: "secrets"}
+			in := []findings.Finding{
+				// Unprefixed rules in tests/docs/examples -> filtered.
+				{RuleID: "generic-api-key", Location: findings.Location{URI: "tests/fixture.js", StartLine: 1}},
+				{RuleID: "private-key", Location: findings.Location{URI: "test/cert.pem", StartLine: 1}},
+				{RuleID: "curl-auth-header", Location: findings.Location{URI: "docs/usage.md", StartLine: 4}},
+				{RuleID: "env-file-committed", Location: findings.Location{URI: ".env.local.example", StartLine: 1}},
+				{RuleID: "jwt", Location: findings.Location{URI: "examples/sample.py", StartLine: 2}},
+				// Provider-prefixed rules in tests/docs -> ALWAYS KEPT.
+				{RuleID: "github-pat", Severity: findings.High, Location: findings.Location{URI: "tests/auth_test.py", StartLine: 3}},
+				{RuleID: "siegekit-supabase-secret-key", Severity: findings.High, Location: findings.Location{URI: "README.md", StartLine: 9}},
+				{RuleID: "aws-access-token", Severity: findings.High, Location: findings.Location{URI: "examples/deploy.sh", StartLine: 5}},
+				// Production UUIDs -> filtered as UUID values.
+				{RuleID: "generic-api-key", Location: findings.Location{URI: "dataconnect/seed.gql", StartLine: 1}},
+				{RuleID: "generic-api-key", Location: findings.Location{URI: "config/fido.ts", StartLine: 1}},
+				// Production lines sharing a UUID with a real secret -> KEPT.
+				{RuleID: "generic-api-key", Location: findings.Location{URI: "config/mixed.ts", StartLine: 1}},
+				{RuleID: "generic-api-key", Location: findings.Location{URI: "config/prod.ts", StartLine: 1}},
+				{RuleID: "generic-api-key", Location: findings.Location{URI: "config/bearer.ts", StartLine: 1}},
+				{RuleID: "generic-api-key", Location: findings.Location{URI: "config/access_tok.ts", StartLine: 1}},
+				{RuleID: "generic-api-key", Location: findings.Location{URI: "config/userinfo.ts", StartLine: 1}},
+				// T7 boundary paths (binary, >1MiB, traversal, degenerate URIs, missing file) -> KEPT conservatively.
+				{RuleID: "generic-api-key", Location: findings.Location{URI: "config/binary.bin", StartLine: 1}},
+				{RuleID: "generic-api-key", Location: findings.Location{URI: "config/oversized.ts", StartLine: 2}},
+				{RuleID: "generic-api-key", Location: findings.Location{URI: "../escape.ts", StartLine: 1}},
+				{RuleID: "generic-api-key", Location: findings.Location{URI: ".", StartLine: 1}},
+				{RuleID: "generic-api-key", Location: findings.Location{URI: "", StartLine: 1}},
+				{RuleID: "generic-api-key", Location: findings.Location{URI: "/", StartLine: 1}},
+				{RuleID: "generic-api-key", Location: findings.Location{URI: "deleted/secret.ts", StartLine: 4}},
+			}
+			var suppressed int
+			got, note := filterRepoStaticNoise(m, dir, in, &suppressed)
+			if suppressed != 0 {
+				t.Fatalf("suppressed = %d, want 0", suppressed)
+			}
+			var kept []string
+			for _, f := range got {
+				kept = append(kept, f.RuleID+"@"+f.Location.URI)
+			}
+			wantKept := []string{
+				"github-pat@tests/auth_test.py",
+				"siegekit-supabase-secret-key@README.md",
+				"aws-access-token@examples/deploy.sh",
+				"generic-api-key@config/mixed.ts",
+				"generic-api-key@config/prod.ts",
+				"generic-api-key@config/bearer.ts",
+				"generic-api-key@config/access_tok.ts",
+				"generic-api-key@config/userinfo.ts",
+				"generic-api-key@config/binary.bin",
+				"generic-api-key@config/oversized.ts",
+				"generic-api-key@../escape.ts",
+				"generic-api-key@.",
+				"generic-api-key@",
+				"generic-api-key@/",
+				"generic-api-key@deleted/secret.ts",
+			}
+			if !slices.Equal(kept, wantKept) {
+				t.Fatalf("kept = %v, want %v", kept, wantKept)
+			}
+			wantNote := "7 finding(s) not reported: 2 in tests, 2 in docs or templates, 1 in examples, 2 UUID values"
+			if note != wantNote {
+				t.Fatalf("note = %q, want %q", note, wantNote)
+			}
+
+			// OCI image scan mode passes empty targetDir -> zero filtering!
+			var imgSuppressed int
+			imgGot, imgNote := filterRepoStaticNoise(m, "", in, &imgSuppressed)
+			if len(imgGot) != len(in) || imgNote != "" {
+				t.Fatalf("empty targetDir must not filter image scans: len=%d note=%q", len(imgGot), imgNote)
+			}
+		})
+	}
+}
+
+func TestFilterRepoStaticNoise_GitleaksSymlinkEscape(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "escape.ts"), []byte("aaguid: \"08987058-cadc-4b81-b6e1-30de50dcbe96\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(filepath.Join(outside, "escape.ts"), filepath.Join(dir, "escape_link.ts")); err != nil {
+		t.Skipf("symlink creation unsupported on host: %v", err)
+	}
+	m := &manifest.Manifest{ID: "gitleaks", Family: "secrets"}
+	in := []findings.Finding{{RuleID: "generic-api-key", Location: findings.Location{URI: "escape_link.ts", StartLine: 1}}}
+	var suppressed int
+	got, note := filterRepoStaticNoise(m, dir, in, &suppressed)
+	if len(got) != 1 || note != "" || suppressed != 0 {
+		t.Fatalf("symlink escaping targetDir must stay kept conservatively: len=%d note=%q suppressed=%d", len(got), note, suppressed)
+	}
+}

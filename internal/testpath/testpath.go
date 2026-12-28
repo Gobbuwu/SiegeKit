@@ -27,6 +27,27 @@ var dirSuffixes = []string{".tests", "unittests", "functionaltests", "integratio
 // FooTests.cs, foo_spec.rb.
 var files = regexp.MustCompile(`(\.(spec|test)\.([mc]?[jt]sx?|sql)$|_test\.(go|py)$|^test_.*\.py$|Tests?\.(java|kt|php|cs)$|_spec\.rb$)`)
 
+// exampleDirs are folder names holding sample or example programs (ADR 0121).
+// _archived is deliberately excluded so archived production/IaC fixtures stay scanned.
+var exampleDirs = map[string]bool{"example": true, "examples": true, "_examples": true}
+
+// docDirs and docExts identify documentation paths, and reTemplate matches
+// template configuration files committed intentionally without real secrets.
+var (
+	docDirs    = map[string]bool{"doc": true, "docs": true, "guides": true}
+	docExts    = map[string]bool{".md": true, ".rst": true, ".adoc": true, ".txt": true}
+	reTemplate = regexp.MustCompile(`(?i)\.(example|sample|template|dist)$`)
+)
+
+func hasDir(rel string, set map[string]bool) bool {
+	for _, d := range strings.Split(path.Dir(rel), "/") {
+		if set[strings.ToLower(d)] {
+			return true
+		}
+	}
+	return false
+}
+
 // IsTestDir reports whether a folder with this name holds tests.
 func IsTestDir(name string) bool {
 	name = strings.ToLower(name)
@@ -58,4 +79,19 @@ func IsTest(rel string) bool {
 		}
 	}
 	return false
+}
+
+// IsExample reports whether the slash-separated relative path rel lies inside
+// an example directory (example/, examples/, _examples/).
+func IsExample(rel string) bool {
+	return hasDir(rel, exampleDirs)
+}
+
+// IsDocOrTemplate reports whether rel lies under a documentation directory,
+// has a documentation extension, or ends with a template suffix such as
+// .example, .sample, .template, or .dist.
+func IsDocOrTemplate(rel string) bool {
+	base := path.Base(rel)
+	ext := strings.ToLower(path.Ext(base))
+	return docExts[ext] || reTemplate.MatchString(base) || hasDir(rel, docDirs)
 }

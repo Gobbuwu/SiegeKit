@@ -47,6 +47,7 @@
       "-verbose",
       "json",
       "-no-fail",
+      "-exclude=G104",
       "-track-suppressions",
       "{target}/..."
     ],

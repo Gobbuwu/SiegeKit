@@ -155,6 +155,8 @@
       "siegekit.files.opengrep-rules.opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa.javascript.lang.security.detect-insecure-websocket",
       "--exclude-rule",
       "siegekit.files.opengrep-rules.opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa.html.best-practice.robots-denied",
+      "--exclude",
+      "*.min.js",
       "--config",
       "/siegekit/files/opengrep-rules/opengrep-rules-f1d2b562b414783763fd02a6ed2736eaed622efa/bash",
       "--config",

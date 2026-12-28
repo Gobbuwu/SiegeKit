@@ -2620,7 +2620,6 @@
         "generic-api-key _archived/volumes/iscsi/chap-secret.yaml:12",
         "generic-api-key _archived/volumes/rbd/secret/ceph-secret.yaml:7",
         "generic-api-key _archived/volumes/scaleio/secret.yaml:8",
-        "generic-api-key _archived/volumes/storageos/README.md:49",
         "generic-api-key _archived/volumes/storageos/storageos-secret.yaml:7",
         "kubernetes-secret-yaml _archived/persistent-volume-provisioning/glusterfs/glusterfs-secret.yaml:2",
         "kubernetes-secret-yaml _archived/persistent-volume-provisioning/quobyte/quobyte-admin-secret.yaml:2",
@@ -2630,8 +2629,7 @@
         "kubernetes-secret-yaml _archived/volumes/rbd/secret/ceph-secret.yaml:2",
         "kubernetes-secret-yaml _archived/volumes/scaleio/secret.yaml:2",
         "kubernetes-secret-yaml _archived/volumes/storageos/storageos-secret.yaml:2"
-      ],
-      "count": 27
+      ]
     },
     "gitleaks-history": {
       "status": "ran",
@@ -2645,7 +2643,6 @@
         "generic-api-key _archived/volumes/iscsi/chap-secret.yaml:12",
         "generic-api-key _archived/volumes/rbd/secret/ceph-secret.yaml:7",
         "generic-api-key _archived/volumes/scaleio/secret.yaml:8",
-        "generic-api-key _archived/volumes/storageos/README.md:49",
         "generic-api-key _archived/volumes/storageos/storageos-secret.yaml:7",
         "kubernetes-secret-yaml _archived/persistent-volume-provisioning/glusterfs/glusterfs-secret.yaml:2",
         "kubernetes-secret-yaml _archived/persistent-volume-provisioning/quobyte/quobyte-admin-secret.yaml:2",
@@ -2655,8 +2652,7 @@
         "kubernetes-secret-yaml _archived/volumes/rbd/secret/ceph-secret.yaml:2",
         "kubernetes-secret-yaml _archived/volumes/scaleio/secret.yaml:2",
         "kubernetes-secret-yaml _archived/volumes/storageos/storageos-secret.yaml:2"
-      ],
-      "count": 27
+      ]
     },
     "gosec": {
       "status": "failed",
@@ -2666,15 +2662,12 @@
       "findings": [
         "G103 databases/cassandra/go/main.go:73",
         "G103 databases/cassandra/go/main.go:78",
-        "G104 web/guestbook-go/main.go:40",
-        "G104 web/guestbook-go/main.go:53",
-        "G104 web/guestbook-go/main.go:66",
         "G111 _archived/explorer/explorer.go:61",
         "G114 _archived/explorer/explorer.go:75",
         "G304 _archived/https-nginx/make_secret.go:47",
         "G304 _archived/sharing-clusters/make_secret.go:41"
       ],
-      "count": 9
+      "count": 6
     },
     "grype": {
       "status": "ran",
@@ -2756,42 +2749,6 @@
     }
   },
   "notMetYet": [
-    {
-      "check": "gosec",
-      "finding": "G104 _archived/explorer/explorer.go:100-105",
-      "needs": "A go.mod for these folders: the repository has none, so neither the Go module download (ADR 0066) nor gosec with network loads their imports. These come from the 2026-11-21 count of 17, which could not be reproduced (a generated go.mod gives 15; listed for the M2 check)",
-      "confirmed": "gosec 2.30.0 run natively with the modules downloaded, 2026-11-21"
-    },
-    {
-      "check": "gosec",
-      "finding": "G104 _archived/explorer/explorer.go:109",
-      "needs": "A go.mod for these folders: the repository has none, so neither the Go module download (ADR 0066) nor gosec with network loads their imports. These come from the 2026-11-21 count of 17, which could not be reproduced (a generated go.mod gives 15; listed for the M2 check)",
-      "confirmed": "gosec 2.30.0 run natively with the modules downloaded, 2026-11-21"
-    },
-    {
-      "check": "gosec",
-      "finding": "G104 _archived/explorer/explorer.go:113",
-      "needs": "A go.mod for these folders: the repository has none, so neither the Go module download (ADR 0066) nor gosec with network loads their imports. These come from the 2026-11-21 count of 17, which could not be reproduced (a generated go.mod gives 15; listed for the M2 check)",
-      "confirmed": "gosec 2.30.0 run natively with the modules downloaded, 2026-11-21"
-    },
-    {
-      "check": "gosec",
-      "finding": "G104 _archived/explorer/explorer.go:117",
-      "needs": "A go.mod for these folders: the repository has none, so neither the Go module download (ADR 0066) nor gosec with network loads their imports. These come from the 2026-11-21 count of 17, which could not be reproduced (a generated go.mod gives 15; listed for the M2 check)",
-      "confirmed": "gosec 2.30.0 run natively with the modules downloaded, 2026-11-21"
-    },
-    {
-      "check": "gosec",
-      "finding": "G104 _archived/explorer/explorer.go:92",
-      "needs": "A go.mod for these folders: the repository has none, so neither the Go module download (ADR 0066) nor gosec with network loads their imports. These come from the 2026-11-21 count of 17, which could not be reproduced (a generated go.mod gives 15; listed for the M2 check)",
-      "confirmed": "gosec 2.30.0 run natively with the modules downloaded, 2026-11-21"
-    },
-    {
-      "check": "gosec",
-      "finding": "G104 _archived/explorer/explorer.go:96",
-      "needs": "A go.mod for these folders: the repository has none, so neither the Go module download (ADR 0066) nor gosec with network loads their imports. These come from the 2026-11-21 count of 17, which could not be reproduced (a generated go.mod gives 15; listed for the M2 check)",
-      "confirmed": "gosec 2.30.0 run natively with the modules downloaded, 2026-11-21"
-    },
     {
       "check": "gosec",
       "finding": "G704 _archived/explorer/explorer.go:108",

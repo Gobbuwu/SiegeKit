@@ -25,3 +25,47 @@ func TestIsTest(t *testing.T) {
 		}
 	}
 }
+
+func TestIsExample(t *testing.T) {
+	for rel, want := range map[string]bool{
+		"example/main.go":                   true,
+		"examples/auth/app.py":              true,
+		"_examples/rest/main.go":            true,
+		"pkg/Examples/demo.ts":              true,
+		"_archived/explorer/explorer.go":    false,
+		"src/example_service.go":            false,
+		"cmd/siegekit/main.go":              false,
+		"src/examples_helper/middleware.go": false,
+	} {
+		if got := IsExample(rel); got != want {
+			t.Errorf("IsExample(%q) = %v, want %v", rel, got, want)
+		}
+	}
+}
+
+func TestIsDocOrTemplate(t *testing.T) {
+	for rel, want := range map[string]bool{
+		"docs/guide.py":          true,
+		"doc/setup.sh":           true,
+		"guides/quickstart.js":   true,
+		"README.md":              true,
+		"SECURITY.rst":           true,
+		"notes.adoc":             true,
+		"notes.txt":              true,
+		".env.example":           true,
+		"sub/.env.local.example": true,
+		"config.yaml.sample":     true,
+		"app.conf.template":      true,
+		"settings.py.dist":       true,
+		"src/app.py":             false,
+		"attest/verify.go":       false,
+		"latest/handler.go":      false,
+		".env.production":        false,
+		"docker/docker.go":       false,
+		"template/main.go":       false,
+	} {
+		if got := IsDocOrTemplate(rel); got != want {
+			t.Errorf("IsDocOrTemplate(%q) = %v, want %v", rel, got, want)
+		}
+	}
+}

@@ -19,37 +19,13 @@
       "count": 1
     },
     "dotenv-gitignore": {
-      "status": "ran",
-      "match": "exact",
-      "findings": [
-        "gitignore-missing-env .gitignore"
-      ],
-      "count": 1,
-      "verdicts": {
-        "gitignore-missing-env .gitignore": "confirmed"
-      }
+      "status": "ran"
     },
     "gitleaks": {
-      "status": "ran",
-      "match": "exact",
-      "findings": [
-        "generic-api-key context_test.go:3131",
-        "generic-api-key context_test.go:654",
-        "generic-api-key context_test.go:662",
-        "private-key testdata/certificate/key.pem:1"
-      ],
-      "count": 4
+      "status": "ran"
     },
     "gitleaks-history": {
-      "status": "ran",
-      "match": "exact",
-      "findings": [
-        "generic-api-key context_test.go:3131",
-        "generic-api-key context_test.go:654",
-        "generic-api-key context_test.go:662",
-        "private-key testdata/certificate/key.pem:1"
-      ],
-      "count": 4
+      "status": "ran"
     },
     "gosec": {
       "status": "ran",
@@ -58,9 +34,6 @@
       "findings": [
         "G103 internal/bytesconv/bytesconv.go:14",
         "G103 internal/bytesconv/bytesconv.go:20",
-        "G104 context.go:717",
-        "G104 routergroup.go:271",
-        "G104 test_helpers.go:47",
         "G115 render/json.go:170",
         "G115 utils.go:180",
         "G115 utils.go:188",
@@ -70,8 +43,7 @@
         "G124 context.go:1177",
         "G304 context.go:760",
         "G304 recovery.go:156"
-      ],
-      "count": 16
+      ]
     },
     "grype": {
       "status": "ran",

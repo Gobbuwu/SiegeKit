@@ -102,6 +102,7 @@ func firebaseRules(rel string, data []byte) []findings.Finding {
 		return nil // not a Firebase rules file
 	}
 	clean := stripComments(data, "//")
+	isFirestore := bytes.Contains(clean, []byte("cloud.firestore"))
 	authFn, dataFn := ruleFunctions(string(clean))
 	ln := newLines(clean)
 	var out []findings.Finding
@@ -114,16 +115,24 @@ func firebaseRules(rel string, data []byte) []findings.Finding {
 			cond = strings.TrimSpace(string(clean[m[4]:m[5]]))
 		}
 		if cond == "" || cond == "true" {
-			out = append(out, findings.Finding{
+			sev := severityFor(ops)
+			finding := findings.Finding{
 				Verdict:  findings.Confirmed,
 				RuleID:   "firebase-public-access",
 				Title:    "Firebase security rule allows access to everyone",
 				Message:  fmt.Sprintf("This rule allows %q with no condition, so anyone with the app's public config can do it without signing in. Add a condition such as request.auth != null and check that the user owns the data.", ops),
-				Severity: severityFor(ops),
+				Severity: sev,
 				CWEs:     []string{"CWE-284", "CWE-862"},
 				Location: loc,
 				Snippet:  snippet,
-			})
+			}
+			// Match supabasesql.go SELECT using (true) treatment: public
+			// Firestore reads are often intentional catalogue data (ADR 0121).
+			if isFirestore && sev != findings.Critical {
+				finding.Severity = findings.Low
+				finding.ByHand(findings.MaybeByDesign, "Check whether every document matched by this rule is meant to be public, such as a product or catalogue collection; if not, add request.auth != null and check ownership.")
+			}
+			out = append(out, finding)
 			continue
 		}
 		if cond == "false" || mentions(cond, reRuleAuth, authFn) {

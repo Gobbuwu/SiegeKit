@@ -545,6 +545,11 @@ func runPlugin(ctx context.Context, ex Executor, m *manifest.Manifest, opt Optio
 				return nil, err
 			}
 			addBanditGaps(f, meta.banditErrors)
+			var note string
+			fs, note = filterRepoStaticNoise(m, opt.TargetDir, fs, &suppressed)
+			if note != "" {
+				f.SetResult(note)
+			}
 		}
 		kept = true
 		if m.Output.GitIgnoredNote {

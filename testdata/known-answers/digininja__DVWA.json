@@ -6,12 +6,7 @@
       "status": "ran"
     },
     "bandit": {
-      "status": "ran",
-      "match": "exact",
-      "findings": [
-        "B101 tests/test_url.py:124"
-      ],
-      "count": 1
+      "status": "ran"
     },
     "checkov": {
       "status": "ran",

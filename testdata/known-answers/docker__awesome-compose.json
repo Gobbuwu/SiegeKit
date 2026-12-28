@@ -130,14 +130,12 @@
       "why": "gosec loads every package with the Go module download (ADR 0066; the gate passes --yes). Findings from SiegeKit's own run of PR #78 on 2026-11-24, equal by rule, file and line to gosec 2.30.0 run with network on the same commit; the gate holds them on both engines, amd64 and arm64.",
       "match": "exact",
       "findings": [
-        "G104 nginx-golang-mysql/backend/main.go:45",
-        "G104 nginx-golang-postgres/backend/main.go:45",
         "G114 nginx-golang-mysql/backend/main.go:57",
         "G114 nginx-golang-postgres/backend/main.go:57",
         "G114 nginx-golang/backend/main.go:37",
         "G114 traefik-golang/backend/main.go:29"
       ],
-      "count": 6
+      "count": 4
     },
     "grype": {
       "status": "ran",
