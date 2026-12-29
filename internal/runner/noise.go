@@ -34,10 +34,10 @@ var (
 	// lowSignalBanditRules are non-vulnerability Python style, import, and
 	// defensive assert/try-except-pass rules that overwhelm real code scans;
 	// filtered post-parse in SiegeKit rather than CLI -s so repository .bandit
-	// configs still apply (ADR 0068, ADR 0121).
+	// configs still apply (ADR 0068, ADR 0121). B105 stays active because it
+	// catches Python hardcoded secret assignments and underpins T9 checks.
 	lowSignalBanditRules = map[string]bool{
 		"B101": true, // assert_used
-		"B105": true, // hardcoded_password_string variable-name heuristic (weak-passwords covers credentials)
 		"B110": true, // try_except_pass
 		"B403": true, // import_pickle (B301 checks pickle calls)
 		"B404": true, // import_subprocess (B602 checks shell=True calls)

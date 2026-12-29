@@ -9,9 +9,10 @@
       "status": "ran",
       "match": "exact",
       "findings": [
+        "B105 httpx/_main.py:296",
         "B324 httpx/_auth.py:309"
       ],
-      "count": 1
+      "count": 2
     },
     "checkov": {
       "status": "ran",

@@ -10,11 +10,13 @@
       "match": "exact",
       "findings": [
         "B102 src/flask/config.py:209",
+        "B105 src/flask/app.py:209",
+        "B105 src/flask/app.py:210",
         "B307 src/flask/cli.py:1022",
         "B324 src/flask/sessions.py:281",
         "B704 src/flask/json/tag.py:188"
       ],
-      "count": 4
+      "count": 6
     },
     "checkov": {
       "status": "ran"

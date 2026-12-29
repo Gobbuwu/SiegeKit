@@ -69,11 +69,11 @@ func TestFilterRepoStaticNoise_BanditLowSignalRules(t *testing.T) {
 	for _, f := range got {
 		kept = append(kept, f.RuleID)
 	}
-	wantKept := []string{"B602", "B301", "B201", "B104", "B307", "B324"}
+	wantKept := []string{"B105", "B602", "B301", "B201", "B104", "B307", "B324"}
 	if !slices.Equal(kept, wantKept) {
 		t.Fatalf("kept = %v, want %v", kept, wantKept)
 	}
-	wantNote := "7 finding(s) not reported: 1 in tests, 6 low-signal lint rules"
+	wantNote := "6 finding(s) not reported: 1 in tests, 5 low-signal lint rules"
 	if note != wantNote {
 		t.Fatalf("note = %q, want %q", note, wantNote)
 	}
