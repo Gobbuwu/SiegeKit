@@ -9,20 +9,12 @@
       "status": "ran",
       "match": "exact",
       "findings": [
-        "B101 src/flask/app.py:350",
-        "B101 src/flask/debughelpers.py:59",
-        "B101 src/flask/sansio/scaffold.py:713",
-        "B101 src/flask/testing.py:59",
-        "B101 src/flask/views.py:190",
         "B102 src/flask/config.py:209",
-        "B105 src/flask/app.py:209",
-        "B105 src/flask/app.py:210",
-        "B110 src/flask/config.py:163",
         "B307 src/flask/cli.py:1022",
         "B324 src/flask/sessions.py:281",
         "B704 src/flask/json/tag.py:188"
       ],
-      "count": 12
+      "count": 4
     },
     "checkov": {
       "status": "ran"

@@ -40,6 +40,45 @@ func TestFilterRepoStaticNoise_SAST(t *testing.T) {
 	}
 }
 
+func TestFilterRepoStaticNoise_BanditLowSignalRules(t *testing.T) {
+	m := &manifest.Manifest{ID: "bandit", Family: "sast"}
+	in := []findings.Finding{
+		{RuleID: "B101", Location: findings.Location{URI: "src/app.py", StartLine: 1}},
+		{RuleID: "B105", Location: findings.Location{URI: "src/tok.py", StartLine: 2}},
+		{RuleID: "B110", Location: findings.Location{URI: "src/compat.py", StartLine: 3}},
+		{RuleID: "B403", Location: findings.Location{URI: "src/cache.py", StartLine: 4}},
+		{RuleID: "B404", Location: findings.Location{URI: "src/term.py", StartLine: 5}},
+		{RuleID: "B603", Location: findings.Location{URI: "src/proc.py", StartLine: 6}},
+		{RuleID: "B101", Location: findings.Location{URI: "tests/test_app.py", StartLine: 7}},
+		{RuleID: "B602", Location: findings.Location{URI: "src/app.py", StartLine: 10}},
+		{RuleID: "B301", Location: findings.Location{URI: "src/cache.py", StartLine: 11}},
+		{RuleID: "B201", Location: findings.Location{URI: "src/server.py", StartLine: 12}},
+		{RuleID: "B104", Location: findings.Location{URI: "src/server.py", StartLine: 13}},
+		{RuleID: "B307", Location: findings.Location{URI: "src/cli.py", StartLine: 14}},
+		{RuleID: "B324", Location: findings.Location{URI: "src/auth.py", StartLine: 15}},
+	}
+	var suppressed int
+	got, note, err := filterRepoStaticNoise(m, t.TempDir(), in, &suppressed)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if suppressed != 0 {
+		t.Fatalf("suppressed = %d, want 0", suppressed)
+	}
+	var kept []string
+	for _, f := range got {
+		kept = append(kept, f.RuleID)
+	}
+	wantKept := []string{"B602", "B301", "B201", "B104", "B307", "B324"}
+	if !slices.Equal(kept, wantKept) {
+		t.Fatalf("kept = %v, want %v", kept, wantKept)
+	}
+	wantNote := "7 finding(s) not reported: 1 in tests, 6 low-signal lint rules"
+	if note != wantNote {
+		t.Fatalf("note = %q, want %q", note, wantNote)
+	}
+}
+
 func TestFilterRepoStaticNoise_GosecNolint(t *testing.T) {
 	dir := t.TempDir()
 	goFile := filepath.Join(dir, "pkg", "hash.go")
@@ -110,6 +149,8 @@ func TestFilterRepoStaticNoise_GitleaksAndUUIDs(t *testing.T) {
 		"config/fido.ts":       `  aaguid: "08987058-cadc-4b81-b6e1-30de50dcbe96",` + "\n",
 		"config/mixed.ts":      `  apiKey: "123e4567-e89b-12d3-a456-426614174000", secret: "xK9mP2vL8nQ4rT7wY1zC5bN3mJ6hG0fD"` + "\n",
 		"config/prod.ts":       `  tokenUrl: "https://api.example.test/v1?token=xK9mP2vL8nQ4rT7wY1zC5bN3mJ6hG0fD"` + "\n",
+		"config/eth.ts":        `  const tokenAddr = '0x36435796Ca9be2bf150CE0dECc2D8Fab5C4d6E13'` + "\n",
+		"config/eth_priv.ts":   `  const privKey = '0x11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff'` + "\n",
 		"config/bearer.ts":     `  headers: { id: "123e4567-e89b-12d3-a456-426614174000", Authorization: "Bearer xK9mP2vL8nQ4rT7wY1zC5bN3mJ6hG0fD" }` + "\n",
 		"config/access_tok.ts": `  callback: "https://api.example.test/cb?state=123e4567-e89b-12d3-a456-426614174000&access_token=xK9mP2vL8nQ4rT7wY1zC5bN3mJ6hG0fD"` + "\n",
 		"config/userinfo.ts":   `  endpoint: "https://svc:xK9mP2vL8nQ4rT7wY1zC5bN3mJ6hG0fD@api.example.test/items/123e4567-e89b-12d3-a456-426614174000"` + "\n",
@@ -140,10 +181,12 @@ func TestFilterRepoStaticNoise_GitleaksAndUUIDs(t *testing.T) {
 				{RuleID: "github-pat", Severity: findings.High, Location: findings.Location{URI: "tests/auth_test.py", StartLine: 3}},
 				{RuleID: "siegekit-supabase-secret-key", Severity: findings.High, Location: findings.Location{URI: "README.md", StartLine: 9}},
 				{RuleID: "aws-access-token", Severity: findings.High, Location: findings.Location{URI: "examples/deploy.sh", StartLine: 5}},
-				// Production UUIDs -> filtered as UUID values.
+				// Production UUIDs and public 20-byte addresses -> filtered; 64-hex keys -> KEPT.
 				{RuleID: "generic-api-key", Location: findings.Location{URI: "dataconnect/seed.gql", StartLine: 1}},
 				{RuleID: "generic-api-key", Location: findings.Location{URI: "config/fido.ts", StartLine: 1}},
-				// Production lines sharing a UUID with a real secret -> KEPT.
+				{RuleID: "generic-api-key", Location: findings.Location{URI: "config/eth.ts", StartLine: 1}},
+				// Production lines sharing a UUID with a real secret or holding a 64-hex key -> KEPT.
+				{RuleID: "generic-api-key", Location: findings.Location{URI: "config/eth_priv.ts", StartLine: 1}},
 				{RuleID: "generic-api-key", Location: findings.Location{URI: "config/mixed.ts", StartLine: 1}},
 				{RuleID: "generic-api-key", Location: findings.Location{URI: "config/prod.ts", StartLine: 1}},
 				{RuleID: "generic-api-key", Location: findings.Location{URI: "config/bearer.ts", StartLine: 1}},
@@ -174,6 +217,7 @@ func TestFilterRepoStaticNoise_GitleaksAndUUIDs(t *testing.T) {
 				"github-pat@tests/auth_test.py",
 				"siegekit-supabase-secret-key@README.md",
 				"aws-access-token@examples/deploy.sh",
+				"generic-api-key@config/eth_priv.ts",
 				"generic-api-key@config/mixed.ts",
 				"generic-api-key@config/prod.ts",
 				"generic-api-key@config/bearer.ts",
@@ -190,7 +234,7 @@ func TestFilterRepoStaticNoise_GitleaksAndUUIDs(t *testing.T) {
 			if !slices.Equal(kept, wantKept) {
 				t.Fatalf("kept = %v, want %v", kept, wantKept)
 			}
-			wantNote := "7 finding(s) not reported: 2 in tests, 2 in docs or templates, 1 in examples, 2 UUID values"
+			wantNote := "8 finding(s) not reported: 2 in tests, 2 in docs or templates, 1 in examples, 3 UUID or public-address values"
 			if note != wantNote {
 				t.Fatalf("note = %q, want %q", note, wantNote)
 			}

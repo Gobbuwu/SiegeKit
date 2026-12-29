@@ -31,8 +31,21 @@ var (
 		"env-file-committed":     true,
 	}
 
+	// lowSignalBanditRules are non-vulnerability Python style, import, and
+	// defensive assert/try-except-pass rules that overwhelm real code scans;
+	// filtered post-parse in SiegeKit rather than CLI -s so repository .bandit
+	// configs still apply (ADR 0068, ADR 0121).
+	lowSignalBanditRules = map[string]bool{
+		"B101": true, // assert_used
+		"B105": true, // hardcoded_password_string variable-name heuristic (weak-passwords covers credentials)
+		"B110": true, // try_except_pass
+		"B403": true, // import_pickle (B301 checks pickle calls)
+		"B404": true, // import_subprocess (B602 checks shell=True calls)
+		"B603": true, // subprocess_without_shell_equals_true
+	}
+
 	reNolintDirective    = regexp.MustCompile(`//\s*nolint\b(.*)$`)
-	reUUIDv4OrAny        = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	reNonSecretID        = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|0x[0-9a-f]{40})\b`)
 	reNonUUIDQueryToken  = regexp.MustCompile(`(?i)[?&][A-Za-z0-9_.-]*(?:key|token|secret|auth|pass|pwd)=([A-Za-z0-9/+_%=-]{10,})`)
 	reNonUUIDBearerToken = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[A-Za-z0-9/+_.=-]{10,}`)
 	reNonUUIDUserinfo    = regexp.MustCompile(`https?://[^/\s"'` + "`" + `]+:[^@\s"'` + "`" + `]+@`)
@@ -77,14 +90,16 @@ func filterRepoStaticNoise(m *manifest.Manifest, targetDir string, fs []findings
 			counts["in tests"]++
 		case isSAST && testpath.IsExample(uri):
 			counts["in examples"]++
+		case m.ID == "bandit" && lowSignalBanditRules[f.RuleID]:
+			counts["low-signal lint rules"]++
 		case isGitleaks && noisyNonProdGitleaksRules[f.RuleID] && testpath.IsTest(uri):
 			counts["in tests"]++
 		case isGitleaks && noisyNonProdGitleaksRules[f.RuleID] && testpath.IsDocOrTemplate(uri):
 			counts["in docs or templates"]++
 		case isGitleaks && noisyNonProdGitleaksRules[f.RuleID] && testpath.IsExample(uri):
 			counts["in examples"]++
-		case isGitleaks && f.RuleID == "generic-api-key" && reader != nil && isUUIDOnlyGenericKey(reader, uri, f.Location.StartLine):
-			counts["UUID values"]++
+		case isGitleaks && f.RuleID == "generic-api-key" && reader != nil && isUUIDOrAddressOnlyGenericKey(reader, uri, f.Location.StartLine):
+			counts["UUID or public-address values"]++
 		default:
 			kept = append(kept, f)
 		}
@@ -93,7 +108,7 @@ func filterRepoStaticNoise(m *manifest.Manifest, targetDir string, fs []findings
 }
 
 func formatNoiseSummary(counts map[string]int) string {
-	order := []string{"in tests", "in docs or templates", "in examples", "UUID values"}
+	order := []string{"in tests", "in docs or templates", "in examples", "low-signal lint rules", "UUID or public-address values"}
 	var parts []string
 	total := 0
 	for _, k := range order {
@@ -235,7 +250,7 @@ func parseNolintList(s string) []string {
 	return out
 }
 
-func isUUIDOnlyGenericKey(r *repoLineReader, uri string, startLine int) bool {
+func isUUIDOrAddressOnlyGenericKey(r *repoLineReader, uri string, startLine int) bool {
 	if startLine <= 0 {
 		return false
 	}
@@ -244,10 +259,10 @@ func isUUIDOnlyGenericKey(r *repoLineReader, uri string, startLine int) bool {
 		return false
 	}
 	line := lines[startLine-1]
-	if !reUUIDv4OrAny.MatchString(line) {
+	if !reNonSecretID.MatchString(line) {
 		return false
 	}
-	stripped := reUUIDv4OrAny.ReplaceAllString(line, "")
+	stripped := reNonSecretID.ReplaceAllString(line, "")
 	if reNonUUIDQueryToken.MatchString(stripped) || reNonUUIDBearerToken.MatchString(stripped) || reNonUUIDUserinfo.MatchString(stripped) {
 		return false
 	}

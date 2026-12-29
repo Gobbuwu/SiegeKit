@@ -6,27 +6,7 @@
       "status": "ran"
     },
     "bandit": {
-      "status": "ran",
-      "match": "exact",
-      "findings": [
-        "B101 src/requests/__init__.py:66",
-        "B101 src/requests/__init__.py:76",
-        "B101 src/requests/__init__.py:78",
-        "B101 src/requests/__init__.py:85",
-        "B101 src/requests/__init__.py:90",
-        "B101 src/requests/_internal_utils.py:46",
-        "B101 src/requests/adapters.py:375",
-        "B101 src/requests/adapters.py:481",
-        "B101 src/requests/adapters.py:581",
-        "B101 src/requests/adapters.py:659",
-        "B101 src/requests/cookies.py:46",
-        "B101 src/requests/sessions.py:317",
-        "B101 src/requests/sessions.py:318",
-        "B101 src/requests/sessions.py:350",
-        "B101 src/requests/sessions.py:637",
-        "B101 src/requests/sessions.py:770"
-      ],
-      "count": 16
+      "status": "ran"
     },
     "checkov": {
       "status": "ran",

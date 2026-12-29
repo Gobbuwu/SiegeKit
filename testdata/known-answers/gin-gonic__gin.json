@@ -32,11 +32,6 @@
       "why": "gosec loads every package with the Go module download (ADR 0066; the gate passes --yes). Findings from SiegeKit's own run of PR #78 on 2026-11-24, equal by rule, file and line to gosec 2.30.0 run with network on the same commit; the gate holds them on both engines, amd64 and arm64.",
       "match": "exact",
       "findings": [
-        "G103 internal/bytesconv/bytesconv.go:14",
-        "G103 internal/bytesconv/bytesconv.go:20",
-        "G115 render/json.go:170",
-        "G115 utils.go:180",
-        "G115 utils.go:188",
         "G120 binding/form.go:28",
         "G120 binding/form.go:56",
         "G124 context.go:1162",

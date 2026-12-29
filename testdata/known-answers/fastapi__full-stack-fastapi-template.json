@@ -6,15 +6,7 @@
       "status": "ran"
     },
     "bandit": {
-      "status": "ran",
-      "match": "exact",
-      "findings": [
-        "B101 backend/app/alembic/env.py:13",
-        "B101 backend/app/alembic/env.py:66",
-        "B101 backend/app/utils.py:40",
-        "B101 backend/app/utils.py:41",
-        "B101 scripts/prepare_release.py:59"
-      ]
+      "status": "ran"
     },
     "checkov": {
       "status": "ran",
