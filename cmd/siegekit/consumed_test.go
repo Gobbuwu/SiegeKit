@@ -24,6 +24,7 @@ func TestRunErrorsConsumed(t *testing.T) {
 		"deps.go:Ask:err":       "the end of the person's input ends the question",
 		"egress.go:tunnel:err":  "the tool's own connection failed: nothing was sent to the target",
 		"egress.go:forward:err": "the tool's request ended while waiting for the rate limit: nothing was sent",
+		"noise.go:lines:err":    "a deleted history file or rejected symlink cannot be inspected, so its finding is kept",
 	}
 	// Calls on the run's path whose error must be used (qualified names
 	// for package functions, method names for the engine's own).

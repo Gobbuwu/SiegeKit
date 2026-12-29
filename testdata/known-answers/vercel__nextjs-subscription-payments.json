@@ -27,32 +27,13 @@
       "status": "ran"
     },
     "dotenv-gitignore": {
-      "status": "ran",
-      "match": "exact",
-      "findings": [
-        "env-file-not-ignored .env.local.example"
-      ],
-      "count": 1,
-      "verdicts": {
-        "env-file-not-ignored .env.local.example": "confirmed"
-      }
+      "status": "ran"
     },
     "gitleaks": {
-      "status": "ran",
-      "match": "exact",
-      "findings": [
-        "jwt .env.local.example:4"
-      ],
-      "count": 1
+      "status": "ran"
     },
     "gitleaks-history": {
-      "status": "ran",
-      "match": "exact",
-      "findings": [
-        "env-file-committed .env.local.example",
-        "jwt .env.local.example:4"
-      ],
-      "count": 2
+      "status": "ran"
     },
     "gosec": {
       "status": "skipped",

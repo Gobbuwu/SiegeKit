@@ -9,10 +9,9 @@
       "status": "ran",
       "match": "exact",
       "findings": [
-        "B101 _archived/selenium/selenium-test.py:29",
         "B113 _archived/cluster-dns/images/frontend/client.py:36"
       ],
-      "count": 2
+      "count": 1
     },
     "checkov": {
       "status": "ran",
@@ -2620,7 +2619,6 @@
         "generic-api-key _archived/volumes/iscsi/chap-secret.yaml:12",
         "generic-api-key _archived/volumes/rbd/secret/ceph-secret.yaml:7",
         "generic-api-key _archived/volumes/scaleio/secret.yaml:8",
-        "generic-api-key _archived/volumes/storageos/README.md:49",
         "generic-api-key _archived/volumes/storageos/storageos-secret.yaml:7",
         "kubernetes-secret-yaml _archived/persistent-volume-provisioning/glusterfs/glusterfs-secret.yaml:2",
         "kubernetes-secret-yaml _archived/persistent-volume-provisioning/quobyte/quobyte-admin-secret.yaml:2",
@@ -2630,8 +2628,7 @@
         "kubernetes-secret-yaml _archived/volumes/rbd/secret/ceph-secret.yaml:2",
         "kubernetes-secret-yaml _archived/volumes/scaleio/secret.yaml:2",
         "kubernetes-secret-yaml _archived/volumes/storageos/storageos-secret.yaml:2"
-      ],
-      "count": 27
+      ]
     },
     "gitleaks-history": {
       "status": "ran",
@@ -2645,7 +2642,6 @@
         "generic-api-key _archived/volumes/iscsi/chap-secret.yaml:12",
         "generic-api-key _archived/volumes/rbd/secret/ceph-secret.yaml:7",
         "generic-api-key _archived/volumes/scaleio/secret.yaml:8",
-        "generic-api-key _archived/volumes/storageos/README.md:49",
         "generic-api-key _archived/volumes/storageos/storageos-secret.yaml:7",
         "kubernetes-secret-yaml _archived/persistent-volume-provisioning/glusterfs/glusterfs-secret.yaml:2",
         "kubernetes-secret-yaml _archived/persistent-volume-provisioning/quobyte/quobyte-admin-secret.yaml:2",
@@ -2655,8 +2651,7 @@
         "kubernetes-secret-yaml _archived/volumes/rbd/secret/ceph-secret.yaml:2",
         "kubernetes-secret-yaml _archived/volumes/scaleio/secret.yaml:2",
         "kubernetes-secret-yaml _archived/volumes/storageos/storageos-secret.yaml:2"
-      ],
-      "count": 27
+      ]
     },
     "gosec": {
       "status": "failed",
@@ -2664,17 +2659,12 @@
       "why": "The repository has no go.mod, so the Go module download (ADR 0066) has nothing to fetch and gosec cannot load the packages that import outside modules; it names them and reports the rest (ADR 0040). gosec 2.30.0 finds the same 9 with network, offline and with the download (measured 2026-11-23, gomod-download-2026-11-23.md in the project files); the gate held this answer on PR #78 on both engines, amd64 and arm64.",
       "match": "exact",
       "findings": [
-        "G103 databases/cassandra/go/main.go:73",
-        "G103 databases/cassandra/go/main.go:78",
-        "G104 web/guestbook-go/main.go:40",
-        "G104 web/guestbook-go/main.go:53",
-        "G104 web/guestbook-go/main.go:66",
         "G111 _archived/explorer/explorer.go:61",
         "G114 _archived/explorer/explorer.go:75",
         "G304 _archived/https-nginx/make_secret.go:47",
         "G304 _archived/sharing-clusters/make_secret.go:41"
       ],
-      "count": 9
+      "count": 4
     },
     "grype": {
       "status": "ran",
@@ -2756,42 +2746,6 @@
     }
   },
   "notMetYet": [
-    {
-      "check": "gosec",
-      "finding": "G104 _archived/explorer/explorer.go:100-105",
-      "needs": "A go.mod for these folders: the repository has none, so neither the Go module download (ADR 0066) nor gosec with network loads their imports. These come from the 2026-11-21 count of 17, which could not be reproduced (a generated go.mod gives 15; listed for the M2 check)",
-      "confirmed": "gosec 2.30.0 run natively with the modules downloaded, 2026-11-21"
-    },
-    {
-      "check": "gosec",
-      "finding": "G104 _archived/explorer/explorer.go:109",
-      "needs": "A go.mod for these folders: the repository has none, so neither the Go module download (ADR 0066) nor gosec with network loads their imports. These come from the 2026-11-21 count of 17, which could not be reproduced (a generated go.mod gives 15; listed for the M2 check)",
-      "confirmed": "gosec 2.30.0 run natively with the modules downloaded, 2026-11-21"
-    },
-    {
-      "check": "gosec",
-      "finding": "G104 _archived/explorer/explorer.go:113",
-      "needs": "A go.mod for these folders: the repository has none, so neither the Go module download (ADR 0066) nor gosec with network loads their imports. These come from the 2026-11-21 count of 17, which could not be reproduced (a generated go.mod gives 15; listed for the M2 check)",
-      "confirmed": "gosec 2.30.0 run natively with the modules downloaded, 2026-11-21"
-    },
-    {
-      "check": "gosec",
-      "finding": "G104 _archived/explorer/explorer.go:117",
-      "needs": "A go.mod for these folders: the repository has none, so neither the Go module download (ADR 0066) nor gosec with network loads their imports. These come from the 2026-11-21 count of 17, which could not be reproduced (a generated go.mod gives 15; listed for the M2 check)",
-      "confirmed": "gosec 2.30.0 run natively with the modules downloaded, 2026-11-21"
-    },
-    {
-      "check": "gosec",
-      "finding": "G104 _archived/explorer/explorer.go:92",
-      "needs": "A go.mod for these folders: the repository has none, so neither the Go module download (ADR 0066) nor gosec with network loads their imports. These come from the 2026-11-21 count of 17, which could not be reproduced (a generated go.mod gives 15; listed for the M2 check)",
-      "confirmed": "gosec 2.30.0 run natively with the modules downloaded, 2026-11-21"
-    },
-    {
-      "check": "gosec",
-      "finding": "G104 _archived/explorer/explorer.go:96",
-      "needs": "A go.mod for these folders: the repository has none, so neither the Go module download (ADR 0066) nor gosec with network loads their imports. These come from the 2026-11-21 count of 17, which could not be reproduced (a generated go.mod gives 15; listed for the M2 check)",
-      "confirmed": "gosec 2.30.0 run natively with the modules downloaded, 2026-11-21"
-    },
     {
       "check": "gosec",
       "finding": "G704 _archived/explorer/explorer.go:108",

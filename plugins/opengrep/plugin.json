@@ -99,6 +99,8 @@
       ".venv",
       "--exclude",
       "venv",
+      "--exclude",
+      "*.min.js",
       "--config",
       "/siegekit/input/siegekit.yaml",
       "--config",

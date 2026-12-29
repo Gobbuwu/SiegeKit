@@ -66,6 +66,7 @@ create table private.audit (id int);
 insert into todos values ('create table not_a_table (x int)');
 `,
 		"supabase/migrations/002_rls.sql": "alter table public.profiles enable row level security;\nALTER TABLE ONLY \"Notes\" ENABLE ROW LEVEL SECURITY;\n",
+		"storage-open/storage.rules":      "rules_version = '2';\nservice firebase.storage {\n  match /b/{bucket}/o {\n    match /{allPaths=**} {\n      allow read;\n    }\n  }\n}\n",
 		"db/schema.sql":                   "create table not_supabase (id int);\n",
 		"node_modules/x/firestore.rules":  "service cloud.firestore { match /{d=**} { allow read; } }",
 		"other.rules":                     "allow read;\n",
@@ -76,21 +77,39 @@ insert into todos values ('create table not_a_table (x int)');
 		t.Fatal(err)
 	}
 	var got []string
+	verdicts := map[string]findings.Verdict{}
+	blockers := map[string]findings.Blocker{}
 	for _, f := range fs {
-		got = append(got, key(f))
+		k := key(f)
+		got = append(got, k)
+		verdicts[k] = f.Verdict
+		blockers[k] = f.Blocker
 		if f.Family != "iac" || len(f.Sources) != 1 || f.Fingerprint == "" || len(f.CWEs) == 0 {
 			t.Errorf("incomplete finding %+v", f)
+		}
+		if err := f.VerdictErr(); err != nil {
+			t.Errorf("VerdictErr(%s): %v", k, err)
 		}
 	}
 	want := []string{
 		"firebase-rtdb-public-access@database.rules.json:3/high",
 		"firebase-rtdb-public-access@database.rules.json:5/critical",
-		"firebase-public-access@firestore.rules:6/high",
+		"firebase-public-access@firestore.rules:6/low",
 		"firebase-public-access@firestore.rules:12/critical",
+		"firebase-public-access@storage-open/storage.rules:5/high",
 		"supabase-table-without-rls@supabase/migrations/001_init.sql:4/high",
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if v := verdicts["firebase-public-access@firestore.rules:6/low"]; v != findings.CheckByHand || blockers["firebase-public-access@firestore.rules:6/low"] != findings.MaybeByDesign {
+		t.Errorf("firestore read-only verdict=%q blocker=%q, want check-by-hand/maybe-by-design", v, blockers["firebase-public-access@firestore.rules:6/low"])
+	}
+	if v := verdicts["firebase-public-access@firestore.rules:12/critical"]; v != findings.Confirmed {
+		t.Errorf("firestore write verdict=%q, want confirmed", v)
+	}
+	if v := verdicts["firebase-public-access@storage-open/storage.rules:5/high"]; v != findings.Confirmed {
+		t.Errorf("storage read verdict=%q, want confirmed", v)
 	}
 }
 

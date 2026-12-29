@@ -1,6 +1,7 @@
 package checks
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/Gobbuwu/SiegeKit/internal/findings"
 	"github.com/Gobbuwu/SiegeKit/internal/report"
+	"github.com/Gobbuwu/SiegeKit/internal/testpath"
 )
 
 // dotenv warns when environment files (.env) are not excluded from git, so
@@ -27,14 +29,61 @@ var dotenv = Check{
 // envTemplates are committed on purpose and hold no real values.
 var envTemplates = map[string]bool{"example": true, "sample": true, "template": true, "dist": true}
 
+// appMarkerFiles signal an application, service, or infrastructure repo where
+// creating a .env file is realistic (ADR 0121); pure libraries lack these.
+var appMarkerFiles = map[string]bool{
+	"Dockerfile":          true,
+	"Containerfile":       true,
+	"docker-compose.yml":  true,
+	"docker-compose.yaml": true,
+	"compose.yml":         true,
+	"compose.yaml":        true,
+	"package.json":        true,
+	"composer.json":       true,
+	"Gemfile":             true,
+	"Procfile":            true,
+	"vercel.json":         true,
+	"netlify.toml":        true,
+	"fly.toml":            true,
+	"serverless.yml":      true,
+	"serverless.yaml":     true,
+	"database.rules.json": true,
+}
+
 // IsEnvFile reports whether base is an environment file (.env or .env.*)
-// that is not a template such as .env.example.
+// that is not a template such as .env.example or .env.local.example.
 func IsEnvFile(base string) bool {
 	if base == ".env" {
 		return true
 	}
 	rest, ok := strings.CutPrefix(base, ".env.")
-	return ok && rest != "" && !envTemplates[strings.ToLower(rest)]
+	if !ok || rest == "" {
+		return false
+	}
+	if idx := strings.LastIndexByte(rest, '.'); idx >= 0 {
+		rest = rest[idx+1:]
+	}
+	return !envTemplates[strings.ToLower(rest)]
+}
+
+func isAppOrEnvMarker(p, rel string) bool {
+	if testpath.IsTest(rel) {
+		return false
+	}
+	base := path.Base(rel)
+	if base == ".env" || strings.HasPrefix(base, ".env.") {
+		return true
+	}
+	if appMarkerFiles[base] || strings.HasSuffix(base, ".tf") || strings.HasSuffix(base, ".rules") || isSupabasePath(rel) {
+		return true
+	}
+	isReqTxt := strings.HasPrefix(base, "requirements") && strings.HasSuffix(base, ".txt")
+	if base == "go.mod" || isReqTxt {
+		if data, err := readFile(p); err == nil && data != nil {
+			return bytes.Contains(bytes.ToLower(data), []byte("dotenv"))
+		}
+	}
+	return false
 }
 
 func runDotenv(ctx context.Context, root string, g *gaps) ([]findings.Finding, error) {
@@ -42,9 +91,13 @@ func runDotenv(ctx context.Context, root string, g *gaps) ([]findings.Finding, e
 		return nil, NotApplicable{"not a git repository (no .git directory at the top level), so nothing can be committed by mistake"}
 	}
 	var envFiles []string
-	err := walkTree(ctx, root, g, func(_, rel string) error {
-		if IsEnvFile(path.Base(rel)) {
+	hasEnvUsage := false
+	err := walkTree(ctx, root, g, func(p, rel string) error {
+		if !testpath.IsTest(rel) && IsEnvFile(path.Base(rel)) {
 			envFiles = append(envFiles, rel)
+		}
+		if !hasEnvUsage && isAppOrEnvMarker(p, rel) {
+			hasEnvUsage = true
 		}
 		return nil
 	})
@@ -68,7 +121,7 @@ func runDotenv(ctx context.Context, root string, g *gaps) ([]findings.Finding, e
 			Family:   "secrets",
 		})
 	}
-	if len(envFiles) == 0 && !ig.ignored(".env") {
+	if len(envFiles) == 0 && hasEnvUsage && !ig.ignored(".env") {
 		out = append(out, findings.Finding{
 			Verdict:  findings.Confirmed,
 			RuleID:   "gitignore-missing-env",

@@ -119,6 +119,7 @@ Each significant design decision is recorded as a short ADR before code is writt
 | [0116](0116-mobile-mobsf-targets.md) | Mobile application static analysis (`siegekit scan APP.(apk\|aab\|ipa)`) via offline `mobsf`, FairPlay `.ipa` refusal, and `SKIP_CLASS_PATH` completeness | Accepted |
 | [0117](0117-hashcat-cpu-plugin.md) | Offline `hashcat` CPU password hashfile audit (`siegekit scan hashfile FILE`, `--hash-mode N`) via reproducible multi-arch `hashcat 8.1.0` + `PoCL 6.0` ADR 0024 bundle and `--outfile-format=1` zero-plaintext reporting (amends 0004, 0006, 0007, 0024, 0034) | Accepted |
 | [0118](0118-ai-endpoint-check.md) | Native Go `ai-endpoint` local-only check (`--ai-url`, `--ai-body`, `"spend ai credits"` terminal confirmation, bounded baseline-controlled `LLM01`/`LLM07`/`LLM02`/`LLM05` canary probes) and exclusion of `garak`/`promptfoo` containers (amends 0011 item 4) | Accepted |
+| [0121](0121-static-scan-noise-reduction.md) | Static scan noise reduction and transparent filtering: `testpath` examples/docs/templates, SAST test/example counting + Bandit `B101`/`B110`/`B403`/`B404`/`B603`, `gosec` `G103`/`G104`/`G115` + `//nolint`, `gitleaks` unprefixed & UUID/20-byte `0x` filtering, `dotenv-gitignore` app-marker gating, and Firestore read-only `check-by-hand` (amends 0015, 0063, 0064, 0068, 0100, 0101) | Accepted |
 
 ADRs 0002 to 0011 were accepted at the M0 design sign-off on 2026-11-18.
 

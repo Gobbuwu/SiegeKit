@@ -13,6 +13,7 @@ func TestIsEnvFile(t *testing.T) {
 	for name, want := range map[string]bool{
 		".env": true, ".env.local": true, ".env.production": true, ".env.EXAMPLE": false,
 		".env.example": false, ".env.sample": false, ".env.template": false, ".env.dist": false,
+		".env.local.example": false, ".env.production.sample": false, ".env.test.template": false, ".env.staging.dist": false,
 		"env": false, ".envrc": false, "x.env": false, ".env.": false,
 	} {
 		if IsEnvFile(name) != want {
@@ -39,11 +40,18 @@ func TestDotenv(t *testing.T) {
 			[]result{{"env-file-not-ignored", ".env.local"}}},
 		{"not ignored", map[string]string{".git/HEAD": "", ".gitignore": "dist\n", ".env": "A", ".env.example": "A="},
 			[]result{{"env-file-not-ignored", ".env"}}},
+		{"multi-dot template ignored", map[string]string{".git/HEAD": "", ".gitignore": "dist\n", ".env.local.example": "A="},
+			[]result{{"gitignore-missing-env", ".gitignore"}}},
+		{"test env fixture ignored", map[string]string{".git/HEAD": "", ".gitignore": "dist\n", "tests/test_apps/.env": "A=1", "setup.py": "name='lib'"}, nil},
+		{"python library optional dotenv in pyproject emits nothing", map[string]string{".git/HEAD": "", ".gitignore": "dist\n", "pyproject.toml": "[project.optional-dependencies]\ndotenv = [\"python-dotenv\"]\n"}, nil},
+		{"pure library repo emits nothing", map[string]string{".git/HEAD": "", ".gitignore": "# empty\n", "go.mod": "module example.com/lib\n", "lib.go": "package lib\n"}, nil},
+		{"dotenv dependency triggers gitignore-missing-env", map[string]string{".git/HEAD": "", "go.mod": "module example.com/app\nrequire github.com/joho/godotenv v1.5.1\n"},
+			[]result{{"gitignore-missing-env", ".gitignore"}}},
 		{"no env file, no rule", map[string]string{".git/HEAD": "", ".gitignore": "dist\n", ".env.example": "A="},
 			[]result{{"gitignore-missing-env", ".gitignore"}}},
-		{"no .gitignore", map[string]string{".git/HEAD": "", "main.go": ""},
+		{"no .gitignore on app", map[string]string{".git/HEAD": "", "Dockerfile": "FROM scratch\n", "main.go": ""},
 			[]result{{"gitignore-missing-env", ".gitignore"}}},
-		{"comment is not a rule", map[string]string{".git/HEAD": "", ".gitignore": "# .env\n"},
+		{"comment is not a rule on app", map[string]string{".git/HEAD": "", ".gitignore": "# .env\n", "package.json": "{}"},
 			[]result{{"gitignore-missing-env", ".gitignore"}}},
 		{"CRLF and **/", map[string]string{".git/HEAD": "", ".gitignore": "**/.env\r\n", "a/b/.env": "A", ".env": "B"}, nil},
 	} {
